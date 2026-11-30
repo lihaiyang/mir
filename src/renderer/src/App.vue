@@ -39,8 +39,7 @@
      <QuickOpenModal v-if="showQuickOpen" @close="showQuickOpen = false" @open="openQuickOpenFile" />
      <WorkspaceModal v-if="showWorkspaces" @close="showWorkspaces = false" />
      <SettingsOverlay v-if="uiStore.overlayMode" :mode="uiStore.overlayMode" @close="uiStore.closeOverlay()" />
-     <StatusBar />
-   </div>
+  </div>
 </template>
 
 <script setup lang="ts">
@@ -69,7 +68,6 @@ import RightPane from './components/right/RightPane.vue'
 import ContextMenuHost from './components/ContextMenuHost.vue'
 import CommandPalette from './components/CommandPalette.vue'
 import UpdateToast from './components/UpdateToast.vue'
-import StatusBar from './components/StatusBar.vue'
 import NotificationToast from './components/NotificationToast.vue'
 import ToastHost from './components/ui/ToastHost.vue'
 import QuickOpenModal from './components/QuickOpenModal.vue'
