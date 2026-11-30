@@ -4,6 +4,7 @@ import { v4 as uuidv4 } from 'uuid'
 import { toPlainObject } from '../utils'
 import { resolveTabTitle } from '../plugins/registries'
 import { useRecentStore } from './recent'
+import { useTerminalStore } from './terminal'
 
 export type BuiltinTabType =
   | 'terminal'
@@ -13,6 +14,7 @@ export type BuiltinTabType =
   | 'diff'
   | 'settings'
   | 'acp-chat'
+  | 'workflow'
 export type TabType = BuiltinTabType | (string & {})
 
 export interface Tab {
@@ -288,11 +290,20 @@ export const useTabStore = defineStore('tabs', () => {
     await window.electronAPI.storeSet('focusedGroupId', toPlainObject(focusedGroupId.value))
   }
 
+  function removeTerminalSessions(tabs: Tab[]) {
+    const terminalStore = useTerminalStore()
+    for (const t of tabs) {
+      if (t.type === 'terminal') terminalStore.removeSession(t.id)
+    }
+  }
+
   // Drop ALL state for a project (pane tree, tab groups, focus). Called when a
   // project is removed — otherwise its tabs/groups stay in memory (and in the
   // persisted store) forever.
   async function purgeProject(projectId: string) {
     if (!tabGroups.value[projectId] && !paneTrees.value[projectId]) return
+    const allTabs = Object.values(tabGroups.value[projectId] ?? {}).flatMap(g => g.tabs)
+    removeTerminalSessions(allTabs)
     delete tabGroups.value[projectId]
     delete paneTrees.value[projectId]
     delete focusedGroupId.value[projectId]
@@ -417,6 +428,7 @@ export const useTabStore = defineStore('tabs', () => {
     paneTrees.value[projectId] = newTree
 
     if (tabGroups.value[projectId]) {
+      removeTerminalSessions(tabGroups.value[projectId][groupId]?.tabs ?? [])
       delete tabGroups.value[projectId][groupId]
     }
 
@@ -475,6 +487,7 @@ export const useTabStore = defineStore('tabs', () => {
     } catch { /* ignore if store not loaded */ }
 
     group.tabs.splice(idx, 1)
+    if (tab.type === 'terminal') removeTerminalSessions([tab])
     if (group.activeTabId === tabId) {
       group.activeTabId =
         group.tabs[Math.max(0, idx - 1)]?.id ?? group.tabs[0]?.id ?? null
@@ -526,6 +539,7 @@ export const useTabStore = defineStore('tabs', () => {
   async function closeOtherTabs(projectId: string, tabId: string) {
     const result = findTabGroup(projectId, tabId)
     if (!result) return
+    removeTerminalSessions(result.group.tabs.filter(t => t.id !== tabId))
     result.group.tabs = result.group.tabs.filter(t => t.id === tabId)
     result.group.activeTabId = tabId
     doPersist()
@@ -536,6 +550,7 @@ export const useTabStore = defineStore('tabs', () => {
     if (!group) return
     const idx = group.tabs.findIndex(t => t.id === tabId)
     if (idx === -1) return
+    removeTerminalSessions(group.tabs.slice(idx + 1))
     group.tabs = group.tabs.slice(0, idx + 1)
     if (!group.tabs.find(t => t.id === group.activeTabId)) {
       group.activeTabId = tabId

@@ -5,13 +5,17 @@
  * 由 src/main/index.ts 在 app.on('before-quit') 调用 shutdownAcp()。
  */
 import { BrowserWindow, ipcMain } from 'electron'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import type {
   AcpAgentRuntimeInfo,
   AcpAuthMethod,
+  AcpChatSearchResult,
   AcpConfig,
   AcpEvent,
   AcpHistoryEntry,
   AcpPermissionRequest,
+  AcpPersistedChatItem,
   AcpPromptBlock,
   AcpRegistryAgent,
   AcpRemoteSession,
@@ -23,6 +27,7 @@ import type {
 import type { HarnessConfigSnapshot } from '../../shared/harness'
 import type { HarnessModelDiscoveryResult } from '../../shared/harnessModels'
 import { discoverHarnessModels } from '../../shared/harnessModels'
+import { deleteChatItems, loadChatItems, saveChatItems, searchChatItems } from './chatStore'
 import { getAcpConfig, setAcpConfig } from './config'
 import { readHarnessConfig, saveHarnessConfig } from './harnessConfig'
 import { getTraffic } from './connection'
@@ -241,6 +246,57 @@ export function registerAcpIpc(): void {
   ipcMain.handle('acp:get-permissions', (): AcpPermissionRequest[] => getPendingPermissions())
 
   ipcMain.handle('acp:get-traffic', (): AcpTrafficEntry[] => getTraffic())
+
+  /* -------------------------- 聊天消息持久化 -------------------------- */
+
+  ipcMain.handle(
+    'acp:save-chat-items',
+    (
+      _event,
+      params: {
+        sessionId: string
+        agentId: string
+        agentName: string
+        title?: string
+        cwd?: string
+        items: AcpPersistedChatItem[]
+      }
+    ): void => {
+      if (params?.sessionId) saveChatItems(params)
+    }
+  )
+
+  ipcMain.handle('acp:load-chat-items', (_event, sessionId: string) =>
+    sessionId ? loadChatItems(sessionId) : null
+  )
+
+  ipcMain.handle('acp:delete-chat-items', (_event, sessionId: string): void => {
+    if (sessionId) deleteChatItems(sessionId)
+  })
+
+  ipcMain.handle('acp:search-chats', (_event, query: string): AcpChatSearchResult[] =>
+    typeof query === 'string' ? searchChatItems(query) : []
+  )
+
+  /* ----------------------- 项目级 .mir/agents.json ----------------------- */
+
+  ipcMain.handle(
+    'acp:read-project-agents',
+    (_event, projectPath: string): { agents?: unknown[]; mcpServers?: unknown[] } | null => {
+      if (!projectPath || typeof projectPath !== 'string') return null
+      const filePath = join(projectPath, '.mir', 'agents.json')
+      if (!existsSync(filePath)) return null
+      try {
+        const parsed = JSON.parse(readFileSync(filePath, 'utf-8')) as {
+          agents?: unknown[]
+          mcpServers?: unknown[]
+        }
+        return parsed && typeof parsed === 'object' ? parsed : null
+      } catch {
+        return null
+      }
+    }
+  )
 }
 
 export function shutdownAcp(): void {

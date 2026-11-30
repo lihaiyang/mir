@@ -1,22 +1,16 @@
 <template>
   <div class="right-pane-inner">
-    <!-- Content: only when expanded -->
-    <div v-if="!layout.rightCollapsed" class="right-content">
+    <div class="right-content">
       <component :is="activePanel?.component" v-if="activePanel" />
     </div>
 
-    <!-- Icon bar: always on the far right -->
-    <div v-if="showIcons" class="icon-bar">
-      <div
-        class="icon-bar-btn"
-        :title="layout.rightCollapsed ? t('common.expand') : t('common.collapse')"
-        @click="toggleCollapse"
-      ><Icon :name="layout.rightCollapsed ? 'chevrons-left' : 'chevrons-right'" :size="16" /></div>
+    <!-- Icon bar: panel switcher when expanded (collapse toggle lives in TitleBar) -->
+    <div v-if="settingsStore.settings.showPanelIcons" class="icon-bar expanded">
       <div
         v-for="panel in panels"
         :key="panel.id"
         class="icon-bar-btn"
-        :class="{ active: !layout.rightCollapsed && layout.rightActivePanel === panel.id }"
+        :class="{ active: layout.rightActivePanel === panel.id }"
         :title="panel.label"
         @click="onPanelClick(panel.id)"
       ><Icon :name="panel.icon" :size="18" /></div>
@@ -26,19 +20,13 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import { useI18n } from 'vue-i18n'
 import { useLayoutStore } from '../../stores/layout'
 import { useSettingsStore } from '../../stores/settings'
 import { getAllRightPanels, getRightPanel } from '../../plugins/registries'
 import Icon from '../ui/Icon.vue'
 
-const { t } = useI18n()
 const layout = useLayoutStore()
 const settingsStore = useSettingsStore()
-
-const showIcons = computed(() =>
-  layout.rightCollapsed || settingsStore.settings.showPanelIcons
-)
 
 const panels = computed(() => getAllRightPanels().map(p => ({
   id: p.id,
@@ -49,22 +37,13 @@ const panels = computed(() => getAllRightPanels().map(p => ({
 const activePanel = computed(() => getRightPanel(layout.rightActivePanel))
 
 function onPanelClick(id: string) {
-  if (layout.rightCollapsed) {
-    layout.rightActivePanel = id
-    layout.rightCollapsed = false
-    layout.persist()
-  } else if (layout.rightActivePanel === id) {
+  if (layout.rightActivePanel === id) {
     layout.rightCollapsed = true
     layout.persist()
   } else {
     layout.rightActivePanel = id
     layout.persist()
   }
-}
-
-function toggleCollapse() {
-  layout.rightCollapsed = !layout.rightCollapsed
-  layout.persist()
 }
 </script>
 
@@ -87,11 +66,14 @@ function toggleCollapse() {
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 8px 0;
+  padding: 10px 0 8px;
   gap: 4px;
   flex-shrink: 0;
   width: 40px;
-  border-left: 1px solid var(--border-color);
+}
+.icon-bar.expanded {
+  padding-right: 6px;
+  padding-left: 2px;
 }
 .icon-bar-btn {
   width: 32px;
@@ -104,6 +86,7 @@ function toggleCollapse() {
   font-size: var(--text-md);
   color: var(--text-secondary);
   position: relative;
+  transition: background var(--transition-fast) ease, color var(--transition-fast) ease;
 }
 .icon-bar-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
 .icon-bar-btn.active {

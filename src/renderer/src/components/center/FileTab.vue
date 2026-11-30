@@ -11,7 +11,7 @@
       class="preview-toggle-btn"
       :title="showPreview ? t('editor.hidePreview') : t('editor.showPreview')"
       @click="togglePreview"
-    >{{ showPreview ? '📊' : '📖' }}</button>
+     :aria-label="showPreview ? t('editor.hidePreview') : t('editor.showPreview')">{{ showPreview ? '📊' : '📖' }}</button>
   </div>
 </template>
 
@@ -75,14 +75,38 @@ onMounted(async () => {
   window.addEventListener('editor-set-line-ending', onSetLineEnding)
   window.addEventListener('editor-save', onEditorSave)
   window.addEventListener('editor-find', onEditorFind)
+  window.addEventListener('mir-file-written', onExternalFileWritten)
 })
 
-function onStatusBarGotoLine() {
+async function onExternalFileWritten(e: Event) {
+  const detail = (e as CustomEvent).detail as { path?: string } | undefined
+  if (!detail?.path || detail.path !== filePath) return
+  if (modified.value || !model) return
+  try {
+    const encoding = props.tab.encoding || fileMetaStore.get(filePath)?.encoding
+    const { content } = await window.electronAPI.readFile(filePath, encoding)
+    if (content !== model.getValue()) {
+      cleanContent = content
+      model.setValue(content)
+      if (isMarkdown.value && showPreview.value) {
+        previewContent.value = content
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function onStatusBarGotoLine(e: Event) {
+  const detail = (e as CustomEvent).detail
+  if (detail?.tabId !== props.tab.id) return
   editor?.getAction('editor.action.gotoLine')?.run()
 }
 
 function onSetLanguage(e: Event) {
-  const lang = (e as CustomEvent).detail?.language
+  const detail = (e as CustomEvent).detail
+  if (detail?.tabId !== props.tab.id) return
+  const lang = detail?.language
   if (!lang || !model) return
   monaco.editor.setModelLanguage(model, lang)
   tabStore.updateTab(props.tab.projectId, props.tab.id, { languageOverride: lang })
@@ -93,7 +117,9 @@ function onSetLanguage(e: Event) {
 }
 
 async function onSetEncoding(e: Event) {
-  const encoding = (e as CustomEvent).detail?.encoding
+  const detail = (e as CustomEvent).detail
+  if (detail?.tabId !== props.tab.id) return
+  const encoding = detail?.encoding
   if (!encoding) return
   try {
     const { content } = await window.electronAPI.readFile(filePath, encoding)
@@ -111,7 +137,9 @@ async function onSetEncoding(e: Event) {
 }
 
 function onSetLineEnding(e: Event) {
-  const le = (e as CustomEvent).detail?.lineEnding
+  const detail = (e as CustomEvent).detail
+  if (detail?.tabId !== props.tab.id) return
+  const le = detail?.lineEnding
   if (!le || !model) return
   const eol = le === 'crlf'
     ? monaco.editor.EndOfLineSequence.CRLF
@@ -328,6 +356,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('editor-set-line-ending', onSetLineEnding)
   window.removeEventListener('editor-save', onEditorSave)
   window.removeEventListener('editor-find', onEditorFind)
+  window.removeEventListener('mir-file-written', onExternalFileWritten)
 })
 </script>
 
@@ -368,7 +397,7 @@ onBeforeUnmount(() => {
   background: var(--bg-secondary);
   color: var(--text-secondary);
   cursor: pointer;
-  font-size: 13px;
+  font-size: var(--text-sm);
   display: flex;
   align-items: center;
   justify-content: center;

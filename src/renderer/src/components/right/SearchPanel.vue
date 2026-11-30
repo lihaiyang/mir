@@ -1,5 +1,19 @@
 <template>
   <div class="search-panel">
+    <div class="search-header">
+      <span class="search-header-title">{{ $t('rightPane.search', 'Search') }}</span>
+      <div class="search-options">
+        <label class="opt-label" :title="$t('search.caseSensitive')">
+          <input type="checkbox" v-model="caseSensitive" />Aa
+        </label>
+        <label class="opt-label" :title="$t('search.wholeWord')">
+          <input type="checkbox" v-model="wholeWord" />\b
+        </label>
+        <label class="opt-label" :title="$t('search.regex')">
+          <input type="checkbox" v-model="isRegex" />.*
+        </label>
+      </div>
+    </div>
     <div class="search-controls">
       <div class="search-row">
         <input
@@ -12,7 +26,7 @@
           @keydown.enter="runSearch"
           @keydown.escape="showHistory = false"
         />
-        <button class="icon-btn" title="Search" @click="runSearch" :disabled="searching"><Icon name="search" :size="18" /></button>
+        <button class="icon-btn" title="Search" @click="runSearch" :disabled="searching" aria-label="Search"><Icon name="search" :size="16" /></button>
       </div>
 
       <!-- History dropdown -->
@@ -25,25 +39,13 @@
         >{{ h }}</div>
       </div>
 
-      <div class="search-options">
-        <label class="opt-label" :title="$t('search.caseSensitive')">
-          <input type="checkbox" v-model="caseSensitive" />Aa
-        </label>
-        <label class="opt-label" :title="$t('search.wholeWord')">
-          <input type="checkbox" v-model="wholeWord" />\\b
-        </label>
-        <label class="opt-label" :title="$t('search.regex')">
-          <input type="checkbox" v-model="isRegex" />.*
-        </label>
-      </div>
-
       <div class="search-row">
         <input
           v-model="extensionsInput"
           class="search-input"
           :placeholder="$t('search.filterExt')"
-          style="font-size:11px"
         />
+        <span class="search-row-spacer" />
       </div>
 
       <!-- Replace row -->
@@ -53,7 +55,7 @@
           class="search-input"
           :placeholder="$t('search.replaceWith')"
         />
-        <button class="icon-btn" :title="$t('search.replaceAll')" @click="confirmReplace" :disabled="searching || !replaceQuery"><Icon name="rotate" :size="18" /></button>
+        <button class="icon-btn" :title="$t('search.replaceAll')" @click="confirmReplace" :disabled="searching || !replaceQuery" :aria-label="$t('search.replaceAll')"><Icon name="rotate" :size="16" /></button>
       </div>
     </div>
 
@@ -88,7 +90,7 @@
     <div v-if="replacePreview" class="modal-overlay" @click.self="replacePreview = null">
       <div class="modal">
         <div class="modal-title">{{ $t('search.replaceAll') }}</div>
-        <p style="font-size:13px;margin-bottom:12px">
+        <p style="font-size: var(--text-sm);margin-bottom:12px">
           {{ $t('search.replaceConfirm', { count: results.length, from: query, to: replaceQuery }) }}
         </p>
         <div class="modal-actions">
@@ -105,6 +107,7 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useProjectStore } from '../../stores/projects'
 import { useTabStore } from '../../stores/tabs'
 import { useFileTree } from '../../composables/useFileTree'
+import { toPlainObject } from '../../utils'
 import Icon from '../ui/Icon.vue'
 
 const projectStore = useProjectStore()
@@ -186,7 +189,7 @@ function setupListeners() {
 
 function saveHistory() {
   history.value = [query.value, ...history.value.filter(h => h !== query.value)].slice(0, 10)
-  window.electronAPI.storeSet('searchHistory', history.value)
+  window.electronAPI.storeSet('searchHistory', toPlainObject(history.value))
 }
 
 function onFocus() {
@@ -254,8 +257,28 @@ function highlight(text: string): string {
   try {
     let q = isRegex.value ? query.value : escapeRegex(query.value)
     if (wholeWord.value) q = `\\b${q}\\b`
-    const re = new RegExp(`(${q})`, caseSensitive.value ? 'g' : 'gi')
-    return escapeHtml(text).replace(re, '<mark>$1</mark>')
+    const re = new RegExp(q, caseSensitive.value ? 'g' : 'gi')
+    let out = ''
+    let lastIndex = 0
+    let m: RegExpExecArray | null
+    while ((m = re.exec(text)) !== null) {
+      if (m.index > lastIndex) {
+        out += escapeHtml(text.slice(lastIndex, m.index))
+      }
+      if (m[0].length === 0) {
+        if (re.lastIndex >= text.length) break
+        out += escapeHtml(text[re.lastIndex])
+        re.lastIndex++
+        lastIndex = re.lastIndex
+        continue
+      }
+      out += `<mark>${escapeHtml(m[0])}</mark>`
+      lastIndex = m.index + m[0].length
+    }
+    if (lastIndex < text.length) {
+      out += escapeHtml(text.slice(lastIndex))
+    }
+    return out
   } catch {
     return escapeHtml(text)
   }
@@ -278,15 +301,17 @@ async function doReplace() {
   if (!activeProject.value) return
   // Group by file
   const fileGroups = groupedResults.value
-  for (const [relPath, matches] of Object.entries(fileGroups)) {
+  for (const [relPath] of Object.entries(fileGroups)) {
     const fp = joinPath(activeProject.value.path, relPath)
-    let { content } = await window.electronAPI.readFile(fp)
+    const { content, encoding } = await window.electronAPI.readFile(fp)
     try {
       let q = isRegex.value ? query.value : escapeRegex(query.value)
       if (wholeWord.value) q = `\\b${q}\\b`
       const re = new RegExp(q, caseSensitive.value ? 'g' : 'gi')
-      content = content.replace(re, replaceQuery.value)
-      await window.electronAPI.writeFile(fp, content)
+      const updated = isRegex.value
+        ? content.replace(re, replaceQuery.value)
+        : content.replace(re, () => replaceQuery.value)
+      await window.electronAPI.writeFile(fp, updated, encoding)
     } catch {}
   }
   runSearch()
@@ -301,9 +326,24 @@ async function doReplace() {
   overflow: hidden;
   font-size: var(--text-sm);
 }
+.search-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 40px;
+  padding: 8px 10px 4px 14px;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.search-header-title {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
 .search-controls {
-  padding: 10px;
-  border-bottom: 1px solid var(--border-color);
+  padding: 4px 10px 8px 14px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
@@ -314,54 +354,109 @@ async function doReplace() {
   gap: 6px;
   align-items: center;
 }
-.search-input { flex: 1; font-size: var(--text-sm); }
-.search-options { display: flex; gap: 8px; align-items: center; }
-.opt-label {
-  display: flex;
-  align-items: center;
-  gap: 3px;
-  font-size: var(--text-xs);
-  cursor: pointer;
-  padding: 3px 6px;
-  border-radius: var(--radius-xs);
-  border: 1px solid var(--border-color);
+.search-row-spacer {
+  width: 28px;
+  flex-shrink: 0;
 }
-.opt-label:hover { background: var(--bg-hover); }
+.search-input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  font-size: var(--text-xs);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  outline: none;
+  transition: background var(--transition-fast) ease, border-color var(--transition-fast) ease;
+}
+.search-input:focus {
+  background: var(--bg-elevated);
+  border-color: var(--accent);
+}
+.search-options { display: flex; gap: 4px; align-items: center; }
+.opt-label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  min-width: 26px;
+  padding: 0 6px;
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  cursor: pointer;
+  border-radius: var(--radius-xs);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-faint);
+  user-select: none;
+  transition: background var(--transition-fast) ease, border-color var(--transition-fast) ease, color var(--transition-fast) ease;
+}
+.opt-label input { display: none; }
+.opt-label:hover { background: var(--bg-hover); color: var(--text-primary); }
+.opt-label:has(input:checked) {
+  background: var(--accent-soft);
+  border-color: transparent;
+  color: var(--accent-strong);
+  font-weight: 600;
+}
 .search-history {
-  background: var(--bg-secondary);
+  background: var(--bg-elevated);
   border: 1px solid var(--border-color);
-  border-radius: 4px;
-  max-height: 120px;
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-1);
+  padding: 4px;
+  max-height: 132px;
   overflow-y: auto;
 }
-.history-item { padding: 4px 8px; cursor: pointer; font-size: 11px; }
+.history-item { padding: 5px 8px; border-radius: var(--radius-xs); cursor: pointer; font-size: var(--text-xs); }
 .history-item:hover { background: var(--bg-hover); }
-.search-progress, .search-empty { padding: 8px; color: var(--text-secondary); font-size: 11px; }
-.search-error { padding: 8px; color: var(--text-danger); font-size: 11px; }
-.search-summary { padding: 4px 8px; font-size: 11px; color: var(--text-accent); background: var(--bg-tertiary); border-bottom: 1px solid var(--border-color); }
-.results-scroll { flex: 1; overflow-y: auto; }
+.search-progress, .search-empty { padding: 12px 10px; color: var(--text-faint); font-size: var(--text-xs); }
+.search-error { padding: 8px 10px; color: var(--text-danger); background: var(--danger-soft); font-size: var(--text-xs); }
+.search-summary {
+  padding: 6px 14px;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: transparent;
+}
+.results-scroll { flex: 1; overflow-y: auto; padding: 0 6px; }
 .result-file-header {
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 4px 6px;
-  background: var(--bg-tertiary);
+  gap: 6px;
+  padding: 6px 8px;
+  font-size: var(--text-xs);
+  background: var(--bg-secondary);
+  border-radius: var(--radius-sm);
   cursor: pointer;
   position: sticky;
   top: 0;
 }
 .result-file-header:hover { background: var(--bg-hover); }
 .result-file-name { flex: 1; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.result-count { font-size: 10px; color: var(--text-accent); background: var(--bg-active); padding: 1px 5px; border-radius: 8px; }
+.result-count {
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  color: var(--text-accent);
+  background: var(--accent-soft);
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+}
 .result-item {
   display: flex;
-  gap: 6px;
-  padding: 2px 8px 2px 16px;
+  gap: 8px;
+  margin: 1px 6px;
+  padding: 4px 8px 4px 12px;
+  border-radius: var(--radius-xs);
   cursor: pointer;
-  font-family: monospace;
+  font-family: var(--font-mono);
+  transition: background var(--transition-fast) ease;
 }
 .result-item:hover { background: var(--bg-hover); }
-.result-line { color: var(--text-accent); width: 36px; text-align: right; flex-shrink: 0; font-size: 11px; }
-.result-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
-:deep(mark) { background: var(--warning-soft); color: var(--text-primary); border-radius: 2px; padding: 0 1px; }
+.result-line { color: var(--text-faint); width: 38px; text-align: right; flex-shrink: 0; font-size: var(--text-xs); }
+.result-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-xs); }
+:deep(mark) { background: var(--warning-soft); color: var(--text-primary); border-radius: 3px; padding: 0 2px; font-weight: 600; }
 </style>

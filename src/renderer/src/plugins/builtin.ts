@@ -10,6 +10,7 @@ import FileTreeRight from '../components/right/FileTreeRight.vue'
 import GitPanel from '../components/right/GitPanel.vue'
 import SearchPanel from '../components/right/SearchPanel.vue'
 import AcpChatTab from '../components/center/AcpChatTab.vue'
+import WorkflowTab from '../components/center/WorkflowTab.vue'
 import AcpAgentsPanel from '../components/right/AcpAgentsPanel.vue'
 import { registerTabType, registerRightPanel } from './registries'
 
@@ -71,6 +72,13 @@ export function registerBuiltin(): void {
     component: AcpChatTab,
     icon: 'robot',
     defaultTitle: () => t('acp.chatTab'),
+    showInToolbar: true
+  })
+  registerTabType({
+    type: 'workflow',
+    component: WorkflowTab,
+    icon: 'activity',
+    defaultTitle: () => t('acp.workflowTab', 'Workflow'),
     showInToolbar: true
   })
 

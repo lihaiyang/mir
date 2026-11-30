@@ -200,24 +200,28 @@ onBeforeUnmount(() => {
 .diff-toolbar {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 4px 8px;
+  gap: 10px;
+  padding: 6px 12px;
   background: var(--bg-secondary);
-  border-bottom: 1px solid var(--border-color);
+  border-bottom: 1px solid var(--border-hairline);
   flex-shrink: 0;
 }
 
 .diff-view-btns {
   display: flex;
-  gap: 0;
-  border-radius: 4px;
+  gap: 2px;
+  padding: 2px;
+  background: var(--bg-tertiary);
+  border-radius: var(--radius-sm);
   overflow: hidden;
-  border: 1px solid var(--border-color);
+  border: 1px solid var(--border-subtle);
 }
 
 .diff-view-btn {
-  padding: 2px 10px;
-  font-size: 11px;
+  padding: 3px 10px;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  border-radius: var(--radius-xs);
   color: var(--text-secondary);
   background: transparent;
   border: none;
@@ -225,16 +229,18 @@ onBeforeUnmount(() => {
 }
 
 .diff-view-btn.active {
-  background: var(--text-accent);
-  color: #fff;
+  background: var(--accent);
+  color: var(--text-on-accent);
 }
 
 .diff-view-btn:not(.active):hover {
   background: var(--bg-hover);
+  color: var(--text-primary);
 }
 
 .diff-file-name {
-  font-size: 12px;
+  font-size: var(--text-xs);
+  font-family: var(--font-mono);
   color: var(--text-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -256,7 +262,7 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: center;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: var(--text-sm);
 }
 
 .diff-error {

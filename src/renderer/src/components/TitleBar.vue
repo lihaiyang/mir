@@ -1,7 +1,20 @@
 <template>
   <div class="titlebar">
-    <div class="tl-left" :style="{ width: leftWidthPx }" />
-    <div class="tl-splitter" />
+    <div
+      class="tl-left"
+      :class="{ 'is-mac': isMac, collapsed: layout.leftCollapsed }"
+      :style="layout.leftCollapsed ? undefined : { width: leftWidthPx }"
+    >
+      <button
+        class="tl-btn tl-sidebar-btn"
+        :title="layout.leftCollapsed ? $t('common.expand') : $t('common.collapse')"
+        @click="toggleLeftSidebar"
+       :aria-label="layout.leftCollapsed ? $t('common.expand') : $t('common.collapse')">
+        <Icon name="panel-left" :size="17" />
+        <span v-if="layout.leftCollapsed && hasUnreadWebPage" class="tl-unread-dot" />
+      </button>
+      <div class="tl-left-spacer" />
+    </div>
 
     <!-- ── Standalone web page mode: narrow centered address bar ── -->
     <template v-if="selectedWebPage">
@@ -11,9 +24,9 @@
 
         <!-- nav + address bar cluster -->
         <div class="tl-browser-bar" @dblclick.stop>
-          <button class="tl-nav-btn" :disabled="!standaloneNavBus.canGoBack"  @click="navCmd('back')"><Icon name="chevron-left" :size="15" /></button>
-          <button class="tl-nav-btn" :disabled="!standaloneNavBus.canGoForward" @click="navCmd('forward')"><Icon name="chevron-right" :size="15" /></button>
-          <button class="tl-nav-btn" @click="navCmd('reload')">
+          <button class="tl-nav-btn" :disabled="!standaloneNavBus.canGoBack"  @click="navCmd('back')" :aria-label="$t('browser.back')"><Icon name="chevron-left" :size="15" /></button>
+          <button class="tl-nav-btn" :disabled="!standaloneNavBus.canGoForward" @click="navCmd('forward')" :aria-label="$t('browser.forward')"><Icon name="chevron-right" :size="15" /></button>
+          <button class="tl-nav-btn" @click="navCmd('reload')" :aria-label="$t('browser.reload')">
             <Icon :name="standaloneNavBus.isLoading ? 'x' : 'refresh'" :size="15" />
           </button>
           <input
@@ -25,7 +38,7 @@
             @dblclick.stop
             @mousedown.stop
           />
-          <button class="tl-nav-btn" @click="openDevTools" :title="$t('browser.devTools')"><Icon name="wrench" :size="15" /></button>
+          <button class="tl-nav-btn" @click="openDevTools" :title="$t('browser.devTools')" :aria-label="$t('browser.devTools')"><Icon name="wrench" :size="15" /></button>
         </div>
 
         <!-- drag pad right -->
@@ -70,11 +83,13 @@
       </div>
     </template>
 
-    <div class="tl-splitter" />
-
-    <div class="tl-right" :style="{ width: rightWidthPx }">
+    <div class="tl-right" :class="{ collapsed: layout.rightCollapsed }" :style="layout.rightCollapsed ? undefined : { width: rightWidthPx }">
       <div class="tl-right-spacer" />
-      <button class="tl-btn" :title="$t('common.settings')" @click="openSettings"><Icon name="settings" :size="18" /></button>
+      <button
+        class="tl-btn"
+        :title="layout.rightCollapsed ? $t('common.expand') : $t('common.collapse')"
+        @click="toggleRightSidebar"
+       :aria-label="layout.rightCollapsed ? $t('common.expand') : $t('common.collapse')"><Icon name="panel-right" :size="17" /></button>
     </div>
   </div>
 </template>
@@ -87,7 +102,6 @@ import { useProjectStore } from '../stores/projects'
 import { useTabStore, type TreeNode } from '../stores/tabs'
 import { useWebPageStore, standaloneNavBus } from '../stores/webPages'
 import { useBrowserStore } from '../stores/browser'
-import { openSettings } from '../composables/useGlobalActions'
 import { startDragShield } from '../utils/dragShield'
 import TabBar from './center/TabBar.vue'
 import Icon from './ui/Icon.vue'
@@ -138,11 +152,24 @@ const firstRowSplitters = computed(() => {
   return tabStore.getFirstRowSplitters(activeProject.value.id)
 })
 
-// The side panes are border-box sized (width includes their 1px divider
-// border), so the titlebar segments must be 1px narrower for the titlebar
-// splitters to land exactly on the same pixels as the pane borders below.
-const leftWidthPx = computed(() => (layout.leftCollapsed ? 40 : layout.leftWidth) - 1 + 'px')
-const rightWidthPx = computed(() => (layout.rightCollapsed ? 32 : layout.rightWidth) - 1 + 'px')
+const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || navigator.userAgent)
+
+const hasUnreadWebPage = computed(() =>
+  webPageStore.webPages.some(w => w.unreadCount > 0 || w.hasNotification)
+)
+
+function toggleLeftSidebar() {
+  layout.leftCollapsed = !layout.leftCollapsed
+  layout.persist()
+}
+
+function toggleRightSidebar() {
+  layout.rightCollapsed = !layout.rightCollapsed
+  layout.persist()
+}
+
+const leftWidthPx = computed(() => layout.leftWidth + 'px')
+const rightWidthPx = computed(() => layout.rightWidth + 'px')
 
 // Splitter drag.
 // The gesture crosses the pane below the title bar, so it runs behind the
@@ -194,23 +221,51 @@ function stopResize() {
 <style scoped>
 .titlebar {
   display: flex; align-items: center;
-  height: var(--titlebar-height);
-  background: linear-gradient(180deg, var(--border-subtle), transparent 72%), var(--bg-secondary);
-  border-bottom: 1px solid var(--border-hairline);
-  box-shadow: inset 0 1px 0 var(--border-subtle);
+  height: 38px;
+  background: transparent;
   -webkit-app-region: drag; flex-shrink: 0;
+  padding: 0 8px;
 }
-.tl-left { height: 100%; flex-shrink: 0; min-width: 48px; }
-.tl-splitter {
-  width: 1px; height: 100%;
-  background: var(--border-subtle); flex-shrink: 0;
+.tl-left {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  height: 100%;
+  flex-shrink: 0;
+  padding: 0 6px 0 8px;
 }
-.tl-splitter:hover { background: var(--accent-strong); }
+.tl-left.is-mac {
+  padding-left: 78px;
+}
+.tl-left.collapsed {
+  width: auto;
+}
+.tl-left-spacer {
+  flex: 1;
+  height: 100%;
+  -webkit-app-region: drag;
+}
+.tl-sidebar-btn {
+  position: relative;
+  width: 28px;
+  height: 28px;
+}
+.tl-unread-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-warning);
+  box-shadow: 0 0 0 1.5px var(--bg-secondary);
+}
 
 /* ── Normal tab mode ── */
 .tl-center {
   display: flex; align-items: center;
   flex: 1; min-width: 0; height: 100%;
+  margin: 0 8px;
 }
 .tl-tabbar-slot {
   position: relative;
@@ -228,6 +283,9 @@ function stopResize() {
 .tl-pane-splitter:hover,
 .tl-pane-splitter.dragging { background: var(--accent-strong); }
 .tl-center :deep(.tab-bar) {
+  height: 100%;
+  padding: 0;
+  background: transparent;
   border-bottom: none;
   -webkit-app-region: drag;
 }
@@ -239,7 +297,7 @@ function stopResize() {
 }
 .tl-center--browser-tabs :deep(.bp-tabbar) {
   height: 100%;
-  padding: 0 6px;
+  padding: 0;
   background: transparent;
   border-bottom: none;
   -webkit-app-region: drag;
@@ -271,12 +329,14 @@ function stopResize() {
   flex-shrink: 0;
   background: var(--bg-tertiary);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  padding: 0 6px;
-  height: 30px;
+  border-radius: var(--radius-pill);
+  padding: 0 8px;
+  height: 28px;
+  transition: border-color var(--transition-fast) ease, background var(--transition-fast) ease, box-shadow var(--transition-fast) ease;
   -webkit-app-region: no-drag;
 }
 .tl-browser-bar:focus-within {
+  background: var(--bg-primary);
   border-color: var(--accent);
   box-shadow: 0 0 0 2px var(--accent-soft);
 }
@@ -302,11 +362,12 @@ function stopResize() {
 }
 
 /* ── Right panel ── */
-.tl-right { display: flex; align-items: center; flex-shrink: 0; height: 100%; }
-.tl-right-spacer { flex: 1; -webkit-app-region: drag; }
+.tl-right { display: flex; align-items: center; gap: 2px; flex-shrink: 0; height: 100%; padding: 0 2px; }
+.tl-right.collapsed { width: auto; }
+.tl-right-spacer { flex: 1; height: 100%; -webkit-app-region: drag; }
 .tl-btn {
   display: inline-flex; align-items: center; justify-content: center;
-  width: 32px; height: 32px; border-radius: var(--radius-sm); cursor: pointer;
+  width: 28px; height: 28px; border-radius: var(--radius-sm); cursor: pointer;
   color: var(--text-secondary); font-size: var(--text-base); flex-shrink: 0;
   -webkit-app-region: no-drag;
 }

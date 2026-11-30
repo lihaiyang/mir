@@ -147,59 +147,78 @@ function openItem(item: QuickOpenItem) {
   position: fixed;
   inset: 0;
   z-index: 500;
-  background: rgba(0, 0, 0, 0.45);
+  background: var(--overlay);
+  backdrop-filter: blur(6px);
   display: flex;
   justify-content: center;
-  padding-top: 60px;
+  padding-top: 64px;
+  animation: overlay-in var(--transition-base) ease;
 }
 
 .qo-modal {
-  background: var(--bg-primary);
+  background: var(--bg-elevated);
   border: 1px solid var(--border-color);
-  border-radius: 8px;
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-3);
   width: 560px;
-  max-height: 420px;
+  max-height: 440px;
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  animation: modal-in var(--transition-base) var(--ease-out);
 }
 
 .qo-input {
   width: 100%;
-  padding: 12px 16px;
-  font-size: 14px;
+  padding: 16px 20px;
+  font-size: var(--text-base);
+  line-height: var(--leading-base);
   background: transparent;
   border: none;
-  border-bottom: 1px solid var(--border-color);
+  border-bottom: 1px solid var(--border-subtle);
   color: var(--text-primary);
   border-radius: 0;
   outline: none;
+  box-shadow: none;
 }
-.qo-input::placeholder { color: var(--text-secondary); }
+.qo-input:focus {
+  box-shadow: none;
+  background: transparent;
+}
+.qo-input::placeholder { color: var(--text-faint); }
 
 .qo-list {
   flex: 1;
   overflow-y: auto;
-  padding: 4px 0;
+  padding: 8px;
 }
 
 .qo-item {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 16px;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
-  font-size: 13px;
+  font-size: var(--text-md);
+  line-height: var(--leading-md);
+  color: var(--text-primary);
+  transition: background var(--transition-fast) ease;
+}
+.qo-item:hover {
+  background: var(--bg-hover);
+}
+.qo-item.active {
+  background: var(--accent-soft);
   color: var(--text-primary);
 }
-.qo-item:hover,
-.qo-item.active {
-  background: var(--bg-active);
-  color: #fff;
-}
 
-.qo-icon { font-size: 13px; flex-shrink: 0; }
+.qo-icon {
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+.qo-item.active .qo-icon { color: var(--accent-strong); }
 
 .qo-name {
   font-weight: 500;
@@ -211,30 +230,30 @@ function openItem(item: QuickOpenItem) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--text-secondary);
-  font-size: 11px;
+  color: var(--text-faint);
+  font-size: var(--text-xs);
 }
-.qo-item.active .qo-path { color: rgba(255,255,255,0.6); }
+.qo-item.active .qo-path { color: var(--text-secondary); }
 
 .qo-recent-badge {
-  font-size: 10px;
+  font-size: var(--text-xs);
   color: var(--text-accent);
-  background: var(--bg-tertiary);
-  border: 1px solid var(--border-color);
-  border-radius: 3px;
-  padding: 1px 5px;
+  background: var(--accent-soft);
+  border: 1px solid transparent;
+  border-radius: var(--radius-xs);
+  padding: 1px 7px;
   flex-shrink: 0;
 }
 .qo-item.active .qo-recent-badge {
-  color: rgba(255,255,255,0.8);
-  background: rgba(255,255,255,0.1);
-  border-color: rgba(255,255,255,0.2);
+  color: var(--accent-strong);
+  background: var(--bg-elevated);
+  border-color: var(--border-subtle);
 }
 
 .qo-empty {
-  padding: 16px;
+  padding: 28px 16px;
   text-align: center;
-  color: var(--text-secondary);
-  font-size: 13px;
+  color: var(--text-faint);
+  font-size: var(--text-md);
 }
 </style>

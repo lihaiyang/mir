@@ -62,6 +62,8 @@ import {
   writePersistedSession
 } from './sessions'
 import { findTool, getToolSpecs } from './tools'
+import { SessionMcpRegistry } from './mcp'
+import { buildProjectContext } from './projectContext'
 import {
   REPLAY_MESSAGE_LIMIT,
   describeError,
@@ -105,6 +107,7 @@ const AUTH_METHODS = [
 
 const AVAILABLE_COMMANDS: AvailableCommand[] = [
   { name: 'clear', description: '清空当前会话上下文（保留会话 id 与标题）' },
+  { name: 'compact', description: '压缩较早的对话上下文为摘要，释放上下文窗口' },
   { name: 'status', description: '查看当前模型、推理强度、模式与历史条数' }
 ]
 
@@ -174,6 +177,8 @@ interface HarnessSession {
   usage: TurnUsage
   /** 已经发过 ACP tool_call 的 id，避免同一 id 的卡片互相覆盖 */
   usedToolCallIds: Set<string>
+  /** 会话级 MCP client 与工具注册表 */
+  mcp: SessionMcpRegistry
 }
 
 /** 客户端声明的 fs 能力（决定文件读写走 ACP 还是本地 node:fs） */
@@ -184,7 +189,7 @@ interface ClientFileCapabilities {
 
 type ParsedArguments = { ok: true; args: Record<string, unknown> } | { ok: false; error: string }
 
-type SlashCommand = 'clear' | 'status'
+type SlashCommand = 'clear' | 'compact' | 'status'
 
 /* --------------------------------- 工具函数 ------------------------------- */
 
@@ -267,7 +272,7 @@ function parsePrompt(blocks: ContentBlock[] | null | undefined): { text: string;
 function slashCommandOf(text: string): SlashCommand | undefined {
   const match = /^\s*\/([a-z][\w-]*)/i.exec(text)
   const name = match?.[1]?.toLowerCase()
-  if (name === 'clear' || name === 'status') return name
+  if (name === 'clear' || name === 'compact' || name === 'status') return name
   return undefined
 }
 
@@ -457,8 +462,10 @@ export class HarnessAgent implements Agent {
       allowances: new Set<string>(),
       abort: null,
       usage: { inputTokens: 0, outputTokens: 0 },
-      usedToolCallIds: new Set<string>()
+      usedToolCallIds: new Set<string>(),
+      mcp: new SessionMcpRegistry()
     }
+    await session.mcp.init(params.mcpServers, cwd)
     this.sessions.set(session.sessionId, session)
     log(`session/new ${session.sessionId} cwd=${cwd} model=${session.config.model} mode=${session.config.mode}`)
     this.announceCommands(session)
@@ -476,6 +483,7 @@ export class HarnessAgent implements Agent {
 
     const config = this.loadConfig('session/load')
     const session = this.restoreSession(persisted, config, params.cwd)
+    await session.mcp.init(params.mcpServers, session.cwd)
     log(`session/load ${session.sessionId} cwd=${session.cwd} messages=${session.messages.length}`)
 
     // 先登记再回放：MIR 收到回放 chunk 时就能按 sessionId 归位
@@ -492,6 +500,7 @@ export class HarnessAgent implements Agent {
 
     const config = this.loadConfig('session/resume')
     const session = this.restoreSession(persisted, config, params.cwd)
+    await session.mcp.init(params.mcpServers, session.cwd)
     log(`session/resume ${session.sessionId} cwd=${session.cwd} messages=${session.messages.length}`)
     this.register(session)
     this.announceCommands(session)
@@ -517,6 +526,7 @@ export class HarnessAgent implements Agent {
     const session = this.sessions.get(params.sessionId)
     if (!session) return {}
     session.abort?.abort()
+    session.mcp.dispose()
     this.sessions.delete(params.sessionId)
     log(`session/close ${params.sessionId}`)
     return {}
@@ -612,6 +622,7 @@ export class HarnessAgent implements Agent {
 
     const command = promptText ? slashCommandOf(promptText) : undefined
     if (command === 'clear') return this.clearContext(session)
+    if (command === 'compact') return this.compactContext(session)
     if (command === 'status') return this.reportStatus(session)
 
     // 每轮都重新读配置：设置里刚改的 API Key / 模型地址立刻生效
@@ -658,7 +669,7 @@ export class HarnessAgent implements Agent {
 
         const request: LlmRequest = {
           messages: [this.systemMessage(session, config), ...session.messages],
-          tools: getToolSpecs(),
+          tools: [...getToolSpecs(), ...session.mcp.getSpecs()],
           model: resolved.id,
           apiBase: resolved.apiBase,
           apiKey: resolved.apiKey,
@@ -817,6 +828,40 @@ export class HarnessAgent implements Agent {
     return { stopReason: 'end_turn' }
   }
 
+  /** 斜杠命令 /compact：将较早的消息压缩为摘要，保留最近 4 条 */
+  private async compactContext(session: HarnessSession): Promise<PromptResponse> {
+    if (session.messages.length <= 4) {
+      await this.emitQuiet(session, {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: `当前上下文仅 ${session.messages.length} 条消息，无需压缩。` }
+      })
+      return { stopReason: 'end_turn' }
+    }
+    const keepCount = 4
+    const oldMessages = session.messages.slice(0, session.messages.length - keepCount)
+    const recentMessages = session.messages.slice(-keepCount)
+    const summaryLines = oldMessages
+      .filter((m) => m.role === 'user' || m.role === 'assistant')
+      .map((m) => {
+        const text = typeof m.content === 'string' ? m.content : ''
+        const snippet = text.replace(/\s+/g, ' ').trim().slice(0, 160)
+        return `- [${m.role}]: ${snippet}`
+      })
+      .slice(-20)
+    const summaryText = `【早期对话摘要（已压缩 ${oldMessages.length} 条消息）】\n${summaryLines.join('\n')}`
+    session.messages = [{ role: 'user', content: summaryText }, ...recentMessages]
+    session.updatedAt = Date.now()
+    await this.persist(session)
+    await this.emitQuiet(session, {
+      sessionUpdate: 'agent_message_chunk',
+      content: {
+        type: 'text',
+        text: `已将早期 ${oldMessages.length} 条消息压缩为摘要，保留最近 ${recentMessages.length} 条消息。`
+      }
+    })
+    return { stopReason: 'end_turn' }
+  }
+
   /** 斜杠命令 /status：直接回复一段状态文本，不写进历史 */
   private async reportStatus(session: HarnessSession): Promise<PromptResponse> {
     let config: HarnessConfig | null = null
@@ -855,7 +900,7 @@ export class HarnessAgent implements Agent {
   /** 执行一次工具调用，并保证「一定有一条 tool 消息」回到历史里 */
   private async runToolCall(session: HarnessSession, call: ChatToolCall, signal: AbortSignal): Promise<void> {
     const toolCallId = this.claimToolCallId(session, call.id)
-    const definition = findTool(call.name)
+    const definition = findTool(call.name) ?? session.mcp.findTool(call.name)
     const parsed = parseToolArguments(call.arguments)
     const locations = parsed.ok ? extractLocations(parsed.args, session.cwd) : undefined
     const fallbackTitle = parsed.ok ? describeToolCall(call.name, parsed.args) : call.name || '工具调用'
@@ -1173,13 +1218,15 @@ export class HarnessAgent implements Agent {
       allowances: new Set<string>(),
       abort: null,
       usage: { inputTokens: 0, outputTokens: 0 },
-      usedToolCallIds: new Set<string>()
+      usedToolCallIds: new Set<string>(),
+      mcp: new SessionMcpRegistry()
     }
   }
 
   private register(session: HarnessSession): void {
     const existing = this.sessions.get(session.sessionId)
     existing?.abort?.abort()
+    existing?.mcp.dispose()
     this.sessions.set(session.sessionId, session)
   }
 
@@ -1287,6 +1334,8 @@ export class HarnessAgent implements Agent {
     const prompt = (config.systemPrompt ?? '').trim()
     if (prompt) parts.push(prompt)
     parts.push(workingDirectoryNote(session.cwd))
+    const projectCtx = buildProjectContext(session.cwd)
+    if (projectCtx) parts.push(projectCtx)
     parts.push(
       session.config.mode === 'code'
         ? '当前模式：Code。工作区内的写文件与命令可以直接执行，工作区之外的文件不要碰。'

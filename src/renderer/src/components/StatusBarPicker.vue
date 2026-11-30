@@ -179,61 +179,75 @@ onBeforeUnmount(() => {
 
 .sbp-modal {
   position: fixed;
-  width: 240px;
+  width: 260px;
   max-height: 320px;
   display: flex;
   flex-direction: column;
-  background: var(--bg-primary);
+  background: var(--bg-elevated);
   border: 1px solid var(--border-color);
-  border-radius: 6px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-panel);
   overflow: hidden;
+  animation: menu-in var(--transition-fast) var(--ease-out);
 }
 
 .sbp-input {
   width: 100%;
-  padding: 8px 10px;
-  font-size: 12px;
+  padding: 10px 12px;
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
   background: transparent;
   border: none;
-  border-bottom: 1px solid var(--border-color);
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: 0;
   color: var(--text-primary);
   outline: none;
+  box-shadow: none;
 }
-
+.sbp-input:focus {
+  box-shadow: none;
+  background: transparent;
+}
 .sbp-input::placeholder {
-  color: var(--text-secondary);
+  color: var(--text-faint);
 }
 
 .sbp-list {
   flex: 1;
   overflow-y: auto;
-  padding: 4px 0;
+  padding: 6px;
 }
 
 .sbp-group {
-  padding: 4px 10px;
-  font-size: 10px;
-  color: var(--text-secondary);
+  padding: 6px 10px 4px;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--text-faint);
   text-transform: uppercase;
-  letter-spacing: 0.5px;
+  letter-spacing: 0.06em;
 }
 
 .sbp-item {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 6px 10px;
-  font-size: 12px;
+  padding: 7px 10px;
+  border-radius: var(--radius-xs);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
   color: var(--text-primary);
   cursor: pointer;
   gap: 8px;
+  transition: background var(--transition-fast) ease;
 }
 
-.sbp-item:hover,
+.sbp-item:hover {
+  background: var(--bg-hover);
+}
 .sbp-item.active {
-  background: var(--bg-active);
-  color: #fff;
+  background: var(--accent-soft);
+  color: var(--text-primary);
+  font-weight: 500;
 }
 
 .sbp-label {
@@ -246,19 +260,20 @@ onBeforeUnmount(() => {
 .sbp-check {
   display: inline-flex;
   align-items: center;
-  color: var(--text-accent);
+  color: var(--accent-strong);
   flex-shrink: 0;
 }
 
 .sbp-empty {
-  padding: 12px;
+  padding: 16px;
   text-align: center;
-  font-size: 12px;
-  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  color: var(--text-faint);
 }
 
 .sbp-footer {
-  padding: 8px 10px;
-  border-top: 1px solid var(--border-color);
+  padding: 10px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-secondary);
 }
 </style>

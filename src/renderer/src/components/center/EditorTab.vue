@@ -11,7 +11,7 @@
       class="preview-toggle-btn"
       :title="showPreview ? t('editor.hidePreview') : t('editor.showPreview')"
       @click="togglePreview"
-    >{{ showPreview ? '📊' : '📖' }}</button>
+     :aria-label="showPreview ? t('editor.hidePreview') : t('editor.showPreview')">{{ showPreview ? '📊' : '📖' }}</button>
   </div>
 </template>
 
@@ -109,12 +109,16 @@ onMounted(async () => {
   window.addEventListener('editor-find', onEditorFind)
 })
 
-function onStatusBarGotoLine() {
+function onStatusBarGotoLine(e: Event) {
+  const detail = (e as CustomEvent).detail
+  if (detail?.tabId !== props.tab.id) return
   editor?.getAction('editor.action.gotoLine')?.run()
 }
 
 function onSetLanguage(e: Event) {
-  const lang = (e as CustomEvent).detail?.language
+  const detail = (e as CustomEvent).detail
+  if (detail?.tabId !== props.tab.id) return
+  const lang = detail?.language
   if (!lang || !model) return
   monaco.editor.setModelLanguage(model, lang)
   tabStore.updateTab(props.tab.projectId, props.tab.id, { languageOverride: lang })
@@ -126,7 +130,9 @@ function onSetLanguage(e: Event) {
 }
 
 async function onSetEncoding(e: Event) {
-  const encoding = (e as CustomEvent).detail?.encoding
+  const detail = (e as CustomEvent).detail
+  if (detail?.tabId !== props.tab.id) return
+  const encoding = detail?.encoding
   if (!encoding) return
   const fp = currentFilePath.value
   if (!fp || isScratchPath(fp)) return
@@ -146,7 +152,9 @@ async function onSetEncoding(e: Event) {
 }
 
 function onSetLineEnding(e: Event) {
-  const le = (e as CustomEvent).detail?.lineEnding
+  const detail = (e as CustomEvent).detail
+  if (detail?.tabId !== props.tab.id) return
+  const le = detail?.lineEnding
   if (!le || !model) return
   const eol = le === 'crlf'
     ? monaco.editor.EndOfLineSequence.CRLF
@@ -545,7 +553,7 @@ defineExpose({ openFile })
   background: var(--bg-secondary);
   color: var(--text-secondary);
   cursor: pointer;
-  font-size: 13px;
+  font-size: var(--text-sm);
   display: flex;
   align-items: center;
   justify-content: center;

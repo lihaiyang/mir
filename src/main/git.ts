@@ -1,3 +1,4 @@
+import { existsSync } from 'fs'
 import simpleGit, { SimpleGit } from 'simple-git'
 
 export interface GitStatus {
@@ -23,6 +24,11 @@ export interface GitCommit {
   author_email: string
 }
 
+function isNotGitRepoError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err)
+  return /not a git repository/i.test(msg)
+}
+
 function git(cwd: string): SimpleGit {
   return simpleGit(cwd)
 }
@@ -35,24 +41,36 @@ export async function runGitCommand(
   const g = git(cwd)
   switch (cmd) {
     case 'status': {
-      const s = await g.status()
-      return {
-        branch: s.current,
-        tracking: s.tracking,
-        ahead: s.ahead,
-        behind: s.behind,
-        staged: s.staged,
-        modified: s.modified,
-        notAdded: s.not_added,
-        deleted: s.deleted,
-        renamed: s.renamed,
-        conflicted: s.conflicted,
-        files: s.files
+      if (!cwd || !existsSync(cwd)) return null
+      try {
+        const s = await g.status()
+        return {
+          branch: s.current,
+          tracking: s.tracking,
+          ahead: s.ahead,
+          behind: s.behind,
+          staged: s.staged,
+          modified: s.modified,
+          notAdded: s.not_added,
+          deleted: s.deleted,
+          renamed: s.renamed,
+          conflicted: s.conflicted,
+          files: s.files
+        }
+      } catch (err) {
+        if (isNotGitRepoError(err)) return null
+        throw err
       }
     }
     case 'log': {
-      const l = await g.log({ maxCount: 20 })
-      return l.all
+      if (!cwd || !existsSync(cwd)) return []
+      try {
+        const l = await g.log({ maxCount: 20 })
+        return l.all
+      } catch (err) {
+        if (isNotGitRepoError(err) || /does not have any commits yet/i.test(String(err))) return []
+        throw err
+      }
     }
     case 'diff': {
       return arg ? g.diff([arg]) : g.diff()

@@ -17,15 +17,23 @@
         type="button"
         :title="t('acp.header.stop', 'Stop')"
         @click="emit('cancel')"
-      >
+       :aria-label="t('acp.header.stop', 'Stop')">
         <Icon name="x" :size="14" />
+      </button>
+      <button
+        class="icon-btn"
+        type="button"
+        :title="t('acp.header.fork', 'Fork session')"
+        @click="fork"
+       :aria-label="t('acp.header.fork', 'Fork session')">
+        <Icon name="git-branch" :size="14" />
       </button>
       <button
         class="icon-btn"
         type="button"
         :title="t('acp.header.openPanel', 'Open agent panel')"
         @click="openAgentsPanel"
-      >
+       :aria-label="t('acp.header.openPanel', 'Open agent panel')">
         <Icon name="panel-right" :size="14" />
       </button>
       <button
@@ -33,7 +41,7 @@
         type="button"
         :title="t('acp.header.disconnect', 'Disconnect agent')"
         @click="disconnect"
-      >
+       :aria-label="t('acp.header.disconnect', 'Disconnect agent')">
         <Icon name="x-circle" :size="14" />
       </button>
     </div>
@@ -77,7 +85,7 @@
           type="button"
           :title="t('acp.header.more', 'More options')"
           @click="moreOpen = !moreOpen"
-        >
+         :aria-label="t('acp.header.more', 'More options')">
           <Icon name="more" :size="14" />
         </button>
         <div v-if="moreOpen" class="more-popover">
@@ -280,6 +288,10 @@ function onConfigBoolean(configId: string, event: Event): void {
   acpStore
     .setConfigOption(props.session.sessionId, configId, value)
     .catch(() => undefined)
+}
+
+function fork(): void {
+  acpStore.forkSession(props.session.sessionId).catch(() => undefined)
 }
 
 function disconnect(): void {

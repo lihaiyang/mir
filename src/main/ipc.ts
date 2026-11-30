@@ -1,11 +1,8 @@
 import { ipcMain, dialog, shell, BrowserWindow, app } from 'electron'
 import * as fs from 'fs'
-import * as path from 'path'
-import { exec, execFile } from 'child_process'
-import { promisify } from 'util'
 import * as iconv from 'iconv-lite'
 import * as jschardet from 'jschardet'
-import { createPtyProcess, closePtyProcess, writePtyProcess, resizePtyProcess, killAllPtyProcesses } from './pty'
+import { createPtyProcess, closePtyProcess, writePtyProcess, resizePtyProcess } from './pty'
 import { runGitCommand } from './git'
 import { startSearch, cancelSearch } from './search'
 import { checkForUpdateNow, applyUpdate, setAutoUpdate } from './updater'
@@ -14,31 +11,26 @@ import { registerAcpIpc } from './acp'
 import { registerUserscriptIpc } from './userscripts-ipc'
 import { listPluginsForRenderer, setPluginEnabled, setSharedModuleKeys, installPluginFromDir, uninstallPlugin, getPluginsDirForRenderer, installPluginFromGit } from './plugins'
 
-const execAsync = promisify(exec)
-
 export function setupIpcHandlers(): void {
   // --- Store ---
   ipcMain.handle('store:get', (_e, key: string) => getStore().get(key))
   ipcMain.handle('store:set', (_e, key: string, value: unknown) => {
-    getStore().set(key, JSON.parse(JSON.stringify(value)))
+    getStore().set(key, value)
   })
   ipcMain.handle('store:delete', (_e, key: string) => getStore().delete(key))
 
   // --- Dialog ---
   ipcMain.handle('dialog:openFolder', async () => {
-    const win = BrowserWindow.getFocusedWindow()
-    const result = await dialog.showOpenDialog(win!, {
-      properties: ['openDirectory']
-    })
+    const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
+    const options: Electron.OpenDialogOptions = { properties: ['openDirectory'] }
+    const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
     return result.filePaths[0] ?? null
   })
 
   ipcMain.handle('dialog:openFolderAt', async (_e, defaultPath: string) => {
-    const win = BrowserWindow.getFocusedWindow()
-    const result = await dialog.showOpenDialog(win!, {
-      properties: ['openDirectory'],
-      defaultPath
-    })
+    const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
+    const options: Electron.OpenDialogOptions = { properties: ['openDirectory'], defaultPath }
+    const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
     return result.filePaths[0] ?? null
   })
 

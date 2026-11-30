@@ -6,7 +6,7 @@
  */
 import { getStore } from '../store'
 import { DEFAULT_ACP_CONFIG } from '../../shared/acp'
-import type { AcpAgentConfig, AcpAutoApprove, AcpConfig } from '../../shared/acp'
+import type { AcpAgentConfig, AcpAutoApprove, AcpConfig, AcpMcpServerConfig } from '../../shared/acp'
 
 const STORE_KEY = 'acp'
 const SCHEMA_VERSION_KEY = 'acpSchemaVersion'
@@ -107,6 +107,38 @@ function normalizeAgents(rawAgents: unknown): AcpAgentConfig[] | null {
   return agents
 }
 
+function normalizeMcpServer(raw: unknown): AcpMcpServerConfig | null {
+  if (!isRecord(raw)) return null
+  const id = asString(raw.id)
+  const name = asString(raw.name) ?? id
+  const command = asString(raw.command)
+  if (!id || !name || !command) return null
+  const server: AcpMcpServerConfig = {
+    id,
+    name,
+    command,
+    enabled: asBoolean(raw.enabled) ?? true
+  }
+  const args = asArgs(raw.args)
+  if (args) server.args = args
+  const env = asEnv(raw.env)
+  if (env) server.env = env
+  return server
+}
+
+function normalizeMcpServers(rawServers: unknown): AcpMcpServerConfig[] {
+  if (!Array.isArray(rawServers)) return []
+  const servers: AcpMcpServerConfig[] = []
+  const seen = new Set<string>()
+  for (const raw of rawServers) {
+    const server = normalizeMcpServer(raw)
+    if (!server || seen.has(server.id)) continue
+    servers.push(server)
+    seen.add(server.id)
+  }
+  return servers
+}
+
 function signatureOf(agent: AcpAgentConfig): string {
   return [agent.command, ...(agent.args ?? [])].join('|')
 }
@@ -140,7 +172,7 @@ function seedAgents(): AcpAgentConfig[] {
 }
 
 function normalizeAutoApprove(value: unknown, fallback: AcpAutoApprove): AcpAutoApprove {
-  return value === 'ask' || value === 'allowAll' ? value : fallback
+  return value === 'ask' || value === 'safe' || value === 'allowAll' ? value : fallback
 }
 
 /** 读取完整配置。只有当 store 里没有可信的 agents 列表（首次运行 / 老版本数据）时才播种内置项 */
@@ -149,7 +181,10 @@ export function getAcpConfig(): AcpConfig {
     agents: seedAgents(),
     autoApprovePermissions: DEFAULT_ACP_CONFIG.autoApprovePermissions,
     logTraffic: DEFAULT_ACP_CONFIG.logTraffic,
-    smoothStreaming: DEFAULT_ACP_CONFIG.smoothStreaming
+    smoothStreaming: DEFAULT_ACP_CONFIG.smoothStreaming,
+    autoOpenModifiedFiles: DEFAULT_ACP_CONFIG.autoOpenModifiedFiles,
+    restrictFsToWorkspace: false,
+    mcpServers: []
   }
 
   const raw: unknown = getStore().get(STORE_KEY)
@@ -164,6 +199,10 @@ export function getAcpConfig(): AcpConfig {
   )
   config.logTraffic = asBoolean(raw.logTraffic) ?? DEFAULT_ACP_CONFIG.logTraffic
   config.smoothStreaming = asBoolean(raw.smoothStreaming) ?? DEFAULT_ACP_CONFIG.smoothStreaming
+  config.autoOpenModifiedFiles =
+    asBoolean(raw.autoOpenModifiedFiles) ?? DEFAULT_ACP_CONFIG.autoOpenModifiedFiles
+  config.restrictFsToWorkspace = asBoolean(raw.restrictFsToWorkspace) ?? false
+  config.mcpServers = normalizeMcpServers(raw.mcpServers)
 
   const defaultWorkingDirectory = asString(raw.defaultWorkingDirectory)
   if (defaultWorkingDirectory && defaultWorkingDirectory.trim()) {
@@ -200,6 +239,15 @@ export function setAcpConfig(patch: Partial<AcpConfig>): AcpConfig {
   }
   if (patch.smoothStreaming !== undefined) {
     next.smoothStreaming = patch.smoothStreaming === true
+  }
+  if (patch.autoOpenModifiedFiles !== undefined) {
+    next.autoOpenModifiedFiles = patch.autoOpenModifiedFiles === true
+  }
+  if (patch.restrictFsToWorkspace !== undefined) {
+    next.restrictFsToWorkspace = patch.restrictFsToWorkspace === true
+  }
+  if (patch.mcpServers !== undefined) {
+    next.mcpServers = normalizeMcpServers(patch.mcpServers)
   }
   if (patch.defaultWorkingDirectory !== undefined) {
     const value = patch.defaultWorkingDirectory.trim()
