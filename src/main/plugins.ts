@@ -4,7 +4,7 @@ import { pathToFileURL } from 'url'
 import { existsSync, readdirSync, readFileSync, statSync, mkdirSync, cpSync, rmSync } from 'fs'
 import { execFile } from 'child_process'
 import { promisify } from 'util'
-import Store from 'electron-store'
+import { getStore } from './store'
 
 const execAsync = promisify(execFile)
 
@@ -62,14 +62,6 @@ export function setSharedModuleKeys(moduleName: string, keys: string[]): void {
 
 export function getPluginsDir(): string {
   return join(app.getPath('userData'), 'plugins')
-}
-
-// Lazy singleton (mirrors ipc.ts) — a `new Store` per call re-reads the JSON
-// file, builds a fresh object graph and races other instances' caches.
-let _store: Store | null = null
-function getStore(): Store {
-  if (!_store) _store = new Store({ name: 'mir-state' })
-  return _store
 }
 
 /** Where a plugin came from, recorded at install time for display/debugging. */

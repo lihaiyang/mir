@@ -19,11 +19,46 @@ const refCounts = new Map<string, number>()
 // here — same guarantee the old code gave for adopted models.
 const createdHere = new Set<string>()
 
+let tsConfigured = false
+
+function ensureTsConfigured(): void {
+  if (tsConfigured) return
+  tsConfigured = true
+  try {
+    const ts = (monaco as any).typescript ?? (monaco.languages as any).typescript
+    if (!ts?.typescriptDefaults) return
+    const compilerOpts = {
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.ESNext,
+      moduleResolution: ts.ModuleResolutionKind.NodeJs,
+      jsx: ts.JsxEmit.ReactJSX,
+      allowNonTsExtensions: true,
+      allowJs: true,
+      esModuleInterop: true,
+      strict: true,
+      noEmit: true
+    }
+    ts.typescriptDefaults.setCompilerOptions(compilerOpts)
+    ts.javascriptDefaults.setCompilerOptions(compilerOpts)
+    ts.typescriptDefaults.setDiagnosticsOptions({
+      noSemanticValidation: false,
+      noSyntaxValidation: false
+    })
+    ts.javascriptDefaults.setDiagnosticsOptions({
+      noSemanticValidation: false,
+      noSyntaxValidation: false
+    })
+  } catch {
+    // ignore if language worker not initialized
+  }
+}
+
 export function acquireModel(
   path: string,
   content: string,
   language: string
 ): monaco.editor.ITextModel {
+  ensureTsConfigured()
   const uri = monaco.Uri.file(path)
   const key = uri.toString()
   let model = monaco.editor.getModel(uri)

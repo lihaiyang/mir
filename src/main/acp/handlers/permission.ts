@@ -76,16 +76,54 @@ export function cancelAllPermissions(): void {
   }
 }
 
+const HIGH_RISK_CMD_RE =
+  /(?:^|\s|;|&&|\|\|)(?:rm\s+-[a-z]*r[a-z]*f|rm\s+-rf|sudo\s+|mkfs\.|dd\s+if=|chmod\s+-R\s+777|git\s+push\s+.*--force|git\s+reset\s+--hard|:\(\)\{\s*:\|:&\s*\};:)/i
+
+function isHighRiskToolCall(toolCall: RequestPermissionRequest['toolCall']): boolean {
+  const raw = JSON.stringify(toolCall.rawInput ?? '') + ' ' + (toolCall.title ?? '')
+  return HIGH_RISK_CMD_RE.test(raw)
+}
+
+function isSafeReadOnlyToolCall(toolCall: RequestPermissionRequest['toolCall']): boolean {
+  const kind = toolCall.kind
+  if (kind === 'read' || kind === 'search' || kind === 'think') return true
+  if (kind === 'execute') {
+    const raw = typeof (toolCall.rawInput as { command?: unknown })?.command === 'string'
+      ? (toolCall.rawInput as { command: string }).command.trim()
+      : ''
+    return /^(?:ls|pwd|cat|head|tail|grep|rg|find|git\s+(?:status|log|diff|branch|show)|node\s+-v|npm\s+-v)\b/.test(raw) && !/[|;&><`$]/.test(raw)
+  }
+  return false
+}
+
 export async function requestPermission(
   params: RequestPermissionRequest,
   agentId: string
 ): Promise<RequestPermissionResponse> {
   const config = getAcpConfig()
-  if (config.autoApprovePermissions === 'allowAll') {
+  const highRisk = isHighRiskToolCall(params.toolCall)
+
+  if (config.autoApprovePermissions === 'allowAll' && !highRisk) {
     const option = pickAllowOption(params.options)
     if (option) {
       return { outcome: { outcome: 'selected', optionId: option.optionId } }
     }
+  }
+
+  if (config.autoApprovePermissions === 'safe' && !highRisk && isSafeReadOnlyToolCall(params.toolCall)) {
+    const option = pickAllowOption(params.options)
+    if (option) {
+      return { outcome: { outcome: 'selected', optionId: option.optionId } }
+    }
+  }
+
+  if (highRisk) {
+    emitAcpEvent({
+      type: 'notice',
+      level: 'warn',
+      sessionId: params.sessionId,
+      message: `检测到高危操作请求，请仔细确认：${params.toolCall.title || 'Tool Call'}`
+    })
   }
 
   requestSeq += 1

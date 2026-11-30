@@ -92,7 +92,8 @@ export function startSearch(id: string, opts: SearchOptions, win: BrowserWindow)
       if (search.abort || totalMatches >= maxResults) return
       const fullPath = path.join(dir, entry.name)
       const rel = path.relative(rootPath, fullPath)
-      if (ig.ignores(rel)) continue
+      const relPosix = rel.split(path.sep).join('/')
+      if (ig.ignores(relPosix)) continue
 
       if (entry.isDirectory()) {
         await walk(fullPath)
@@ -105,13 +106,24 @@ export function startSearch(id: string, opts: SearchOptions, win: BrowserWindow)
           const stat = await fs.promises.stat(fullPath)
           if (stat.size > MAX_FILE_SIZE) continue
 
-          const content = await fs.promises.readFile(fullPath, 'utf-8')
+          const buf = await fs.promises.readFile(fullPath)
+          const sampleLen = Math.min(buf.length, 8192)
+          let isBinary = false
+          for (let k = 0; k < sampleLen; k++) {
+            if (buf[k] === 0) {
+              isBinary = true
+              break
+            }
+          }
+          if (isBinary) continue
+
+          const content = buf.toString('utf-8')
           const lines = content.split('\n')
           const fileMatches: SearchMatch[] = []
           for (let i = 0; i < lines.length && totalMatches < maxResults; i++) {
             pattern.lastIndex = 0
             let m: RegExpExecArray | null
-            while ((m = pattern.exec(lines[i])) !== null) {
+            while (totalMatches < maxResults && (m = pattern.exec(lines[i])) !== null) {
               fileMatches.push({
                 file: rel,
                 line: i + 1,
@@ -120,6 +132,10 @@ export function startSearch(id: string, opts: SearchOptions, win: BrowserWindow)
               })
               totalMatches++
               if (!pattern.global) break
+              if (m[0].length === 0) {
+                if (pattern.lastIndex >= lines[i].length) break
+                pattern.lastIndex++
+              }
             }
           }
           if (fileMatches.length > 0 && !win.isDestroyed()) {

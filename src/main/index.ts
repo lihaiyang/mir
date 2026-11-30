@@ -1,4 +1,4 @@
-import { app, BrowserWindow, session, nativeImage, Menu, MenuItemConstructorOptions } from 'electron'
+import { app, BrowserWindow, session, nativeImage, Menu, MenuItemConstructorOptions, clipboard } from 'electron'
 import { join } from 'path'
 import { existsSync } from 'fs'
 
@@ -66,15 +66,154 @@ function setupBrowserSession(): void {
   let updaterEnabled = true
   let appMenu: Electron.Menu | null = null
 
-// Reload keys (Cmd/Ctrl+R, Cmd/Ctrl+Shift+R, F5) must NOT reload the whole
-// window — that would wipe all renderer state. We intercept them at the input
-// level and forward a targeted "reload active browser tab" signal instead.
-function isReloadShortcut(input: Electron.Input): boolean {
-  if (input.type !== 'keyDown') return false
-  if (input.key === 'F5') return true
-  const mod = process.platform === 'darwin' ? input.meta : input.control
-  if (!mod) return false
-  return input.key.toLowerCase() === 'r'
+type BrowserShortcutAction =
+  | 'reload'
+  | 'hard-reload'
+  | 'close-tab'
+  | 'new-tab'
+  | 'reopen-tab'
+  | 'focus-address'
+  | 'find'
+  | 'bookmark'
+  | 'toggle-bookmarks-bar'
+  | 'back'
+  | 'forward'
+  | 'next-tab'
+  | 'prev-tab'
+  | 'switch-tab'
+  | 'switch-tab-last'
+  | 'zoom-in'
+  | 'zoom-out'
+  | 'zoom-reset'
+
+interface BrowserShortcutPayload {
+  action: BrowserShortcutAction
+  index?: number
+}
+
+// Match standard browser shortcuts inside embedded webviews (and host-level
+// reload / close-tab) so Cmd/Ctrl+W, Cmd/Ctrl+T, Cmd/Ctrl+L, Cmd/Ctrl+F,
+// history back/forward, tab switching, and zoom behave like a real browser.
+function matchBrowserShortcut(input: Electron.Input): BrowserShortcutPayload | null {
+  if (input.type !== 'keyDown') return null
+  const key = input.key.toLowerCase()
+  const isMac = process.platform === 'darwin'
+  const mod = isMac ? input.meta : input.control
+
+  if (input.key === 'F5') {
+    return { action: input.shift ? 'hard-reload' : 'reload' }
+  }
+  if (input.alt && !input.meta && !input.control) {
+    if (input.key === 'ArrowLeft') return { action: 'back' }
+    if (input.key === 'ArrowRight') return { action: 'forward' }
+  }
+  // Ctrl+Tab / Ctrl+Shift+Tab switches tabs on every platform (including macOS).
+  if (input.control && !input.meta && !input.alt && input.key === 'Tab') {
+    return { action: input.shift ? 'prev-tab' : 'next-tab' }
+  }
+  if (isMac && input.meta && input.alt && !input.control) {
+    if (input.key === 'ArrowLeft') return { action: 'prev-tab' }
+    if (input.key === 'ArrowRight') return { action: 'next-tab' }
+  }
+  if (!mod || input.alt) return null
+
+  if (key === 'r') return { action: input.shift ? 'hard-reload' : 'reload' }
+  if (key === 'w' && !input.shift) return { action: 'close-tab' }
+  if (key === 't') return { action: input.shift ? 'reopen-tab' : 'new-tab' }
+  if (key === 'l' && !input.shift) return { action: 'focus-address' }
+  if (key === 'f' && !input.shift) return { action: 'find' }
+  if (key === 'd' && !input.shift) return { action: 'bookmark' }
+  if (key === 'b' && input.shift) return { action: 'toggle-bookmarks-bar' }
+  if (input.key === '[' && !input.shift) return { action: 'back' }
+  if (input.key === ']' && !input.shift) return { action: 'forward' }
+  if (input.key === 'Tab') return { action: input.shift ? 'prev-tab' : 'next-tab' }
+  if (!input.shift && input.key >= '1' && input.key <= '8') {
+    return { action: 'switch-tab', index: Number(input.key) - 1 }
+  }
+  if (!input.shift && input.key === '9') return { action: 'switch-tab-last' }
+  if (input.key === '=' || input.key === '+') return { action: 'zoom-in' }
+  if (input.key === '-' || input.key === '_') return { action: 'zoom-out' }
+  if (input.key === '0' && !input.shift) return { action: 'zoom-reset' }
+  return null
+}
+
+function buildWebviewContextMenu(
+  webContents: Electron.WebContents,
+  params: Electron.ContextMenuParams
+): Menu {
+  const template: MenuItemConstructorOptions[] = []
+  const host = webContents.hostWebContents
+
+  if (params.linkURL) {
+    template.push(
+      {
+        label: '在新标签页中打开链接',
+        click: () => { if (host && !host.isDestroyed()) host.send('webview:new-window', params.linkURL) }
+      },
+      {
+        label: '复制链接地址',
+        click: () => { clipboard.writeText(params.linkURL) }
+      },
+      { type: 'separator' }
+    )
+  }
+
+  if (params.mediaType === 'image' && params.srcURL) {
+    template.push(
+      {
+        label: '在新标签页中打开图片',
+        click: () => { if (host && !host.isDestroyed()) host.send('webview:new-window', params.srcURL) }
+      },
+      {
+        label: '复制图片',
+        click: () => { webContents.copyImageAt(params.x, params.y) }
+      },
+      {
+        label: '复制图片地址',
+        click: () => { clipboard.writeText(params.srcURL) }
+      },
+      { type: 'separator' }
+    )
+  }
+
+  if (params.isEditable) {
+    template.push(
+      { role: 'cut', label: '剪切', enabled: params.editFlags.canCut },
+      { role: 'copy', label: '复制', enabled: params.editFlags.canCopy },
+      { role: 'paste', label: '粘贴', enabled: params.editFlags.canPaste },
+      { role: 'selectAll', label: '全选', enabled: params.editFlags.canSelectAll },
+      { type: 'separator' }
+    )
+  } else if (params.selectionText) {
+    template.push(
+      { role: 'copy', label: '复制' },
+      { type: 'separator' }
+    )
+  }
+
+  template.push(
+    {
+      label: '后退',
+      enabled: webContents.navigationHistory.canGoBack(),
+      click: () => { webContents.navigationHistory.goBack() }
+    },
+    {
+      label: '前进',
+      enabled: webContents.navigationHistory.canGoForward(),
+      click: () => { webContents.navigationHistory.goForward() }
+    },
+    {
+      label: '重新加载',
+      click: () => { webContents.reload() }
+    },
+    { type: 'separator' },
+    {
+      label: '检查元素',
+      click: () => { webContents.inspectElement(params.x, params.y) }
+    }
+  )
+
+  return Menu.buildFromTemplate(template)
 }
 
 // View submenu WITHOUT the default reload / forceReload accelerators.
@@ -131,7 +270,16 @@ function buildAppMenu(): void {
     },
     { role: 'editMenu' },
     buildViewSubmenu(),
-    { role: 'windowMenu' }
+    {
+      label: '窗口',
+      role: 'window',
+      submenu: [
+        { role: 'minimize', label: '最小化' },
+        { role: 'zoom', label: '缩放' },
+        { type: 'separator' },
+        { role: 'front', label: '前置全部窗口' }
+      ]
+    }
   ]
   appMenu = Menu.buildFromTemplate(template)
   Menu.setApplicationMenu(appMenu)
@@ -209,12 +357,17 @@ function createWindow(): void {
   })
   mainWindow = win
 
-  // Intercept reload shortcuts (Cmd/Ctrl+R, F5) on the host so they never
-  // reload the whole window — instead forward a targeted signal to the renderer.
+  // Intercept reload shortcuts (Cmd/Ctrl+R, F5) and close-tab (Cmd/Ctrl+W) on
+  // the host so they never reload or close the entire window — instead forward
+  // a targeted signal to the renderer.
   win.webContents.on('before-input-event', (event, input) => {
-    if (isReloadShortcut(input)) {
+    const matched = matchBrowserShortcut(input)
+    if (matched && (matched.action === 'reload' || matched.action === 'hard-reload' || matched.action === 'close-tab')) {
       event.preventDefault()
-      win.webContents.send('shortcut:reload-browser')
+      win.webContents.send('shortcut:browser-action', matched)
+      if (matched.action === 'reload' || matched.action === 'hard-reload') {
+        win.webContents.send('shortcut:reload-browser')
+      }
     }
   })
 
@@ -247,13 +400,24 @@ function createWindow(): void {
 app.on('web-contents-created', (_event, webContents) => {
   if (webContents.getType() === 'webview') {
     configureWebviewSession(webContents)
-    // Same reload-shortcut interception inside embedded browser pages.
+    // Intercept browser shortcuts inside embedded webview pages and forward to
+    // the host renderer so Cmd/Ctrl+W, Cmd/Ctrl+T, Cmd/Ctrl+L, Cmd/Ctrl+F, etc.
+    // work even when focus is inside the web page.
     webContents.on('before-input-event', (event, input) => {
-      if (isReloadShortcut(input)) {
+      const matched = matchBrowserShortcut(input)
+      if (matched) {
         event.preventDefault()
         const host = webContents.hostWebContents
-        if (host) host.send('shortcut:reload-browser')
+        if (host && !host.isDestroyed()) {
+          host.send('shortcut:browser-action', matched)
+          if (matched.action === 'reload' || matched.action === 'hard-reload') {
+            host.send('shortcut:reload-browser')
+          }
+        }
       }
+    })
+    webContents.on('context-menu', (_e, params) => {
+      buildWebviewContextMenu(webContents, params).popup()
     })
     // Redirect window.open / target=_blank into a new tab: deny the actual
     // popup window and forward the URL to the renderer for routing.

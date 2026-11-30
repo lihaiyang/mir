@@ -4,6 +4,9 @@
  * 用于「添加 Agent」时列出官方收录、可一键安装的 Agent。网络失败时静默降级
  * 返回上次缓存（或空数组），绝不让 UI 卡住。
  */
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import type { AcpRegistryAgent } from '../../shared/acp'
 
 const REGISTRY_URL = 'https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json'
@@ -175,19 +178,122 @@ async function fetchRegistry(): Promise<AcpRegistryAgent[]> {
   }
 }
 
-/** 带 5 分钟内存缓存；失败时返回旧缓存或空数组 */
+function sortRegistry(agents: AcpRegistryAgent[]): AcpRegistryAgent[] {
+  const rank = (a: AcpRegistryAgent): number => {
+    if (a.installed) return 0
+    if (!a.unavailableReason) return 1
+    return 2
+  }
+  return [...agents].sort((a, b) => {
+    const diff = rank(a) - rank(b)
+    return diff !== 0 ? diff : a.name.localeCompare(b.name)
+  })
+}
+
+function collectSearchPaths(): { binDirs: string[]; nodeModuleDirs: string[] } {
+  const home = os.homedir()
+  const pathEnv = process.env.PATH ?? ''
+  const sep = process.platform === 'win32' ? ';' : ':'
+  const binSet = new Set(pathEnv.split(sep).filter(Boolean))
+  if (process.platform !== 'win32') {
+    for (const extra of [
+      '/opt/homebrew/bin',
+      '/usr/local/bin',
+      path.join(home, '.local/bin'),
+      path.join(home, '.npm-global/bin'),
+      path.join(home, '.cargo/bin'),
+      path.join(home, 'bin')
+    ]) {
+      binSet.add(extra)
+    }
+  }
+  const nodeModuleDirs = [
+    '/opt/homebrew/lib/node_modules',
+    '/usr/local/lib/node_modules',
+    path.join(home, '.npm-global/lib/node_modules'),
+    path.join(home, '.nvm/versions/node')
+  ]
+  return { binDirs: [...binSet], nodeModuleDirs }
+}
+
+function stripPkgVersion(pkg: string): string {
+  if (pkg.startsWith('@')) {
+    const slash = pkg.indexOf('/')
+    if (slash === -1) return pkg
+    const at = pkg.indexOf('@', slash)
+    return at === -1 ? pkg : pkg.slice(0, at)
+  }
+  const at = pkg.indexOf('@')
+  return at === -1 ? pkg : pkg.slice(0, at)
+}
+
+function hasExecutable(name: string, binDirs: string[]): boolean {
+  if (!name) return false
+  const isWin = process.platform === 'win32'
+  const checkFile = (filePath: string): boolean => {
+    try {
+      fs.accessSync(filePath, isWin ? fs.constants.F_OK : fs.constants.X_OK)
+      return true
+    } catch {
+      return false
+    }
+  }
+  if (path.isAbsolute(name) || name.includes('/') || name.includes('\\')) {
+    return checkFile(name)
+  }
+  const exts = isWin ? ['', '.exe', '.cmd', '.bat'] : ['']
+  for (const dir of binDirs) {
+    for (const ext of exts) {
+      if (checkFile(path.join(dir, name + ext))) return true
+    }
+  }
+  return false
+}
+
+function hasGlobalNpmPackage(pkgName: string, nodeModuleDirs: string[]): boolean {
+  if (!pkgName) return false
+  for (const base of nodeModuleDirs) {
+    if (fs.existsSync(path.join(base, pkgName))) return true
+  }
+  return false
+}
+
+function detectInstalled(agents: AcpRegistryAgent[]): AcpRegistryAgent[] {
+  const { binDirs, nodeModuleDirs } = collectSearchPaths()
+  const result = agents.map((agent) => {
+    if (agent.unavailableReason || !agent.command) {
+      return { ...agent, installed: false }
+    }
+    let installed = false
+    if (agent.command !== 'npx' && agent.command !== 'uvx') {
+      installed = hasExecutable(agent.command, binDirs)
+    } else {
+      const rawPkg = (agent.args ?? []).find((arg) => !arg.startsWith('-')) ?? ''
+      const pkg = stripPkgVersion(rawPkg)
+      const shortName = pkg.includes('/') ? pkg.split('/').pop() ?? '' : pkg
+      installed =
+        hasExecutable(agent.id, binDirs) ||
+        hasExecutable(shortName, binDirs) ||
+        (agent.command === 'npx' && hasGlobalNpmPackage(pkg, nodeModuleDirs))
+    }
+    return { ...agent, installed }
+  })
+  return sortRegistry(result)
+}
+
+/** 带 5 分钟内存缓存；失败时返回旧缓存或空数组，并实时检测本机安装状态 */
 export async function getRegistry(): Promise<AcpRegistryAgent[]> {
   const now = Date.now()
-  if (cache && now - cache.fetchedAt < CACHE_TTL_MS) return cache.agents
-  if (inflight) return inflight
+  if (cache && now - cache.fetchedAt < CACHE_TTL_MS) return detectInstalled(cache.agents)
+  if (inflight) return detectInstalled(await inflight)
 
   inflight = fetchRegistry().finally(() => {
     inflight = null
   })
 
   try {
-    return await inflight
+    return detectInstalled(await inflight)
   } catch {
-    return cache?.agents ?? []
+    return detectInstalled(cache?.agents ?? [])
   }
 }

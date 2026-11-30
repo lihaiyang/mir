@@ -1,12 +1,11 @@
 <template>
-  <div class="status-bar">
+  <div v-if="gitBranch || hasEditor" class="status-bar">
     <div class="status-left">
       <span v-if="gitBranch" ref="branchEl" class="status-item git-branch clickable" @click="openBranchPicker">
         <Icon name="git-branch" :size="12" /> {{ gitBranch }}
       </span>
       <span v-if="gitAhead > 0" class="status-badge ahead">↑{{ gitAhead }}</span>
       <span v-if="gitBehind > 0" class="status-badge behind">↓{{ gitBehind }}</span>
-      <span v-if="!gitBranch" class="status-item">MIR</span>
     </div>
     <div class="status-right">
       <template v-if="hasEditor">
@@ -16,9 +15,6 @@
         <span ref="languageEl" class="status-item clickable" :title="$t('status.language')" @click="openLanguagePicker">{{ language || 'Plain Text' }}</span>
         <span ref="encodingEl" class="status-item clickable" :title="$t('status.encoding')" @click="openEncodingPicker">{{ encoding }}</span>
         <span ref="lineEndingEl" class="status-item clickable" :title="$t('status.lineEnding')" @click="toggleLineEnding">{{ lineEnding }}</span>
-      </template>
-      <template v-else>
-        <span class="status-item">Ready</span>
       </template>
     </div>
   </div>
@@ -97,8 +93,13 @@ const showBranchConfirm = ref(false)
 const pendingBranch = ref('')
 const newBranchName = ref('')
 
+function activeEditorTabId(): string | null {
+  const pid = projectStore.activeProjectId
+  return pid ? tabStore.getActiveTabId(pid) : null
+}
+
 function goToLine() {
-  window.dispatchEvent(new CustomEvent('statusbar-goto-line'))
+  window.dispatchEvent(new CustomEvent('statusbar-goto-line', { detail: { tabId: activeEditorTabId() } }))
 }
 
 function formatLanguage(lang: string): string {
@@ -180,11 +181,15 @@ async function loadGitStatus() {
   const p = projectStore.activeProject
   if (!p) return
   try {
-    const s = await window.electronAPI.gitStatus(p.path) as { branch: string; ahead: number; behind: number } | null
+    const s = await window.electronAPI.gitStatus(p.path)
     if (s) {
       gitBranch.value = s.branch
       gitAhead.value = s.ahead ?? 0
       gitBehind.value = s.behind ?? 0
+    } else {
+      gitBranch.value = null
+      gitAhead.value = 0
+      gitBehind.value = 0
     }
   } catch { /* ignore */ }
 }
@@ -253,7 +258,7 @@ function openEncodingPicker() {
 
 function toggleLineEnding() {
   const next = lineEnding.value === 'LF' ? 'crlf' : 'lf'
-  window.dispatchEvent(new CustomEvent('editor-set-line-ending', { detail: { lineEnding: next } }))
+  window.dispatchEvent(new CustomEvent('editor-set-line-ending', { detail: { tabId: activeEditorTabId(), lineEnding: next } }))
 }
 
 function formatLanguageToMonacoId(displayName: string): string {
@@ -272,9 +277,9 @@ function formatLanguageToMonacoId(displayName: string): string {
 function onPickerSelect(value: string) {
   showPicker.value = false
   if (pickerMode.value === 'language') {
-    window.dispatchEvent(new CustomEvent('editor-set-language', { detail: { language: value } }))
+    window.dispatchEvent(new CustomEvent('editor-set-language', { detail: { tabId: activeEditorTabId(), language: value } }))
   } else if (pickerMode.value === 'encoding') {
-    window.dispatchEvent(new CustomEvent('editor-set-encoding', { detail: { encoding: value } }))
+    window.dispatchEvent(new CustomEvent('editor-set-encoding', { detail: { tabId: activeEditorTabId(), encoding: value } }))
   } else if (pickerMode.value === 'branch') {
     handleBranchSwitch(value)
   }
@@ -326,7 +331,8 @@ async function handleBranchSwitch(branch: string) {
   if (!project) return
 
   try {
-    const status = await window.electronAPI.gitStatus(project.path) as GitStatus
+    const status = await window.electronAPI.gitStatus(project.path)
+    if (!status) return
     const dirty = status.staged.length + status.modified.length + status.notAdded.length + status.deleted.length + status.renamed.length + status.conflicted.length > 0
 
     if (dirty) {
@@ -385,13 +391,22 @@ async function refreshGitStatus() {
   const project = projectStore.activeProject
   if (!project) return
   try {
-    const s = await window.electronAPI.gitStatus(project.path) as GitStatus
-    gitBranch.value = s.branch
-    gitAhead.value = s.ahead ?? 0
-    gitBehind.value = s.behind ?? 0
-    window.dispatchEvent(new CustomEvent('statusbar-git', {
-      detail: { branch: s.branch, ahead: s.ahead ?? 0, behind: s.behind ?? 0 }
-    }))
+    const s = await window.electronAPI.gitStatus(project.path)
+    if (s) {
+      gitBranch.value = s.branch
+      gitAhead.value = s.ahead ?? 0
+      gitBehind.value = s.behind ?? 0
+      window.dispatchEvent(new CustomEvent('statusbar-git', {
+        detail: { branch: s.branch, ahead: s.ahead ?? 0, behind: s.behind ?? 0 }
+      }))
+    } else {
+      gitBranch.value = null
+      gitAhead.value = 0
+      gitBehind.value = 0
+      window.dispatchEvent(new CustomEvent('statusbar-git', {
+        detail: { branch: null, ahead: 0, behind: 0 }
+      }))
+    }
   } catch { /* ignore */ }
 }
 </script>
@@ -401,10 +416,9 @@ async function refreshGitStatus() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 28px;
-  padding: 0 14px;
-  background: var(--bg-secondary);
-  border-top: 1px solid var(--border-hairline);
+  height: 26px;
+  padding: 0 16px;
+  background: transparent;
   font-size: var(--text-xs);
   line-height: var(--leading-xs);
   letter-spacing: 0.01em;
@@ -422,11 +436,12 @@ async function refreshGitStatus() {
 
 .status-item {
   cursor: default;
-  padding: 3px 8px;
+  padding: 2px 7px;
   border-radius: var(--radius-xs);
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  font-weight: 500;
   transition: background var(--transition-fast) ease, color var(--transition-fast) ease;
 }
 
@@ -442,6 +457,7 @@ async function refreshGitStatus() {
 .git-branch {
   font-weight: 600;
   color: var(--accent-strong);
+  background: var(--accent-soft);
 }
 
 .status-badge {
