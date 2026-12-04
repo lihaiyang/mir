@@ -1,0 +1,167 @@
+/**
+ * MIR 自身架构、实现方案与文档知识库（内置于主进程，打包后同样可用）。
+ */
+import { app } from 'electron'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+export type ArchitectureTopic =
+  | 'overview'
+  | 'pi-harness'
+  | 'acp'
+  | 'assistant'
+  | 'remote'
+  | 'updater'
+  | 'plugins-userscripts'
+  | 'workspace-ui'
+  | 'all'
+
+const SECTIONS: Record<Exclude<ArchitectureTopic, 'all'>, { title: string; summary: string; details: string }> = {
+  overview: {
+    title: 'MIR 整体架构总览',
+    summary: 'Electron 多进程架构：主进程 + Preload + Vue 3 渲染进程 + 独立 Agent 子进程 + MCP 垫片',
+    details: [
+      '- 主进程 (src/main/): 负责窗口管理、electron-store 状态持久化 (mir-state)、node-pty 终端、simple-git、文件搜索、插件/油猴脚本、自动更新、ACP 会话管理、Remote 网关与 MirControlBridge。',
+      '- Preload (src/preload/index.ts): 通过 contextBridge 向渲染器暴露安全的 window.electronAPI，webview.ts 负责内嵌网页的油猴脚本注入与状态同步。',
+      '- 渲染进程 (src/renderer/src/): Vue 3 + Pinia + Monaco Editor + xterm.js + vue-i18n，围绕 LeftPane（项目/Mir 助理/独立网页/浏览器）、CenterPane（多窗格 Split Tree + KeepAlive Tab）、RightPane（文件树/Git/搜索/ACP）组织。',
+      '- 独立子进程: src/agent/index.ts (out/main/agent/index.js) 是基于 Pi Coding Agent (@mariozechner/pi-coding-agent) 内核的 MIR Harness，与 src/assistant-mcp/index.ts 均通过 ELECTRON_RUN_AS_NODE=1 启动，不引入 electron 依赖。'
+    ].join('\n')
+  },
+  'pi-harness': {
+    title: 'MIR Harness（Pi Coding Agent 内核）',
+    summary: '以 @mariozechner/pi-coding-agent 为底层执行引擎，保留 ACP 外壳与 MCP 注入',
+    details: [
+      '- 核心模块: src/agent/piEngine.ts（封装 createAgentSession、SessionManager、AuthStorage、ModelRegistry、DefaultResourceLoader）与 src/agent/agent.ts（ACP 协议适配）。',
+      '- 配置桥接: 读取 ~/.mir-harness/config.json（apiBase/apiKey/model/models/approvalMode），动态注册为 Pi 的 mir-harness OpenAI-compatible Provider，同时兼容 ~/.pi/agent/auth.json 与 models.json。',
+      '- 工具链: 使用 Pi 原生 read / grep / find / ls / edit / write / bash 工具；其中 edit / write / bash 经 wrapWithPermission 拦截，在 ask 模式下通过 ACP requestPermission 弹出桌面/手机审批。',
+      '- MCP 兼容: 保留 src/agent/mcp.ts（SessionMcpRegistry），将外部与内置 mcpServers 转为 Pi customTools 注入，确保 Mir 助理的 mir-ide 工具在 Pi 内核下完整可用。'
+    ].join('\n')
+  },
+  acp: {
+    title: 'ACP Client（Agent Client Protocol）',
+    summary: '统一接入内置 MIR Harness 与外部 pi / Claude / Codex / DeepSeek 等 ACP Agent',
+    details: [
+      '- 协议契约: src/shared/acp.ts 定义 Agent 配置、会话摘要/详情、权限请求、事件 DTO。',
+      '- 主进程管理: src/main/acp/sessionManager.ts 管理子进程生命周期与多会话，src/main/acp/client.ts 处理 Agent 反向调用（handlers/fs.ts、handlers/terminal.ts、handlers/permission.ts）。',
+      '- 事件多播: src/main/acp/events.ts 支持渲染进程与 RemoteGateway 同时订阅 session-update、permission-request、prompt-start/end。',
+      '- 官方 Registry: src/main/acp/registry.ts 拉取官方 ACP Agent 注册表并检测本机安装状态。'
+    ].join('\n')
+  },
+  assistant: {
+    title: 'Mir 助理（全量 IDE 控制桥）',
+    summary: '左栏顶部 Mir 入口背后的全局控制桥（HTTP + stdio MCP + 渲染进程 ActionExecutor）',
+    details: [
+      '- 通信链路: Mir 助理会话启动时自动注入 out/main/assistant-mcp/index.js（src/assistant-mcp/index.ts），将 tools/list 与 tools/call 通过本地回环 HTTP + 随机 Token 转发给主进程 src/main/assistant/bridge.ts。',
+      '- 主进程直控: 处理版本/通道查询 (mir_app_info)、更新器 (mir_updater)、Git (mir_git)、ACP 调度 (mir_spawn_agent/mir_ask_agent/mir_acp_permissions)、插件/油猴脚本管理、剪贴板、系统打开、窗口截图 (mir_capture_screenshot) 与跨会话记忆 (~/.mir/assistant-memory.md)。',
+      '- 渲染进程联动: src/renderer/src/utils/assistantBridge.ts 接收主进程 assistant:command IPC，直接操纵 Pinia Stores（projects/tabs/layout/browser/webPages/settings）、Monaco Editor、可见 xterm 终端与 <webview>，并通过 assistant:result 回传结果。'
+    ].join('\n')
+  },
+  remote: {
+    title: '手机远程控制（QQ 机器人 + Cloudflare Quick Tunnel）',
+    summary: '同一 Mir 助理大脑的双端同步通道，支持 QQ 官方扫码绑定与免服务器公网 Web 隧道',
+    details: [
+      '- 统一网关: src/main/remote/gateway.ts 路由手机消息至默认 mir-harness 会话（自动挂载 mir-ide MCP），同时将手机消息以 [QQ]/[Web] 前缀实时同步到桌面端 RemotePanel（AcpChatTab），并转发权限审批请求到手机。',
+      '- QQ 通道: src/main/remote/qqBot.ts 复用 QQ 开放平台 Lite Bind API（q.qq.com/lite/create_bind_task + poll_bind_result + AES-256-GCM 解密 appSecret），使用 @tencent-connect/qqbot-nodejs 建立 WebSocket 长连接，支持 ownerOnly 主人白名单与 C2C 输入状态。',
+      '- Web 隧道通道: src/main/remote/webConsole.ts + mobilePage.ts 启动带 20 字节随机 Token 的本地 HTTP/WS 服务托管移动端 H5 页面，并拉起 cloudflared tunnel 生成临时 https://*.trycloudflare.com 二维码（未安装 cloudflared 时可走局域网直连）。'
+    ].join('\n')
+  },
+  updater: {
+    title: '版本通道（正式版 vs dev 版）与自动更新',
+    summary: '支持 release 正式版与 dev 预发布版识别、Blockmap 差分下载与无感重启替换',
+    details: [
+      '- 通道判定: 版本号包含 -dev（或开发环境变量 ELECTRON_RENDERER_URL 存在）识别为 dev 通道，否则为 release 正式版；dev 版用户数据自动隔离至 mir-dev 目录（src/main/index.ts）。',
+      '- 更新引擎: src/main/updater.ts 对接 GitHub Releases（lihaiyang/mir），支持 macOS Blockmap 增量块校验下载、解压缓存至 userData/update-cache、并在退出/applyUpdate 时调度 detached 替换脚本完成 .app 替换与重启。',
+      '- 对话操控: Mir 助理可通过 mir_app_info 查询当前通道，通过 mir_updater 执行 list_releases（区分 release/dev 标签）、check、apply、set_auto_update。'
+    ].join('\n')
+  },
+  'plugins-userscripts': {
+    title: '插件系统与油猴脚本',
+    summary: '支持本地/Git 安装渲染插件，以及在内置浏览器中运行 GM_* 油猴脚本',
+    details: [
+      '- 插件系统: src/main/plugins.ts 扫描并管理插件生命周期，支持 installPluginFromDir / installPluginFromGit / enable / disable / uninstall；src/renderer/src/plugins/ 负责注册中心与动态加载。',
+      '- 油猴脚本: src/main/userscripts.ts 解析 @match / @grant 等元数据，支持安装、启停、刷新远程 @require/@resource 缓存，并经 src/preload/webview.ts 注入内置网页提供 GM_xmlhttpRequest 等能力。'
+    ].join('\n')
+  },
+  'workspace-ui': {
+    title: '工作区、多窗格与内置浏览器',
+    summary: '左栏项目树 + 中间递归二叉树分屏 + 右栏多功能面板',
+    details: [
+      '- 独立视图层级: LeftPane 中包含顶部固定「Mir」助理入口（RemotePanel）、常规本地项目（PaneGroup + Monaco + xterm）、独立网页（standalone browser slots）与内置浏览器面板（BrowserPanel）。',
+      '- 分屏引擎: src/renderer/src/stores/tabs.ts 维护每个项目的递归 Split Tree（horizontal/vertical），CenterPane.vue 通过 KeepAlive + Teleport 保活所有标签页，切换项目不丢终端或编辑器状态。'
+    ].join('\n')
+  }
+}
+
+export function getMirArchitecture(topic: string, toolNames: string[]): Record<string, unknown> {
+  const normalized = (topic || 'overview').trim().toLowerCase() as ArchitectureTopic
+  if (normalized === 'all') {
+    return {
+      appVersion: app.getVersion(),
+      channel: app.getVersion().includes('-dev') ? 'dev' : 'release',
+      sections: SECTIONS,
+      availableMirIdeTools: toolNames
+    }
+  }
+  const section = SECTIONS[normalized as Exclude<ArchitectureTopic, 'all'>]
+  if (!section) {
+    return {
+      error: `未知主题 "${topic}"，可用主题：${Object.keys(SECTIONS).join(', ')}, all`,
+      availableTopics: [...Object.keys(SECTIONS), 'all']
+    }
+  }
+  return {
+    appVersion: app.getVersion(),
+    channel: app.getVersion().includes('-dev') ? 'dev' : 'release',
+    topic: normalized,
+    ...section,
+    availableMirIdeTools: toolNames
+  }
+}
+
+function docRoots(): string[] {
+  const roots = [app.getAppPath(), process.cwd()]
+  return [...new Set(roots)]
+}
+
+export function listMirDocs(): Array<{ name: string; path: string }> {
+  const found: Array<{ name: string; path: string }> = []
+  const seen = new Set<string>()
+  for (const root of docRoots()) {
+    const readme = join(root, 'README.md')
+    if (existsSync(readme) && !seen.has('README.md')) {
+      seen.add('README.md')
+      found.push({ name: 'README.md', path: readme })
+    }
+    const docsDir = join(root, 'docs')
+    if (existsSync(docsDir)) {
+      for (const entry of readdirSync(docsDir)) {
+        if (!entry.endsWith('.md')) continue
+        const key = `docs/${entry}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        found.push({ name: key, path: join(docsDir, entry) })
+      }
+    }
+  }
+  return found.sort((a, b) => a.name.localeCompare(b.name))
+}
+
+export function readMirDoc(name: string, maxChars = 12000): { name: string; content: string; truncated: boolean } {
+  const docs = listMirDocs()
+  const q = name.trim().toLowerCase()
+  const match =
+    docs.find((d) => d.name.toLowerCase() === q) ??
+    docs.find((d) => d.name.toLowerCase().includes(q))
+  if (!match) {
+    throw new Error(`未找到文档 "${name}"，可用文档：${docs.map((d) => d.name).join(', ') || '(无)'}`)
+  }
+  const full = readFileSync(match.path, 'utf8')
+  if (full.length <= maxChars) {
+    return { name: match.name, content: full, truncated: false }
+  }
+  return {
+    name: match.name,
+    content: `${full.slice(0, maxChars)}\n\n... [文档已截断，共 ${full.length} 字符]`,
+    truncated: true
+  }
+}

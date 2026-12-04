@@ -107,6 +107,7 @@ interface ElectronAPI {
   acpListSessions: (agentId: string, cwd?: string) => Promise<import('@shared/acp').AcpRemoteSession[]>
   acpListHistory: () => Promise<import('@shared/acp').AcpHistoryEntry[]>
   acpForgetSession: (agentId: string, sessionId: string) => Promise<void>
+  acpArchiveSession: (agentId: string, sessionId: string, archived: boolean) => Promise<import('@shared/acp').AcpHistoryEntry | undefined>
   acpAuthenticate: (agentId: string, methodId: string) => Promise<import('@shared/acp').AcpAuthMethod[]>
   acpRespondPermission: (requestId: string, optionId: string | null) => Promise<void>
   acpGetHarnessConfig: () => Promise<import('@shared/harness').HarnessConfigSnapshot>
@@ -152,6 +153,43 @@ interface ElectronAPI {
   userscriptsOpenDir: () => Promise<void>
   userscriptsRescan: () => Promise<import('@shared/userscripts').UserScriptSummary[]>
   userscriptsRefreshCache: (id: string) => Promise<import('@shared/userscripts').UserScriptSummary>
+
+  // Remote Control（手机远程控制 / QQ 机器人）
+  remoteGetState: () => Promise<import('@shared/remote').RemoteStateSnapshot>
+  remoteSetConfig: (patch: Partial<import('@shared/remote').RemoteConfig>) => Promise<import('@shared/remote').RemoteStateSnapshot>
+  remoteQqLogin: () => Promise<import('@shared/remote').QqBotStatusView>
+  remoteQqLogout: () => Promise<import('@shared/remote').QqBotStatusView>
+  remoteEnsureSession: () => Promise<string>
+  remoteNewSession: () => Promise<string>
+  remoteSwitchSession: (sessionId: string) => Promise<string>
+  remoteArchiveSession: (sessionId: string, archived: boolean) => Promise<string>
+  remoteDeleteSession: (sessionId: string) => Promise<string>
+  remoteWebStart: () => Promise<import('@shared/remote').WebTunnelStatusView>
+  remoteWebStop: () => Promise<import('@shared/remote').WebTunnelStatusView>
+  remoteWebRotateToken: () => Promise<import('@shared/remote').WebTunnelStatusView>
+  remoteInstallCloudflared: () => Promise<import('@shared/remote').WebTunnelStatusView>
+  onRemoteEvent: (cb: (event: import('@shared/remote').RemoteEvent) => void) => () => void
+
+  // Mir Assistant Control Bridge
+  onAssistantCommand: (cb: (req: import('@shared/assistant').AssistantCommandRequest) => void) => () => void
+  sendAssistantResult: (result: import('@shared/assistant').AssistantCommandResult) => Promise<void>
+  assistantBrowserTargets: () => Promise<
+    Array<{
+      targetId: number
+      kind: 'background' | 'webview'
+      attached: boolean
+      active: boolean
+      visible: boolean
+      url: string
+      title: string
+      capturedRequests: number
+    }>
+  >
+  assistantBrowserShow: (targetId: number, visible: boolean) => Promise<{ targetId: number; visible: boolean }>
+  assistantBrowserClose: (targetId: number) => Promise<{ closed: number }>
+  assistantMemoryGet: () => Promise<{ path: string; content: string; count: number }>
+  assistantMemorySave: (content: string) => Promise<{ path: string; content: string; count: number }>
+  assistantMemoryOpenFile: () => Promise<string>
 }
 
 interface PluginManifest {

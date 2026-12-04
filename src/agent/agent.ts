@@ -13,9 +13,10 @@
  *   只有鉴权失败（-32000）和内部错误（-32603）会以 JSON-RPC error 返回给客户端。
  */
 import { randomUUID } from 'node:crypto'
-import { existsSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import { dirname, isAbsolute, resolve } from 'node:path'
+import { homedir } from 'node:os'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { PROTOCOL_VERSION, RequestError } from '@agentclientprotocol/sdk'
 import type {
   Agent,
@@ -63,6 +64,7 @@ import {
 } from './sessions'
 import { findTool, getToolSpecs } from './tools'
 import { SessionMcpRegistry } from './mcp'
+import { PiSessionEngine } from './piEngine'
 import { buildProjectContext } from './projectContext'
 import {
   REPLAY_MESSAGE_LIMIT,
@@ -120,8 +122,9 @@ const THOUGHT_LEVEL_OPTIONS: { value: string; name: string }[] = [
 const THOUGHT_LEVEL_DEFAULT: ThoughtLevel = 'max'
 
 const MODE_DEFINITIONS = [
-  { id: 'ask', name: 'Ask', description: '写文件 / 执行命令前先询问' },
-  { id: 'code', name: 'Code', description: '工作区内自动批准写文件与命令' }
+  { id: 'readonly', name: '仅可查看', description: '仅允许读取与搜索，禁止修改文件或执行命令' },
+  { id: 'workspace', name: '工作区内', description: '工作区内的写文件与命令自动批准，越出工作区需审批' },
+  { id: 'full', name: '完全控制', description: '自动批准所有文件修改、命令执行与工具调用' }
 ] as const
 
 /** 单次权限请求超时兜底（MIR 自己也有 60s 超时，这里只是防御） */
@@ -179,6 +182,12 @@ interface HarnessSession {
   usedToolCallIds: Set<string>
   /** 会话级 MCP client 与工具注册表 */
   mcp: SessionMcpRegistry
+  /** 会话启动时注入的 Mir 长期记忆上下文（保持同一会话内稳定） */
+  assistantMemoryPrompt?: string
+  /** Pi Coding Agent 内核实例 */
+  pi?: PiSessionEngine
+  /** 当前活跃轮次的上下文（供 PiSessionEngine 回调读取最新 messageId / turnUsage / signal） */
+  turnContext?: { messageId: string; turnUsage: TurnUsage; signal: AbortSignal }
 }
 
 /** 客户端声明的 fs 能力（决定文件读写走 ACP 还是本地 node:fs） */
@@ -205,9 +214,15 @@ function isDirectory(path: string): boolean {
   }
 }
 
-/** 新会话的默认模式：`approvalMode: 'auto'` 对应 code（工作区内自动批准） */
+/** 新会话的默认模式：`approvalMode: 'auto'` 对应 full，否则默认为 workspace（工作区） */
 function defaultMode(config: HarnessConfig): HarnessMode {
-  return config.approvalMode === 'auto' ? 'code' : 'ask'
+  return config.approvalMode === 'auto' ? 'full' : 'workspace'
+}
+
+function isPathInsideDir(targetPath: string, rootDir: string): boolean {
+  const absTarget = resolve(rootDir, targetPath)
+  const absRoot = resolve(rootDir)
+  return absTarget === absRoot || absTarget.startsWith(`${absRoot}/`) || absTarget.startsWith(`${absRoot}\\`)
 }
 
 /**
@@ -526,6 +541,7 @@ export class HarnessAgent implements Agent {
     const session = this.sessions.get(params.sessionId)
     if (!session) return {}
     session.abort?.abort()
+    session.pi?.dispose()
     session.mcp.dispose()
     this.sessions.delete(params.sessionId)
     log(`session/close ${params.sessionId}`)
@@ -537,7 +553,7 @@ export class HarnessAgent implements Agent {
   async setSessionMode(params: SetSessionModeRequest): Promise<SetSessionModeResponse> {
     const session = this.requireSession(params.sessionId)
     const modeId = params.modeId
-    if (modeId !== 'ask' && modeId !== 'code') {
+    if (modeId !== 'readonly' && modeId !== 'workspace' && modeId !== 'full') {
       throw new RequestError(INVALID_PARAMS_CODE, `不支持的模式：${String(modeId)}`)
     }
 
@@ -606,6 +622,7 @@ export class HarnessAgent implements Agent {
     }
     log(`session/cancel ${params.sessionId}`)
     session.abort.abort()
+    void session.pi?.abort()
   }
 
   /* -------------------------------- 提示词 ------------------------------- */
@@ -656,144 +673,45 @@ export class HarnessAgent implements Agent {
     session.abort = controller
     const signal = controller.signal
     const turnUsage: TurnUsage = { inputTokens: 0, outputTokens: 0 }
-    const maxTurns = Math.max(1, Math.floor(config.maxTurns) || 1)
 
     try {
-      for (let round = 0; round < maxTurns; round += 1) {
-        if (signal.aborted) return await this.finishCancelled(session)
-
-        const messageId = randomUUID()
-        const textParts: string[] = []
-        const reasoningParts: string[] = []
-        const pendingCalls = new Map<number, PendingToolCall>()
-
-        const request: LlmRequest = {
-          messages: [this.systemMessage(session, config), ...session.messages],
-          tools: [...getToolSpecs(), ...session.mcp.getSpecs()],
-          model: resolved.id,
-          apiBase: resolved.apiBase,
-          apiKey: resolved.apiKey,
-          maxTokens: resolved.maxTokens,
-          reasoningEffort: session.config.thoughtLevel,
-          signal
-        }
-
-        let streamError: unknown = null
-        try {
-          const client = createOpenAiLlmClient()
-          for await (const event of client.stream(request)) {
-            if (event.type === 'text') {
-              if (!event.text) continue
-              textParts.push(event.text)
-              await this.emit(session, {
-                sessionUpdate: 'agent_message_chunk',
-                messageId,
-                content: { type: 'text', text: event.text }
-              })
-            } else if (event.type === 'reasoning') {
-              if (!event.text) continue
-              reasoningParts.push(event.text)
-              await this.emit(session, {
-                sessionUpdate: 'agent_thought_chunk',
-                messageId,
-                content: { type: 'text', text: event.text }
-              })
-            } else if (event.type === 'toolCall') {
-              const pending = pendingCalls.get(event.index) ?? { arguments: '' }
-              if (event.id) pending.id = event.id
-              if (event.name) pending.name = event.name
-              if (event.argumentsDelta) pending.arguments += event.argumentsDelta
-              pendingCalls.set(event.index, pending)
-            } else if (event.type === 'usage') {
-              const input = Math.max(0, Math.round(event.usage.inputTokens))
-              const output = Math.max(0, Math.round(event.usage.outputTokens))
-              turnUsage.inputTokens += input
-              turnUsage.outputTokens += output
-              session.usage.inputTokens += input
-              session.usage.outputTokens += output
-            } else {
-              debug(`round ${round + 1} finish=${event.reason}`)
-            }
-          }
-        } catch (error) {
-          streamError = error
-        }
-
-        const assistantText = textParts.join('')
-        const assistantReasoning = reasoningParts.join('')
-
-        if (streamError) {
-          if (isCancellation(streamError, signal)) {
-            this.recordAssistant(session, assistantText, assistantReasoning)
-            return await this.finishCancelled(session)
-          }
-          throw streamError
-        }
+      const messageId = randomUUID()
+      session.turnContext = { messageId, turnUsage, signal }
+      const engine = this.ensurePiEngine(session)
+      const sysPrompt = String(this.systemMessage(session, config).content ?? '')
+      const abortPromise = new Promise<{ cancelled: true; text: string; reasoning: string; errorMessage?: string }>((resolve) => {
         if (signal.aborted) {
-          this.recordAssistant(session, assistantText, assistantReasoning)
-          return await this.finishCancelled(session)
+          resolve({ cancelled: true, text: '', reasoning: '' })
+          return
         }
+        signal.addEventListener('abort', () => resolve({ cancelled: true, text: '', reasoning: '' }), { once: true })
+      })
+      const result = await Promise.race([
+        engine.runTurn({
+          text: promptText,
+          images: userImages,
+          config,
+          sessionModelId: session.config.model,
+          thoughtLevel: session.config.thoughtLevel,
+          systemPrompt: sysPrompt
+        }),
+        abortPromise
+      ])
 
-        const toolCalls = collectToolCalls(pendingCalls)
-
-        // 没有工具调用：本轮就是最终回答
-        if (toolCalls.length === 0) {
-          this.recordAssistant(session, assistantText, assistantReasoning)
-          session.updatedAt = Date.now()
-          await this.persist(session)
-          await this.emitUsage(session, config)
-          return { stopReason: 'end_turn', usage: promptUsage(turnUsage) }
-        }
-
-        // 有工具调用：先把 assistant 消息（含全部 tool_calls）入库，保证历史里
-        // 每个 tool_call 后面一定能跟到一条 tool 消息
-        const assistant: ChatMessage = { role: 'assistant', content: assistantText, toolCalls }
-        if (assistantReasoning) assistant.reasoning = assistantReasoning
-        session.messages.push(assistant)
-        session.updatedAt = Date.now()
-        await this.persist(session)
-
-        let executed = 0
-        let cancelledDuringTools = false
-        for (let index = 0; index < toolCalls.length; index += 1) {
-          if (signal.aborted) {
-            cancelledDuringTools = true
-            break
-          }
-          try {
-            await this.runToolCall(session, toolCalls[index], signal)
-            executed = index + 1
-          } catch (error) {
-            if (error instanceof TurnCancelled) {
-              cancelledDuringTools = true
-              break
-            }
-            throw error
-          }
-        }
-
-        // 取消 / 投递失败时补齐「未执行」的 tool 消息，否则下一轮的历史不合法
-        for (let index = executed; index < toolCalls.length; index += 1) {
-          const call = toolCalls[index]
-          session.messages.push({
-            role: 'tool',
-            toolCallId: call.id,
-            toolName: call.name,
-            content: '（本轮已取消，工具未执行）'
-          })
-        }
-        session.updatedAt = Date.now()
-        await this.persist(session)
-
-        if (cancelledDuringTools || signal.aborted) return { stopReason: 'cancelled' }
+      if (result.cancelled || signal.aborted) {
+        this.recordAssistant(session, result.text, result.reasoning)
+        return await this.finishCancelled(session)
       }
 
-      // 轮数用尽：不再继续「模型 → 工具」循环
+      if (result.errorMessage) {
+        throw new Error(result.errorMessage)
+      }
+
+      this.recordAssistant(session, result.text, result.reasoning)
       session.updatedAt = Date.now()
       await this.persist(session)
       await this.emitUsage(session, config)
-      log(`session ${session.sessionId} 达到轮数上限 maxTurns=${maxTurns}`)
-      return { stopReason: 'max_turn_requests', usage: promptUsage(turnUsage) }
+      return { stopReason: 'end_turn', usage: promptUsage(turnUsage) }
     } catch (error) {
       if (error instanceof RequestError) throw error
       if (isCancellation(error, signal)) return await this.finishCancelled(session)
@@ -816,6 +734,7 @@ export class HarnessAgent implements Agent {
 
   /** 斜杠命令 /clear：只清上下文，会话 id、标题、磁盘文件都保留 */
   private async clearContext(session: HarnessSession): Promise<PromptResponse> {
+    await session.pi?.reset()
     session.messages = []
     session.usage = { inputTokens: 0, outputTokens: 0 }
     session.updatedAt = Date.now()
@@ -1203,7 +1122,7 @@ export class HarnessAgent implements Agent {
       ? (persistedConfig.thoughtLevel as ThoughtLevel)
       : THOUGHT_LEVEL_DEFAULT
     const mode: HarnessMode =
-      persistedConfig.mode === 'code' || persistedConfig.mode === 'ask'
+      persistedConfig.mode === 'readonly' || persistedConfig.mode === 'workspace' || persistedConfig.mode === 'full'
         ? persistedConfig.mode
         : defaultMode(config)
 
@@ -1329,6 +1248,42 @@ export class HarnessAgent implements Agent {
     return info
   }
 
+  private buildMirMemoryPrompt(session: HarnessSession): string {
+    if (session.assistantMemoryPrompt !== undefined) return session.assistantMemoryPrompt
+    if (!session.mcp.findTool('mir_remember')) {
+      session.assistantMemoryPrompt = ''
+      return ''
+    }
+
+    const memoryPath = join(homedir(), '.mir', 'assistant-memory.md')
+    let content = ''
+    try {
+      if (existsSync(memoryPath)) {
+        content = readFileSync(memoryPath, 'utf8').trim()
+      }
+    } catch {
+      content = ''
+    }
+    const maxLen = 8000
+    const truncated =
+      content.length > maxLen ? `${content.slice(0, maxLen)}\n…（已截断，完整内容可调用 mir_recall 读取）` : content
+
+    const section = [
+      '【Mir 长期记忆与主动记忆规范】',
+      '你拥有跨会话长期记忆能力（工具：mir_remember / mir_recall / mir_forget，存储于 ~/.mir/assistant-memory.md）：',
+      '1. 用户明确要求记住（如“记住…”、“以后都…”、“存下来…”）时，立即调用 mir_remember 精炼记录并简要确认。',
+      '2. 对话中出现跨会话有价值的长期信息（用户偏好、称呼习惯、常用项目路径、技术栈约定、常用环境/接口信息、重要结论）时，主动调用 mir_remember 记下（跳过一次性闲聊与密码/密钥明文）。',
+      '3. 若发现已有记忆过时、错误或用户要求忘记，主动调用 mir_forget 删除或 mir_remember 更新。',
+      '4. 如需在对话中途确认用户是否手动编辑过记忆文件，可调用 mir_recall 读取最新内容。',
+      truncated
+        ? `\n以下是当前已记住的长期记忆内容：\n\`\`\`markdown\n${truncated}\n\`\`\``
+        : '\n当前长期记忆为空。'
+    ].join('\n')
+
+    session.assistantMemoryPrompt = section
+    return section
+  }
+
   private systemMessage(session: HarnessSession, config: HarnessConfig): ChatMessage {
     const parts: string[] = []
     const prompt = (config.systemPrompt ?? '').trim()
@@ -1336,10 +1291,14 @@ export class HarnessAgent implements Agent {
     parts.push(workingDirectoryNote(session.cwd))
     const projectCtx = buildProjectContext(session.cwd)
     if (projectCtx) parts.push(projectCtx)
+    const memoryCtx = this.buildMirMemoryPrompt(session)
+    if (memoryCtx) parts.push(memoryCtx)
     parts.push(
-      session.config.mode === 'code'
-        ? '当前模式：Code。工作区内的写文件与命令可以直接执行，工作区之外的文件不要碰。'
-        : '当前模式：Ask。写文件或执行命令之前，必须先通过权限请求征得用户同意。'
+      session.config.mode === 'readonly'
+        ? '当前权限模式：仅可查看。仅允许读取与搜索，禁止修改任何文件或执行命令。'
+        : session.config.mode === 'full'
+          ? '当前权限模式：完全控制。所有文件修改与命令均已授权执行。'
+          : '当前权限模式：工作区内。工作区内的写文件与命令可以直接执行，越出工作区的操作需请求用户确认。'
     )
     return { role: 'system', content: parts.join('\n\n') }
   }
@@ -1352,6 +1311,113 @@ export class HarnessAgent implements Agent {
     const message: ChatMessage = { role: 'assistant', content: text }
     if (hasReasoning) message.reasoning = reasoning
     session.messages.push(message)
+  }
+
+  /** 懒加载并复用会话级 PiSessionEngine，同步转发流式事件与权限请求 */
+  private ensurePiEngine(session: HarnessSession): PiSessionEngine {
+    if (!session.pi) {
+      session.pi = new PiSessionEngine({
+        cwd: session.cwd,
+        mcp: session.mcp,
+        callbacks: {
+          onTextDelta: (text) => {
+            const messageId = session.turnContext?.messageId
+            void this.emit(session, {
+              sessionUpdate: 'agent_message_chunk',
+              messageId,
+              content: { type: 'text', text }
+            })
+          },
+          onThinkingDelta: (text) => {
+            const messageId = session.turnContext?.messageId
+            void this.emit(session, {
+              sessionUpdate: 'agent_thought_chunk',
+              messageId,
+              content: { type: 'text', text }
+            })
+          },
+          onToolStart: (toolCallId, toolName, args) => {
+            session.usedToolCallIds.add(toolCallId)
+            const kind = kindForTool(toolName)
+            const title = describeToolCall(toolName, args)
+            void this.emit(session, {
+              sessionUpdate: 'tool_call',
+              toolCallId,
+              title,
+              kind,
+              status: 'in_progress',
+              rawInput: args
+            })
+          },
+          onToolUpdate: (toolCallId, _toolName, _args, output) => {
+            void this.emit(session, {
+              sessionUpdate: 'tool_call_update',
+              toolCallId,
+              status: 'in_progress',
+              content: output ? [textContent(output)] : undefined
+            })
+          },
+          onToolEnd: (toolCallId, _toolName, output, isError) => {
+            void this.emit(session, {
+              sessionUpdate: 'tool_call_update',
+              toolCallId,
+              status: isError ? 'failed' : 'completed',
+              rawOutput: output,
+              content: output ? [textContent(output)] : undefined
+            })
+          },
+          onUsage: (input, output) => {
+            if (session.turnContext) {
+              session.turnContext.turnUsage.inputTokens += input
+              session.turnContext.turnUsage.outputTokens += output
+            }
+            session.usage.inputTokens += input
+            session.usage.outputTokens += output
+          },
+          checkPermission: async (toolName, args) => {
+            if (session.config.mode === 'readonly') {
+              throw new Error('当前处于只读模式，禁止修改文件或执行命令')
+            }
+            if (session.config.mode === 'full') return
+
+            // workspace 模式：工作区内的写入与常规命令自动放行，越出工作区则发起审批
+            if (toolName === 'edit' || toolName === 'write') {
+              const target = typeof args.path === 'string' ? args.path : ''
+              if (target && isPathInsideDir(target, session.cwd)) return
+            } else if (toolName === 'bash') {
+              const cmd = typeof args.command === 'string' ? args.command : ''
+              const absMatches = cmd.match(/(?:^|\s)(\/[^\s'"`]+)/g) ?? []
+              const outside = absMatches.some((raw) => !isPathInsideDir(raw.trim(), session.cwd))
+              if (!outside) return
+            }
+
+            const allowanceKey = toolName === 'bash' ? 'run_command' : 'write_file'
+            if (session.allowances.has(allowanceKey)) return
+            const signal = session.turnContext?.signal ?? new AbortController().signal
+            const kind = kindForTool(toolName)
+            const title = describeToolCall(toolName, args)
+            const permId = `perm-${randomUUID()}`
+            const decision = await this.requestPermission(
+              session,
+              permId,
+              {
+                title,
+                kind,
+                rawInput: args
+              },
+              signal
+            )
+            if (decision === 'reject') {
+              throw new Error('用户拒绝了该操作权限')
+            }
+            if (decision === 'allow_always') {
+              session.allowances.add(allowanceKey)
+            }
+          }
+        }
+      })
+    }
+    return session.pi
   }
 
   private async finishCancelled(session: HarnessSession): Promise<PromptResponse> {

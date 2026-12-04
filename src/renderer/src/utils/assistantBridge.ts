@@ -1,0 +1,425 @@
+/**
+ * 渲染进程 Mir 助理动作执行器：
+ *
+ * 接收主进程 `assistant:command` 指令，直接操作 Pinia Store、Monaco 编辑器、
+ * 可见 xterm 终端与内置 <webview>，并将结果通过 `assistant:result` 回传。
+ */
+import * as monaco from 'monaco-editor'
+import type { AssistantCommandRequest, AssistantCommandResult } from '@shared/assistant'
+import { useBrowserStore, PINNED_BROWSER_PROJECT_ID } from '../stores/browser'
+import { useLayoutStore } from '../stores/layout'
+import { useProjectStore } from '../stores/projects'
+import { useRemoteStore } from '../stores/remote'
+import { useSettingsStore, type Settings } from '../stores/settings'
+import { useTabStore } from '../stores/tabs'
+import { useWebPageStore } from '../stores/webPages'
+
+type WebviewEl = HTMLElement & {
+  getURL?: () => string
+  getTitle?: () => string
+  executeJavaScript?: (code: string, userGesture?: boolean) => Promise<unknown>
+}
+
+let disposeListener: (() => void) | null = null
+
+function activeProjectOrFirst() {
+  const projectStore = useProjectStore()
+  return projectStore.activeProject ?? projectStore.projects[0] ?? null
+}
+
+function findProject(target: string) {
+  const projectStore = useProjectStore()
+  const q = target.trim().toLowerCase()
+  return (
+    projectStore.projects.find((p) => p.id === target) ??
+    projectStore.projects.find((p) => p.name.toLowerCase() === q) ??
+    projectStore.projects.find((p) => p.path.toLowerCase() === q) ??
+    null
+  )
+}
+
+function findActiveWebview(): WebviewEl | null {
+  const nodes = Array.from(document.querySelectorAll('webview')) as WebviewEl[]
+  for (const el of nodes) {
+    const style = window.getComputedStyle(el)
+    const rect = el.getBoundingClientRect()
+    if (style.visibility !== 'hidden' && style.display !== 'none' && rect.width > 0 && rect.height > 0) {
+      return el
+    }
+  }
+  return nodes[0] ?? null
+}
+
+async function runAction(req: AssistantCommandRequest): Promise<unknown> {
+  const projectStore = useProjectStore()
+  const tabStore = useTabStore()
+  const layout = useLayoutStore()
+  const browserStore = useBrowserStore()
+  const webPageStore = useWebPageStore()
+  const remoteStore = useRemoteStore()
+  const settingsStore = useSettingsStore()
+
+  const p = req.params
+
+  switch (req.action) {
+    case 'get_state': {
+      const projects = projectStore.projects.map((proj) => ({
+        id: proj.id,
+        name: proj.name,
+        path: proj.path,
+        active: proj.id === projectStore.activeProjectId,
+        pinned: projectStore.isPinned(`project:${proj.id}`),
+        tabs: tabStore.getAllTabs(proj.id).map((t) => ({
+          id: t.id,
+          type: t.type,
+          title: t.title,
+          filePath: t.filePath,
+          acpSessionId: t.acpSessionId
+        }))
+      }))
+      return {
+        remoteActive: remoteStore.active,
+        browserActive: browserStore.active,
+        selectedWebPageId: webPageStore.selectedWebPageId,
+        activeProjectId: projectStore.activeProjectId,
+        layout: {
+          leftCollapsed: layout.leftCollapsed,
+          rightCollapsed: layout.rightCollapsed,
+          rightActivePanel: layout.rightActivePanel
+        },
+        projects
+      }
+    }
+
+    case 'get_editor_context': {
+      const editors = monaco.editor.getEditors()
+      const focused = editors.find((e) => e.hasTextFocus()) ?? editors[0]
+      if (!focused) return { active: false, message: '当前没有打开的 Monaco 编辑器' }
+      const model = focused.getModel()
+      const pos = focused.getPosition()
+      const sel = focused.getSelection()
+      const selectedText = model && sel && !sel.isEmpty() ? model.getValueInRange(sel) : ''
+      return {
+        active: true,
+        uri: model?.uri.toString() ?? '',
+        line: pos?.lineNumber ?? 1,
+        column: pos?.column ?? 1,
+        selectedText
+      }
+    }
+
+    case 'settings_get':
+      return settingsStore.settings
+
+    case 'settings_set': {
+      const patch = (p.patch && typeof p.patch === 'object' ? p.patch : {}) as Partial<Settings>
+      await settingsStore.update(patch)
+      return settingsStore.settings
+    }
+
+    case 'switch_project': {
+      const target = String(p.target || '')
+      const proj = findProject(target)
+      if (!proj) throw new Error(`未找到项目：${target}`)
+      remoteStore.deactivate()
+      browserStore.deactivate()
+      webPageStore.selectWebPage(null)
+      await projectStore.setActiveProject(proj.id)
+      return { id: proj.id, name: proj.name, path: proj.path }
+    }
+
+    case 'add_project': {
+      const folderPath = String(p.path || '')
+      const proj = await projectStore.addProject(folderPath)
+      remoteStore.deactivate()
+      browserStore.deactivate()
+      webPageStore.selectWebPage(null)
+      await projectStore.setActiveProject(proj.id)
+      return { id: proj.id, name: proj.name, path: proj.path }
+    }
+
+    case 'remove_project': {
+      const proj = findProject(String(p.target || ''))
+      if (!proj) throw new Error(`未找到项目：${String(p.target || '')}`)
+      await projectStore.removeProject(proj.id)
+      return { removed: proj.id, name: proj.name }
+    }
+
+    case 'rename_project': {
+      const proj = findProject(String(p.target || ''))
+      const name = String(p.name || '').trim()
+      if (!proj) throw new Error(`未找到项目：${String(p.target || '')}`)
+      if (!name) throw new Error('新名称不能为空')
+      await projectStore.renameProject(proj.id, name)
+      return { id: proj.id, name }
+    }
+
+    case 'pin_project': {
+      const proj = findProject(String(p.target || ''))
+      if (!proj) throw new Error(`未找到项目：${String(p.target || '')}`)
+      const key = `project:${proj.id}`
+      const wantPinned = typeof p.pinned === 'boolean' ? p.pinned : !projectStore.isPinned(key)
+      if (projectStore.isPinned(key) !== wantPinned) {
+        await projectStore.togglePin(key)
+      }
+      return { id: proj.id, pinned: projectStore.isPinned(key) }
+    }
+
+    case 'open_file': {
+      const filePath = String(p.filePath || '')
+      const line = typeof p.line === 'number' ? p.line : undefined
+      const proj = (p.projectId ? findProject(String(p.projectId)) : null) ?? activeProjectOrFirst()
+      if (!proj) throw new Error('当前没有可用的项目')
+      remoteStore.deactivate()
+      browserStore.deactivate()
+      webPageStore.selectWebPage(null)
+      await projectStore.setActiveProject(proj.id)
+      const tab = await tabStore.addTab(proj.id, 'file', {
+        filePath,
+        ...(line ? { fileLine: line } : {})
+      })
+      return { tabId: tab.id, projectId: proj.id, filePath, line }
+    }
+
+    case 'open_diff': {
+      const filePath = String(p.filePath || '')
+      const staged = Boolean(p.staged)
+      const proj = (p.projectId ? findProject(String(p.projectId)) : null) ?? activeProjectOrFirst()
+      if (!proj) throw new Error('当前没有可用的项目')
+      remoteStore.deactivate()
+      browserStore.deactivate()
+      webPageStore.selectWebPage(null)
+      await projectStore.setActiveProject(proj.id)
+      const tab = await tabStore.addTab(proj.id, 'diff', {
+        diffFilePath: filePath,
+        diffStaged: staged
+      })
+      return { tabId: tab.id, projectId: proj.id, filePath, staged }
+    }
+
+    case 'tab_manage': {
+      const op = String(p.op || 'list')
+      const proj = (p.projectId ? findProject(String(p.projectId)) : null) ?? activeProjectOrFirst()
+      if (!proj) throw new Error('当前没有可用的项目')
+
+      if (op === 'list') {
+        return {
+          projectId: proj.id,
+          activeTabId: tabStore.getActiveTabId(proj.id),
+          tabs: tabStore.getAllTabs(proj.id)
+        }
+      }
+      const tabId = String(p.tabId || '')
+      if (op === 'activate') {
+        if (!tabId) throw new Error('缺少 tabId')
+        remoteStore.deactivate()
+        browserStore.deactivate()
+        webPageStore.selectWebPage(null)
+        await projectStore.setActiveProject(proj.id)
+        await tabStore.setActiveTab(proj.id, tabId)
+        return { activated: tabId }
+      }
+      if (op === 'close') {
+        if (!tabId) throw new Error('缺少 tabId')
+        await tabStore.closeTab(proj.id, tabId)
+        return { closed: tabId }
+      }
+      if (op === 'rename') {
+        const title = String(p.title || '').trim()
+        if (!tabId || !title) throw new Error('缺少 tabId 或 title')
+        await tabStore.renameTab(proj.id, tabId, title)
+        return { tabId, title }
+      }
+      if (op === 'split') {
+        const direction = p.direction === 'vertical' ? 'vertical' : 'horizontal'
+        const newGroupId = await tabStore.splitPane(proj.id, direction)
+        return { newGroupId, direction }
+      }
+      throw new Error(`未知 tab_manage 操作：${op}`)
+    }
+
+    case 'set_layout': {
+      if (typeof p.leftCollapsed === 'boolean') layout.leftCollapsed = p.leftCollapsed
+      if (typeof p.rightCollapsed === 'boolean') layout.rightCollapsed = p.rightCollapsed
+      if (
+        p.rightActivePanel === 'files' ||
+        p.rightActivePanel === 'git' ||
+        p.rightActivePanel === 'search' ||
+        p.rightActivePanel === 'acp'
+      ) {
+        layout.rightActivePanel = p.rightActivePanel
+      }
+      layout.persist()
+      return {
+        leftCollapsed: layout.leftCollapsed,
+        rightCollapsed: layout.rightCollapsed,
+        rightActivePanel: layout.rightActivePanel
+      }
+    }
+
+    case 'notify': {
+      const text = String(p.text || '')
+      const type = p.type === 'success' || p.type === 'error' ? p.type : 'info'
+      window.dispatchEvent(new CustomEvent('mir-notification', { detail: { type, text } }))
+      return { shown: true }
+    }
+
+    case 'terminal_list': {
+      const list = projectStore.projects.flatMap((proj) =>
+        tabStore
+          .getAllTabs(proj.id)
+          .filter((t) => t.type === 'terminal')
+          .map((t) => ({
+            tabId: t.id,
+            title: t.title,
+            projectId: proj.id,
+            projectName: proj.name,
+            cwd: t.terminalCwd || proj.path
+          }))
+      )
+      return list
+    }
+
+    case 'terminal_exec': {
+      const command = String(p.command || '').trim()
+      if (!command) throw new Error('命令不能为空')
+      const proj = (p.projectId ? findProject(String(p.projectId)) : null) ?? activeProjectOrFirst()
+      if (!proj) throw new Error('当前没有可用的项目')
+
+      remoteStore.deactivate()
+      browserStore.deactivate()
+      webPageStore.selectWebPage(null)
+      await projectStore.setActiveProject(proj.id)
+
+      const existing = tabStore.getAllTabs(proj.id).find((t) => t.type === 'terminal')
+      const termTab = existing ?? (await tabStore.addTab(proj.id, 'terminal', { terminalCwd: proj.path }))
+      await tabStore.setActiveTab(proj.id, termTab.id)
+
+      if (!existing) {
+        await new Promise((r) => setTimeout(r, 450))
+      }
+      window.electronAPI.ptyWrite(termTab.id, `${command}\n`)
+      return { tabId: termTab.id, projectId: proj.id, command, status: 'sent' }
+    }
+
+    case 'terminal_close': {
+      const tabId = String(p.tabId || '')
+      if (!tabId) throw new Error('缺少 tabId')
+      for (const proj of projectStore.projects) {
+        const found = tabStore.getAllTabs(proj.id).find((t) => t.id === tabId && t.type === 'terminal')
+        if (found) {
+          await tabStore.closeTab(proj.id, tabId)
+          return { closed: tabId }
+        }
+      }
+      throw new Error(`未找到终端标签页：${tabId}`)
+    }
+
+    case 'browser_open': {
+      const url = String(p.url || '').trim()
+      if (!url) throw new Error('URL 不能为空')
+      remoteStore.deactivate()
+      webPageStore.selectWebPage(null)
+      await projectStore.setActiveProject(null)
+      await browserStore.activateProject(browserStore.activeProjectId ?? PINNED_BROWSER_PROJECT_ID)
+      const tab = browserStore.openTab(url)
+      return { tabId: tab.id, url: tab.url }
+    }
+
+    case 'browser_read': {
+      const wv = findActiveWebview()
+      if (!wv || !wv.executeJavaScript) throw new Error('当前没有可见的内置浏览器网页')
+      const url = wv.getURL?.() ?? ''
+      const title = wv.getTitle?.() ?? ''
+      const text = await wv.executeJavaScript(
+        'document.body ? document.body.innerText.slice(0, 6000) : ""',
+        false
+      )
+      return { url, title, text }
+    }
+
+    case 'browser_eval': {
+      const code = String(p.code || '')
+      const wv = findActiveWebview()
+      if (!wv || !wv.executeJavaScript) throw new Error('当前没有可见的内置浏览器网页')
+      const result = await wv.executeJavaScript(code, true)
+      return { result }
+    }
+
+    case 'browser_tabs': {
+      const op = String(p.op || 'list')
+      const bpId = browserStore.activeProjectId ?? PINNED_BROWSER_PROJECT_ID
+      if (op === 'list') {
+        return {
+          activeProjectId: bpId,
+          activeTabId: browserStore.getActiveTabId(bpId),
+          tabs: browserStore.getTabs(bpId)
+        }
+      }
+      const tabId = String(p.tabId || '')
+      if (!tabId) throw new Error('缺少 tabId')
+      if (op === 'activate') {
+        remoteStore.deactivate()
+        webPageStore.selectWebPage(null)
+        await projectStore.setActiveProject(null)
+        await browserStore.activateProject(bpId)
+        browserStore.setActiveTab(tabId, bpId)
+        return { activated: tabId }
+      }
+      if (op === 'close') {
+        browserStore.closeTab(tabId, bpId)
+        return { closed: tabId }
+      }
+      throw new Error(`未知 browser_tabs 操作：${op}`)
+    }
+
+    case 'webpage_list':
+      return webPageStore.webPages.map((w) => ({
+        id: w.id,
+        title: w.title,
+        url: w.url,
+        hasNotification: Boolean(w.hasNotification)
+      }))
+
+    case 'webpage_open': {
+      const q = String(p.target || '').trim().toLowerCase()
+      const wp =
+        webPageStore.webPages.find((w) => w.id === p.target) ??
+        webPageStore.webPages.find((w) => w.title.toLowerCase().includes(q)) ??
+        webPageStore.webPages.find((w) => w.url.toLowerCase().includes(q))
+      if (!wp) throw new Error(`未找到独立网页：${String(p.target || '')}`)
+      remoteStore.deactivate()
+      browserStore.deactivate()
+      await projectStore.setActiveProject(null)
+      await webPageStore.selectWebPage(wp.id)
+      return { id: wp.id, title: wp.title, url: wp.url }
+    }
+
+    default:
+      throw new Error(`未知动作：${req.action}`)
+  }
+}
+
+export function initAssistantBridge(): void {
+  if (disposeListener) return
+  disposeListener = window.electronAPI.onAssistantCommand((req) => {
+    void runAction(req)
+      .then((data) => {
+        const res: AssistantCommandResult = { requestId: req.requestId, ok: true, data }
+        return window.electronAPI.sendAssistantResult(res)
+      })
+      .catch((err) => {
+        const res: AssistantCommandResult = {
+          requestId: req.requestId,
+          ok: false,
+          error: err instanceof Error ? err.message : String(err)
+        }
+        return window.electronAPI.sendAssistantResult(res)
+      })
+  })
+}
+
+export function disposeAssistantBridge(): void {
+  disposeListener?.()
+  disposeListener = null
+}

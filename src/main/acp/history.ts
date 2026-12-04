@@ -36,6 +36,7 @@ function normalizeEntry(raw: unknown): AcpHistoryEntry | null {
   }
   if (typeof raw.title === 'string' && raw.title) entry.title = raw.title
   if (typeof raw.firstPrompt === 'string' && raw.firstPrompt) entry.firstPrompt = raw.firstPrompt
+  if (raw.archived === true) entry.archived = true
   return entry
 }
 

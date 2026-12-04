@@ -20,30 +20,32 @@
        :aria-label="t('acp.header.stop', 'Stop')">
         <Icon name="x" :size="14" />
       </button>
-      <button
-        class="icon-btn"
-        type="button"
-        :title="t('acp.header.fork', 'Fork session')"
-        @click="fork"
-       :aria-label="t('acp.header.fork', 'Fork session')">
-        <Icon name="git-branch" :size="14" />
-      </button>
-      <button
-        class="icon-btn"
-        type="button"
-        :title="t('acp.header.openPanel', 'Open agent panel')"
-        @click="openAgentsPanel"
-       :aria-label="t('acp.header.openPanel', 'Open agent panel')">
-        <Icon name="panel-right" :size="14" />
-      </button>
-      <button
-        class="icon-btn"
-        type="button"
-        :title="t('acp.header.disconnect', 'Disconnect agent')"
-        @click="disconnect"
-       :aria-label="t('acp.header.disconnect', 'Disconnect agent')">
-        <Icon name="x-circle" :size="14" />
-      </button>
+      <template v-if="!hideActions">
+        <button
+          class="icon-btn"
+          type="button"
+          :title="t('acp.header.fork', 'Fork session')"
+          @click="fork"
+         :aria-label="t('acp.header.fork', 'Fork session')">
+          <Icon name="git-branch" :size="14" />
+        </button>
+        <button
+          class="icon-btn"
+          type="button"
+          :title="t('acp.header.openPanel', 'Open agent panel')"
+          @click="openAgentsPanel"
+         :aria-label="t('acp.header.openPanel', 'Open agent panel')">
+          <Icon name="panel-right" :size="14" />
+        </button>
+        <button
+          class="icon-btn"
+          type="button"
+          :title="t('acp.header.disconnect', 'Disconnect agent')"
+          @click="disconnect"
+         :aria-label="t('acp.header.disconnect', 'Disconnect agent')">
+          <Icon name="x-circle" :size="14" />
+        </button>
+      </template>
     </div>
 
     <div v-if="hasControls" class="header-controls">
@@ -132,7 +134,7 @@ type OtherControl =
   | { id: string; name: string; description: string | null; type: 'select'; currentValue: string; choices: SelectChoice[] }
   | { id: string; name: string; description: string | null; type: 'boolean'; currentValue: boolean }
 
-const props = defineProps<{ session: AcpSessionDetail; agentName: string; busy: boolean }>()
+const props = defineProps<{ session: AcpSessionDetail; agentName: string; busy: boolean; hideActions?: boolean }>()
 
 const emit = defineEmits<{ cancel: [] }>()
 

@@ -1,0 +1,694 @@
+/**
+ * QQ 机器人通道（腾讯 QQ 开放平台官方 Lite Bind 扫码 + WebSocket 网关）。
+ *
+ * 流程：
+ * 1. createBindTask -> POST https://q.qq.com/lite/create_bind_task
+ * 2. 生成二维码 URL: https://q.qq.com/qqbot/openclaw/connect.html?task_id=...
+ * 3. 轮询 poll_bind_result，拿到加密凭据后用本地 bindKey (AES-256-GCM) 解密出 appId / appSecret / userOpenid
+ * 4. 使用 @tencent-connect/qqbot-nodejs 建立 WebSocket 长连接
+ */
+import { createDecipheriv, randomBytes } from 'node:crypto'
+import QRCode from 'qrcode'
+import { QQBot, contentSanitizer, mentionGate, messageFilter } from '@tencent-connect/qqbot-nodejs'
+import type { QqBotStatusView, RemoteLoginState } from '../../shared/remote'
+
+const DEFAULT_BIND_HOST = 'https://q.qq.com'
+const BIND_PATH = '/qqbot/openclaw/connect.html'
+const BIND_POLL_MS = 2000
+const BIND_TIMEOUT_MS = 300_000
+const BIND_REFRESH_LIMIT = 3
+const SEEN_LIMIT = 500
+const TYPING_DURATION_SEC = 30
+const TYPING_REFRESH_MS = 25_000
+const TYPING_MAX_MS = 600_000
+const MAX_TEXT_CHUNK = 1800
+
+export interface QqBotCreds {
+  version: 1
+  appId: string
+  appSecret: string
+  userOpenid: string
+  savedAt: string
+}
+
+export interface QqPeer {
+  scope: 'c2c' | 'group'
+  targetId: string
+  msgId?: string
+}
+
+export interface QqInboundMessage {
+  text: string
+  peer: QqPeer
+  senderOpenid: string
+  messageId: string
+}
+
+interface ActiveSession {
+  bot: QQBot
+  appId: string
+  userOpenid: string
+  startedAt: string
+  abort: AbortController
+  stopping: boolean
+  ready: boolean
+  error: string
+}
+
+interface TypingState {
+  key: string
+  peer: QqPeer
+  startedAt: number
+  cancelled: boolean
+  timer?: ReturnType<typeof setTimeout>
+}
+
+export interface QqBotServiceOptions {
+  loadCreds: () => QqBotCreds | null
+  saveCreds: (creds: QqBotCreds | null) => void
+  isOwnerOnly: () => boolean
+  getSessionMeta: () => { sessionId: string; agentId: string; cwd: string }
+  onStatusChange: (status: QqBotStatusView) => void
+  onInboundMessage: (msg: QqInboundMessage) => Promise<void>
+}
+
+function bindHost(): string {
+  return String(process.env.QQ_BIND_HOST || DEFAULT_BIND_HOST).replace(/\/$/, '')
+}
+
+function bindHeaders(): Record<string, string> {
+  return {
+    'content-type': 'application/json',
+    'user-agent': 'mir-ide/0.2 (+qq-bot)'
+  }
+}
+
+export function decryptBindSecret(encryptedSecret: string, bindKey: string): string {
+  const payload = Buffer.from(String(encryptedSecret || ''), 'base64')
+  const key = Buffer.from(String(bindKey || ''), 'base64')
+  if (payload.length <= 28) throw new Error('QQ 返回的加密凭据格式无效')
+  if (key.length !== 32) throw new Error('QQ 绑定密钥格式无效')
+  const iv = payload.subarray(0, 12)
+  const tag = payload.subarray(payload.length - 16)
+  const ciphertext = payload.subarray(12, payload.length - 16)
+  const decipher = createDecipheriv('aes-256-gcm', key, iv)
+  decipher.setAuthTag(tag)
+  return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8')
+}
+
+function bindStatusOf(data: Record<string, unknown> | undefined): number {
+  const value = data?.status
+  if (typeof value === 'number') return value
+  if (typeof value === 'string') {
+    const upper = value.toUpperCase()
+    if (upper === 'COMPLETED') return 2
+    if (upper === 'PENDING') return 1
+    if (upper === 'EXPIRED') return 3
+  }
+  return 0
+}
+
+async function requestJson<T = Record<string, unknown>>(
+  url: string,
+  options: { method: string; headers?: Record<string, string>; body?: unknown; signal?: AbortSignal; timeoutMs?: number }
+): Promise<T> {
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), options.timeoutMs ?? 20_000)
+  const onAbort = (): void => controller.abort()
+  options.signal?.addEventListener('abort', onAbort, { once: true })
+
+  try {
+    const res = await fetch(url, {
+      method: options.method,
+      headers: options.headers,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      signal: controller.signal
+    })
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status} ${res.statusText}`)
+    }
+    return (await res.json()) as T
+  } finally {
+    clearTimeout(timeout)
+    options.signal?.removeEventListener('abort', onAbort)
+  }
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error('Aborted'))
+      return
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      reject(new Error('Aborted'))
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function splitChunks(text: string, limit = MAX_TEXT_CHUNK): string[] {
+  const trimmed = text.trim()
+  if (!trimmed) return []
+  if (trimmed.length <= limit) return [trimmed]
+  const chunks: string[] = []
+  let rest = trimmed
+  while (rest.length > limit) {
+    let splitAt = rest.lastIndexOf('\n', limit)
+    if (splitAt < Math.floor(limit * 0.5)) splitAt = limit
+    chunks.push(rest.slice(0, splitAt))
+    rest = rest.slice(splitAt).replace(/^\n+/, '')
+  }
+  if (rest) chunks.push(rest)
+  return chunks
+}
+
+export class QqBotService {
+  private readonly opts: QqBotServiceOptions
+  private login: RemoteLoginState = { phase: 'idle', message: '未连接 QQ 机器人' }
+  private loginNonce = 0
+  private loginAbort: AbortController | undefined
+  private session: ActiveSession | undefined
+  private peer: QqPeer | undefined
+  private lastError = ''
+  private seenMessages = new Set<string>()
+  private typingTargets = new Map<string, TypingState>()
+  private typingLocks = new Map<string, Promise<unknown>>()
+  private typingSeq = 0
+
+  constructor(opts: QqBotServiceOptions) {
+    this.opts = opts
+  }
+
+  private emitStatus(): void {
+    this.opts.onStatusChange(this.statusView())
+  }
+
+  statusView(): QqBotStatusView {
+    const meta = this.opts.getSessionMeta()
+    const s = this.session
+    return {
+      loggedIn: Boolean(s),
+      ready: Boolean(s?.ready),
+      appId: s?.appId ?? '',
+      userOpenid: s?.userOpenid ?? '',
+      startedAt: s?.startedAt ?? '',
+      error: this.lastError,
+      activeSessionId: meta.sessionId,
+      activeAgentId: meta.agentId,
+      activeCwd: meta.cwd,
+      login: { ...this.login }
+    }
+  }
+
+  async autoStart(): Promise<void> {
+    if (this.session) return
+    if (['connecting', 'waiting', 'starting'].includes(this.login.phase)) return
+    const creds = this.opts.loadCreds()
+    if (!creds?.appId || !creds?.appSecret) return
+    try {
+      await this.startSession(creds)
+    } catch (error) {
+      this.lastError = errorText(error)
+      this.login = { phase: 'error', message: `上次的 QQ 机器人登录不可用：${this.lastError}` }
+      this.emitStatus()
+    }
+  }
+
+  private async createBindTask(signal: AbortSignal): Promise<{ bindKey: string; taskId: string; qr: string }> {
+    const bindKey = randomBytes(32).toString('base64')
+    const created = await requestJson<{ retcode?: number; data?: { task_id?: string } }>(
+      `${bindHost()}/lite/create_bind_task`,
+      {
+        method: 'POST',
+        headers: bindHeaders(),
+        body: { key: bindKey },
+        signal,
+        timeoutMs: 20_000
+      }
+    )
+    if (!created || created.retcode !== 0 || !created.data?.task_id) {
+      throw new Error(`创建绑定任务失败：${JSON.stringify(created)}`)
+    }
+    const taskId = String(created.data.task_id)
+    const url = `${bindHost()}${BIND_PATH}?task_id=${encodeURIComponent(taskId)}&source=mir&_wv=2`
+    const qr = await QRCode.toDataURL(url, { width: 256, margin: 2 })
+    return { bindKey, taskId, qr }
+  }
+
+  async startLogin(): Promise<QqBotStatusView> {
+    if (this.session || this.login.phase === 'connecting' || this.login.phase === 'starting') {
+      return this.statusView()
+    }
+    this.loginNonce += 1
+    const nonce = this.loginNonce
+    this.loginAbort?.abort()
+    const abort = new AbortController()
+    this.loginAbort = abort
+    this.lastError = ''
+    this.login = { phase: 'connecting', message: '正在创建 QQ 绑定任务…' }
+    this.emitStatus()
+
+    const deadline = Date.now() + BIND_TIMEOUT_MS
+    try {
+      const task = await this.createBindTask(abort.signal)
+      if (nonce !== this.loginNonce || abort.signal.aborted) return this.statusView()
+      this.login = {
+        phase: 'waiting',
+        message: '请使用手机 QQ 扫描二维码创建并绑定机器人',
+        qr: task.qr
+      }
+      this.emitStatus()
+      void this.waitForBind({ nonce, abort, bindKey: task.bindKey, taskId: task.taskId, deadline })
+    } catch (error) {
+      if (nonce !== this.loginNonce || abort.signal.aborted) return this.statusView()
+      this.lastError = errorText(error)
+      this.login = { phase: 'error', message: `无法创建 QQ 绑定任务：${this.lastError}` }
+      if (this.loginNonce === nonce) this.loginAbort = undefined
+      this.emitStatus()
+    }
+    return this.statusView()
+  }
+
+  private async waitForBind(params: {
+    nonce: number
+    abort: AbortController
+    bindKey: string
+    taskId: string
+    deadline: number
+  }): Promise<void> {
+    const { nonce, abort, deadline } = params
+    let bindKey = params.bindKey
+    let taskId = params.taskId
+
+    try {
+      for (let refresh = 0; refresh <= BIND_REFRESH_LIMIT; refresh += 1) {
+        let refreshed = false
+        while (Date.now() < deadline) {
+          if (abort.signal.aborted) return
+          await sleep(BIND_POLL_MS, abort.signal)
+          const result = await requestJson<{
+            retcode?: number
+            data?: Record<string, unknown>
+          }>(`${bindHost()}/lite/poll_bind_result`, {
+            method: 'POST',
+            headers: bindHeaders(),
+            body: { task_id: taskId },
+            signal: abort.signal,
+            timeoutMs: 20_000
+          })
+          if (nonce !== this.loginNonce) return
+          if (!result || result.retcode !== 0 || !result.data) {
+            throw new Error(`查询绑定结果失败：${JSON.stringify(result)}`)
+          }
+          const status = bindStatusOf(result.data)
+          if (status === 1) {
+            this.login = { phase: 'waiting', message: '等待手机 QQ 确认绑定…', qr: this.login.qr }
+            this.emitStatus()
+            continue
+          }
+          if (status === 3) {
+            this.login = { phase: 'waiting', message: '二维码已过期，正在刷新…', qr: this.login.qr }
+            this.emitStatus()
+            refreshed = true
+            break
+          }
+          if (status === 2) {
+            const data = result.data
+            if (!data.bot_appid || !data.bot_encrypt_secret) {
+              throw new Error('QQ 没有返回机器人凭据')
+            }
+            const appSecret = decryptBindSecret(String(data.bot_encrypt_secret), bindKey)
+            const creds: QqBotCreds = {
+              version: 1,
+              appId: String(data.bot_appid),
+              appSecret,
+              userOpenid: String(data.user_openid || ''),
+              savedAt: new Date().toISOString()
+            }
+            this.opts.saveCreds(creds)
+            this.login = { phase: 'starting', message: '正在连接 QQ 机器人…' }
+            this.emitStatus()
+            await this.startSession(creds)
+            return
+          }
+        }
+        if (!refreshed || Date.now() >= deadline) break
+        const next = await this.createBindTask(abort.signal)
+        if (nonce !== this.loginNonce) return
+        bindKey = next.bindKey
+        taskId = next.taskId
+        this.login = { phase: 'waiting', message: '请使用手机 QQ 扫描二维码完成绑定', qr: next.qr }
+        this.emitStatus()
+      }
+      throw new Error('二维码已失效，请重新获取')
+    } catch (error) {
+      if (nonce !== this.loginNonce || abort.signal.aborted) return
+      this.lastError = errorText(error)
+      this.login = { phase: 'error', message: `QQ 机器人绑定失败：${this.lastError}` }
+      this.emitStatus()
+    } finally {
+      if (this.loginNonce === nonce) this.loginAbort = undefined
+    }
+  }
+
+  async startSession(creds: QqBotCreds): Promise<QqBotStatusView> {
+    this.stopSession()
+    this.login = { phase: 'starting', message: '正在连接 QQ 机器人…' }
+    this.emitStatus()
+
+    const bot = new QQBot({
+      appId: creds.appId,
+      appSecret: creds.appSecret,
+      userAgent: 'mir-ide/0.2',
+      logger: {
+        info: () => {},
+        warn: (msg: string) => {
+          console.warn('[qq-bot]', msg)
+        },
+        error: (msg: string) => {
+          console.error('[qq-bot]', msg)
+        },
+        debug: () => {}
+      }
+    })
+
+    bot.use(messageFilter())
+    bot.use(contentSanitizer({ stripBotMention: true }))
+    bot.use(mentionGate({ requireMentionInGroup: true, alwaysAnswerC2C: true }))
+
+    const session: ActiveSession = {
+      bot,
+      appId: creds.appId,
+      userOpenid: creds.userOpenid || '',
+      startedAt: new Date().toISOString(),
+      abort: new AbortController(),
+      stopping: false,
+      ready: false,
+      error: ''
+    }
+    this.session = session
+    this.lastError = ''
+
+    // 若已绑定 userOpenid，预先建立默认 C2C peer 以便主动推送或回复
+    if (session.userOpenid) {
+      this.peer = { scope: 'c2c', targetId: session.userOpenid }
+    }
+
+    bot.on('message', (_ctx, message) => {
+      void this.handleMessage(session, message).catch((error) => {
+        console.warn('[qq-bot] inbound message failed:', errorText(error))
+      })
+    })
+    bot.on('ready', () => {
+      session.ready = true
+      session.error = ''
+      this.lastError = ''
+      this.login = { phase: 'success', message: `已连接 QQ 机器人：${session.appId}` }
+      this.emitStatus()
+    })
+    bot.on('resumed', () => {
+      session.ready = true
+      session.error = ''
+      this.lastError = ''
+      this.emitStatus()
+    })
+    bot.on('disconnected', () => {
+      session.ready = false
+      this.lastError = 'QQ 网关连接已断开'
+      this.emitStatus()
+    })
+    bot.on('error', (error: unknown) => {
+      session.error = errorText(error)
+      this.lastError = session.error
+      this.emitStatus()
+    })
+
+    this.login = { phase: 'success', message: `已连接 QQ 机器人：${session.appId}` }
+    this.emitStatus()
+
+    void bot
+      .start(session.abort.signal)
+      .then(() => {
+        this.onSessionClosed(session, session.error ? new Error(session.error) : undefined)
+      })
+      .catch((error: unknown) => {
+        this.onSessionClosed(session, error)
+      })
+
+    return this.statusView()
+  }
+
+  private async handleMessage(
+    session: ActiveSession,
+    message: {
+      senderIsBot?: boolean
+      senderId?: string
+      messageId?: string
+      content?: string
+      replyTarget?: { scope?: string; targetId?: string }
+    }
+  ): Promise<void> {
+    if (!message || message.senderIsBot) return
+    const scope = message.replyTarget?.scope
+    const targetId = message.replyTarget?.targetId
+    if ((scope !== 'c2c' && scope !== 'group') || !targetId) return
+
+    const id = String(message.messageId || '')
+    if (id) {
+      if (this.seenMessages.has(id)) return
+      this.seenMessages.add(id)
+      if (this.seenMessages.size > SEEN_LIMIT) {
+        const oldest = this.seenMessages.values().next().value
+        if (oldest) this.seenMessages.delete(oldest)
+      }
+    }
+
+    const senderOpenid = String(message.senderId || (scope === 'c2c' ? targetId : ''))
+    if (this.opts.isOwnerOnly() && session.userOpenid) {
+      const isOwner = senderOpenid === session.userOpenid || (scope === 'c2c' && targetId === session.userOpenid)
+      if (!isOwner) {
+        console.warn(`[qq-bot] ignored message from unauthorized user: ${senderOpenid}`)
+        return
+      }
+    }
+
+    const peer: QqPeer = { scope, targetId, ...(id ? { msgId: id } : {}) }
+    this.peer = peer
+
+    const text = typeof message.content === 'string' ? message.content.trim() : ''
+    if (!text) {
+      await this.sendText('目前仅支持文本消息。', peer)
+      return
+    }
+
+    await this.opts.onInboundMessage({
+      text,
+      peer,
+      senderOpenid,
+      messageId: id
+    })
+  }
+
+  async sendText(text: string, targetPeer?: QqPeer): Promise<void> {
+    const session = this.session
+    if (!session) return
+    const peer = targetPeer ?? this.peer
+    if (!peer) return
+
+    const chunks = splitChunks(text)
+    if (chunks.length === 0) return
+
+    const key = this.typingKey(peer)
+    await this.withTypingLock(key, async () => {
+      this.stopTypingLocked(key)
+      for (const chunk of chunks) {
+        await session.bot.sendText(
+          { scope: peer.scope, targetId: peer.targetId, ...(peer.msgId ? { msgId: peer.msgId } : {}) },
+          chunk
+        )
+      }
+    })
+  }
+
+  /* ------------------------------ 输入中状态 ------------------------------ */
+
+  private typingKey(peer: QqPeer): string {
+    return `${peer.scope}:${peer.targetId}`
+  }
+
+  private withTypingLock<T>(key: string, task: () => Promise<T>): Promise<T> {
+    const prev = this.typingLocks.get(key) ?? Promise.resolve()
+    const next = prev.catch(() => {}).then(task)
+    this.typingLocks.set(key, next)
+    void next
+      .finally(() => {
+        if (this.typingLocks.get(key) === next) this.typingLocks.delete(key)
+      })
+      .catch(() => {})
+    return next
+  }
+
+  beginTyping(targetPeer?: QqPeer): void {
+    const peer = targetPeer ?? this.peer
+    if (!peer || peer.scope !== 'c2c' || !peer.targetId) return
+    const key = this.typingKey(peer)
+    const existing = this.typingTargets.get(key)
+    if (existing && !existing.cancelled) return
+    const state: TypingState = {
+      key,
+      peer: { ...peer },
+      startedAt: Date.now(),
+      cancelled: false
+    }
+    this.typingTargets.set(key, state)
+    void this.startTyping(state)
+  }
+
+  stopAllTyping(): void {
+    for (const key of [...this.typingTargets.keys()]) {
+      this.stopTypingLocked(key)
+    }
+  }
+
+  private stopTypingLocked(key: string): void {
+    const state = this.typingTargets.get(key)
+    if (!state) return
+    state.cancelled = true
+    if (state.timer) {
+      clearTimeout(state.timer)
+      state.timer = undefined
+    }
+    this.typingTargets.delete(key)
+  }
+
+  private async startTyping(state: TypingState): Promise<void> {
+    if (!this.session) {
+      this.stopTypingLocked(state.key)
+      return
+    }
+    try {
+      await this.withTypingLock(state.key, async () => {
+        if (state.cancelled) return
+        await this.sendTypingIndicator(state.peer)
+        if (!state.cancelled) this.scheduleTypingRefresh(state)
+      })
+    } catch {
+      this.stopTypingLocked(state.key)
+    }
+  }
+
+  private scheduleTypingRefresh(state: TypingState): void {
+    if (state.cancelled || this.typingTargets.get(state.key) !== state) return
+    const remaining = TYPING_MAX_MS - (Date.now() - state.startedAt)
+    if (remaining <= 0) {
+      this.stopTypingLocked(state.key)
+      return
+    }
+    if (state.timer) clearTimeout(state.timer)
+    state.timer = setTimeout(() => {
+      state.timer = undefined
+      void this.refreshTyping(state)
+    }, Math.min(TYPING_REFRESH_MS, remaining))
+    state.timer.unref?.()
+  }
+
+  private async refreshTyping(state: TypingState): Promise<void> {
+    if (state.cancelled || this.typingTargets.get(state.key) !== state || !this.session) {
+      this.stopTypingLocked(state.key)
+      return
+    }
+    try {
+      await this.withTypingLock(state.key, async () => {
+        if (state.cancelled || this.typingTargets.get(state.key) !== state) return
+        if (Date.now() - state.startedAt >= TYPING_MAX_MS) {
+          this.stopTypingLocked(state.key)
+          return
+        }
+        await this.sendTypingIndicator(state.peer)
+        if (!state.cancelled) this.scheduleTypingRefresh(state)
+      })
+    } catch {
+      this.stopTypingLocked(state.key)
+    }
+  }
+
+  private async sendTypingIndicator(peer: QqPeer): Promise<void> {
+    const session = this.session
+    if (!session) return
+    const bot = session.bot as unknown as {
+      apiClient?: { request: (token: string, method: string, path: string, body: unknown) => Promise<unknown> }
+      tokenManager?: { getAccessToken: (appId: string, secret: string) => Promise<string> }
+      creds?: { appId: string; clientSecret: string }
+    }
+    if (!bot.apiClient || !bot.tokenManager || !bot.creds) return
+    const token = await bot.tokenManager.getAccessToken(bot.creds.appId, bot.creds.clientSecret)
+    this.typingSeq = (this.typingSeq + 1) % 65536
+    if (!this.typingSeq) this.typingSeq = 1
+    const body: Record<string, unknown> = {
+      msg_type: 6,
+      input_notify: { input_type: 1, input_second: TYPING_DURATION_SEC },
+      msg_seq: this.typingSeq
+    }
+    if (peer.msgId) body.msg_id = peer.msgId
+    await bot.apiClient.request(token, 'POST', `/state/users/${peer.targetId}/messages`, body)
+  }
+
+  /* ------------------------------ 生命周期 ------------------------------ */
+
+  private onSessionClosed(session: ActiveSession, error?: unknown): void {
+    if (this.session !== session) return
+    this.stopAllTyping()
+    const message = error ? errorText(error) : '连接已关闭'
+    this.lastError = session.stopping ? '' : message
+    this.session = undefined
+    this.login = {
+      phase: 'idle',
+      message: session.stopping ? '已断开 QQ 机器人' : `QQ 机器人连接已断开：${message}`
+    }
+    this.emitStatus()
+  }
+
+  stopSession(): void {
+    const session = this.session
+    if (!session) return
+    this.stopAllTyping()
+    session.stopping = true
+    try {
+      session.bot.stop()
+    } catch {
+      // ignore
+    }
+    session.abort.abort()
+    this.session = undefined
+  }
+
+  async logout(): Promise<QqBotStatusView> {
+    this.loginNonce += 1
+    this.loginAbort?.abort()
+    this.loginAbort = undefined
+    this.stopSession()
+    this.opts.saveCreds(null)
+    this.lastError = ''
+    this.peer = undefined
+    this.login = { phase: 'idle', message: '已解绑并退出 QQ 机器人' }
+    this.emitStatus()
+    return this.statusView()
+  }
+
+  shutdown(): void {
+    this.loginNonce += 1
+    this.loginAbort?.abort()
+    this.loginAbort = undefined
+    this.stopSession()
+  }
+}

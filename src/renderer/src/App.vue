@@ -60,6 +60,7 @@ import { useWorkspaceStore } from './stores/workspaces'
 import { useRecentStore } from './stores/recent'
 import { useFileMetaStore } from './stores/fileMeta'
 import { useAcpStore } from './stores/acp'
+import { useRemoteStore } from './stores/remote'
 
 import TitleBar from './components/TitleBar.vue'
 import LeftPane from './components/left/LeftPane.vue'
@@ -76,6 +77,7 @@ import SettingsOverlay from './components/SettingsOverlay.vue'
 import { registerCommand } from './composables/useCommandPalette'
 import { openSettings, openPluginManager } from './composables/useGlobalActions'
 import { initRendererPlugins } from './plugins/loader'
+import { initAssistantBridge, disposeAssistantBridge } from './utils/assistantBridge'
 
 const { locale, t } = useI18n()
 const layout = useLayoutStore()
@@ -142,6 +144,22 @@ onMounted(async () => {
   // live state. Runs after the tab store loaded because session title updates
   // are mirrored onto the matching chat tab.
   void acpStore.init()
+  initAssistantBridge()
+
+  const remoteStore = useRemoteStore()
+  remoteStore.init()
+  void window.electronAPI
+    .remoteGetState()
+    .then((snap) => {
+      if (snap.config.launchIntoMir) {
+        layout.rightCollapsed = true
+        browserStore.deactivate()
+        webPageStore.selectWebPage(null)
+        void projectStore.setActiveProject(null)
+        remoteStore.activate()
+      }
+    })
+    .catch(() => {})
 
   // All stores loaded: notify status bar to initialize from current active tab
   window.dispatchEvent(new CustomEvent('statusbar-init'))
@@ -584,6 +602,7 @@ onUnmounted(() => {
   }
   for (const off of unsubs) off()
   unsubs.length = 0
+  disposeAssistantBridge()
   window.removeEventListener('keydown', handleGlobalKey)
   window.removeEventListener('mousemove', onMouseMove)
   endDragShield()

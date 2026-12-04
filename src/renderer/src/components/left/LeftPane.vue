@@ -14,6 +14,43 @@
         </div>
       </div>
 
+    <!-- Top-pinned Mir assistant / remote entry -->
+    <div class="left-remote-wrap" :class="{ active: remoteStore.active }">
+      <button
+        class="left-remote-btn"
+        type="button"
+        :title="remoteTooltip"
+        @click="openRemoteSession"
+      >
+        <span class="mir-avatar-wrap">
+          <svg class="mir-avatar" viewBox="0 0 28 28" width="22" height="22" aria-hidden="true">
+            <!-- Monochrome minimal companion head -->
+            <rect x="3" y="4" width="22" height="20" rx="7" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.4" />
+            <rect x="6.5" y="9" width="15" height="9" rx="4.5" fill="currentColor" fill-opacity="0.88" />
+            <!-- Eyes cut out in background color -->
+            <circle cx="11.2" cy="13.5" r="1.4" fill="var(--bg-primary, #11141b)" />
+            <circle cx="16.8" cy="13.5" r="1.4" fill="var(--bg-primary, #11141b)" />
+            <!-- Subtle smile -->
+            <path d="M12.2 20.5c1 .7 2.6.7 3.6 0" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+          </svg>
+          <span class="remote-dot" :class="remoteDotClass" />
+        </span>
+        <div class="remote-meta">
+          <span class="remote-name">Mir</span>
+          <span class="remote-sub">{{ remoteSubtitle }}</span>
+        </div>
+      </button>
+      <button
+        class="left-remote-gear"
+        type="button"
+        title="远程控制设置 / 扫码连接"
+        aria-label="远程控制设置"
+        @click.stop="openRemoteSettings"
+      >
+        <Icon name="settings" :size="13" />
+      </button>
+    </div>
+
     <!-- The browser panel is a regular, pinnable row (it lives in itemOrder /
          pinnedOrder like everything else) so it can be moved below any item. -->
     <div class="item-list">
@@ -155,11 +192,12 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, nextTick } from 'vue'
+import { ref, computed, nextTick, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useProjectStore, type Project } from '../../stores/projects'
 import { useWebPageStore, type WebPage } from '../../stores/webPages'
 import { useBrowserStore, type BrowserProject, PINNED_BROWSER_PROJECT_ID } from '../../stores/browser'
+import { useRemoteStore } from '../../stores/remote'
 import { useLayoutStore } from '../../stores/layout'
 import { useTabStore } from '../../stores/tabs'
 import { useContextMenu } from '../../composables/useContextMenu'
@@ -176,7 +214,64 @@ const layout = useLayoutStore()
 // Remember right-pane collapse state before entering webpage mode
 let rightCollapsedSnapshot = false
 const tabStore = useTabStore()
+const remoteStore = useRemoteStore()
 const { show: showMenu } = useContextMenu()
+
+const remoteDotClass = computed(() => {
+  const s = remoteStore.qqStatus
+  const w = remoteStore.webStatus
+  if ((s.loggedIn && s.ready) || w.running) return 'is-online'
+  if (s.login.phase === 'waiting' || s.loggedIn || w.phase === 'starting') return 'is-pending'
+  return 'is-idle'
+})
+
+const remoteSubtitle = computed(() => {
+  if (remoteStore.opening) return '正在打开远程会话…'
+  const s = remoteStore.qqStatus
+  const w = remoteStore.webStatus
+  if (w.running && s.loggedIn && s.ready) return 'Web 隧道 + QQ 在线'
+  if (w.running) return w.publicUrl ? 'Web 公网隧道在线' : 'Web 局域网在线'
+  if (s.loggedIn && s.ready) {
+    const agent = s.activeAgentId || 'mir-harness'
+    return remoteStore.sessionId ? `${agent} · QQ 实时同步` : `${agent} · 点击开启会话`
+  }
+  if (s.login.phase === 'waiting') return '等待手机 QQ 扫码…'
+  if (s.loggedIn) return '正在连接 QQ 网关…'
+  return '未开启 · 点击扫码连接'
+})
+
+const remoteTooltip = computed(() => {
+  const s = remoteStore.qqStatus
+  if (s.loggedIn) {
+    return `QQ 机器人 (${s.appId}) · 点击切换到远程会话`
+  }
+  return '点击打开远程会话 / 扫码绑定 QQ 机器人'
+})
+
+function openRemoteSettings(): void {
+  openSettings()
+  setTimeout(() => {
+    window.dispatchEvent(new CustomEvent('mir-settings-section', { detail: 'remote' }))
+  }, 30)
+}
+
+function openRemoteSession(): void {
+  if (projectStore.activeProject) rightCollapsedSnapshot = layout.rightCollapsed
+  layout.rightCollapsed = true
+  layout.persist()
+  browserStore.deactivate()
+  webPageStore.selectWebPage(null)
+  projectStore.setActiveProject(null)
+  remoteStore.activate()
+}
+
+onMounted(() => {
+  remoteStore.init()
+})
+
+onUnmounted(() => {
+  remoteStore.dispose()
+})
 
 // Discriminated union: `type` determines what `data` is, so template guards
 // like `item.type === 'webpage'` correctly narrow `item.data` to WebPage.
@@ -304,6 +399,7 @@ function unreadTitle(item: OrderedItem): string {
 }
 
 function onItemClick(item: OrderedItem) {
+  remoteStore.deactivate()
   if (item.type === 'project') {
     // Restore right-pane state that was saved before entering webpage mode
     layout.rightCollapsed = rightCollapsedSnapshot
@@ -1074,6 +1170,104 @@ function cancelEdit() { editing.value = false }
   padding: 6px 12px;
   font-size: var(--text-sm);
   white-space: nowrap;
+}
+.left-remote-wrap {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 4px 8px 6px;
+  padding: 2px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface, rgba(255, 255, 255, 0.03));
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.07));
+}
+.left-remote-wrap.active {
+  background: var(--accent-soft, rgba(11, 109, 169, 0.14));
+  border-color: var(--accent, rgba(11, 109, 169, 0.45));
+}
+.left-remote-btn {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--transition-fast) ease;
+}
+.left-remote-btn:hover {
+  background: var(--bg-hover);
+}
+.mir-avatar-wrap {
+  position: relative;
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--text-primary);
+}
+.mir-avatar {
+  display: block;
+}
+.remote-dot {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  border: 1.5px solid var(--bg-secondary, #14171f);
+  background: var(--text-faint, #6b7280);
+}
+.remote-dot.is-online {
+  background: #10b981;
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.2);
+}
+.remote-dot.is-pending {
+  background: #f59e0b;
+}
+.remote-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.remote-name {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.remote-sub {
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.left-remote-gear {
+  flex-shrink: 0;
+  width: 26px;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background var(--transition-fast) ease, color var(--transition-fast) ease;
+}
+.left-remote-gear:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 .left-footer {
   flex-shrink: 0;

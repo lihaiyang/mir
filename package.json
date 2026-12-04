@@ -39,7 +39,9 @@
     "@agentclientprotocol/sdk": "^0.21.1",
     "@types/iconv-lite": "^0.0.1",
     "@types/node": "^22.0.0",
+    "@types/qrcode": "^1.5.6",
     "@types/uuid": "^10.0.0",
+    "@types/ws": "^8.18.2",
     "@vitejs/plugin-vue": "^5.2.4",
     "electron": "^44.3.0",
     "electron-builder": "^26.8.1",
@@ -51,6 +53,8 @@
     "zod": "^3.25.76"
   },
   "dependencies": {
+    "@earendil-works/pi-coding-agent": "^1.7.0",
+    "@tencent-connect/qqbot-nodejs": "^1.0.6",
     "@types/markdown-it": "^14.1.2",
     "@vueuse/core": "^12.8.2",
     "@xterm/addon-fit": "^0.11.0",
@@ -66,10 +70,12 @@
     "node-pty": "^1.1.0",
     "path-browserify": "^1.0.1",
     "pinia": "^2.3.1",
+    "qrcode": "^1.5.4",
     "simple-git": "^3.30.0",
     "uuid": "^11.1.0",
     "vue": "^3.5.16",
-    "vue-i18n": "^9.14.4"
+    "vue-i18n": "^9.14.4",
+    "ws": "^8.23.1"
   },
   "build": {
     "appId": "com.mir.ide",

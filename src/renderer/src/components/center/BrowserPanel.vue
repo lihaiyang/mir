@@ -154,10 +154,10 @@
       </span>
     </div>
 
-    <!-- Webviews: one per tab, hidden ones keep compositor state -->
+    <!-- Webviews: one per tab, kept in stable DOM order so tab reordering never detaches <webview> -->
     <div class="bp-webviews">
       <div
-        v-for="tab in tabs"
+        v-for="tab in stableWebviewTabs"
         :key="tab.id"
         class="bp-webview-slot"
         :class="{ hidden: tab.id !== activeTabId }"
@@ -365,6 +365,25 @@ const bookmarkStore = useBookmarkStore()
 const settingsStore = useSettingsStore()
 
 const tabs = computed(() => browserStore.getTabs(props.projectId))
+
+// Keep <webview> DOM order append-only so dragging/reordering tabs never
+// detaches and re-attaches a <webview> element (which destroys its WebContents).
+const webviewOrder = ref<string[]>([])
+watch(() => tabs.value.map(t => t.id), (ids) => {
+  const present = new Set(ids)
+  const next = webviewOrder.value.filter(id => present.has(id))
+  for (const id of ids) {
+    if (!next.includes(id)) next.push(id)
+  }
+  webviewOrder.value = next
+}, { immediate: true })
+
+const stableWebviewTabs = computed(() => {
+  const byId = new Map(tabs.value.map(t => [t.id, t]))
+  return webviewOrder.value
+    .map(id => byId.get(id))
+    .filter((t): t is BrowserTabState => Boolean(t))
+})
 
 /** 每个标签页各自维护脚本菜单项（页面切换会重新注册） */
 const userScriptCommandsByTab = reactive<Record<string, UserScriptMenuCommand[]>>({})

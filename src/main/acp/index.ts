@@ -41,6 +41,7 @@ import {
   createSession,
   disconnectAgent,
   forgetSession,
+  archiveSession,
   getAgents,
   getHistory,
   getState,
@@ -215,6 +216,15 @@ export function registerAcpIpc(): void {
     'acp:forget-session',
     (_event, params: { agentId?: string, sessionId?: string } | undefined): Promise<void> =>
       forgetSession(requireAgentId(params), requireSessionId(params))
+  )
+
+  ipcMain.handle(
+    'acp:archive-session',
+    (
+      _event,
+      params: { agentId?: string, sessionId?: string, archived?: boolean } | undefined
+    ): AcpHistoryEntry | undefined =>
+      archiveSession(requireAgentId(params), requireSessionId(params), params?.archived !== false)
   )
 
   /* ------------------------------ 认证 ------------------------------- */

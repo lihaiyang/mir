@@ -195,7 +195,7 @@ async function playDefault(writer) {
 async function playToolFirst(writer) {
   await writer.frame(chunkFrame({ role: 'assistant' }))
   await writer.frame(
-    chunkFrame({ tool_calls: [{ index: 0, id: 'call_mock_1', type: 'function', function: { name: 'read_file', arguments: '' } }] })
+    chunkFrame({ tool_calls: [{ index: 0, id: 'call_mock_1', type: 'function', function: { name: 'read', arguments: '' } }] })
   )
   await writer.frame({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: '{"path":"package' } }] }, finish_reason: null }] })
   await writer.frame({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: '.json"}' } }] }, finish_reason: null }] })
@@ -516,9 +516,13 @@ async function main() {
     check('session/new 返回非空 sessionId', typeof sessionId === 'string' && sessionId.length > 0, `got ${JSON.stringify(sessionId)}`)
 
     const modes = session?.modes
-    checkEqual('modes.currentModeId === "ask"', modes?.currentModeId, 'ask')
+    checkEqual('modes.currentModeId === "workspace"', modes?.currentModeId, 'workspace')
     const modeIds = (modes?.availableModes ?? []).map((mode) => mode.id)
-    check('availableModes 含 ask 与 code', modeIds.includes('ask') && modeIds.includes('code'), `got ${JSON.stringify(modeIds)}`)
+    check(
+      'availableModes 含 readonly / workspace / full',
+      modeIds.includes('readonly') && modeIds.includes('workspace') && modeIds.includes('full'),
+      `got ${JSON.stringify(modeIds)}`
+    )
 
     const configOptions = Array.isArray(session?.configOptions) ? session.configOptions : []
     const modelOption = configOptions.find((option) => option.id === 'model')
@@ -622,13 +626,13 @@ async function main() {
     checkEqual('setSessionConfigOption 返回 thought_level.currentValue === "high"', updatedThought?.currentValue, 'high')
 
     agent.client.reset()
-    await withTimeout(agent.connection.setSessionMode({ sessionId, modeId: 'code' }), 10_000, 'setSessionMode')
+    await withTimeout(agent.connection.setSessionMode({ sessionId, modeId: 'full' }), 10_000, 'setSessionMode')
     const modeUpdateArrived = await waitFor(() => agent.client.ofKind('current_mode_update').length > 0, 3000)
     check('setSessionMode 后收到 current_mode_update', modeUpdateArrived)
     checkEqual(
-      'current_mode_update.currentModeId === "code"',
+      'current_mode_update.currentModeId === "full"',
       agent.client.ofKind('current_mode_update')[0]?.update?.currentModeId,
-      'code'
+      'full'
     )
 
     let invalidConfigError = null

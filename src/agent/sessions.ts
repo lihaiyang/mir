@@ -130,7 +130,10 @@ function normalizeConfig(raw: unknown): SessionConfigValues | null {
   const model = typeof raw.model === 'string' ? raw.model.trim() : ''
   if (!model) return null
   const thoughtLevel: ThoughtLevel = isThoughtLevel(raw.thoughtLevel) ? raw.thoughtLevel : 'max'
-  const mode: HarnessMode = raw.mode === 'code' ? 'code' : 'ask'
+  const mode: HarnessMode =
+    raw.mode === 'readonly' || raw.mode === 'workspace' || raw.mode === 'full'
+      ? raw.mode
+      : 'workspace'
   return { model, thoughtLevel, mode }
 }
 

@@ -1228,3 +1228,28 @@ export function applyUpdate(): void {
   if (!performPendingUpdate(true)) return
   app.quit()
 }
+
+export function getUpdaterInfo(): {
+  version: string
+  channel: 'dev' | 'release'
+  isPackaged: boolean
+  autoUpdateEnabled: boolean
+  hasPendingUpdate: boolean
+  downloadedVersion: string | null
+  busy: boolean
+  cacheDir: string
+  logPath: string
+} {
+  const version = app.getVersion()
+  return {
+    version,
+    channel: version.includes('-dev') ? 'dev' : 'release',
+    isPackaged: app.isPackaged,
+    autoUpdateEnabled: isAutoUpdateEnabled(),
+    hasPendingUpdate: hasPendingUpdate(),
+    downloadedVersion,
+    busy,
+    cacheDir: getCacheDir(),
+    logPath: getUpdaterLogPath()
+  }
+}
