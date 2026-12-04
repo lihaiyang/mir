@@ -583,15 +583,20 @@ function configuredMcpServers(): McpServer[] {
     }))
 }
 
-export async function createSession(agentId: string, cwd?: string): Promise<AcpSessionDetail> {
+export async function createSession(
+  agentId: string,
+  cwd?: string,
+  options?: { extraMcpServers?: McpServer[] }
+): Promise<AcpSessionDetail> {
   const runtime = await ensureAgentConnected(agentId)
   const connection = requireConnection(runtime)
   const workingDirectory = resolveCwd(cwd)
 
   try {
+    const mcpServers = [...configuredMcpServers(), ...(options?.extraMcpServers ?? [])]
     const response = await connection.newSession({
       cwd: workingDirectory,
-      mcpServers: configuredMcpServers()
+      mcpServers
     })
     const detail = buildDetail(runtime, response.sessionId, workingDirectory, {
       models: response.models ?? undefined,
@@ -627,7 +632,8 @@ export async function createSession(agentId: string, cwd?: string): Promise<AcpS
 export async function loadSession(
   agentId: string,
   sessionId: string,
-  cwd?: string
+  cwd?: string,
+  options?: { extraMcpServers?: McpServer[] }
 ): Promise<AcpSessionDetail> {
   const runtime = await ensureAgentConnected(agentId)
   if (!runtime.capabilities.loadSession) {
@@ -650,10 +656,11 @@ export async function loadSession(
   emitStatus(runtime)
 
   try {
+    const mcpServers = [...configuredMcpServers(), ...(options?.extraMcpServers ?? [])]
     const response = await connection.loadSession({
       sessionId,
       cwd: workingDirectory,
-      mcpServers: configuredMcpServers()
+      mcpServers
     })
 
     const current = sessions.get(sessionId)
@@ -1122,6 +1129,11 @@ export function getHistory(): AcpHistoryEntry[] {
 export async function forgetSession(agentId: string, sessionId: string): Promise<void> {
   removeHistory(agentId, sessionId)
   deleteChatItems(sessionId)
+}
+
+/** 归档或取消归档一条会话历史 */
+export function archiveSession(agentId: string, sessionId: string, archived: boolean): AcpHistoryEntry | undefined {
+  return patchHistory(agentId, sessionId, { archived })
 }
 
 export function respondPermission(requestId: string, optionId: string | null): void {

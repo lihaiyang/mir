@@ -91,7 +91,19 @@ class StdioMcpConnection {
       throw err
     }
 
-    const res = (await this.request('tools/call', { name, arguments: args })) as {
+    const abortPromise = new Promise<never>((_resolve, reject) => {
+      const onAbort = (): void => {
+        const err = new Error('操作已中止')
+        err.name = 'AbortError'
+        reject(err)
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+    })
+
+    const res = (await Promise.race([
+      this.request('tools/call', { name, arguments: args }),
+      abortPromise
+    ])) as {
       content?: Array<{ type?: string; text?: string }>
       isError?: boolean
     } | undefined
@@ -229,7 +241,15 @@ export class SessionMcpRegistry {
             run: async (_call, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> => {
               const title = `MCP: ${conn.serverName}/${desc.name}`
               const allowanceKey = `mcp:${conn.serverName}`
-              if (ctx.mode === 'ask' && !ctx.hasAllowance(allowanceKey)) {
+              if (ctx.mode === 'readonly') {
+                return {
+                  title: `MCP · ${server.name}/${desc.name}`,
+                  kind: 'other',
+                  text: '当前处于只读模式，禁止调用外部 MCP 工具。',
+                  isError: true
+                }
+              }
+              if (ctx.mode === 'workspace' && !ctx.hasAllowance(allowanceKey)) {
                 const outcome = await ctx.requestPermission({
                   title: `运行 MCP 工具 ${conn.serverName}/${desc.name}`,
                   kind: 'fetch',

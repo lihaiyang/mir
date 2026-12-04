@@ -25,6 +25,14 @@ import type {
   UserScriptDetail,
   UserScriptSummary
 } from '@shared/userscripts'
+import type {
+  QqBotStatusView,
+  RemoteConfig,
+  RemoteEvent,
+  RemoteStateSnapshot,
+  WebTunnelStatusView
+} from '@shared/remote'
+import type { AssistantCommandRequest, AssistantCommandResult } from '@shared/assistant'
 
 
 contextBridge.exposeInMainWorld('electronAPI', {
@@ -182,6 +190,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   acpListHistory: (): Promise<AcpHistoryEntry[]> => ipcRenderer.invoke('acp:list-history'),
   acpForgetSession: (agentId: string, sessionId: string): Promise<void> =>
     ipcRenderer.invoke('acp:forget-session', { agentId, sessionId }),
+  acpArchiveSession: (agentId: string, sessionId: string, archived: boolean): Promise<AcpHistoryEntry | undefined> =>
+    ipcRenderer.invoke('acp:archive-session', { agentId, sessionId, archived }),
   acpAuthenticate: (agentId: string, methodId: string): Promise<AcpAuthMethod[]> =>
     ipcRenderer.invoke('acp:authenticate', { agentId, methodId }),
   acpRespondPermission: (requestId: string, optionId: string | null): Promise<void> =>
@@ -242,5 +252,64 @@ contextBridge.exposeInMainWorld('electronAPI', {
   userscriptsOpenDir: (): Promise<void> => ipcRenderer.invoke('userscripts:open-dir'),
   userscriptsRescan: (): Promise<UserScriptSummary[]> => ipcRenderer.invoke('userscripts:rescan'),
   userscriptsRefreshCache: (id: string): Promise<UserScriptSummary> =>
-    ipcRenderer.invoke('userscripts:refresh-cache', id)
+    ipcRenderer.invoke('userscripts:refresh-cache', id),
+
+  // -------------------------------------------------------------------------
+  // Remote Control（手机远程控制 / QQ 机器人）— see src/shared/remote.ts
+  // -------------------------------------------------------------------------
+  remoteGetState: (): Promise<RemoteStateSnapshot> => ipcRenderer.invoke('remote:get-state'),
+  remoteSetConfig: (patch: Partial<RemoteConfig>): Promise<RemoteStateSnapshot> =>
+    ipcRenderer.invoke('remote:set-config', patch),
+  remoteQqLogin: (): Promise<QqBotStatusView> => ipcRenderer.invoke('remote:qq-login'),
+  remoteQqLogout: (): Promise<QqBotStatusView> => ipcRenderer.invoke('remote:qq-logout'),
+  remoteEnsureSession: (): Promise<string> => ipcRenderer.invoke('remote:ensure-session'),
+  remoteNewSession: (): Promise<string> => ipcRenderer.invoke('remote:new-session'),
+  remoteSwitchSession: (sessionId: string): Promise<string> =>
+    ipcRenderer.invoke('remote:switch-session', sessionId),
+  remoteArchiveSession: (sessionId: string, archived: boolean): Promise<string> =>
+    ipcRenderer.invoke('remote:archive-session', sessionId, archived),
+  remoteDeleteSession: (sessionId: string): Promise<string> =>
+    ipcRenderer.invoke('remote:delete-session', sessionId),
+  remoteWebStart: (): Promise<WebTunnelStatusView> => ipcRenderer.invoke('remote:web-start'),
+  remoteWebStop: (): Promise<WebTunnelStatusView> => ipcRenderer.invoke('remote:web-stop'),
+  remoteWebRotateToken: (): Promise<WebTunnelStatusView> => ipcRenderer.invoke('remote:web-rotate-token'),
+  remoteInstallCloudflared: (): Promise<WebTunnelStatusView> =>
+    ipcRenderer.invoke('remote:install-cloudflared'),
+  onRemoteEvent: (cb: (event: RemoteEvent) => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, event: RemoteEvent) => cb(event)
+    ipcRenderer.on('remote:event', listener)
+    return () => ipcRenderer.removeListener('remote:event', listener)
+  },
+
+  // -------------------------------------------------------------------------
+  // Mir Assistant Control Bridge — see src/shared/assistant.ts
+  // -------------------------------------------------------------------------
+  onAssistantCommand: (cb: (req: AssistantCommandRequest) => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, req: AssistantCommandRequest) => cb(req)
+    ipcRenderer.on('assistant:command', listener)
+    return () => ipcRenderer.removeListener('assistant:command', listener)
+  },
+  sendAssistantResult: (result: AssistantCommandResult): Promise<void> =>
+    ipcRenderer.invoke('assistant:result', result),
+  assistantBrowserTargets: (): Promise<
+    Array<{
+      targetId: number
+      kind: 'background' | 'webview'
+      attached: boolean
+      active: boolean
+      visible: boolean
+      url: string
+      title: string
+      capturedRequests: number
+    }>
+  > => ipcRenderer.invoke('assistant:browser-targets'),
+  assistantBrowserShow: (targetId: number, visible: boolean): Promise<{ targetId: number; visible: boolean }> =>
+    ipcRenderer.invoke('assistant:browser-show', targetId, visible),
+  assistantBrowserClose: (targetId: number): Promise<{ closed: number }> =>
+    ipcRenderer.invoke('assistant:browser-close', targetId),
+  assistantMemoryGet: (): Promise<{ path: string; content: string; count: number }> =>
+    ipcRenderer.invoke('assistant:memory-get'),
+  assistantMemorySave: (content: string): Promise<{ path: string; content: string; count: number }> =>
+    ipcRenderer.invoke('assistant:memory-save', content),
+  assistantMemoryOpenFile: (): Promise<string> => ipcRenderer.invoke('assistant:memory-open-file')
 })

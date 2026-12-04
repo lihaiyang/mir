@@ -25,6 +25,8 @@ if (process.env.ELECTRON_RENDERER_URL || app.getVersion().includes('-dev')) {
 import { setupIpcHandlers } from './ipc'
 import { killAllPtyProcesses } from './pty'
 import { shutdownAcp } from './acp'
+import { shutdownAssistantBridge } from './assistant'
+import { shutdownRemote } from './remote'
 import { initUpdater, checkForUpdateNow, setUpdaterStateListener, performPendingUpdate, hasPendingUpdate, openReleasesPage, UpdaterEvent } from './updater'
 import { registerPluginScheme, registerPluginProtocol, initMainPlugins } from './plugins'
 
@@ -466,6 +468,8 @@ let isApplyingUpdate = false
 app.on('before-quit', (event) => {
   // Kill every PTY child process so no shells outlive the app.
   killAllPtyProcesses()
+  shutdownAssistantBridge()
+  shutdownRemote()
   shutdownAcp()
   if (isApplyingUpdate) return
   if (process.platform !== 'darwin') return

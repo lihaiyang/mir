@@ -309,7 +309,11 @@ export const useAcpStore = defineStore('acp', () => {
         break
       }
       case 'session-created': {
-        ensureSessionState(event.session)
+        const state = ensureSessionState(event.session)
+        if (event.session.status === 'loading') {
+          replayingSessions.add(event.session.sessionId)
+          state.loading = true
+        }
         break
       }
       case 'session-updated': {
@@ -318,6 +322,11 @@ export const useAcpStore = defineStore('acp', () => {
         Object.assign(state.session, event.patch)
         if (event.patch.updatedAt) state.session.updatedAt = event.patch.updatedAt
         if (event.patch.title) syncTabTitle(event.sessionId, event.patch.title)
+        if (event.patch.status && event.patch.status !== 'loading' && replayingSessions.has(event.sessionId)) {
+          replayingSessions.delete(event.sessionId)
+          state.loading = false
+          finishStreaming(state)
+        }
         break
       }
       case 'session-removed': {

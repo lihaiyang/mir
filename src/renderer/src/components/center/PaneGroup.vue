@@ -27,9 +27,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useTabStore, type TabType } from '../../stores/tabs'
+import { useTabStore, type Tab, type TabType } from '../../stores/tabs'
 import { useProjectStore } from '../../stores/projects'
 import { resolveTabTitle } from '../../plugins/registries'
 import TabBar from './TabBar.vue'
@@ -48,7 +48,25 @@ const projectStore = useProjectStore()
 
 const tabs = computed(() => tabStore.getGroupTabs(props.projectId, props.groupId))
 const activeTabId = computed(() => tabStore.getGroupActiveTabId(props.projectId, props.groupId))
-const browserTabs = computed(() => tabs.value.filter(t => t.type === 'browser'))
+
+// Keep <BrowserTab>/<webview> DOM order append-only so tab reordering never
+// detaches and destroys the underlying WebContents.
+const browserTabOrder = ref<string[]>([])
+watch(() => tabs.value.filter(t => t.type === 'browser').map(t => t.id), (ids) => {
+  const present = new Set(ids)
+  const next = browserTabOrder.value.filter(id => present.has(id))
+  for (const id of ids) {
+    if (!next.includes(id)) next.push(id)
+  }
+  browserTabOrder.value = next
+}, { immediate: true })
+
+const browserTabs = computed(() => {
+  const byId = new Map(tabs.value.filter(t => t.type === 'browser').map(t => [t.id, t]))
+  return browserTabOrder.value
+    .map(id => byId.get(id))
+    .filter((t): t is Tab => Boolean(t))
+})
 const isFirstRow = computed(() => tabStore.getFirstRowPaneIds(props.projectId).includes(props.groupId))
 
 function onPaneFocus() {

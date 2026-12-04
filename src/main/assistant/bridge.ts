@@ -1,0 +1,1338 @@
+/**
+ * Mir 助理主进程控制桥（MirControlBridge）：
+ *
+ * 为 Mir 助理提供全量 IDE 操控能力：
+ * - 应用元信息（版本号/运行环境/路径）、系统剪贴板、系统文件打开、设置读写
+ * - 工作区/项目/标签页/分屏/编辑器上下文/可见终端/Git
+ * - ACP Agent 调度、历史会话检索、挂起权限审批、长期记忆
+ * - 内置浏览器/独立网页操控、窗口截图
+ */
+import { app, BrowserWindow, clipboard, ipcMain, shell } from 'electron'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import http from 'node:http'
+import { homedir } from 'node:os'
+import { dirname, join } from 'node:path'
+import type { McpServer } from '@agentclientprotocol/sdk'
+import type { AcpEvent } from '../../shared/acp'
+import type { AssistantCommandRequest, AssistantCommandResult } from '../../shared/assistant'
+import { getAcpConfig } from '../acp/config'
+import { searchChatItems } from '../acp/chatStore'
+import { addAcpEventListener } from '../acp/events'
+import { readHarnessConfig } from '../acp/harnessConfig'
+import { getPendingPermissions, respondPermission as settlePermission } from '../acp/handlers/permission'
+import {
+  cancelPrompt as cancelAcpPrompt,
+  closeSession as closeAcpSession,
+  createSession as createAcpSession,
+  getAgents as getAcpAgents,
+  getHistory as getAcpHistory,
+  getState as getAcpState,
+  sendPrompt as sendAcpPrompt
+} from '../acp/sessionManager'
+import { runGitCommand } from '../git'
+import {
+  installPluginFromDir,
+  installPluginFromGit,
+  listPluginsForRenderer,
+  setPluginEnabled,
+  uninstallPlugin
+} from '../plugins'
+import { getRemoteState, startWebTunnel, stopWebTunnel } from '../remote/gateway'
+import {
+  applyUpdate,
+  checkForUpdateNow,
+  getUpdaterInfo,
+  openReleasesPage,
+  setAutoUpdate
+} from '../updater'
+import {
+  installUserScript,
+  listUserScripts,
+  refreshUserScriptCache,
+  removeUserScript,
+  setUserScriptEnabled
+} from '../userscripts'
+import {
+  ensureAssistantMemoryFile,
+  forgetAssistantMemory,
+  readAssistantMemory,
+  rememberAssistantMemory,
+  writeAssistantMemory
+} from './memory'
+import { getMirArchitecture, listMirDocs, readMirDoc } from './selfDocs'
+import {
+  attachExistingTarget,
+  captureTargetScreenshot,
+  clearTargetNetwork,
+  closeBrowserTarget,
+  evalTargetJs,
+  getTargetCookies,
+  getTargetNetworkDetail,
+  listBrowserTargets,
+  openBackgroundTab,
+  queryTargetNetwork,
+  queryTargetWsFrames,
+  readTargetPage,
+  setTargetHeaders,
+  showBrowserTarget,
+  shutdownBrowserInspector
+} from './browserInspector'
+
+interface ToolDescriptor {
+  name: string
+  description: string
+  inputSchema: Record<string, unknown>
+}
+
+interface PendingRendererCall {
+  resolve: (value: unknown) => void
+  reject: (err: Error) => void
+  timer: ReturnType<typeof setTimeout>
+}
+
+const RENDERER_CALL_TIMEOUT_MS = 25_000
+const AGENT_CALL_TIMEOUT_MS = 180_000
+const SCREENSHOT_DIR = join(homedir(), '.mir', 'screenshots')
+
+let server: http.Server | null = null
+let port = 0
+let token = ''
+let ipcRegistered = false
+const pendingCalls = new Map<string, PendingRendererCall>()
+
+function mainWindow(): BrowserWindow {
+  const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find((w) => !w.isDestroyed())
+  if (!win) throw new Error('MIR 主窗口未打开')
+  return win
+}
+
+function callRenderer(action: AssistantCommandRequest['action'], params: Record<string, unknown> = {}): Promise<unknown> {
+  const win = mainWindow()
+  const requestId = randomUUID()
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      pendingCalls.delete(requestId)
+      reject(new Error(`渲染进程执行 ${action} 超时`))
+    }, RENDERER_CALL_TIMEOUT_MS)
+    pendingCalls.set(requestId, { resolve, reject, timer })
+    const req: AssistantCommandRequest = { requestId, action, params }
+    win.webContents.send('assistant:command', req)
+  })
+}
+
+function okText(data: unknown): { text: string; isError?: boolean } {
+  const text = typeof data === 'string' ? data : JSON.stringify(data, null, 2)
+  return { text }
+}
+
+function errText(message: string): { text: string; isError: true } {
+  return { text: message, isError: true }
+}
+
+function strArg(args: Record<string, unknown>, key: string): string {
+  const v = args[key]
+  return typeof v === 'string' ? v.trim() : ''
+}
+
+function boolArg(args: Record<string, unknown>, key: string): boolean | undefined {
+  const v = args[key]
+  return typeof v === 'boolean' ? v : undefined
+}
+
+function numArg(args: Record<string, unknown>, key: string): number | undefined {
+  const v = args[key]
+  return typeof v === 'number' && Number.isFinite(v) ? v : undefined
+}
+
+/* -------------------------------------------------------------------------- */
+/* 工具定义                                                                    */
+/* -------------------------------------------------------------------------- */
+
+const TOOLS: ToolDescriptor[] = [
+  // 1. 应用信息、设置、剪贴板、系统调用
+  {
+    name: 'mir_app_info',
+    description: '获取 MIR 应用版本号、发行通道（dev 版 / release 正式版）、是否打包、Electron/Node/Chrome 版本、平台架构及系统路径。',
+    inputSchema: { type: 'object', properties: {} }
+  },
+  {
+    name: 'mir_architecture',
+    description: '查询 MIR 自己的实现方案、架构设计、模块职责、文件路径与完整工具清单（即使在打包版中也可随时自省回答用户关于 MIR 的任何原理问题）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        topic: {
+          type: 'string',
+          enum: ['overview', 'pi-harness', 'acp', 'assistant', 'remote', 'updater', 'plugins-userscripts', 'workspace-ui', 'all'],
+          description: '要查询的模块主题，传 all 可获取全部实现方案'
+        }
+      }
+    }
+  },
+  {
+    name: 'mir_docs',
+    description: '列出或读取 MIR 仓库内置的架构与使用文档（README.md、docs/acp-client.md、docs/mir-harness.md 等）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'read'] },
+        name: { type: 'string', description: 'action=read 时的文档名，如 docs/acp-client.md' }
+      },
+      required: ['action']
+    }
+  },
+  {
+    name: 'mir_updater',
+    description: '管理 MIR 版本与更新：status（查看当前 dev/正式版状态与待安装更新）、list_releases（拉取 GitHub 正式版与 dev 版列表）、check（检查并下载更新）、apply（安装已下载的更新并重启）、set_auto_update（开关自动更新）、open_releases（打开发布页）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['status', 'list_releases', 'check', 'apply', 'set_auto_update', 'open_releases']
+        },
+        enabled: { type: 'boolean', description: 'action=set_auto_update 时使用' }
+      },
+      required: ['action']
+    }
+  },
+  {
+    name: 'mir_settings_get',
+    description: '读取 MIR 当前的全部用户设置（主题、语言、字体、终端 Shell、编辑器设置等）。',
+    inputSchema: { type: 'object', properties: {} }
+  },
+  {
+    name: 'mir_settings_set',
+    description: '修改 MIR 设置（传入需要更新的字段，如 theme、language、fontSize、terminalShell 等）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        patch: { type: 'object', description: '要更新的设置键值对' }
+      },
+      required: ['patch']
+    }
+  },
+  {
+    name: 'mir_clipboard',
+    description: '读取或写入系统剪贴板文本。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['read', 'write'] },
+        text: { type: 'string', description: 'action=write 时要写入剪贴板的文本' }
+      },
+      required: ['action']
+    }
+  },
+  {
+    name: 'mir_open_external',
+    description: '使用系统默认应用打开文件/URL，或在 Finder/文件管理器中定位显示该文件。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: '文件/目录路径或 URL' },
+        revealInFolder: { type: 'boolean', description: 'true 则在 Finder 中定位，false 则直接打开' }
+      },
+      required: ['path']
+    }
+  },
+
+  // 2. 全局感知、项目与标签页操控
+  {
+    name: 'mir_get_state',
+    description: '获取整个 MIR IDE 的实时状态快照：所有项目、当前激活项目、打开的标签页、浏览器状态、独立网页与运行中的 ACP 会话。',
+    inputSchema: { type: 'object', properties: {} }
+  },
+  {
+    name: 'mir_get_editor_context',
+    description: '读取当前激活 Monaco 编辑器的文件路径、光标行列号与选中文本。',
+    inputSchema: { type: 'object', properties: {} }
+  },
+  {
+    name: 'mir_switch_project',
+    description: '切换当前激活的项目（可传 projectId、项目名或路径）。',
+    inputSchema: {
+      type: 'object',
+      properties: { target: { type: 'string', description: '项目 ID、名称或目录路径' } },
+      required: ['target']
+    }
+  },
+  {
+    name: 'mir_add_project',
+    description: '将本机已存在的目录添加为 MIR 左栏项目并激活。',
+    inputSchema: {
+      type: 'object',
+      properties: { path: { type: 'string', description: '绝对目录路径' } },
+      required: ['path']
+    }
+  },
+  {
+    name: 'mir_manage_project',
+    description: '管理左栏项目：重命名（rename）、置顶/取消置顶（pin）、移除（remove）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['rename', 'pin', 'remove'] },
+        target: { type: 'string', description: '项目 ID、名称或目录路径' },
+        name: { type: 'string', description: 'action=rename 时的新名称' },
+        pinned: { type: 'boolean', description: 'action=pin 时可选指定 true/false' }
+      },
+      required: ['action', 'target']
+    }
+  },
+  {
+    name: 'mir_open_file',
+    description: '在指定项目（默认当前激活项目）的编辑器中打开文件，并可跳转到指定行。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        filePath: { type: 'string', description: '文件绝对路径' },
+        line: { type: 'number', description: '可选：跳转行号（1-based）' },
+        projectId: { type: 'string', description: '可选：目标项目 ID' }
+      },
+      required: ['filePath']
+    }
+  },
+  {
+    name: 'mir_open_diff',
+    description: '在编辑器中打开指定文件的 Git Diff 对比视图。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        filePath: { type: 'string', description: '文件绝对路径或相对仓库路径' },
+        staged: { type: 'boolean', description: '是否查看 staged 差异，默认 false' },
+        projectId: { type: 'string', description: '可选：目标项目 ID' }
+      },
+      required: ['filePath']
+    }
+  },
+  {
+    name: 'mir_tab_manage',
+    description: '管理项目中间区域的标签页与分屏：list（列出）、activate（切换）、close（关闭）、rename（重命名）、split（分屏）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        op: { type: 'string', enum: ['list', 'activate', 'close', 'rename', 'split'] },
+        projectId: { type: 'string', description: '可选：项目 ID，默认当前激活项目' },
+        tabId: { type: 'string', description: 'activate/close/rename 时必填' },
+        title: { type: 'string', description: 'rename 时的新标题' },
+        direction: { type: 'string', enum: ['horizontal', 'vertical'], description: 'split 方向' }
+      },
+      required: ['op']
+    }
+  },
+  {
+    name: 'mir_set_layout',
+    description: '控制 MIR 左右面板的展开/折叠以及右侧面板切换（files/git/search/acp）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        leftCollapsed: { type: 'boolean' },
+        rightCollapsed: { type: 'boolean' },
+        rightActivePanel: { type: 'string', enum: ['files', 'git', 'search', 'acp'] }
+      }
+    }
+  },
+  {
+    name: 'mir_notify',
+    description: '在 MIR 桌面右下角弹出通知提示。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        text: { type: 'string', description: '通知内容' },
+        type: { type: 'string', enum: ['info', 'success', 'error'], description: '通知类型，默认 info' }
+      },
+      required: ['text']
+    }
+  },
+
+  // 3. 终端与 Git
+  {
+    name: 'mir_terminal_list',
+    description: '列出所有项目下当前打开的桌面 xterm 终端标签页及其工作目录。',
+    inputSchema: { type: 'object', properties: {} }
+  },
+  {
+    name: 'mir_terminal_exec',
+    description: '在指定项目下打开（或复用）桌面可见的 xterm 终端标签页，并在其中执行命令，让用户实时看到输出。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        command: { type: 'string', description: '要执行的 shell 命令' },
+        projectId: { type: 'string', description: '可选：目标项目 ID' }
+      },
+      required: ['command']
+    }
+  },
+  {
+    name: 'mir_terminal_close',
+    description: '关闭指定的桌面终端标签页。',
+    inputSchema: {
+      type: 'object',
+      properties: { tabId: { type: 'string', description: '终端标签页 ID' } },
+      required: ['tabId']
+    }
+  },
+  {
+    name: 'mir_git',
+    description: '对指定项目仓库执行 Git 操作（status、diff、diffStaged、log、branches、stage、stageAll、commit、checkout、createBranch、pull、push、stashPush、stashPop）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cwd: { type: 'string', description: '仓库目录路径' },
+        action: {
+          type: 'string',
+          enum: ['status', 'diff', 'diffStaged', 'log', 'branches', 'stage', 'stageAll', 'commit', 'checkout', 'createBranch', 'pull', 'push', 'stashPush', 'stashPop']
+        },
+        arg: { type: 'string', description: '可选参数（如文件路径、commit message 或分支名）' }
+      },
+      required: ['cwd', 'action']
+    }
+  },
+
+  // 4. ACP、多 Agent 调度、历史与权限
+  {
+    name: 'mir_list_agents',
+    description: '列出 MIR 已配置的所有 ACP Agent（如 mir-harness、pi、deepseek-harness）及当前活跃会话。',
+    inputSchema: { type: 'object', properties: {} }
+  },
+  {
+    name: 'mir_acp_config',
+    description: '读取 MIR 的 ACP 全局配置（含 MCP Servers 列表）以及内置 MIR Harness 的模型/接口配置。',
+    inputSchema: { type: 'object', properties: {} }
+  },
+  {
+    name: 'mir_acp_history',
+    description: '列出历史 ACP 会话记录，或按关键词全文检索历史聊天内容。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: '可选：检索关键词；留空则返回历史会话列表' }
+      }
+    }
+  },
+  {
+    name: 'mir_spawn_agent',
+    description: '在指定项目目录创建一个新的专业 ACP Agent 会话（如指派 pi 或其他 Agent 干活），返回 sessionId。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        agentId: { type: 'string', description: 'Agent ID，如 pi、mir-harness、deepseek-harness' },
+        cwd: { type: 'string', description: '工作目录路径' }
+      },
+      required: ['agentId', 'cwd']
+    }
+  },
+  {
+    name: 'mir_ask_agent',
+    description: '向指定的专业 ACP Agent 会话发送任务指令并等待其完成，返回该 Agent 的完整执行结果。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string', description: '目标会话 ID' },
+        prompt: { type: 'string', description: '派发给该 Agent 的任务描述' }
+      },
+      required: ['sessionId', 'prompt']
+    }
+  },
+  {
+    name: 'mir_acp_session_control',
+    description: '中止（cancel）正在执行的 ACP 会话，或关闭（close）指定会话。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string', description: '会话 ID' },
+        action: { type: 'string', enum: ['cancel', 'close'] }
+      },
+      required: ['sessionId', 'action']
+    }
+  },
+  {
+    name: 'mir_acp_permissions',
+    description: '查看当前所有挂起等待确认的 ACP 权限请求（list），或代为批准/拒绝指定请求（resolve）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'resolve'] },
+        requestId: { type: 'string', description: 'action=resolve 时必填' },
+        optionId: { type: 'string', description: 'action=resolve 时选中的 optionId，传空则拒绝/取消' }
+      },
+      required: ['action']
+    }
+  },
+
+  // 5. 长期记忆
+  {
+    name: 'mir_remember',
+    description:
+      '将用户明确要求记住的信息，或助理主动发现的有价值长期偏好、项目约定、环境信息与重要事实写入 Mir 跨会话长期记忆（~/.mir/assistant-memory.md）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        note: { type: 'string', description: '要记住的精炼信息（或 replaceAll=true 时的完整 Markdown）' },
+        category: { type: 'string', description: '可选分类标题，如：用户偏好 / 项目约定 / 重要事实 / 常用路径' },
+        replaceAll: { type: 'boolean', description: '是否整体覆盖记忆文件（默认 false，追加一条并自动去重）' }
+      },
+      required: ['note']
+    }
+  },
+  {
+    name: 'mir_recall',
+    description: '读取 Mir 助理的跨会话长期记忆（~/.mir/assistant-memory.md）。',
+    inputSchema: { type: 'object', properties: {} }
+  },
+  {
+    name: 'mir_forget',
+    description: '根据关键词或内容片段从 Mir 长期记忆中删除过时、错误或用户要求遗忘的条目。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: '要匹配的关键词或记忆内容片段' }
+      },
+      required: ['query']
+    }
+  },
+
+  // 6. 后台静默浏览器、网络抓包逆向、独立网页与截图
+  {
+    name: 'mir_browser_open',
+    description: '在后台静默新建托管浏览器标签页（或指定 targetId 跳转），与内置浏览器共享登录态，绝不抢占桌面焦点；自动挂载 CDP 网络抓包。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: '要访问的网页 URL' },
+        targetId: { type: 'number', description: '可选：已有受控 targetId；不传则新建独立后台标签页' }
+      },
+      required: ['url']
+    }
+  },
+  {
+    name: 'mir_browser_targets',
+    description: '列出所有后台托管浏览器标签页与当前已打开的 <webview> 标签页（含 targetId、URL、标题、已抓包数）。',
+    inputSchema: { type: 'object', properties: {} }
+  },
+  {
+    name: 'mir_browser_attach',
+    description: '显式附着到某个已打开的 <webview> 标签页（传入 targetId），开启后台 CDP 网络监听与逆向分析，不切换前台焦点。',
+    inputSchema: {
+      type: 'object',
+      properties: { targetId: { type: 'number', description: '从 mir_browser_targets 获取的 targetId' } },
+      required: ['targetId']
+    }
+  },
+  {
+    name: 'mir_browser_read',
+    description: '后台静默读取受控标签页的 URL、标题和正文文本摘要。',
+    inputSchema: {
+      type: 'object',
+      properties: { targetId: { type: 'number', description: '可选：目标 targetId，默认当前活跃受控页' } }
+    }
+  },
+  {
+    name: 'mir_browser_eval',
+    description: '在后台受控标签页中执行 JavaScript（支持 Promise 与返回值），用于页面交互、逆向调试加密函数或提取 DOM。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        code: { type: 'string', description: '要在网页上下文执行的 JS 代码' },
+        targetId: { type: 'number', description: '可选：目标 targetId' }
+      },
+      required: ['code']
+    }
+  },
+  {
+    name: 'mir_browser_network_list',
+    description: '查询受控标签页捕获的 HTTP/HTTPS 网络请求列表（支持按 URL 关键词、Method、状态码、资源类型过滤，或清空缓冲）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        targetId: { type: 'number' },
+        urlFilter: { type: 'string', description: 'URL 包含关键词' },
+        method: { type: 'string', description: '如 GET / POST' },
+        status: { type: 'number', description: '如 200 / 403' },
+        resourceType: { type: 'string', description: '如 XHR / Fetch / Script / Document' },
+        limit: { type: 'number', description: '返回最近条数，默认 50' },
+        clear: { type: 'boolean', description: '为 true 时清空当前抓包缓冲区' }
+      }
+    }
+  },
+  {
+    name: 'mir_browser_network_detail',
+    description: '获取单条捕获请求的完整详情：请求头、POST Payload、响应头、Response Body 以及 JS 发起调用栈（initiator）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        requestId: { type: 'string', description: '从 mir_browser_network_list 获取的 requestId' },
+        targetId: { type: 'number' }
+      },
+      required: ['requestId']
+    }
+  },
+  {
+    name: 'mir_browser_ws_frames',
+    description: '查询受控标签页捕获的 WebSocket 实时收发帧。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        targetId: { type: 'number' },
+        limit: { type: 'number' }
+      }
+    }
+  },
+  {
+    name: 'mir_browser_cookies',
+    description: '通过 CDP 读取受控标签页的 Cookie 列表（含 HttpOnly）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        targetId: { type: 'number' },
+        urls: { type: 'array', items: { type: 'string' }, description: '可选：过滤指定 URL' }
+      }
+    }
+  },
+  {
+    name: 'mir_browser_set_headers',
+    description: '为受控标签页注入自定义额外 HTTP 请求头（如伪造 User-Agent / Token）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        headers: { type: 'object', description: '键值对请求头' },
+        targetId: { type: 'number' }
+      },
+      required: ['headers']
+    }
+  },
+  {
+    name: 'mir_browser_screenshot',
+    description: '后台截取受控浏览器标签页画面并保存为 PNG（不显示窗口、不抢焦点）。',
+    inputSchema: {
+      type: 'object',
+      properties: { targetId: { type: 'number' } }
+    }
+  },
+  {
+    name: 'mir_browser_show',
+    description: '显示或隐藏后台托管的浏览器窗口（需要用户查看页面或手动扫码登录时使用）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        targetId: { type: 'number' },
+        visible: { type: 'boolean', description: 'true 显示窗口，false 隐藏回后台，默认 true' }
+      }
+    }
+  },
+  {
+    name: 'mir_browser_close',
+    description: '关闭后台托管标签页，或断开对已有 <webview> 的 CDP 调试附着。',
+    inputSchema: {
+      type: 'object',
+      properties: { targetId: { type: 'number' } }
+    }
+  },
+  {
+    name: 'mir_browser_tabs',
+    description: '管理 MIR 内置浏览器标签页：list（列出）、activate（切换）、close（关闭）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        op: { type: 'string', enum: ['list', 'activate', 'close'] },
+        tabId: { type: 'string', description: 'activate/close 时必填' }
+      },
+      required: ['op']
+    }
+  },
+  {
+    name: 'mir_webpage_list',
+    description: '列出左栏中保存的所有独立网页（如大象等内置 WebApp）。',
+    inputSchema: { type: 'object', properties: {} }
+  },
+  {
+    name: 'mir_webpage_open',
+    description: '切换到左栏指定的独立网页（按 id、标题或 URL 匹配）。',
+    inputSchema: {
+      type: 'object',
+      properties: { target: { type: 'string', description: '网页 ID、标题关键词或 URL' } },
+      required: ['target']
+    }
+  },
+  {
+    name: 'mir_capture_screenshot',
+    description: '截取当前 MIR 桌面窗口的实时画面并保存为 PNG 文件，返回图片路径与尺寸。',
+    inputSchema: { type: 'object', properties: {} }
+  },
+
+  // 7. 插件、油猴脚本与远程控制
+  {
+    name: 'mir_plugins',
+    description: '管理 MIR 插件：list（列出）、enable/disable（启停）、install_dir（从本地目录安装）、install_git（从 Git 仓库安装）、uninstall（卸载）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'enable', 'disable', 'install_dir', 'install_git', 'uninstall'] },
+        pluginId: { type: 'string', description: 'enable/disable/uninstall 时必填' },
+        srcDir: { type: 'string', description: 'install_dir 时的本地目录路径' },
+        gitUrl: { type: 'string', description: 'install_git 时的仓库地址' },
+        subPath: { type: 'string', description: 'install_git 时可选的子目录' }
+      },
+      required: ['action']
+    }
+  },
+  {
+    name: 'mir_userscripts',
+    description: '管理 MIR 油猴脚本：list（列出）、enable/disable（启停）、install（传入源码安装）、refresh（刷新远程缓存/更新）、remove（删除）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'enable', 'disable', 'install', 'refresh', 'remove'] },
+        id: { type: 'string', description: 'enable/disable/refresh/remove 时必填' },
+        source: { type: 'string', description: 'install 时的脚本源码' }
+      },
+      required: ['action']
+    }
+  },
+  {
+    name: 'mir_remote_control',
+    description: '查看远程控制（QQ 机器人与 Web 隧道）当前状态，或启停手机 Web 控制台隧道。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['status', 'start_web', 'stop_web'] }
+      },
+      required: ['action']
+    }
+  }
+]
+
+/* -------------------------------------------------------------------------- */
+/* 工具执行                                                                    */
+/* -------------------------------------------------------------------------- */
+
+async function askAgentAndWait(sessionId: string, prompt: string): Promise<string> {
+  let reply = ''
+  const tools: string[] = []
+  let resolveWait!: (value: string) => void
+  let rejectWait!: (err: Error) => void
+
+  const waitPromise = new Promise<string>((resolve, reject) => {
+    resolveWait = resolve
+    rejectWait = reject
+  })
+
+  const timer = setTimeout(() => {
+    dispose()
+    rejectWait(new Error(`等待子 Agent (${sessionId}) 完成超时`))
+  }, AGENT_CALL_TIMEOUT_MS)
+
+  const dispose = addAcpEventListener((event: AcpEvent) => {
+    if (event.type === 'session-update' && event.sessionId === sessionId) {
+      const u = event.update
+      if (u.sessionUpdate === 'agent_message_chunk' && u.content.type === 'text') {
+        reply += u.content.text
+      } else if (u.sessionUpdate === 'tool_call') {
+        tools.push(u.title || u.toolCallId)
+      }
+      return
+    }
+    if (event.type === 'prompt-end' && event.sessionId === sessionId) {
+      clearTimeout(timer)
+      dispose()
+      if (event.error) {
+        rejectWait(new Error(event.error))
+      } else {
+        const header = tools.length ? `[调用工具: ${tools.join(', ')}]\n\n` : ''
+        resolveWait(`${header}${reply.trim() || '(无文本输出)'}`)
+      }
+    }
+  })
+
+  try {
+    await sendAcpPrompt(sessionId, [{ type: 'text', text: prompt }])
+  } catch (err) {
+    clearTimeout(timer)
+    dispose()
+    throw err
+  }
+
+  return waitPromise
+}
+
+async function executeTool(name: string, args: Record<string, unknown>): Promise<{ text: string; isError?: boolean }> {
+  try {
+    switch (name) {
+      // 1. 应用信息、设置、剪贴板、系统调用
+      case 'mir_app_info': {
+        const updater = getUpdaterInfo()
+        return okText({
+          name: app.getName(),
+          version: updater.version,
+          channel: updater.channel,
+          isPackaged: updater.isPackaged,
+          isDevRuntime: Boolean(process.env.ELECTRON_RENDERER_URL),
+          hasPendingUpdate: updater.hasPendingUpdate,
+          downloadedVersion: updater.downloadedVersion,
+          harnessEngine: {
+            name: 'pi-coding-agent',
+            package: '@earendil-works/pi-coding-agent',
+            codemodeEnabled: true,
+            adapter: 'src/agent/piEngine.ts'
+          },
+          platform: process.platform,
+          arch: process.arch,
+          versions: {
+            electron: process.versions.electron,
+            node: process.versions.node,
+            chrome: process.versions.chrome
+          },
+          paths: {
+            appPath: app.getAppPath(),
+            userData: app.getPath('userData'),
+            home: app.getPath('home'),
+            documents: app.getPath('documents'),
+            desktop: app.getPath('desktop'),
+            downloads: app.getPath('downloads')
+          }
+        })
+      }
+      case 'mir_architecture': {
+        const topic = strArg(args, 'topic') || 'all'
+        return okText(
+          getMirArchitecture(
+            topic,
+            TOOLS.map((t) => `${t.name}: ${t.description}`)
+          )
+        )
+      }
+      case 'mir_docs': {
+        const action = strArg(args, 'action')
+        if (action === 'list') return okText(listMirDocs())
+        if (action === 'read') {
+          const docName = strArg(args, 'name')
+          if (!docName) return errText('缺少文档 name')
+          return okText(readMirDoc(docName))
+        }
+        return errText(`未知文档操作：${action}`)
+      }
+      case 'mir_updater': {
+        const action = strArg(args, 'action')
+        if (action === 'status') return okText(getUpdaterInfo())
+        if (action === 'check') {
+          await checkForUpdateNow(true)
+          return okText(getUpdaterInfo())
+        }
+        if (action === 'apply') {
+          const info = getUpdaterInfo()
+          if (!info.hasPendingUpdate) {
+            return errText('当前没有已下载待安装的更新，请先执行 check 检查并下载更新。')
+          }
+          setTimeout(() => applyUpdate(), 200)
+          return okText({ applying: true, downloadedVersion: info.downloadedVersion })
+        }
+        if (action === 'set_auto_update') {
+          const enabled = boolArg(args, 'enabled')
+          if (enabled === undefined) return errText('缺少 enabled 参数')
+          setAutoUpdate(enabled)
+          return okText(getUpdaterInfo())
+        }
+        if (action === 'open_releases') {
+          openReleasesPage()
+          return okText({ opened: true })
+        }
+        if (action === 'list_releases') {
+          const res = await fetch('https://api.github.com/repos/lihaiyang/mir/releases?per_page=10', {
+            headers: { accept: 'application/vnd.github+json', 'user-agent': 'mir-assistant' }
+          })
+          if (!res.ok) return errText(`拉取 GitHub Releases 失败：HTTP ${res.status}`)
+          const list = (await res.json()) as Array<{
+            tag_name?: string
+            name?: string
+            prerelease?: boolean
+            published_at?: string
+            html_url?: string
+            assets?: Array<{ name?: string; browser_download_url?: string; size?: number }>
+          }>
+          return okText(
+            list.map((r) => ({
+              tag: r.tag_name,
+              name: r.name,
+              channel: r.prerelease || String(r.tag_name || '').startsWith('dev-') ? 'dev' : 'release',
+              publishedAt: r.published_at,
+              url: r.html_url,
+              assets: (r.assets ?? []).map((a) => ({ name: a.name, url: a.browser_download_url, size: a.size }))
+            }))
+          )
+        }
+        return errText(`未知更新操作：${action}`)
+      }
+      case 'mir_settings_get':
+        return okText(await callRenderer('settings_get'))
+      case 'mir_settings_set':
+        return okText(await callRenderer('settings_set', { patch: args.patch ?? {} }))
+      case 'mir_clipboard': {
+        const action = strArg(args, 'action')
+        if (action === 'read') return okText(clipboard.readText())
+        if (action === 'write') {
+          clipboard.writeText(strArg(args, 'text'))
+          return okText({ written: true })
+        }
+        return errText(`未知剪贴板操作：${action}`)
+      }
+      case 'mir_open_external': {
+        const target = strArg(args, 'path')
+        if (!target) return errText('缺少 path')
+        if (boolArg(args, 'revealInFolder')) {
+          shell.showItemInFolder(target)
+          return okText({ revealed: target })
+        }
+        const errMsg = await shell.openPath(target)
+        if (errMsg) return errText(errMsg)
+        return okText({ opened: target })
+      }
+
+      // 2. 全局感知、项目与标签页
+      case 'mir_get_state': {
+        const ui = await callRenderer('get_state')
+        const acp = getAcpState()
+        return okText({ version: app.getVersion(), ui, acpSessions: acp.sessions, acpAgents: acp.agents })
+      }
+      case 'mir_get_editor_context':
+        return okText(await callRenderer('get_editor_context'))
+      case 'mir_switch_project':
+        return okText(await callRenderer('switch_project', { target: strArg(args, 'target') }))
+      case 'mir_add_project': {
+        const dirPath = strArg(args, 'path')
+        if (!dirPath || !existsSync(dirPath)) return errText(`目录不存在：${dirPath}`)
+        return okText(await callRenderer('add_project', { path: dirPath }))
+      }
+      case 'mir_manage_project': {
+        const action = strArg(args, 'action')
+        const target = strArg(args, 'target')
+        if (action === 'rename') return okText(await callRenderer('rename_project', { target, name: strArg(args, 'name') }))
+        if (action === 'pin') return okText(await callRenderer('pin_project', { target, pinned: boolArg(args, 'pinned') }))
+        if (action === 'remove') return okText(await callRenderer('remove_project', { target }))
+        return errText(`未知项目操作：${action}`)
+      }
+      case 'mir_open_file':
+        return okText(
+          await callRenderer('open_file', {
+            filePath: strArg(args, 'filePath'),
+            line: numArg(args, 'line'),
+            projectId: strArg(args, 'projectId')
+          })
+        )
+      case 'mir_open_diff':
+        return okText(
+          await callRenderer('open_diff', {
+            filePath: strArg(args, 'filePath'),
+            staged: boolArg(args, 'staged') ?? false,
+            projectId: strArg(args, 'projectId')
+          })
+        )
+      case 'mir_tab_manage':
+        return okText(
+          await callRenderer('tab_manage', {
+            op: strArg(args, 'op'),
+            projectId: strArg(args, 'projectId'),
+            tabId: strArg(args, 'tabId'),
+            title: strArg(args, 'title'),
+            direction: strArg(args, 'direction')
+          })
+        )
+      case 'mir_set_layout':
+        return okText(
+          await callRenderer('set_layout', {
+            leftCollapsed: boolArg(args, 'leftCollapsed'),
+            rightCollapsed: boolArg(args, 'rightCollapsed'),
+            rightActivePanel: strArg(args, 'rightActivePanel') || undefined
+          })
+        )
+      case 'mir_notify':
+        return okText(
+          await callRenderer('notify', {
+            text: strArg(args, 'text'),
+            type: strArg(args, 'type') || 'info'
+          })
+        )
+
+      // 3. 终端与 Git
+      case 'mir_terminal_list':
+        return okText(await callRenderer('terminal_list'))
+      case 'mir_terminal_exec':
+        return okText(
+          await callRenderer('terminal_exec', {
+            command: strArg(args, 'command'),
+            projectId: strArg(args, 'projectId')
+          })
+        )
+      case 'mir_terminal_close':
+        return okText(await callRenderer('terminal_close', { tabId: strArg(args, 'tabId') }))
+      case 'mir_git': {
+        const cwd = strArg(args, 'cwd')
+        const action = strArg(args, 'action')
+        const arg = strArg(args, 'arg') || undefined
+        if (!cwd || !existsSync(cwd)) return errText(`仓库目录不存在：${cwd}`)
+        const res = await runGitCommand(cwd, action, arg)
+        return okText(res ?? { ok: true })
+      }
+
+      // 4. ACP、多 Agent、历史与权限
+      case 'mir_list_agents': {
+        const cfg = getAcpConfig()
+        return okText({
+          configured: cfg.agents.map((a) => ({
+            id: a.id,
+            name: a.name,
+            enabled: a.enabled !== false,
+            engine: a.id === 'mir-harness' ? 'pi-coding-agent (@mariozechner/pi-coding-agent)' : 'acp-process'
+          })),
+          runtimes: getAcpAgents(),
+          sessions: getAcpState().sessions
+        })
+      }
+      case 'mir_acp_config':
+        return okText({
+          harnessEngine: {
+            name: 'pi-coding-agent',
+            package: '@earendil-works/pi-coding-agent',
+            codemodeEnabled: true,
+            adapter: 'src/agent/piEngine.ts',
+            tools: ['read', 'edit', 'write', 'bash', 'grep', 'find', 'ls', 'codemode', 'mcp-custom-tools']
+          },
+          acp: getAcpConfig(),
+          harness: readHarnessConfig()
+        })
+      case 'mir_acp_history': {
+        const q = strArg(args, 'query')
+        if (q) return okText(searchChatItems(q))
+        return okText(getAcpHistory())
+      }
+      case 'mir_spawn_agent': {
+        const agentId = strArg(args, 'agentId')
+        const cwd = strArg(args, 'cwd')
+        if (!agentId) return errText('缺少 agentId')
+        if (!cwd || !existsSync(cwd)) return errText(`目录不存在：${cwd}`)
+        const detail = await createAcpSession(agentId, cwd)
+        return okText({ sessionId: detail.sessionId, agentId: detail.agentId, cwd: detail.cwd })
+      }
+      case 'mir_ask_agent': {
+        const sessionId = strArg(args, 'sessionId')
+        const prompt = strArg(args, 'prompt')
+        if (!sessionId || !prompt) return errText('缺少 sessionId 或 prompt')
+        return okText(await askAgentAndWait(sessionId, prompt))
+      }
+      case 'mir_acp_session_control': {
+        const sessionId = strArg(args, 'sessionId')
+        const action = strArg(args, 'action')
+        if (!sessionId) return errText('缺少 sessionId')
+        if (action === 'cancel') {
+          await cancelAcpPrompt(sessionId)
+          return okText({ cancelled: sessionId })
+        }
+        if (action === 'close') {
+          await closeAcpSession(sessionId)
+          return okText({ closed: sessionId })
+        }
+        return errText(`未知会话控制操作：${action}`)
+      }
+      case 'mir_acp_permissions': {
+        const action = strArg(args, 'action')
+        if (action === 'list') return okText(getPendingPermissions())
+        if (action === 'resolve') {
+          const requestId = strArg(args, 'requestId')
+          if (!requestId) return errText('缺少 requestId')
+          const optionId = strArg(args, 'optionId') || null
+          const settled = settlePermission(requestId, optionId)
+          return okText({ requestId, settled, optionId })
+        }
+        return errText(`未知权限操作：${action}`)
+      }
+
+      // 5. 长期记忆
+      case 'mir_remember': {
+        const note = strArg(args, 'note')
+        if (!note) return errText('记忆内容不能为空')
+        const res = rememberAssistantMemory(note, {
+          category: strArg(args, 'category') || undefined,
+          replaceAll: boolArg(args, 'replaceAll') ?? false
+        })
+        return okText(res.added ? `已记住（共 ${res.count} 条）：${note}` : `该记忆已存在（共 ${res.count} 条）：${note}`)
+      }
+      case 'mir_recall': {
+        const snap = readAssistantMemory()
+        return okText(snap.content.trim() ? snap.content : '(暂无长期记忆)')
+      }
+      case 'mir_forget': {
+        const query = strArg(args, 'query')
+        if (!query) return errText('请提供要遗忘的关键词或内容')
+        const res = forgetAssistantMemory(query)
+        return okText(res.removed > 0 ? `已删除 ${res.removed} 条记忆（剩余 ${res.count} 条）` : '未找到匹配的记忆条目')
+      }
+
+      // 6. 后台静默浏览器、网络抓包逆向、独立网页与截图
+      case 'mir_browser_open':
+        return okText(await openBackgroundTab(strArg(args, 'url'), numArg(args, 'targetId')))
+      case 'mir_browser_targets':
+        return okText(listBrowserTargets())
+      case 'mir_browser_attach': {
+        const targetId = numArg(args, 'targetId')
+        if (targetId === undefined) return errText('缺少 targetId')
+        return okText(attachExistingTarget(targetId))
+      }
+      case 'mir_browser_read':
+        return okText(await readTargetPage(numArg(args, 'targetId')))
+      case 'mir_browser_eval':
+        return okText(await evalTargetJs(strArg(args, 'code'), numArg(args, 'targetId')))
+      case 'mir_browser_network_list': {
+        const targetId = numArg(args, 'targetId')
+        if (boolArg(args, 'clear')) {
+          clearTargetNetwork(targetId)
+          return okText({ cleared: true })
+        }
+        return okText(
+          queryTargetNetwork({
+            targetId,
+            urlFilter: strArg(args, 'urlFilter') || undefined,
+            method: strArg(args, 'method') || undefined,
+            status: numArg(args, 'status'),
+            resourceType: strArg(args, 'resourceType') || undefined,
+            limit: numArg(args, 'limit')
+          })
+        )
+      }
+      case 'mir_browser_network_detail': {
+        const requestId = strArg(args, 'requestId')
+        if (!requestId) return errText('缺少 requestId')
+        return okText(await getTargetNetworkDetail(requestId, numArg(args, 'targetId')))
+      }
+      case 'mir_browser_ws_frames':
+        return okText(queryTargetWsFrames({ targetId: numArg(args, 'targetId'), limit: numArg(args, 'limit') }))
+      case 'mir_browser_cookies': {
+        const urls = Array.isArray(args.urls)
+          ? args.urls.filter((u): u is string => typeof u === 'string')
+          : undefined
+        return okText(await getTargetCookies(numArg(args, 'targetId'), urls))
+      }
+      case 'mir_browser_set_headers': {
+        const headers = (args.headers && typeof args.headers === 'object' ? args.headers : {}) as Record<string, string>
+        await setTargetHeaders(headers, numArg(args, 'targetId'))
+        return okText({ ok: true })
+      }
+      case 'mir_browser_screenshot':
+        return okText(await captureTargetScreenshot(numArg(args, 'targetId')))
+      case 'mir_browser_show':
+        return okText(showBrowserTarget(numArg(args, 'targetId'), boolArg(args, 'visible') ?? true))
+      case 'mir_browser_close':
+        return okText(closeBrowserTarget(numArg(args, 'targetId')))
+      case 'mir_browser_tabs':
+        return okText(
+          await callRenderer('browser_tabs', {
+            op: strArg(args, 'op'),
+            tabId: strArg(args, 'tabId')
+          })
+        )
+      case 'mir_webpage_list':
+        return okText(await callRenderer('webpage_list'))
+      case 'mir_webpage_open':
+        return okText(await callRenderer('webpage_open', { target: strArg(args, 'target') }))
+      case 'mir_capture_screenshot': {
+        const win = mainWindow()
+        const image = await win.webContents.capturePage()
+        mkdirSync(SCREENSHOT_DIR, { recursive: true })
+        const filePath = join(SCREENSHOT_DIR, `mir-${Date.now()}.png`)
+        writeFileSync(filePath, image.toPNG())
+        const size = image.getSize()
+        return okText({ path: filePath, width: size.width, height: size.height })
+      }
+
+      // 7. 插件、油猴脚本与远程控制
+      case 'mir_plugins': {
+        const action = strArg(args, 'action')
+        if (action === 'list') return okText(listPluginsForRenderer())
+        if (action === 'install_dir') {
+          const srcDir = strArg(args, 'srcDir')
+          if (!srcDir) return errText('缺少 srcDir')
+          return okText(installPluginFromDir(srcDir))
+        }
+        if (action === 'install_git') {
+          const gitUrl = strArg(args, 'gitUrl')
+          if (!gitUrl) return errText('缺少 gitUrl')
+          return okText(await installPluginFromGit(gitUrl, strArg(args, 'subPath')))
+        }
+        const pluginId = strArg(args, 'pluginId')
+        if (!pluginId) return errText('缺少 pluginId')
+        if (action === 'enable') {
+          setPluginEnabled(pluginId, true)
+          return okText({ pluginId, enabled: true })
+        }
+        if (action === 'disable') {
+          setPluginEnabled(pluginId, false)
+          return okText({ pluginId, enabled: false })
+        }
+        if (action === 'uninstall') {
+          return okText(uninstallPlugin(pluginId))
+        }
+        return errText(`未知插件操作：${action}`)
+      }
+      case 'mir_userscripts': {
+        const action = strArg(args, 'action')
+        if (action === 'list') return okText(listUserScripts())
+        if (action === 'install') {
+          const source = strArg(args, 'source')
+          if (!source) return errText('缺少 source')
+          return okText(await installUserScript(source))
+        }
+        const id = strArg(args, 'id')
+        if (!id) return errText('缺少 id')
+        if (action === 'enable') return okText(setUserScriptEnabled(id, true))
+        if (action === 'disable') return okText(setUserScriptEnabled(id, false))
+        if (action === 'refresh') return okText(await refreshUserScriptCache(id))
+        if (action === 'remove') {
+          removeUserScript(id)
+          return okText({ id, removed: true })
+        }
+        return errText(`未知脚本操作：${action}`)
+      }
+      case 'mir_remote_control': {
+        const action = strArg(args, 'action')
+        if (action === 'status') return okText(getRemoteState())
+        if (action === 'start_web') return okText(await startWebTunnel())
+        if (action === 'stop_web') return okText(stopWebTunnel())
+        return errText(`未知远程控制操作：${action}`)
+      }
+
+      default:
+        return errText(`未知工具：${name}`)
+    }
+  } catch (err) {
+    return errText(err instanceof Error ? err.message : String(err))
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* HTTP 控制桥生命周期                                                         */
+/* -------------------------------------------------------------------------- */
+
+function readBody(req: http.IncomingMessage): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = []
+    req.on('data', (c: Buffer) => chunks.push(c))
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
+    req.on('error', reject)
+  })
+}
+
+export function registerAssistantIpc(): void {
+  if (ipcRegistered) return
+  ipcRegistered = true
+
+  ipcMain.handle('assistant:result', (_e, result: AssistantCommandResult): void => {
+    const entry = pendingCalls.get(result.requestId)
+    if (!entry) return
+    pendingCalls.delete(result.requestId)
+    clearTimeout(entry.timer)
+    if (result.ok) entry.resolve(result.data)
+    else entry.reject(new Error(result.error || '渲染进程执行失败'))
+  })
+
+  ipcMain.handle('assistant:browser-targets', () => listBrowserTargets())
+  ipcMain.handle('assistant:browser-show', (_e, targetId: number, visible: boolean) =>
+    showBrowserTarget(targetId, visible)
+  )
+  ipcMain.handle('assistant:browser-close', (_e, targetId: number) => closeBrowserTarget(targetId))
+
+  ipcMain.handle('assistant:memory-get', () => readAssistantMemory())
+  ipcMain.handle('assistant:memory-save', (_e, content: string) => writeAssistantMemory(content ?? ''))
+  ipcMain.handle('assistant:memory-open-file', async () => {
+    const filePath = ensureAssistantMemoryFile()
+    await shell.openPath(filePath)
+    return filePath
+  })
+}
+
+export async function ensureAssistantBridge(): Promise<void> {
+  if (server) return
+  token = randomBytes(24).toString('hex')
+
+  await new Promise<void>((resolve, reject) => {
+    const srv = http.createServer(async (req, res) => {
+      const provided = String(req.headers['x-mir-token'] || '')
+      if (provided !== token) {
+        res.writeHead(401, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ok: false, error: 'Unauthorized' }))
+        return
+      }
+
+      const url = new URL(req.url || '/', 'http://127.0.0.1')
+      if (req.method === 'GET' && url.pathname === '/tools') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ok: true, data: TOOLS }))
+        return
+      }
+
+      if (req.method === 'POST' && url.pathname === '/call') {
+        try {
+          const body = JSON.parse(await readBody(req)) as {
+            name?: string
+            arguments?: Record<string, unknown>
+          }
+          const result = await executeTool(body.name || '', body.arguments || {})
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ ok: true, data: result }))
+        } catch (err) {
+          res.writeHead(500, { 'content-type': 'application/json' })
+          res.end(
+            JSON.stringify({
+              ok: false,
+              error: err instanceof Error ? err.message : String(err)
+            })
+          )
+        }
+        return
+      }
+
+      res.writeHead(404, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ ok: false, error: 'Not Found' }))
+    })
+
+    srv.on('error', reject)
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address()
+      port = typeof addr === 'object' && addr ? addr.port : 0
+      server = srv
+      resolve()
+    })
+  })
+}
+
+export async function getMirControlMcpServer(): Promise<McpServer> {
+  await ensureAssistantBridge()
+  const shimPath = join(app.getAppPath(), 'out/main/assistant-mcp/index.js')
+  return {
+    name: 'mir-ide',
+    command: process.execPath,
+    args: [shimPath],
+    env: [
+      { name: 'ELECTRON_RUN_AS_NODE', value: '1' },
+      { name: 'MIR_CONTROL_URL', value: `http://127.0.0.1:${port}` },
+      { name: 'MIR_CONTROL_TOKEN', value: token }
+    ]
+  }
+}
+
+export function shutdownAssistantBridge(): void {
+  shutdownBrowserInspector()
+  for (const [id, entry] of pendingCalls) {
+    clearTimeout(entry.timer)
+    entry.reject(new Error('App shutting down'))
+    pendingCalls.delete(id)
+  }
+  if (server) {
+    try {
+      server.close()
+    } catch {
+      // ignore
+    }
+    server = null
+    port = 0
+  }
+}

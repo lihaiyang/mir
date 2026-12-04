@@ -58,8 +58,17 @@
       </div>
     </template>
 
-    <!-- Project view: shown when no web page / browser panel is selected -->
-    <template v-if="!browserStore.active && !selectedWebPage">
+    <!-- Remote session panel (independent left-pane project view) -->
+    <div
+      v-if="remoteStore.mounted"
+      class="browser-panel-host"
+      :class="{ 'browser-panel-hidden': !remoteStore.active }"
+    >
+      <RemotePanel />
+    </div>
+
+    <!-- Project view: shown when no web page / browser / remote panel is selected -->
+    <template v-if="!browserStore.active && !selectedWebPage && !remoteStore.active">
       <div v-if="!activeProject" class="welcome-screen">
         <div class="welcome-logo"><Icon name="layout" :size="44" /></div>
         <h2 class="welcome-title">{{ $t('centerPane.welcome') }}</h2>
@@ -89,7 +98,13 @@
             </div>
           </div>
         </div>
-        <button class="btn-primary welcome-btn" @click="openFolder">{{ $t('titlebar.addProject') }}</button>
+        <div class="welcome-actions">
+          <button class="btn-primary welcome-btn" @click="openMirAssistant">
+            <Icon name="robot" :size="14" />
+            <span>Mir 助理</span>
+          </button>
+          <button class="btn-secondary welcome-btn" @click="openFolder">{{ $t('titlebar.addProject') }}</button>
+        </div>
       </div>
 
       <div v-else-if="!paneTree" class="no-tabs-hint">
@@ -107,6 +122,7 @@ import { useI18n } from 'vue-i18n'
 import { useProjectStore } from '../../stores/projects'
 import { useWebPageStore, standaloneNavBus } from '../../stores/webPages'
 import { useBrowserStore } from '../../stores/browser'
+import { useRemoteStore } from '../../stores/remote'
 import { useSettingsStore } from '../../stores/settings'
 import { useTabStore, type TabType, type TreeNode } from '../../stores/tabs'
 import { matchesShortcut } from '../../utils'
@@ -115,14 +131,23 @@ import { getTabType } from '../../plugins/registries'
 import PaneGroup from './PaneGroup.vue'
 import BrowserTab from './BrowserTab.vue'
 import BrowserPanel from './BrowserPanel.vue'
+import RemotePanel from './RemotePanel.vue'
 import Icon from '../ui/Icon.vue'
 
 const { t } = useI18n()
 const projectStore = useProjectStore()
 const webPageStore = useWebPageStore()
 const browserStore = useBrowserStore()
+const remoteStore = useRemoteStore()
 const settingsStore = useSettingsStore()
 const tabStore = useTabStore()
+
+function openMirAssistant(): void {
+  browserStore.deactivate()
+  webPageStore.selectWebPage(null)
+  projectStore.setActiveProject(null)
+  remoteStore.activate()
+}
 
 // Mount each browser project's panel lazily on first activation, then keep it
 // alive across switches. If a panel were unmounted (v-if) its <webview> guests
@@ -600,6 +625,16 @@ async function openFolder() {
 .browser-panel-host {
   position: absolute;
   inset: 0;
+}
+.welcome-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.welcome-actions .welcome-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 .browser-panel-host.browser-panel-hidden {
   visibility: hidden;

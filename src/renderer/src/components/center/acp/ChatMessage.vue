@@ -96,7 +96,9 @@ const fullAgentText = computed(() => (props.item.kind === 'agent' ? props.item.t
  * 平滑呈现：只在用户开启且本项是 agent 消息时生效。真正流式的 Agent 每次增量
  * 都很小，会原样透传；整段到达的 Agent 才会走打字机展开。
  */
-const smoothEnabled = computed(() => props.item.kind === 'agent' && acpStore.config.smoothStreaming === true)
+const smoothEnabled = computed(
+  () => props.item.kind === 'agent' && props.item.replay !== true && acpStore.config.smoothStreaming === true
+)
 
 /**
  * 只有「本次回合刚产生」的消息才在挂载时补跑展开动画：

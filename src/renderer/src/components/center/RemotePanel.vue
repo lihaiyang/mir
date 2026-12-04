@@ -1,0 +1,881 @@
+<template>
+  <div class="remote-panel">
+    <!-- Mir 助理顶部会话控制栏：历史会话 / 新建会话 / 默认启动策略 -->
+    <div class="mir-toolbar">
+      <div class="mir-toolbar-left">
+        <div class="history-wrap" ref="historyWrapEl">
+          <button
+            type="button"
+            class="mir-tool-btn"
+            @click="toggleHistory"
+            :title="'查看 ' + (remoteStore.config.defaultAgentId || 'mir-harness') + ' 历史会话'"
+          >
+            <span>历史会话 ({{ remoteStore.activeHistory.length }})</span>
+            <span class="caret">▾</span>
+          </button>
+
+          <div v-if="historyOpen" class="history-popover">
+            <div class="history-pop-head">
+              <div class="history-tabs">
+                <button
+                  type="button"
+                  class="history-tab"
+                  :class="{ active: historyTab === 'active' }"
+                  @click="historyTab = 'active'"
+                >
+                  进行中 ({{ remoteStore.activeHistory.length }})
+                </button>
+                <button
+                  type="button"
+                  class="history-tab"
+                  :class="{ active: historyTab === 'archived' }"
+                  @click="historyTab = 'archived'"
+                >
+                  已归档 ({{ remoteStore.archivedHistory.length }})
+                </button>
+              </div>
+              <button type="button" class="pop-refresh" @click="remoteStore.refreshHistory()">刷新</button>
+            </div>
+            <div v-if="displayedHistory.length === 0" class="history-empty">
+              {{ historyTab === 'archived' ? '暂无已归档会话' : '暂无历史会话记录' }}
+            </div>
+            <div v-else class="history-list">
+              <div
+                v-for="entry in displayedHistory"
+                :key="entry.sessionId"
+                role="button"
+                tabindex="0"
+                class="history-item"
+                :class="{ active: entry.sessionId === remoteStore.sessionId }"
+                @click="pickHistory(entry.sessionId)"
+                @keydown.enter="pickHistory(entry.sessionId)"
+              >
+                <div class="history-item-main">
+                  <div class="history-title">
+                    {{ entry.title || entry.firstPrompt || entry.sessionId.slice(0, 12) }}
+                  </div>
+                  <div class="history-meta">
+                    <span class="history-cwd" :title="entry.cwd">{{ shortCwd(entry.cwd) }}</span>
+                    <span>{{ formatTime(entry.lastActiveAt) }}</span>
+                  </div>
+                </div>
+                <div class="history-actions">
+                  <button
+                    v-if="entry.cwd"
+                    type="button"
+                    class="history-icon-btn"
+                    title="打开会话目录"
+                    @click.stop="openSessionDir(entry.cwd)"
+                  >
+                    <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3">
+                      <path d="M1.8 3.5h4.3l1.3 1.5h6.8v7.5H1.8z" stroke-linejoin="round" />
+                    </svg>
+                  </button>
+                  <button
+                    type="button"
+                    class="history-icon-btn"
+                    :title="entry.archived ? '取消归档' : '归档会话'"
+                    @click.stop="toggleArchive(entry)"
+                  >
+                    <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3">
+                      <rect x="2" y="2.5" width="12" height="3" rx="0.8" />
+                      <path d="M3 5.5v7.5h10V5.5M6.2 8.5h3.6" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                  </button>
+                  <button
+                    type="button"
+                    class="history-icon-btn history-icon-btn--danger"
+                    title="删除会话"
+                    @click.stop="removeSession(entry)"
+                  >
+                    <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3">
+                      <path d="M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          class="mir-tool-btn mir-tool-btn--primary"
+          :disabled="remoteStore.opening"
+          @click="remoteStore.newSession()"
+        >
+          + 新会话
+        </button>
+
+        <button
+          v-if="remoteStore.currentCwd"
+          type="button"
+          class="mir-tool-btn"
+          :title="'打开当前会话目录：' + remoteStore.currentCwd"
+          @click="openSessionDir(remoteStore.currentCwd)"
+        >
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3">
+            <path d="M1.8 3.5h4.3l1.3 1.5h6.8v7.5H1.8z" stroke-linejoin="round" />
+          </svg>
+          <span>打开目录 · {{ shortCwd(remoteStore.currentCwd) }}</span>
+        </button>
+
+        <button
+          type="button"
+          class="mir-tool-btn"
+          title="查看与编辑 Mir 助理跨会话长期记忆"
+          @click="openMemoryModal"
+        >
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3">
+            <path d="M4 2.5h8a1 1 0 0 1 1 1v10l-5-2.8L3 13.5v-10a1 1 0 0 1 1-1z" stroke-linejoin="round" />
+          </svg>
+          <span>记忆 ({{ memoryCount }})</span>
+        </button>
+      </div>
+
+      <div class="mir-toolbar-right">
+        <label class="policy-label" title="打开 Mir 时默认恢复最近会话或开启新会话">
+          <span>默认进入</span>
+          <select
+            class="policy-select"
+            :value="remoteStore.config.sessionStartPolicy"
+            @change="onPolicyChange"
+          >
+            <option value="latest">最近一个会话</option>
+            <option value="new">开启新会话</option>
+          </select>
+        </label>
+      </div>
+    </div>
+
+    <!-- 后台托管浏览器状态条（仅当有后台受控页面时显示，不抢焦点，随时可点开查看） -->
+    <div v-if="bgTargets.length > 0" class="bg-browser-bar">
+      <div v-for="target in bgTargets" :key="target.targetId" class="bg-browser-item">
+        <span class="bg-dot" />
+        <span class="bg-title" :title="target.url">
+          后台页面：{{ target.title || target.url || '加载中…' }}
+        </span>
+        <span class="bg-count">抓包 {{ target.capturedRequests }}</span>
+        <button
+          type="button"
+          class="bg-btn"
+          @click="toggleShow(target.targetId, !target.visible)"
+        >
+          {{ target.visible ? '转入后台' : '查看页面' }}
+        </button>
+        <button
+          type="button"
+          class="bg-btn bg-btn--close"
+          @click="closeTarget(target.targetId)"
+        >
+          关闭
+        </button>
+      </div>
+    </div>
+
+    <AcpChatTab v-if="remoteStore.sessionId" :tab="remoteStore.remoteTab" hide-header-actions />
+
+    <div v-else class="remote-empty">
+      <div class="remote-empty-card">
+        <div class="remote-empty-title">Mir 助理 · {{ remoteStore.config.defaultAgentId || 'mir-harness' }}</div>
+        <p class="remote-empty-desc">
+          {{
+            remoteStore.opening
+              ? '正在准备会话…'
+              : '点击「+ 新会话」或从上方「历史会话」选择一条记录继续对话。'
+          }}
+        </p>
+      </div>
+    </div>
+
+    <!-- Mir 长期记忆编辑弹窗 -->
+    <div v-if="memoryOpen" class="memory-modal-backdrop" @click.self="memoryOpen = false">
+      <div class="memory-modal" role="dialog" aria-label="Mir 长期记忆编辑器">
+        <div class="memory-modal-head">
+          <div>
+            <div class="memory-modal-title">Mir 长期记忆</div>
+            <div class="memory-modal-path" :title="memoryPath">{{ memoryPath || '~/.mir/assistant-memory.md' }}</div>
+          </div>
+          <div class="memory-modal-head-actions">
+            <button type="button" class="mir-tool-btn" @click="openMemoryFile">打开文件</button>
+            <button type="button" class="history-icon-btn" title="关闭" @click="memoryOpen = false">✕</button>
+          </div>
+        </div>
+
+        <div class="memory-quick-add">
+          <input
+            v-model="quickMemoryNote"
+            type="text"
+            class="memory-quick-input"
+            placeholder="快速添加一条记忆（回车加入列表，例如：默认使用中文回复、我的常用仓库在 ~/code）"
+            @keydown.enter.prevent="appendQuickMemory"
+          />
+          <button
+            type="button"
+            class="mir-tool-btn mir-tool-btn--primary"
+            :disabled="!quickMemoryNote.trim()"
+            @click="appendQuickMemory"
+          >
+            添加
+          </button>
+        </div>
+
+        <textarea
+          v-model="memoryDraft"
+          class="memory-textarea"
+          spellcheck="false"
+          placeholder="# Mir Assistant Memory&#10;&#10;- 在这里直接编辑或增删记忆条目（支持 Markdown，Cmd/Ctrl+S 保存）"
+          @keydown.meta.s.prevent="saveMemory"
+          @keydown.ctrl.s.prevent="saveMemory"
+        />
+
+        <div class="memory-modal-foot">
+          <span class="memory-foot-hint">
+            {{ memoryStatusMsg || '新会话启动时自动加载；对话中也可通过「记住…」指令或由助理主动写入。' }}
+          </span>
+          <div class="memory-foot-actions">
+            <button type="button" class="mir-tool-btn" @click="memoryOpen = false">取消</button>
+            <button
+              type="button"
+              class="mir-tool-btn mir-tool-btn--primary"
+              :disabled="memorySaving"
+              @click="saveMemory"
+            >
+              {{ memorySaving ? '保存中…' : '保存记忆' }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import type { AcpHistoryEntry } from '@shared/acp'
+import type { RemoteSessionStartPolicy } from '@shared/remote'
+import { useRemoteStore } from '../../stores/remote'
+import AcpChatTab from './AcpChatTab.vue'
+
+interface BrowserTargetInfo {
+  targetId: number
+  kind: 'background' | 'webview'
+  attached: boolean
+  active: boolean
+  visible: boolean
+  url: string
+  title: string
+  capturedRequests: number
+}
+
+const remoteStore = useRemoteStore()
+const targets = ref<BrowserTargetInfo[]>([])
+const historyOpen = ref(false)
+const historyTab = ref<'active' | 'archived'>('active')
+const historyWrapEl = ref<HTMLElement | null>(null)
+const memoryOpen = ref(false)
+const memoryCount = ref(0)
+const memoryPath = ref('')
+const memoryDraft = ref('')
+const quickMemoryNote = ref('')
+const memorySaving = ref(false)
+const memoryStatusMsg = ref('')
+let pollTimer: ReturnType<typeof setInterval> | null = null
+
+const bgTargets = computed(() => targets.value.filter((t) => t.kind === 'background'))
+const displayedHistory = computed(() =>
+  historyTab.value === 'archived' ? remoteStore.archivedHistory : remoteStore.activeHistory
+)
+
+function toggleHistory(): void {
+  historyOpen.value = !historyOpen.value
+  if (historyOpen.value) {
+    void remoteStore.refreshHistory()
+  }
+}
+
+async function pickHistory(sessionId: string): Promise<void> {
+  historyOpen.value = false
+  await remoteStore.switchSession(sessionId)
+}
+
+async function openSessionDir(cwd: string): Promise<void> {
+  if (!cwd) return
+  await window.electronAPI.openPath(cwd)
+}
+
+async function toggleArchive(entry: AcpHistoryEntry): Promise<void> {
+  await remoteStore.archiveSession(entry.sessionId, !entry.archived)
+}
+
+async function removeSession(entry: AcpHistoryEntry): Promise<void> {
+  await remoteStore.deleteSession(entry.sessionId)
+}
+
+function onPolicyChange(e: Event): void {
+  const value = (e.target as HTMLSelectElement).value as RemoteSessionStartPolicy
+  void remoteStore.setSessionStartPolicy(value)
+}
+
+function shortCwd(cwd: string): string {
+  const parts = cwd.split(/[/\\]/).filter(Boolean)
+  return parts[parts.length - 1] || cwd
+}
+
+function formatTime(ts: number): string {
+  const diff = Date.now() - ts
+  if (diff < 60_000) return '刚刚'
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`
+  return new Date(ts).toLocaleDateString()
+}
+
+function onDocClick(e: MouseEvent): void {
+  if (!historyOpen.value) return
+  if (historyWrapEl.value && !historyWrapEl.value.contains(e.target as Node)) {
+    historyOpen.value = false
+  }
+}
+
+async function refreshTargets(): Promise<void> {
+  try {
+    targets.value = await window.electronAPI.assistantBrowserTargets()
+  } catch {
+    // ignore
+  }
+}
+
+async function toggleShow(targetId: number, visible: boolean): Promise<void> {
+  await window.electronAPI.assistantBrowserShow(targetId, visible)
+  await refreshTargets()
+}
+
+async function closeTarget(targetId: number): Promise<void> {
+  await window.electronAPI.assistantBrowserClose(targetId)
+  await refreshTargets()
+}
+
+async function refreshMemory(): Promise<void> {
+  try {
+    const snap = await window.electronAPI.assistantMemoryGet()
+    memoryCount.value = snap.count
+    memoryPath.value = snap.path
+    if (!memoryOpen.value) {
+      memoryDraft.value = snap.content
+    }
+  } catch {
+    // ignore
+  }
+}
+
+async function openMemoryModal(): Promise<void> {
+  memoryStatusMsg.value = ''
+  const snap = await window.electronAPI.assistantMemoryGet()
+  memoryCount.value = snap.count
+  memoryPath.value = snap.path
+  memoryDraft.value = snap.content || '# Mir Assistant Memory\n\n'
+  memoryOpen.value = true
+}
+
+function appendQuickMemory(): void {
+  const note = quickMemoryNote.value.trim()
+  if (!note) return
+  const bullet = /^[-*+]\s+/.test(note) ? note : `- ${note}`
+  const current = memoryDraft.value.trimEnd()
+  memoryDraft.value = current ? `${current}\n${bullet}\n` : `# Mir Assistant Memory\n\n${bullet}\n`
+  quickMemoryNote.value = ''
+}
+
+async function saveMemory(): Promise<void> {
+  memorySaving.value = true
+  memoryStatusMsg.value = ''
+  try {
+    const snap = await window.electronAPI.assistantMemorySave(memoryDraft.value)
+    memoryCount.value = snap.count
+    memoryDraft.value = snap.content
+    memoryStatusMsg.value = `已保存（共 ${snap.count} 条），新会话自动注入，当前会话可通过 mir_recall 读取最新内容。`
+  } finally {
+    memorySaving.value = false
+  }
+}
+
+async function openMemoryFile(): Promise<void> {
+  await window.electronAPI.assistantMemoryOpenFile()
+}
+
+onMounted(() => {
+  void refreshTargets()
+  void refreshMemory()
+  document.addEventListener('click', onDocClick)
+  pollTimer = setInterval(() => {
+    void refreshTargets()
+    void refreshMemory()
+  }, 2000)
+})
+
+onUnmounted(() => {
+  document.removeEventListener('click', onDocClick)
+  if (pollTimer) clearInterval(pollTimer)
+  pollTimer = null
+})
+</script>
+
+<style scoped>
+.remote-panel {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--bg-primary);
+}
+
+.mir-toolbar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+  background: var(--bg-secondary, rgba(255, 255, 255, 0.02));
+}
+
+.mir-toolbar-left,
+.mir-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.history-wrap {
+  position: relative;
+}
+
+.mir-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  font-size: 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.14));
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.mir-tool-btn:hover {
+  background: var(--bg-hover, rgba(255, 255, 255, 0.06));
+}
+
+.mir-tool-btn--primary {
+  border-color: var(--accent, rgba(11, 109, 169, 0.5));
+  color: var(--accent-strong, #38bdf8);
+}
+
+.mir-tool-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.caret {
+  font-size: 10px;
+  opacity: 0.75;
+}
+
+.history-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  width: 340px;
+  max-height: 360px;
+  display: flex;
+  flex-direction: column;
+  border-radius: 10px;
+  background: var(--bg-elevated, var(--bg-primary));
+  border: 1px solid var(--border-color, rgba(255, 255, 255, 0.14));
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+  z-index: 40;
+  overflow: hidden;
+}
+
+.history-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  border-bottom: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+}
+
+.history-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.history-tab {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  padding: 3px 7px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.history-tab:hover {
+  background: var(--bg-hover, rgba(255, 255, 255, 0.06));
+  color: var(--text-primary);
+}
+
+.history-tab.active {
+  background: var(--accent-soft, rgba(11, 109, 169, 0.16));
+  color: var(--text-primary);
+}
+
+.pop-refresh {
+  border: none;
+  background: transparent;
+  color: var(--accent-strong, #38bdf8);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.history-empty {
+  padding: 20px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.history-list {
+  overflow-y: auto;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.history-item {
+  width: 100%;
+  text-align: left;
+  padding: 7px 8px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.history-item-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.history-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  opacity: 0.72;
+}
+
+.history-item:hover .history-actions {
+  opacity: 1;
+}
+
+.history-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.history-icon-btn:hover {
+  background: var(--bg-hover, rgba(255, 255, 255, 0.1));
+  color: var(--text-primary);
+}
+
+.history-icon-btn--danger:hover {
+  color: #f87171;
+  background: rgba(248, 113, 113, 0.14);
+}
+
+.history-item:hover {
+  background: var(--bg-hover, rgba(255, 255, 255, 0.06));
+}
+
+.history-item.active {
+  background: var(--accent-soft, rgba(11, 109, 169, 0.16));
+}
+
+.history-title {
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.history-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.history-cwd {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.policy-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.policy-select {
+  padding: 3px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.14));
+  background: var(--bg-input, transparent);
+  color: var(--text-primary);
+  font-size: 11px;
+}
+
+.bg-browser-bar {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+  background: var(--bg-surface, rgba(255, 255, 255, 0.03));
+}
+
+.bg-browser-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.bg-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #10b981;
+  flex-shrink: 0;
+}
+
+.bg-title {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-primary);
+}
+
+.bg-count {
+  font-size: 11px;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.bg-btn {
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.16));
+  background: transparent;
+  color: var(--text-primary);
+  border-radius: 5px;
+  padding: 2px 8px;
+  font-size: 11px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.bg-btn:hover {
+  background: var(--bg-hover, rgba(255, 255, 255, 0.08));
+}
+
+.bg-btn--close {
+  color: var(--text-secondary);
+}
+
+.remote-empty {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.remote-empty-card {
+  width: 100%;
+  max-width: 420px;
+  padding: 24px;
+  border-radius: 12px;
+  background: var(--bg-surface, rgba(255, 255, 255, 0.03));
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+}
+
+.remote-empty-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.remote-empty-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+
+.memory-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: rgba(0, 0, 0, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.memory-modal {
+  width: 100%;
+  max-width: 680px;
+  height: min(560px, 82vh);
+  background: var(--bg-elevated, var(--bg-primary));
+  border: 1px solid var(--border-color, rgba(255, 255, 255, 0.14));
+  border-radius: 12px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.memory-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+}
+
+.memory-modal-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.memory-modal-path {
+  font-size: 11px;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+
+.memory-modal-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.memory-quick-add {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px 0;
+}
+
+.memory-quick-input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 10px;
+  font-size: 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.14));
+  background: var(--bg-input, rgba(255, 255, 255, 0.03));
+  color: var(--text-primary);
+  outline: none;
+}
+
+.memory-quick-input:focus {
+  border-color: var(--accent, #38bdf8);
+}
+
+.memory-textarea {
+  flex: 1;
+  min-height: 0;
+  margin: 10px 16px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.12));
+  background: var(--bg-secondary, rgba(255, 255, 255, 0.02));
+  color: var(--text-primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  resize: none;
+  outline: none;
+}
+
+.memory-textarea:focus {
+  border-color: var(--accent, #38bdf8);
+}
+
+.memory-modal-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px 12px;
+  border-top: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+}
+
+.memory-foot-hint {
+  font-size: 11px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.memory-foot-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+</style>

@@ -8,6 +8,8 @@ import { startSearch, cancelSearch } from './search'
 import { checkForUpdateNow, applyUpdate, setAutoUpdate } from './updater'
 import { getStore } from './store'
 import { registerAcpIpc } from './acp'
+import { registerAssistantIpc } from './assistant'
+import { registerRemoteIpc } from './remote'
 import { registerUserscriptIpc } from './userscripts-ipc'
 import { listPluginsForRenderer, setPluginEnabled, setSharedModuleKeys, installPluginFromDir, uninstallPlugin, getPluginsDirForRenderer, installPluginFromGit } from './plugins'
 
@@ -220,6 +222,12 @@ export function setupIpcHandlers(): void {
 
   // --- ACP (Agent Client Protocol) ---
   registerAcpIpc()
+
+  // --- Remote Control (QQ Bot etc.) ---
+  registerRemoteIpc()
+
+  // --- Mir Assistant Bridge ---
+  registerAssistantIpc()
 
   // --- Userscripts (油猴脚本) ---
   registerUserscriptIpc()

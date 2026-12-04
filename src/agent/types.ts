@@ -7,7 +7,7 @@
 import { harnessModelLabel } from '../shared/harness'
 import type { HarnessConfig, HarnessReasoningEffort } from '../shared/harness'
 
-export type HarnessMode = 'ask' | 'code'
+export type HarnessMode = 'readonly' | 'workspace' | 'full'
 
 /** 推理强度（high / max），由模型配置决定，会话内可以覆盖 */
 export type ThoughtLevel = HarnessReasoningEffort

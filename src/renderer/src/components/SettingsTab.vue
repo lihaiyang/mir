@@ -49,7 +49,7 @@
       <main class="settings-content" :class="{ 'settings-content-flush': activeSection === 'plugins' }">
         <div v-if="activeSection !== 'plugins'" class="settings-container">
           <!-- Section header -->
-          <header v-if="activeSection !== 'acp' && activeSection !== 'userscripts'" class="section-header">
+          <header v-if="activeSection !== 'acp' && activeSection !== 'userscripts' && activeSection !== 'remote'" class="section-header">
             <h2 class="section-title">{{ currentSection?.label }}</h2>
           </header>
 
@@ -362,6 +362,11 @@
           <template v-if="activeSection === 'acp'">
             <AcpSettingsSection />
           </template>
+
+          <!-- Remote control (QQ Bot) -->
+          <template v-if="activeSection === 'remote'">
+            <RemoteSettingsSection />
+          </template>
         </div>
 
         <!-- Plugins (full-bleed) -->
@@ -379,6 +384,7 @@ import { useI18n } from 'vue-i18n'
 import { useSettingsStore, type Settings } from '../stores/settings'
 import AcpSettingsSection from './AcpSettingsSection.vue'
 import PluginManager from './PluginManager.vue'
+import RemoteSettingsSection from './RemoteSettingsSection.vue'
 import UserscriptsSettingsSection from './UserscriptsSettingsSection.vue'
 import Icon from './ui/Icon.vue'
 
@@ -425,6 +431,7 @@ const navGroups = computed<Array<{ title: string; items: NavItem[] }>>(() => [
     title: t('settings.groupExtensions', 'AI & Extensions'),
     items: [
       { id: 'acp', label: t('settings.acp'), icon: 'robot' },
+      { id: 'remote', label: t('settings.remote', 'Remote Control (QQ)'), icon: 'activity' },
       { id: 'userscripts', label: t('userscripts.title'), icon: 'code' },
       { id: 'plugins', label: t('plugins.title'), icon: 'plugin' }
     ]
@@ -443,6 +450,15 @@ const filteredNavGroups = computed(() => {
 })
 
 const activeSection = ref('appearance')
+
+function onSwitchSection(event: Event): void {
+  const section = (event as CustomEvent<string>).detail
+  if (typeof section === 'string' && section) activeSection.value = section
+}
+window.addEventListener('mir-settings-section', onSwitchSection)
+onBeforeUnmount(() => {
+  window.removeEventListener('mir-settings-section', onSwitchSection)
+})
 
 const currentSection = computed(() => {
   for (const g of navGroups.value) {

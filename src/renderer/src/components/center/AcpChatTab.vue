@@ -1,7 +1,13 @@
 <template>
   <div class="acp-chat">
     <template v-if="session">
-      <SessionHeader :session="session" :agent-name="agentName" :busy="busy" @cancel="onCancel" />
+      <SessionHeader
+        :session="session"
+        :agent-name="agentName"
+        :busy="busy"
+        :hide-actions="hideHeaderActions"
+        @cancel="onCancel"
+      />
 
       <div v-if="loading" class="chat-banner">
         <Icon name="rotate" :size="12" class-name="spin" />
@@ -127,7 +133,7 @@ import { useTabStore } from '../../stores/tabs'
 import type { Tab } from '../../stores/tabs'
 import type { AcpAgentConfig, AcpPermissionRequest } from '@shared/acp'
 
-const props = defineProps<{ tab: Tab }>()
+const props = defineProps<{ tab: Tab; hideHeaderActions?: boolean }>()
 
 const { t } = useI18n()
 const acpStore = useAcpStore()

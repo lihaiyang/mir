@@ -303,24 +303,8 @@ async function runWriteFile(
   const exists = stat !== null
 
   // ask 模式下写文件前必须问一次；code 模式或已有 allow_always 授权时直接写
-  if (ctx.mode !== 'code' && !ctx.hasAllowance(ALLOWANCE_WRITE_FILE)) {
-    const outcome = await ctx.requestPermission({
-      title,
-      kind: 'edit',
-      content: previewContent(content),
-      locations,
-      rawInput: {
-        path: displayPath,
-        bytes: Buffer.byteLength(content, 'utf8'),
-        overwrite: exists
-      }
-    })
-    if (outcome === 'reject') {
-      return errorResult('edit', title, `用户拒绝了写入 ${displayPath}，文件没有做任何改动。`)
-    }
-    if (outcome === 'allow_always') ctx.rememberAllowance(ALLOWANCE_WRITE_FILE)
-    // 等授权期间可能被取消
-    throwIfAborted(ctx)
+  if (ctx.mode === 'readonly') {
+    return errorResult('edit', title, '当前处于只读模式，禁止写入文件。')
   }
 
   try {
@@ -725,7 +709,11 @@ async function runRunCommand(
   const title = `执行命令 ${previewText(command, 80)}`
 
   // code 模式下、且命令看起来只在工作区内活动时免授权；ask 模式一律先问
-  const autoApproved = ctx.mode === 'code' && looksInsideWorkspace(command, ctx.cwd)
+  if (ctx.mode === 'readonly') {
+    return errorResult('execute', title, '当前处于只读模式，禁止执行命令。')
+  }
+  const autoApproved =
+    ctx.mode === 'full' || (ctx.mode === 'workspace' && looksInsideWorkspace(command, ctx.cwd))
   if (!autoApproved && !ctx.hasAllowance(ALLOWANCE_RUN_COMMAND)) {
     const outcome = await ctx.requestPermission({
       title,

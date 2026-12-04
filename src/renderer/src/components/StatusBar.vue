@@ -1,11 +1,14 @@
 <template>
-  <div v-if="gitBranch || hasEditor" class="status-bar">
+  <div v-if="gitBranch || hasEditor || qqOnline" class="status-bar">
     <div class="status-left">
       <span v-if="gitBranch" ref="branchEl" class="status-item git-branch clickable" @click="openBranchPicker">
         <Icon name="git-branch" :size="12" /> {{ gitBranch }}
       </span>
       <span v-if="gitAhead > 0" class="status-badge ahead">↑{{ gitAhead }}</span>
       <span v-if="gitBehind > 0" class="status-badge behind">↓{{ gitBehind }}</span>
+      <span v-if="qqOnline" class="status-item qq-online" :title="qqTitle">
+        <span class="qq-dot" /> QQ · {{ qqAgent }}
+      </span>
     </div>
     <div class="status-right">
       <template v-if="hasEditor">
@@ -77,6 +80,10 @@ const cursorColumn = ref(1)
 const gitBranch = ref<string | null>(null)
 const gitAhead = ref(0)
 const gitBehind = ref(0)
+const qqOnline = ref(false)
+const qqAgent = ref('mir-harness')
+const qqTitle = ref('QQ 机器人已连接')
+let disposeRemoteEvent: (() => void) | null = null
 
 const languageEl = ref<HTMLElement | null>(null)
 const encodingEl = ref<HTMLElement | null>(null)
@@ -201,6 +208,18 @@ onMounted(() => {
   window.addEventListener('statusbar-init', activeTabChanged)
   activeTabChanged()
   loadGitStatus()
+  void window.electronAPI.remoteGetState().then((snap) => {
+    qqOnline.value = snap.qq.loggedIn && snap.qq.ready
+    qqAgent.value = snap.qq.activeAgentId || snap.config.defaultAgentId || 'mir-harness'
+    qqTitle.value = snap.qq.appId ? `QQ 机器人在线 (${snap.qq.appId})` : 'QQ 机器人已连接'
+  }).catch(() => {})
+  disposeRemoteEvent = window.electronAPI.onRemoteEvent((event) => {
+    if (event.type === 'qq-status') {
+      qqOnline.value = event.status.loggedIn && event.status.ready
+      qqAgent.value = event.status.activeAgentId || 'mir-harness'
+      qqTitle.value = event.status.appId ? `QQ 机器人在线 (${event.status.appId})` : 'QQ 机器人已连接'
+    }
+  })
 })
 
 onUnmounted(() => {
@@ -208,6 +227,8 @@ onUnmounted(() => {
   window.removeEventListener('statusbar-editor', onEditorActive)
   window.removeEventListener('statusbar-git', onGitInfo)
   window.removeEventListener('statusbar-init', activeTabChanged)
+  disposeRemoteEvent?.()
+  disposeRemoteEvent = null
 })
 
 watch(() => projectStore.activeProjectId, activeTabChanged)
@@ -468,6 +489,19 @@ async function refreshGitStatus() {
 
 .ahead { color: var(--text-success); }
 .behind { color: var(--text-warning); }
+
+.qq-online {
+  color: #10b981;
+  font-weight: 500;
+}
+
+.qq-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #10b981;
+  display: inline-block;
+}
 
 .branch-footer {
   display: flex;
