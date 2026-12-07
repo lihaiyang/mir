@@ -398,6 +398,71 @@ function createWindow(): void {
   }
 }
 
+function isAuthPopupUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl)
+    const host = u.hostname.toLowerCase()
+    const path = u.pathname
+    if (host === 'accounts.google.com') {
+      return (
+        path.startsWith('/o/oauth2') ||
+        path.startsWith('/gsi/') ||
+        path.startsWith('/signin/oauth') ||
+        path.startsWith('/ServiceLogin') ||
+        path.startsWith('/AccountChooser')
+      )
+    }
+    if (host === 'appleid.apple.com' && path.startsWith('/auth/')) return true
+    if (host === 'login.microsoftonline.com') return true
+    if (host === 'github.com' && path.startsWith('/login/oauth/')) return true
+    if ((host === 'x.com' || host === 'twitter.com') && path.startsWith('/i/oauth')) return true
+    if (host === 'www.facebook.com' && (path.startsWith('/dialog/oauth') || /^\/v\d+\.\d+\/dialog\/oauth/.test(path))) {
+      return true
+    }
+  } catch {
+    // Ignore malformed URLs
+  }
+  return false
+}
+
+function shouldOpenAsPopupWindow(details: Electron.HandlerDetails): boolean {
+  // Real popups (e.g. OAuth / Google Sign-In) rely on window.opener and
+  // window.close() to pass credentials back to the opener page. Denying them
+  // and opening a disconnected <webview> tab breaks the return redirect/callback.
+  if (details.disposition === 'new-window') return true
+  if (details.features && details.features.trim().length > 0) return true
+  if (!details.url || details.url === 'about:blank') return true
+  return isAuthPopupUrl(details.url)
+}
+
+function configurePopupWindow(childWindow: BrowserWindow, hostWebContents: Electron.WebContents | null): void {
+  childWindow.setMenuBarVisibility(false)
+  childWindow.webContents.on('context-menu', (_e, params) => {
+    buildWebviewContextMenu(childWindow.webContents, params).popup()
+  })
+  childWindow.webContents.setWindowOpenHandler((details) => {
+    if (shouldOpenAsPopupWindow(details)) {
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          autoHideMenuBar: true,
+          webPreferences: {
+            nodeIntegration: false,
+            contextIsolation: true
+          }
+        }
+      }
+    }
+    if (hostWebContents && !hostWebContents.isDestroyed()) {
+      hostWebContents.send('webview:new-window', details.url)
+    }
+    return { action: 'deny' }
+  })
+  childWindow.webContents.on('did-create-window', (nestedChild) => {
+    configurePopupWindow(nestedChild, hostWebContents)
+  })
+}
+
 // Configure webview sessions when they are created
 app.on('web-contents-created', (_event, webContents) => {
   if (webContents.getType() === 'webview') {
@@ -421,12 +486,28 @@ app.on('web-contents-created', (_event, webContents) => {
     webContents.on('context-menu', (_e, params) => {
       buildWebviewContextMenu(webContents, params).popup()
     })
-    // Redirect window.open / target=_blank into a new tab: deny the actual
-    // popup window and forward the URL to the renderer for routing.
-    webContents.setWindowOpenHandler(({ url }) => {
+    // Allow real popups (OAuth, window.open with features, about:blank) so
+    // window.opener / postMessage / window.close() keep working; redirect
+    // regular target=_blank links into a new browser tab.
+    webContents.setWindowOpenHandler((details) => {
+      if (shouldOpenAsPopupWindow(details)) {
+        return {
+          action: 'allow',
+          overrideBrowserWindowOptions: {
+            autoHideMenuBar: true,
+            webPreferences: {
+              nodeIntegration: false,
+              contextIsolation: true
+            }
+          }
+        }
+      }
       const host = webContents.hostWebContents
-      if (host) host.send('webview:new-window', url)
+      if (host && !host.isDestroyed()) host.send('webview:new-window', details.url)
       return { action: 'deny' }
+    })
+    webContents.on('did-create-window', (childWindow) => {
+      configurePopupWindow(childWindow, webContents.hostWebContents)
     })
   }
 })
