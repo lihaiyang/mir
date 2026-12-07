@@ -1264,21 +1264,37 @@ export class HarnessAgent implements Agent {
     } catch {
       content = ''
     }
-    const maxLen = 8000
+    const maxLen = 3600
     const truncated =
       content.length > maxLen ? `${content.slice(0, maxLen)}\n…（已截断，完整内容可调用 mir_recall 读取）` : content
 
+    const taskGuidance = session.mcp.findTool('mir_task_dispatch')
+      ? [
+          '',
+          '【Mir 助手异步任务编排与持续跟进规范】',
+          '你是用户的常驻工程主管（Manager），当需要指派其他 Agent 执行代码改动、长耗时分析或跨工作区任务时：',
+          '1. 优先使用 mir_task + mir_task_dispatch 异步派发，不要使用阻塞等待的 mir_ask_agent（除非极简秒级问答）。',
+          '2. 复杂/多步任务先用 mir_task(action="create") 写清 goal、acceptance 与 checklist（若有先后顺序用 dependsOn 串联，不要对忙碌中的 Worker 并发硬塞）。',
+          '3. 调用 mir_task_dispatch 成功返回后，用一两句话简明告诉用户「派给了谁、要做什么、接下来等待什么」，然后立即结束本轮——不要轮询或 sleep，系统会在 Worker 完成时自动唤醒你。',
+          '4. 收到 [Worker 空闲通知] / [Worker 已取消] / [依赖就绪通知] / [系统重启恢复] 时：先调用 mir_read_agent 查看真实输出与状态，再决定用 mir_task 标为 done（checklist 未完成需传 waiver 或先逐项 check）、继续派发或标为 blocked 请用户拍板。',
+          '5. 若收到 [Worker 已取消]，说明用户手动叫停了 Worker，必须先向用户汇报进度并等待指示，绝不擅自重启或改派。'
+        ].join('\n')
+      : ''
+
     const section = [
       '【Mir 长期记忆与主动记忆规范】',
-      '你拥有跨会话长期记忆能力（工具：mir_remember / mir_recall / mir_forget，存储于 ~/.mir/assistant-memory.md）：',
+      '你拥有跨会话长期记忆能力（工具：mir_remember / mir_recall / mir_forget / mir_memory_archive，核心存储于 ~/.mir/assistant-memory.md）：',
       '1. 用户明确要求记住（如“记住…”、“以后都…”、“存下来…”）时，立即调用 mir_remember 精炼记录并简要确认。',
       '2. 对话中出现跨会话有价值的长期信息（用户偏好、称呼习惯、常用项目路径、技术栈约定、常用环境/接口信息、重要结论）时，主动调用 mir_remember 记下（跳过一次性闲聊与密码/密钥明文）。',
-      '3. 若发现已有记忆过时、错误或用户要求忘记，主动调用 mir_forget 删除或 mir_remember 更新。',
-      '4. 如需在对话中途确认用户是否手动编辑过记忆文件，可调用 mir_recall 读取最新内容。',
+      '3. 核心记忆严格控制预算（3600 字 / 25 条），长规范与案例请用 mir_memory_archive 存入归档，核心记忆仅留一行指针。',
+      '4. 若发现已有记忆过时、错误或用户要求忘记，主动调用 mir_forget 删除或 mir_remember 更新。',
       truncated
         ? `\n以下是当前已记住的长期记忆内容：\n\`\`\`markdown\n${truncated}\n\`\`\``
-        : '\n当前长期记忆为空。'
-    ].join('\n')
+        : '\n当前长期记忆为空。',
+      taskGuidance
+    ]
+      .filter(Boolean)
+      .join('\n')
 
     session.assistantMemoryPrompt = section
     return section

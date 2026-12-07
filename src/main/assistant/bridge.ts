@@ -20,7 +20,7 @@ import { getAcpConfig } from '../acp/config'
 import { searchChatItems } from '../acp/chatStore'
 import { addAcpEventListener } from '../acp/events'
 import { readHarnessConfig } from '../acp/harnessConfig'
-import { getPendingPermissions, respondPermission as settlePermission } from '../acp/handlers/permission'
+import { classifyPermissionRisk, getPendingPermissions, respondPermission as settlePermission } from '../acp/handlers/permission'
 import {
   cancelPrompt as cancelAcpPrompt,
   closeSession as closeAcpSession,
@@ -61,10 +61,25 @@ import {
 import {
   ensureAssistantMemoryFile,
   forgetAssistantMemory,
+  listMemoryArchives,
   readAssistantMemory,
+  readMemoryArchive,
   rememberAssistantMemory,
-  writeAssistantMemory
+  writeAssistantMemory,
+  writeMemoryArchive
 } from './memory'
+import {
+  dispatchAssistantTask,
+  ensureTaskCoordinator,
+  getTaskRelatedIdForSession,
+  getTasksSnapshot,
+  initTaskCoordinator,
+  listTasksForMcp,
+  performUiTaskAction,
+  readAgentConversation,
+  shutdownTaskCoordinator
+} from './taskCoordinator'
+import { TASK_STATUSES, TaskStoreError } from './taskStore'
 import { getMirArchitecture, listMirDocs, readMirDoc } from './selfDocs'
 import {
   attachExistingTarget,
@@ -519,7 +534,7 @@ const TOOLS: ToolDescriptor[] = [
   },
   {
     name: 'mir_acp_permissions',
-    description: '查看当前所有挂起等待确认的 ACP 权限请求（list），或代为批准/拒绝指定请求（resolve）。',
+    description: '查看当前所有挂起等待确认的 ACP 权限请求（list，含风险分级 low/medium/high 与关联 taskId），或代为批准/拒绝指定请求（resolve）。高风险操作建议转呈用户或谨慎确认。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -530,12 +545,83 @@ const TOOLS: ToolDescriptor[] = [
       required: ['action']
     }
   },
+  {
+    name: 'mir_task',
+    description:
+      '管理 Mir 助手的持久化任务账本（create/update/check/transition/list/get/history/cascade_cancel）。支持 checklist 步骤、dependsOn 前置依赖（DAG 检环 + queueToken）、attention 卡点提问以及未完成 checklist 的 waiver 豁免门禁。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['create', 'update', 'check', 'transition', 'list', 'get', 'history', 'cascade_cancel']
+        },
+        taskId: { type: 'string', description: 'update/check/transition/get/cascade_cancel 时必填' },
+        scope: { type: 'string', enum: ['active', 'all', 'history'], description: 'action=list 时的范围，默认 active' },
+        goal: { type: 'string', description: '任务目标（create 时必填）' },
+        acceptance: { type: 'string', description: '验收标准' },
+        executorAgentId: { type: 'string', description: '目标 Agent ID，默认 mir-harness' },
+        executorSessionId: { type: 'string', description: '绑定已有 Worker 会话 ID' },
+        executorCwd: { type: 'string', description: 'Worker 工作目录绝对路径' },
+        dependsOn: { type: 'array', items: { type: 'string' }, description: '前置依赖的 taskId 列表（最多 8 个）' },
+        checklist: {
+          type: 'array',
+          description: '任务步骤清单（字符串数组或 {text, done} 数组）',
+          items: { type: 'object' }
+        },
+        checkIndex: { type: 'number', description: 'action=check 时的 0-based 步骤索引' },
+        checkDone: { type: 'boolean', description: 'action=check 时的勾选状态' },
+        status: { type: 'string', enum: ['open', 'working', 'blocked', 'done', 'failed', 'cancelled'] },
+        waitingOn: { type: 'string', enum: ['assistant', 'worker', 'user', 'approval', 'environment', 'dependency', 'none'] },
+        blockedReason: { type: 'string', description: 'status=blocked 时的原因说明' },
+        attention: { type: 'object', description: '卡点提问结构 {kind, question, options?}' },
+        reason: { type: 'string', description: '状态流转或取消原因' },
+        summary: { type: 'string', description: 'status=done 时的结单摘要' },
+        waiver: { type: 'string', description: '若 checklist 未全完成仍需关单（done/cancelled），必须传豁免理由' }
+      },
+      required: ['action']
+    }
+  },
+  {
+    name: 'mir_task_dispatch',
+    description:
+      '【推荐】异步派发任务给专业 Worker ACP 会话（不阻塞当前对话）。执行前自动做工作区/忙碌状态/依赖 queueToken 预检；发送后立即返回并由后台监听 Worker 结束（prompt-end）自动唤醒 Mir 助手验收，支持多 Worker 并发。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        taskId: { type: 'string', description: '已有任务 ID；不传则自动创建新任务' },
+        goal: { type: 'string', description: '未传 taskId 时的任务目标' },
+        acceptance: { type: 'string', description: '未传 taskId 时的验收标准' },
+        dependsOn: { type: 'array', items: { type: 'string' }, description: '未传 taskId 时的前置依赖' },
+        sessionId: { type: 'string', description: '目标 Worker 会话 ID（不传则按 agentId + cwd 自动新建会话）' },
+        agentId: { type: 'string', description: 'Agent ID，如 pi / mir-harness / deepseek-harness' },
+        cwd: { type: 'string', description: '新建 Worker 会话时的工作目录绝对路径' },
+        prompt: { type: 'string', description: '发送给 Worker 的具体任务指令' },
+        note: { type: 'string', description: '给用户看的简短派发回执（同步桌面通知与远程通道）' },
+        queueToken: { type: 'string', description: '若任务含 dependsOn，必须传入就绪通知里的 queueToken' }
+      },
+      required: ['prompt']
+    }
+  },
+  {
+    name: 'mir_read_agent',
+    description:
+      '只读查看任意 ACP 会话（含已关闭/冷会话的持久化记录）最近消息、运行状态（prompting）与挂起权限，用于收到 Worker 空闲通知后核查成果，绝不唤醒冷会话。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string', description: '目标会话 ID' },
+        limit: { type: 'number', description: '返回最近消息条数，默认 20' }
+      },
+      required: ['sessionId']
+    }
+  },
 
   // 5. 长期记忆
   {
     name: 'mir_remember',
     description:
-      '将用户明确要求记住的信息，或助理主动发现的有价值长期偏好、项目约定、环境信息与重要事实写入 Mir 跨会话长期记忆（~/.mir/assistant-memory.md）。',
+      '将用户明确要求记住的信息，或助理主动发现的有价值长期偏好、项目约定、环境信息与重要事实写入 Mir 跨会话长期记忆（~/.mir/assistant-memory.md）。核心记忆受严格预算保护（3600字/25条），超限请使用 mir_memory_archive 归档。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -548,7 +634,7 @@ const TOOLS: ToolDescriptor[] = [
   },
   {
     name: 'mir_recall',
-    description: '读取 Mir 助理的跨会话长期记忆（~/.mir/assistant-memory.md）。',
+    description: '读取 Mir 助理的跨会话长期记忆（~/.mir/assistant-memory.md）及预算统计。',
     inputSchema: { type: 'object', properties: {} }
   },
   {
@@ -560,6 +646,21 @@ const TOOLS: ToolDescriptor[] = [
         query: { type: 'string', description: '要匹配的关键词或记忆内容片段' }
       },
       required: ['query']
+    }
+  },
+  {
+    name: 'mir_memory_archive',
+    description: '读写不注入系统提示词的按主题归档记忆（~/.mir/assistant-memory-archive/<slug>.md），适合长流程、项目规范与案例集：list/read/write。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'read', 'write'] },
+        slug: { type: 'string', description: '归档标识，如 project-conventions（不含 .md）' },
+        content: { type: 'string', description: 'action=write 时的 Markdown 内容' },
+        append: { type: 'boolean', description: 'action=write 时是否追加而非覆盖' },
+        offset: { type: 'number', description: 'action=read 时的分页字符偏移' }
+      },
+      required: ['action']
     }
   },
 
@@ -1164,7 +1265,14 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
       }
       case 'mir_acp_permissions': {
         const action = strArg(args, 'action')
-        if (action === 'list') return okText(getPendingPermissions())
+        if (action === 'list') {
+          const list = getPendingPermissions().map((req) => ({
+            ...req,
+            risk: classifyPermissionRisk(req.toolCall),
+            taskId: getTaskRelatedIdForSession(req.sessionId) ?? null
+          }))
+          return okText(list)
+        }
         if (action === 'resolve') {
           const requestId = strArg(args, 'requestId')
           if (!requestId) return errText('缺少 requestId')
@@ -1173,6 +1281,103 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
           return okText({ requestId, settled, optionId })
         }
         return errText(`未知权限操作：${action}`)
+      }
+      case 'mir_task': {
+        const { store } = ensureTaskCoordinator()
+        const action = strArg(args, 'action')
+        try {
+          if (action === 'list' || action === 'history') {
+            const scope = action === 'history' ? 'history' : ((strArg(args, 'scope') as 'active' | 'all' | 'history') || 'active')
+            return okText(listTasksForMcp(scope))
+          }
+          const taskId = strArg(args, 'taskId')
+          if (action === 'get') {
+            if (!taskId) return errText('action=get 需要传 taskId')
+            return okText(listTasksForMcp('active', taskId))
+          }
+          if (action === 'create') {
+            const created = store.createTask({
+              goal: strArg(args, 'goal'),
+              acceptance: strArg(args, 'acceptance') || undefined,
+              executorAgentId: strArg(args, 'executorAgentId') || undefined,
+              executorSessionId: strArg(args, 'executorSessionId') || null,
+              executorCwd: strArg(args, 'executorCwd') || null,
+              dependsOn: Array.isArray(args.dependsOn) ? (args.dependsOn as string[]) : undefined,
+              checklist: args.checklist
+            })
+            return okText({ ok: true, task: store.toView(created) })
+          }
+          if (!taskId) return errText(`action=${action} 需要传 taskId`)
+          if (action === 'check') {
+            const index = numArg(args, 'checkIndex')
+            const done = boolArg(args, 'checkDone')
+            if (index === undefined || done === undefined) {
+              return errText('action=check 需要传 checkIndex 与 checkDone')
+            }
+            const updated = store.updateTask(taskId, { check: { index, done } })
+            return okText({ ok: true, task: store.toView(updated) })
+          }
+          if (action === 'update') {
+            const updated = store.updateTask(taskId, {
+              ...(typeof args.goal === 'string' ? { goal: args.goal } : {}),
+              ...(typeof args.acceptance === 'string' ? { acceptance: args.acceptance } : {}),
+              ...(typeof args.executorAgentId === 'string' ? { executorAgentId: args.executorAgentId } : {}),
+              ...(args.executorSessionId !== undefined ? { executorSessionId: strArg(args, 'executorSessionId') || null } : {}),
+              ...(args.executorCwd !== undefined ? { executorCwd: strArg(args, 'executorCwd') || null } : {}),
+              ...(Array.isArray(args.dependsOn) ? { dependsOn: args.dependsOn as string[] } : {}),
+              ...(args.checklist !== undefined ? { checklist: args.checklist } : {}),
+              ...(typeof args.blockedReason === 'string' ? { blockedReason: args.blockedReason } : {}),
+              ...(args.attention && typeof args.attention === 'object' ? { attention: args.attention as never } : {})
+            })
+            return okText({ ok: true, task: store.toView(updated) })
+          }
+          if (action === 'transition') {
+            const status = strArg(args, 'status') as (typeof TASK_STATUSES)[number]
+            if (!TASK_STATUSES.includes(status)) return errText(`非法状态：${status}`)
+            const updated = store.transitionTask(taskId, status, {
+              actor: 'assistant',
+              ...(strArg(args, 'waitingOn') ? { waitingOn: strArg(args, 'waitingOn') as never } : {}),
+              ...(typeof args.blockedReason === 'string' ? { blockedReason: args.blockedReason } : {}),
+              ...(args.attention && typeof args.attention === 'object' ? { attention: args.attention as never } : {}),
+              ...(strArg(args, 'reason') ? { reason: strArg(args, 'reason') } : {}),
+              ...(strArg(args, 'waiver') ? { waiver: strArg(args, 'waiver') } : {}),
+              ...(status === 'done'
+                ? { resolution: { kind: 'done', summary: strArg(args, 'summary') || strArg(args, 'reason') || '已完成' } }
+                : {})
+            })
+            return okText({ ok: true, task: store.toView(updated) })
+          }
+          if (action === 'cascade_cancel') {
+            const res = store.cascadeCancel(taskId, strArg(args, 'reason') || '用户取消', strArg(args, 'waiver') || undefined)
+            return okText({ ok: true, ...res })
+          }
+          return errText(`未知 mir_task 操作：${action}`)
+        } catch (err) {
+          if (err instanceof TaskStoreError) {
+            return okText({ ok: false, code: err.code, message: err.message, ...err.extra })
+          }
+          throw err
+        }
+      }
+      case 'mir_task_dispatch': {
+        const res = await dispatchAssistantTask({
+          taskId: strArg(args, 'taskId') || undefined,
+          goal: strArg(args, 'goal') || undefined,
+          acceptance: strArg(args, 'acceptance') || undefined,
+          dependsOn: Array.isArray(args.dependsOn) ? (args.dependsOn as string[]) : undefined,
+          sessionId: strArg(args, 'sessionId') || undefined,
+          agentId: strArg(args, 'agentId') || undefined,
+          cwd: strArg(args, 'cwd') || undefined,
+          prompt: strArg(args, 'prompt'),
+          note: strArg(args, 'note') || undefined,
+          queueToken: strArg(args, 'queueToken') || undefined
+        })
+        return okText(res)
+      }
+      case 'mir_read_agent': {
+        const sessionId = strArg(args, 'sessionId')
+        if (!sessionId) return errText('缺少 sessionId')
+        return okText(readAgentConversation(sessionId, numArg(args, 'limit') ?? 20))
       }
 
       // 5. 长期记忆
@@ -1183,17 +1388,35 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
           category: strArg(args, 'category') || undefined,
           replaceAll: boolArg(args, 'replaceAll') ?? false
         })
-        return okText(res.added ? `已记住（共 ${res.count} 条）：${note}` : `该记忆已存在（共 ${res.count} 条）：${note}`)
+        const warn = res.warning ? `\n⚠️ ${res.warning}` : ''
+        return okText(
+          (res.added ? `已记住（共 ${res.count} 条）：${note}` : `该记忆已存在（共 ${res.count} 条）：${note}`) + warn
+        )
       }
       case 'mir_recall': {
         const snap = readAssistantMemory()
-        return okText(snap.content.trim() ? snap.content : '(暂无长期记忆)')
+        return okText({
+          content: snap.content.trim() ? snap.content : '(暂无长期记忆)',
+          stats: snap.stats,
+          archives: listMemoryArchives()
+        })
       }
       case 'mir_forget': {
         const query = strArg(args, 'query')
         if (!query) return errText('请提供要遗忘的关键词或内容')
         const res = forgetAssistantMemory(query)
         return okText(res.removed > 0 ? `已删除 ${res.removed} 条记忆（剩余 ${res.count} 条）` : '未找到匹配的记忆条目')
+      }
+      case 'mir_memory_archive': {
+        const action = strArg(args, 'action')
+        if (action === 'list') return okText({ archives: listMemoryArchives() })
+        const slug = strArg(args, 'slug')
+        if (!slug) return errText('缺少归档标识 slug')
+        if (action === 'read') return okText(readMemoryArchive(slug, numArg(args, 'offset') ?? 0))
+        if (action === 'write') {
+          return okText(writeMemoryArchive(slug, String(args.content ?? ''), boolArg(args, 'append') ?? false))
+        }
+        return errText(`未知归档操作：${action}`)
       }
 
       // 6. 后台静默浏览器、网络抓包逆向、独立网页与截图
@@ -1383,6 +1606,8 @@ export function registerAssistantIpc(): void {
   if (ipcRegistered) return
   ipcRegistered = true
 
+  initTaskCoordinator()
+
   ipcMain.handle('assistant:result', (_e, result: AssistantCommandResult): void => {
     const entry = pendingCalls.get(result.requestId)
     if (!entry) return
@@ -1405,6 +1630,13 @@ export function registerAssistantIpc(): void {
     await shell.openPath(filePath)
     return filePath
   })
+
+  ipcMain.handle('assistant:tasks-list', () => getTasksSnapshot())
+  ipcMain.handle(
+    'assistant:task-action',
+    (_e, taskId: string, action: 'cancel' | 'reopen' | 'done' | 'stop_worker') =>
+      performUiTaskAction(taskId, action)
+  )
 }
 
 export async function ensureAssistantBridge(): Promise<void> {
@@ -1478,6 +1710,7 @@ export async function getMirControlMcpServer(): Promise<McpServer> {
 }
 
 export function shutdownAssistantBridge(): void {
+  shutdownTaskCoordinator()
   shutdownBrowserInspector()
   for (const [id, entry] of pendingCalls) {
     clearTimeout(entry.timer)

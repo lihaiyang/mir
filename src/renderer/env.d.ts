@@ -197,6 +197,15 @@ interface ElectronAPI {
   assistantMemoryGet: () => Promise<{ path: string; content: string; count: number }>
   assistantMemorySave: (content: string) => Promise<{ path: string; content: string; count: number }>
   assistantMemoryOpenFile: () => Promise<string>
+  assistantTasksList: () => Promise<import('@shared/assistantTasks').AssistantTasksSnapshot>
+  assistantTaskAction: (
+    taskId: string,
+    action: 'cancel' | 'reopen' | 'done' | 'stop_worker'
+  ) => Promise<import('@shared/assistantTasks').AssistantTasksSnapshot>
+  onAssistantTasksUpdated: (
+    cb: (snap: import('@shared/assistantTasks').AssistantTasksSnapshot) => void
+  ) => () => void
+  onAssistantToast: (cb: (payload: { text: string; level: string }) => void) => () => void
 }
 
 interface PluginManifest {

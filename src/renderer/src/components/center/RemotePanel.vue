@@ -131,6 +131,23 @@
           </svg>
           <span>记忆 ({{ memoryCount }})</span>
         </button>
+
+        <button
+          type="button"
+          class="mir-tool-btn"
+          :class="{ 'mir-tool-btn--primary': tasksOpen || activeTaskCount > 0 }"
+          title="查看 Mir 助手委派给其他 Agent 的任务进度看板"
+          @click="toggleTasksBoard"
+        >
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3">
+            <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
+            <path d="M5 6h6M5 9h4" stroke-linecap="round" />
+          </svg>
+          <span>任务 ({{ activeTaskCount }})</span>
+          <span v-if="blockedTaskCount > 0" class="task-alert-dot" :title="`${blockedTaskCount} 个任务阻塞`">
+            {{ blockedTaskCount }}
+          </span>
+        </button>
       </div>
 
       <div class="mir-toolbar-right">
@@ -147,6 +164,14 @@
         </label>
       </div>
     </div>
+
+    <!-- Mir 任务看板抽屉 -->
+    <AssistantTaskBoard
+      v-if="tasksOpen"
+      :snapshot="tasksSnapshot"
+      @refresh="refreshTasks"
+      @action="onTaskAction"
+    />
 
     <!-- 后台托管浏览器状态条（仅当有后台受控页面时显示，不抢焦点，随时可点开查看） -->
     <div v-if="bgTargets.length > 0" class="bg-browser-bar">
@@ -253,9 +278,11 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import type { AcpHistoryEntry } from '@shared/acp'
+import type { AssistantTasksSnapshot } from '@shared/assistantTasks'
 import type { RemoteSessionStartPolicy } from '@shared/remote'
 import { useRemoteStore } from '../../stores/remote'
 import AcpChatTab from './AcpChatTab.vue'
+import AssistantTaskBoard from './AssistantTaskBoard.vue'
 
 interface BrowserTargetInfo {
   targetId: number
@@ -280,7 +307,25 @@ const memoryDraft = ref('')
 const quickMemoryNote = ref('')
 const memorySaving = ref(false)
 const memoryStatusMsg = ref('')
+const tasksOpen = ref(false)
+const tasksSnapshot = ref<AssistantTasksSnapshot>({
+  tasks: [],
+  archivedCount: 0,
+  outbox: { pending: 0, failed: 0, delivered: 0, total: 0 },
+  updatedAt: 0
+})
 let pollTimer: ReturnType<typeof setInterval> | null = null
+let disposeTasksListener: (() => void) | null = null
+
+const activeTaskCount = computed(
+  () =>
+    tasksSnapshot.value.tasks.filter(
+      (t) => t.status === 'open' || t.status === 'working' || t.status === 'blocked'
+    ).length
+)
+const blockedTaskCount = computed(
+  () => tasksSnapshot.value.tasks.filter((t) => t.status === 'blocked').length
+)
 
 const bgTargets = computed(() => targets.value.filter((t) => t.kind === 'background'))
 const displayedHistory = computed(() =>
@@ -403,9 +448,35 @@ async function openMemoryFile(): Promise<void> {
   await window.electronAPI.assistantMemoryOpenFile()
 }
 
+async function refreshTasks(): Promise<void> {
+  try {
+    tasksSnapshot.value = await window.electronAPI.assistantTasksList()
+  } catch {
+    // ignore
+  }
+}
+
+function toggleTasksBoard(): void {
+  tasksOpen.value = !tasksOpen.value
+  if (tasksOpen.value) {
+    void refreshTasks()
+  }
+}
+
+async function onTaskAction(
+  taskId: string,
+  action: 'cancel' | 'reopen' | 'done' | 'stop_worker'
+): Promise<void> {
+  tasksSnapshot.value = await window.electronAPI.assistantTaskAction(taskId, action)
+}
+
 onMounted(() => {
   void refreshTargets()
   void refreshMemory()
+  void refreshTasks()
+  disposeTasksListener = window.electronAPI.onAssistantTasksUpdated((snap) => {
+    tasksSnapshot.value = snap
+  })
   document.addEventListener('click', onDocClick)
   pollTimer = setInterval(() => {
     void refreshTargets()
@@ -415,6 +486,8 @@ onMounted(() => {
 
 onUnmounted(() => {
   document.removeEventListener('click', onDocClick)
+  disposeTasksListener?.()
+  disposeTasksListener = null
   if (pollTimer) clearInterval(pollTimer)
   pollTimer = null
 })
@@ -477,6 +550,20 @@ onUnmounted(() => {
 .mir-tool-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+.task-alert-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #111;
+  background: #f59e0b;
 }
 
 .caret {

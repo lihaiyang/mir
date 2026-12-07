@@ -34,6 +34,7 @@ import type {
   WebTunnelStatusView
 } from '@shared/remote'
 import type { AssistantCommandRequest, AssistantCommandResult } from '@shared/assistant'
+import type { AssistantTasksSnapshot } from '@shared/assistantTasks'
 
 
 contextBridge.exposeInMainWorld('electronAPI', {
@@ -326,5 +327,20 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('assistant:memory-get'),
   assistantMemorySave: (content: string): Promise<{ path: string; content: string; count: number }> =>
     ipcRenderer.invoke('assistant:memory-save', content),
-  assistantMemoryOpenFile: (): Promise<string> => ipcRenderer.invoke('assistant:memory-open-file')
+  assistantMemoryOpenFile: (): Promise<string> => ipcRenderer.invoke('assistant:memory-open-file'),
+  assistantTasksList: (): Promise<AssistantTasksSnapshot> => ipcRenderer.invoke('assistant:tasks-list'),
+  assistantTaskAction: (
+    taskId: string,
+    action: 'cancel' | 'reopen' | 'done' | 'stop_worker'
+  ): Promise<AssistantTasksSnapshot> => ipcRenderer.invoke('assistant:task-action', taskId, action),
+  onAssistantTasksUpdated: (cb: (snap: AssistantTasksSnapshot) => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, snap: AssistantTasksSnapshot) => cb(snap)
+    ipcRenderer.on('assistant:tasks-updated', listener)
+    return () => ipcRenderer.removeListener('assistant:tasks-updated', listener)
+  },
+  onAssistantToast: (cb: (payload: { text: string; level: string }) => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, payload: { text: string; level: string }) => cb(payload)
+    ipcRenderer.on('assistant:toast', listener)
+    return () => ipcRenderer.removeListener('assistant:toast', listener)
+  }
 })

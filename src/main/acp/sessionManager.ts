@@ -1117,6 +1117,15 @@ export async function authenticate(agentId: string, methodId: string): Promise<A
   return runtime.authMethods
 }
 
+export function isSessionPrompting(sessionId: string): boolean {
+  return Boolean(sessions.get(sessionId)?.prompting)
+}
+
+export function getSessionDetail(sessionId: string): AcpSessionDetail | undefined {
+  const s = sessions.get(sessionId)
+  return s ? { ...s.detail } : undefined
+}
+
 export function getState(): AcpStateSnapshot {
   const config = getAcpConfig()
   const infos = config.agents.map((agent) => {

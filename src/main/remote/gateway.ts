@@ -669,3 +669,14 @@ export async function deleteRemoteSession(sessionId: string): Promise<string> {
   }
   return activeBinding.sessionId
 }
+
+export function getActiveAssistantSessionId(): string {
+  return activeBinding.sessionId
+}
+
+export function sendRemoteNotice(text: string): void {
+  const clean = text.trim()
+  if (!clean) return
+  void qqBot.sendText(clean).catch(() => {})
+  webConsole.broadcast({ type: 'notice', text: clean })
+}

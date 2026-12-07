@@ -1,0 +1,132 @@
+/**
+ * Mir 助手任务编排与持久化契约（主进程 ↔ 渲染进程共享）。
+ *
+ * 借鉴 dsh-ria 的工单状态机、Checklist 门禁、DAG 依赖与结构化卡点模型，
+ * 针对 MIR 的 Electron + ACP 多 Agent 架构进行了轻量化适配。
+ */
+
+export type AssistantTaskStatus = 'open' | 'working' | 'blocked' | 'done' | 'failed' | 'cancelled'
+
+export type AssistantWaitingOn =
+  | 'assistant'
+  | 'worker'
+  | 'user'
+  | 'approval'
+  | 'environment'
+  | 'dependency'
+  | 'none'
+
+export type AssistantAttentionKind = 'question' | 'approval' | 'decision'
+
+export interface AssistantChecklistItem {
+  text: string
+  done: boolean
+}
+
+export interface AssistantAttention {
+  kind: AssistantAttentionKind
+  question: string
+  options?: string[]
+  askedAt: number
+  askedBy?: string
+  ref?: string
+}
+
+export interface AssistantDependencyAlert {
+  ticketId: string
+  status: 'failed' | 'cancelled'
+  code: string
+  at: number
+}
+
+export interface AssistantTaskAttempt {
+  count: number
+  lastRequestId: string | null
+  startedAt: number | null
+  confirmedAt: number | null
+}
+
+export interface AssistantTaskTurnSummary {
+  at: number
+  stopReason?: string
+  error?: string
+  summary?: string
+}
+
+export interface AssistantTaskResolution {
+  kind: 'done' | 'cancelled' | 'merged' | 'control' | 'cascade_cancel'
+  summary?: string
+  reason?: string
+  waiver?: string
+  checklistPending?: {
+    total: number
+    done: number
+    pending: string[]
+  }
+  waivedAt?: number
+  upstreamTaskId?: string
+}
+
+export interface AssistantTaskFailure {
+  code: string
+  message: string
+  at: number
+}
+
+export interface AssistantTaskHistoryEntry {
+  at: number
+  from: AssistantTaskStatus
+  to: AssistantTaskStatus
+  actor: 'assistant' | 'system' | 'user'
+  reason?: string
+}
+
+export interface AssistantTask {
+  taskId: string
+  goal: string
+  acceptance: string
+  status: AssistantTaskStatus
+  waitingOn: AssistantWaitingOn
+  executorAgentId: string
+  executorSessionId: string | null
+  executorCwd: string | null
+  dependsOn: string[]
+  dependencyAlerts: AssistantDependencyAlert[]
+  readyAt: number | null
+  readyNotifiedAt: number | null
+  checklist: AssistantChecklistItem[]
+  blockedReason: string
+  attention: AssistantAttention | null
+  attempt: AssistantTaskAttempt
+  lastTurn: AssistantTaskTurnSummary | null
+  resolution: AssistantTaskResolution | null
+  failure: AssistantTaskFailure | null
+  recoveryCount: number
+  revision: number
+  history: AssistantTaskHistoryEntry[]
+  createdAt: number
+  updatedAt: number
+  closedAt: number | null
+}
+
+export interface AssistantTaskView extends AssistantTask {
+  checklistProgress: string
+  queueState: 'waiting_dependency' | 'ready' | 'dependency_alert' | 'dispatched' | 'blocked' | 'none'
+  queueText: string
+  queueToken: string | null
+  archived?: boolean
+}
+
+export interface AssistantOutboxSummary {
+  pending: number
+  failed: number
+  delivered: number
+  total: number
+}
+
+export interface AssistantTasksSnapshot {
+  tasks: AssistantTaskView[]
+  archivedCount: number
+  outbox: AssistantOutboxSummary
+  updatedAt: number
+}
