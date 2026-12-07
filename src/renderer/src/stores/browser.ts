@@ -4,7 +4,7 @@ import { v4 as uuidv4 } from 'uuid'
 import { toPlainObject } from '../utils'
 import i18n from '../i18n'
 import { useSettingsStore } from './settings'
-import { MAX_UNREAD, parseUnreadCount } from './webPages'
+import { MAX_UNREAD } from './webPages'
 
 export interface BrowserTabState {
   id: string
@@ -232,12 +232,6 @@ export const useBrowserStore = defineStore('browser', () => {
     if (!p) return
     activeProjectId.value = id
     active.value = true
-    if (p.activeTabId) {
-      const tab = p.tabs.find(t => t.id === p.activeTabId)
-      if (tab && tabUnread[tab.id] && parseUnreadCount(tab.title || '') === null) {
-        delete tabUnread[tab.id]
-      }
-    }
     await persist()
   }
 
@@ -434,11 +428,6 @@ export const useBrowserStore = defineStore('browser', () => {
     const tab = p?.tabs.find(t => t.id === id)
     if (p && tab) {
       p.activeTabId = id
-      // Clear Notification-bumped unread when the user switches to this tab,
-      // unless the page title itself still shows an explicit count.
-      if (tabUnread[id] && parseUnreadCount(tab.title || '') === null) {
-        delete tabUnread[id]
-      }
       persist()
     }
   }

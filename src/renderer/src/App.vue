@@ -52,7 +52,7 @@ import { useProjectStore } from './stores/projects'
 import { useSettingsStore } from './stores/settings'
 import { useTabStore } from './stores/tabs'
 import { useUIStore } from './stores/ui'
-import { useWebPageStore, parseUnreadCount } from './stores/webPages'
+import { useWebPageStore } from './stores/webPages'
 import { useBrowserStore, browserReloadBus, browserActionBus, PINNED_BROWSER_PROJECT_ID } from './stores/browser'
 import { useBookmarkStore } from './stores/bookmarks'
 import { useTerminalStore } from './stores/terminal'
@@ -113,21 +113,6 @@ function onWindowFocus() {
   const p = projectStore.activeProject
   if (p && !(!layout.rightCollapsed && layout.rightActivePanel === 'git')) {
     loadGitStatusForStatusBar(p.path)
-  }
-  // Clear Notification-bumped unread on the currently visible webpage/tab
-  // when the user focuses the window (unless its title shows an explicit count).
-  if (!p) {
-    if (webPageStore.selectedWebPageId) {
-      const wp = webPageStore.webPages.find(w => w.id === webPageStore.selectedWebPageId)
-      if (wp && wp.hasNotification && parseUnreadCount(wp.lastObservedTitle || '') === null) {
-        void webPageStore.markAsRead(wp.id)
-      }
-    } else if (browserStore.activeProjectId) {
-      const tab = browserStore.getActiveTab(browserStore.activeProjectId)
-      if (tab && browserStore.getTabUnread(tab.id) > 0 && parseUnreadCount(tab.title || '') === null) {
-        browserStore.clearTabUnread(tab.id)
-      }
-    }
   }
 }
 

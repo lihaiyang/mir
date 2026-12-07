@@ -50,7 +50,6 @@
       @dom-ready="onDomReady"
       @did-fail-load="onFailLoad"
       @page-title-updated="onTitleUpdate"
-      @focus="onWebviewFocus"
       @ipc-message="onIpcMessage"
     />
   </div>
@@ -61,7 +60,7 @@ import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useTabStore } from '../../stores/tabs'
 import { useProjectStore } from '../../stores/projects'
-import { useWebPageStore, parseUnreadCount, standaloneNavBus } from '../../stores/webPages'
+import { useWebPageStore, standaloneNavBus } from '../../stores/webPages'
 import { browserReloadBus, browserActionBus, useBrowserStore, PINNED_BROWSER_PROJECT_ID } from '../../stores/browser'
 import { useBookmarkStore, type BookmarkItem } from '../../stores/bookmarks'
 import { useSettingsStore } from '../../stores/settings'
@@ -145,40 +144,7 @@ watch(() => standaloneNavBus.cmd, (cmd) => {
   standaloneNavBus.cmd = null
 })
 
-function isPageVisibleAndFocused(): boolean {
-  const hostFocused = document.hasFocus() || document.activeElement?.tagName === 'WEBVIEW'
-  return (
-    hostFocused &&
-    isStandalone.value &&
-    webPageStore.selectedWebPageId === standaloneWebPageId.value &&
-    !browserStore.active &&
-    !projectStore.activeProject
-  )
-}
-
-function onWebviewFocus() {
-  if (!standaloneWebPageId.value) return
-  const wp = webPageStore.webPages.find(w => w.id === standaloneWebPageId.value)
-  if (wp && wp.hasNotification && parseUnreadCount(wp.lastObservedTitle || '') === null) {
-    void webPageStore.markAsRead(wp.id)
-  }
-}
-
 function onIpcMessage(e: any) {
-  if (e?.channel === 'mir:web-notification') {
-    if (isPageVisibleAndFocused()) return
-    if (standaloneWebPageId.value) {
-      void webPageStore.bumpNotification(standaloneWebPageId.value)
-    } else {
-      const currentUrl = wv.value?.getURL()
-      if (currentUrl) {
-        for (const wp of webPageStore.webPages) {
-          if (wp.url === currentUrl) void webPageStore.bumpNotification(wp.id)
-        }
-      }
-    }
-    return
-  }
   if (e?.channel !== USERSCRIPT_HOST_CHANNEL) return
   const msg = e.args?.[0] as UserScriptHostMessage | undefined
   if (msg?.type === 'menu') {

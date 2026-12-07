@@ -290,7 +290,6 @@
           @page-favicon-updated="(e: PageFaviconUpdatedEvent) => onFaviconUpdated(tab.id, e)"
           @found-in-page="(e: FoundInPageEvent) => onFoundInPage(tab.id, e)"
           @update-target-url="(e: UpdateTargetUrlEvent) => onUpdateTargetUrl(tab.id, e)"
-          @focus="() => onWebviewFocus(tab.id)"
           @ipc-message="(e: any) => onIpcMessage(tab.id, e)"
         />
         <div v-else class="bp-newtab">
@@ -1191,27 +1190,7 @@ function onUpdateTargetUrl(id: string, e: UpdateTargetUrlEvent) {
   if (id !== activeTabId.value) return
   hoverUrl.value = e.url || ''
 }
-function onWebviewFocus(tabId: string) {
-  const tab = tabs.value.find(t => t.id === tabId)
-  if (tab && browserStore.getTabUnread(tabId) > 0 && parseUnreadCount(tab.title || '') === null) {
-    browserStore.clearTabUnread(tabId)
-  }
-}
-
 function onIpcMessage(tabId: string, e: any) {
-  if (e?.channel === 'mir:web-notification') {
-    const hostFocused = document.hasFocus() || document.activeElement?.tagName === 'WEBVIEW'
-    const isVisibleHere =
-      hostFocused &&
-      browserStore.activeProjectId === props.projectId &&
-      activeTabId.value === tabId &&
-      !webPageStore.selectedWebPageId &&
-      !projectStore.activeProject
-    if (!isVisibleHere) {
-      browserStore.bumpTabUnread(tabId)
-    }
-    return
-  }
   if (e?.channel !== USERSCRIPT_HOST_CHANNEL) return
   const msg = e.args?.[0] as UserScriptHostMessage | undefined
   if (msg?.type === 'menu') {
@@ -1291,7 +1270,7 @@ function onTitleUpdated(id: string, e: PageTitleUpdatedEvent) {
   if (!title) return
   browserStore.updateTab(id, { title }, props.projectId)
   const parsed = parseUnreadCount(title)
-  if (parsed !== null) {
+  if (parsed !== null && parsed > 0) {
     browserStore.setTabUnread(id, parsed)
   } else if (browserStore.getTabUnread(id) > 0) {
     browserStore.clearTabUnread(id)

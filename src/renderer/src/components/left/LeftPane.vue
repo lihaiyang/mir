@@ -67,7 +67,6 @@
         class="left-item"
         :class="{
           active: isItemActive(row.item),
-          notifying: (row.item.type === 'webpage' && row.item.data.hasNotification) || (row.item.type === 'browser' && unreadOf(row.item) > 0),
           pinned: row.group === 'pinned',
           'section-start': row.group === 'normal' && row.idx === 0 && pinnedItems.length > 0
         }"
@@ -195,7 +194,7 @@
 import { ref, computed, nextTick, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useProjectStore, type Project } from '../../stores/projects'
-import { useWebPageStore, parseUnreadCount, type WebPage } from '../../stores/webPages'
+import { useWebPageStore, type WebPage } from '../../stores/webPages'
 import { useBrowserStore, type BrowserProject, PINNED_BROWSER_PROJECT_ID } from '../../stores/browser'
 import { useRemoteStore } from '../../stores/remote'
 import { useLayoutStore } from '../../stores/layout'
@@ -364,8 +363,7 @@ function itemTitle(item: OrderedItem): string {
 
 function itemIcon(item: OrderedItem): string {
   if (item.type === 'project') return 'folder'
-  if (item.type === 'browser') return 'globe'
-  return (item.data as WebPage).hasNotification ? 'bell' : 'globe'
+  return 'globe'
 }
 
 function itemSubtitle(item: OrderedItem): string {
@@ -437,9 +435,6 @@ function onItemClick(item: OrderedItem) {
     const wp = item.data as WebPage
     webPageStore.selectWebPage(wp.id)
     projectStore.setActiveProject(null)
-    if (wp.hasNotification && parseUnreadCount(wp.lastObservedTitle || '') === null) {
-      void webPageStore.markAsRead(wp.id)
-    }
   }
 }
 
@@ -1061,18 +1056,17 @@ function cancelEdit() { editing.value = false }
   height: 10px;
   color: var(--accent-strong);
 }
-/* Unread notification count. Amber matches the notify pulse; --text-on-accent
-   flips with the theme so the digits stay readable on both backgrounds. */
+/* Unread notification count: red pill badge with white digits (like macOS Dock / WeChat). */
 .item-unread {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   min-width: 16px;
   height: 16px;
-  padding: 0 4px;
+  padding: 0 5px;
   border-radius: var(--radius-pill);
-  background: var(--warning-soft);
-  color: var(--text-warning);
+  background: var(--text-danger, #f53f3f);
+  color: #ffffff;
   font-size: var(--text-3xs);
   font-weight: 700;
   line-height: 1;
@@ -1114,24 +1108,13 @@ function cancelEdit() { editing.value = false }
   padding: 0 3px;
   border: 1px solid var(--bg-secondary);
   border-radius: var(--radius-pill);
-  background: var(--text-warning);
-  color: var(--bg-primary);
+  background: var(--text-danger, #f53f3f);
+  color: #ffffff;
   font-size: var(--text-4xs);
   font-weight: 700;
   line-height: 1;
   font-variant-numeric: tabular-nums;
   pointer-events: none;
-}
-/* Notification blink */
-@keyframes notify-pulse {
-  0%, 100% { background: transparent; }
-  50% { background: var(--warning-soft); }
-}
-.left-item.notifying {
-  animation: notify-pulse 1.2s ease-in-out infinite;
-}
-.icon-bar-btn.notifying {
-  animation: notify-pulse 1.2s ease-in-out infinite;
 }
 
 /* Modals */

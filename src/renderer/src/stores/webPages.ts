@@ -195,32 +195,21 @@ export const useWebPageStore = defineStore('webPages', () => {
     await setUnread(id, active ? Math.max(1, w.unreadCount) : 0)
   }
 
-  // A browser tab reported a new document title. Sites with an explicit count
-  // in the title ("(3) 微信", "收件箱 (3) - mail") drive the badge directly; a
-  // page that dropped its own count or is currently active/visible updates its
-  // baseline and clears unread; background title changes without a count raise
-  // the badge to 1 so background alerts are not missed.
-  async function noteTitle(id: string, title: string, isVisibleActive = false) {
+  // A browser tab reported a new document title. Unread state is driven solely
+  // by explicit unread counts in the page title (e.g. "(3) 微信", "收件箱 (3) - mail"):
+  // when a count is present, show it; when it disappears, clear unread.
+  async function noteTitle(id: string, title: string, _isVisibleActive = false) {
     const w = webPages.value.find(w => w.id === id)
     if (!w || !title) return
     if (w.lastObservedTitle === title) return
-    const prevTitle = w.lastObservedTitle || ''
     w.lastObservedTitle = title
     const parsed = parseUnreadCount(title)
-    if (parsed !== null) {
+    if (parsed !== null && parsed > 0) {
       await setUnread(id, parsed)
       return
     }
-    if (parseUnreadCount(prevTitle) !== null || isVisibleActive) {
-      w.baselineTitle = title
-      await setUnread(id, 0)
-      return
-    }
-    if (stripUnreadCount(title) === stripUnreadCount(w.baselineTitle)) {
-      await setUnread(id, 0)
-      return
-    }
-    await setUnread(id, Math.max(1, w.unreadCount || 0))
+    w.baselineTitle = title
+    await setUnread(id, 0)
   }
 
   async function updateBaselineTitle(id: string, newBaseline: string) {
