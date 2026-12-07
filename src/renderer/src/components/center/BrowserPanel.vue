@@ -167,55 +167,64 @@
             <span>{{ $t('browser.newTab') }}</span>
           </button>
         </div>
-        <div class="bp-vtab-list">
-          <template v-for="(tab, idx) in tabs" :key="tab.id">
-            <div
-              v-if="!tab.pinned && idx > 0 && tabs[idx - 1]?.pinned"
-              class="bp-vtab-divider"
+        <div v-if="pinnedTabs.length > 0" class="bp-vtab-pinned-grid">
+          <div
+            v-for="tab in pinnedTabs"
+            :key="tab.id"
+            class="bp-vtab-pin-tile"
+            :class="{ active: tab.id === activeTabId }"
+            :title="tab.title || tab.url || $t('browser.newTab')"
+            @click="onTabClick(tab.id)"
+            @contextmenu.prevent="showTabMenu($event, tab)"
+          >
+            <span v-if="state(tab.id).isLoading" class="bp-tab-spinner" />
+            <img
+              v-else-if="tab.favicon"
+              :src="tab.favicon"
+              class="bp-tab-favicon"
+              alt=""
+              @error="browserStore.updateTab(tab.id, { favicon: undefined }, projectId)"
             />
-            <div
-              :ref="(el: unknown) => setTabEl(tab.id, el)"
-              class="bp-vtab"
-              :class="{
-                active: tab.id === activeTabId,
-                pinned: tab.pinned,
-                'is-dragging': draggingTabIdx === idx
-              }"
-              :style="tabDragStyle(idx)"
-              :title="tab.title || tab.url || $t('browser.newTab')"
-              @mousedown.left="onTabMouseDown($event, idx, tab)"
-              @click="onTabClick(tab.id)"
-              @mousedown.middle="tab.pinned ? undefined : browserStore.closeTab(tab.id, projectId)"
-              @contextmenu.prevent="showTabMenu($event, tab)"
-            >
-              <span v-if="state(tab.id).isLoading" class="bp-tab-spinner" />
-              <img
-                v-else-if="tab.favicon"
-                :src="tab.favicon"
-                class="bp-tab-favicon"
-                alt=""
-                @error="browserStore.updateTab(tab.id, { favicon: undefined }, projectId)"
-              />
-              <Icon v-else name="globe" :size="13" class="bp-tab-globe" />
-              <span class="bp-tab-title">{{ tab.title || tab.url || $t('browser.newTab') }}</span>
-              <span v-if="browserStore.getTabUnread(tab.id) > 0" class="bp-tab-unread">{{ browserStore.getTabUnread(tab.id) > 99 ? '99+' : browserStore.getTabUnread(tab.id) }}</span>
-              <button
-                v-if="tab.pinned"
-                class="bp-vtab-pin"
-                :title="$t('browser.unpinTab')"
-                :aria-label="$t('browser.unpinTab')"
-                @mousedown.stop
-                @click.stop="browserStore.togglePinTab(tab.id, projectId)"
-              ><Icon name="pin" :size="11" /></button>
-              <button
-                v-else
-                class="bp-tab-close"
-                @mousedown.stop
-                @click.stop="browserStore.closeTab(tab.id, projectId)"
-                :aria-label="$t('tab.close')"
-              ><Icon name="x" :size="12" /></button>
-            </div>
-          </template>
+            <Icon v-else name="globe" :size="14" class="bp-tab-globe" />
+            <span v-if="browserStore.getTabUnread(tab.id) > 0" class="bp-tab-unread compact">{{ browserStore.getTabUnread(tab.id) > 99 ? '99+' : browserStore.getTabUnread(tab.id) }}</span>
+          </div>
+        </div>
+        <div v-if="pinnedTabs.length > 0 && unpinnedTabs.length > 0" class="bp-vtab-divider" />
+        <div class="bp-vtab-list">
+          <div
+            v-for="(tab, uIdx) in unpinnedTabs"
+            :key="tab.id"
+            :ref="(el: unknown) => setTabEl(tab.id, el)"
+            class="bp-vtab"
+            :class="{
+              active: tab.id === activeTabId,
+              'is-dragging': draggingTabIdx === pinnedTabs.length + uIdx
+            }"
+            :style="tabDragStyle(pinnedTabs.length + uIdx)"
+            :title="tab.title || tab.url || $t('browser.newTab')"
+            @mousedown.left="onTabMouseDown($event, pinnedTabs.length + uIdx, tab)"
+            @click="onTabClick(tab.id)"
+            @mousedown.middle="browserStore.closeTab(tab.id, projectId)"
+            @contextmenu.prevent="showTabMenu($event, tab)"
+          >
+            <span v-if="state(tab.id).isLoading" class="bp-tab-spinner" />
+            <img
+              v-else-if="tab.favicon"
+              :src="tab.favicon"
+              class="bp-tab-favicon"
+              alt=""
+              @error="browserStore.updateTab(tab.id, { favicon: undefined }, projectId)"
+            />
+            <Icon v-else name="globe" :size="13" class="bp-tab-globe" />
+            <span class="bp-tab-title">{{ tab.title || tab.url || $t('browser.newTab') }}</span>
+            <span v-if="browserStore.getTabUnread(tab.id) > 0" class="bp-tab-unread">{{ browserStore.getTabUnread(tab.id) > 99 ? '99+' : browserStore.getTabUnread(tab.id) }}</span>
+            <button
+              class="bp-tab-close"
+              @mousedown.stop
+              @click.stop="browserStore.closeTab(tab.id, projectId)"
+              :aria-label="$t('tab.close')"
+            ><Icon name="x" :size="12" /></button>
+          </div>
         </div>
         <div
           class="bp-vtab-resizer"
@@ -281,6 +290,7 @@
           @page-favicon-updated="(e: PageFaviconUpdatedEvent) => onFaviconUpdated(tab.id, e)"
           @found-in-page="(e: FoundInPageEvent) => onFoundInPage(tab.id, e)"
           @update-target-url="(e: UpdateTargetUrlEvent) => onUpdateTargetUrl(tab.id, e)"
+          @focus="() => onWebviewFocus(tab.id)"
           @ipc-message="(e: any) => onIpcMessage(tab.id, e)"
         />
         <div v-else class="bp-newtab">
@@ -470,17 +480,27 @@ const projectStore = useProjectStore()
 const bookmarkStore = useBookmarkStore()
 const settingsStore = useSettingsStore()
 
+const browserProject = computed(() => browserStore.getProject(props.projectId))
 const tabs = computed(() => browserStore.getTabs(props.projectId))
-const verticalTabs = computed(() => Boolean(settingsStore.settings.browserVerticalTabs))
-const verticalTabWidth = ref(settingsStore.settings.browserVerticalTabWidth || 200)
-watch(() => settingsStore.settings.browserVerticalTabWidth, (w) => {
-  if (typeof w === 'number' && w >= 140 && w <= 420 && !isResizingVTab.value) {
-    verticalTabWidth.value = w
+const pinnedTabs = computed(() => tabs.value.filter(t => t.pinned))
+const unpinnedTabs = computed(() => tabs.value.filter(t => !t.pinned))
+const verticalTabs = computed(() =>
+  browserProject.value?.verticalTabs ?? Boolean(settingsStore.settings.browserVerticalTabs)
+)
+const verticalTabWidth = ref(
+  browserProject.value?.verticalTabWidth ?? (settingsStore.settings.browserVerticalTabWidth || 200)
+)
+watch(
+  () => browserProject.value?.verticalTabWidth ?? settingsStore.settings.browserVerticalTabWidth,
+  (w) => {
+    if (typeof w === 'number' && w >= 140 && w <= 420 && !isResizingVTab.value) {
+      verticalTabWidth.value = w
+    }
   }
-})
+)
 
 function toggleVerticalTabs() {
-  void settingsStore.update({ browserVerticalTabs: !verticalTabs.value })
+  browserStore.setVerticalTabs(!verticalTabs.value, props.projectId)
 }
 
 const isResizingVTab = ref(false)
@@ -502,7 +522,7 @@ function startVTabResize(e: MouseEvent) {
     document.body.classList.remove('mir-resizing')
     document.body.style.cursor = ''
     isResizingVTab.value = false
-    void settingsStore.update({ browserVerticalTabWidth: verticalTabWidth.value })
+    browserStore.setVerticalTabWidth(verticalTabWidth.value, props.projectId)
   }
   window.addEventListener('mousemove', onMove)
   window.addEventListener('mouseup', onUp)
@@ -1171,10 +1191,18 @@ function onUpdateTargetUrl(id: string, e: UpdateTargetUrlEvent) {
   if (id !== activeTabId.value) return
   hoverUrl.value = e.url || ''
 }
+function onWebviewFocus(tabId: string) {
+  const tab = tabs.value.find(t => t.id === tabId)
+  if (tab && browserStore.getTabUnread(tabId) > 0 && parseUnreadCount(tab.title || '') === null) {
+    browserStore.clearTabUnread(tabId)
+  }
+}
+
 function onIpcMessage(tabId: string, e: any) {
   if (e?.channel === 'mir:web-notification') {
+    const hostFocused = document.hasFocus() || document.activeElement?.tagName === 'WEBVIEW'
     const isVisibleHere =
-      document.hasFocus() &&
+      hostFocused &&
       browserStore.activeProjectId === props.projectId &&
       activeTabId.value === tabId &&
       !webPageStore.selectedWebPageId &&
@@ -1428,6 +1456,7 @@ onUnmounted(() => {
 .bp-tab-title {
   flex: 1;
   min-width: 0;
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -1964,6 +1993,38 @@ onUnmounted(() => {
   padding: 8px 8px 6px;
   flex-shrink: 0;
 }
+.bp-vtab-pinned-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 2px 8px 6px;
+  flex-shrink: 0;
+}
+.bp-vtab-pin-tile {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background var(--transition-fast) ease, color var(--transition-fast) ease, border-color var(--transition-fast) ease;
+}
+.bp-vtab-pin-tile:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.bp-vtab-pin-tile.active {
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  border-color: var(--border-hairline);
+  box-shadow: var(--shadow-1);
+}
 .bp-vtab-new {
   display: flex;
   align-items: center;
@@ -2013,6 +2074,8 @@ onUnmounted(() => {
   color: var(--text-secondary);
   font-size: var(--text-sm);
   line-height: var(--leading-sm);
+  white-space: nowrap;
+  overflow: hidden;
   cursor: pointer;
   flex-shrink: 0;
   transition: background var(--transition-fast) ease, color var(--transition-fast) ease, border-color var(--transition-fast) ease, opacity var(--transition-fast) ease, transform var(--transition-fast) ease;

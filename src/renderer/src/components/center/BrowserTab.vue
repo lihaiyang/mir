@@ -50,6 +50,7 @@
       @dom-ready="onDomReady"
       @did-fail-load="onFailLoad"
       @page-title-updated="onTitleUpdate"
+      @focus="onWebviewFocus"
       @ipc-message="onIpcMessage"
     />
   </div>
@@ -60,7 +61,7 @@ import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useTabStore } from '../../stores/tabs'
 import { useProjectStore } from '../../stores/projects'
-import { useWebPageStore, standaloneNavBus } from '../../stores/webPages'
+import { useWebPageStore, parseUnreadCount, standaloneNavBus } from '../../stores/webPages'
 import { browserReloadBus, browserActionBus, useBrowserStore, PINNED_BROWSER_PROJECT_ID } from '../../stores/browser'
 import { useBookmarkStore, type BookmarkItem } from '../../stores/bookmarks'
 import { useSettingsStore } from '../../stores/settings'
@@ -144,15 +145,28 @@ watch(() => standaloneNavBus.cmd, (cmd) => {
   standaloneNavBus.cmd = null
 })
 
+function isPageVisibleAndFocused(): boolean {
+  const hostFocused = document.hasFocus() || document.activeElement?.tagName === 'WEBVIEW'
+  return (
+    hostFocused &&
+    isStandalone.value &&
+    webPageStore.selectedWebPageId === standaloneWebPageId.value &&
+    !browserStore.active &&
+    !projectStore.activeProject
+  )
+}
+
+function onWebviewFocus() {
+  if (!standaloneWebPageId.value) return
+  const wp = webPageStore.webPages.find(w => w.id === standaloneWebPageId.value)
+  if (wp && wp.hasNotification && parseUnreadCount(wp.lastObservedTitle || '') === null) {
+    void webPageStore.markAsRead(wp.id)
+  }
+}
+
 function onIpcMessage(e: any) {
   if (e?.channel === 'mir:web-notification') {
-    const isVisibleHere =
-      document.hasFocus() &&
-      isStandalone.value &&
-      webPageStore.selectedWebPageId === standaloneWebPageId.value &&
-      !browserStore.active &&
-      !projectStore.activeProject
-    if (isVisibleHere) return
+    if (isPageVisibleAndFocused()) return
     if (standaloneWebPageId.value) {
       void webPageStore.bumpNotification(standaloneWebPageId.value)
     } else {
@@ -316,7 +330,12 @@ function onTitleUpdate(e: any) {
   }
 
   if (standaloneWebPageId.value) {
-    void webPageStore.noteTitle(standaloneWebPageId.value, title)
+    const isVisibleActive =
+      isStandalone.value &&
+      webPageStore.selectedWebPageId === standaloneWebPageId.value &&
+      !browserStore.active &&
+      !projectStore.activeProject
+    void webPageStore.noteTitle(standaloneWebPageId.value, title, isVisibleActive)
     return
   }
 
@@ -326,7 +345,7 @@ function onTitleUpdate(e: any) {
     // is a new notification and what the unread badge should show.
     for (const wp of webPageStore.webPages) {
       if (wp.url === currentUrl) {
-        void webPageStore.noteTitle(wp.id, title)
+        void webPageStore.noteTitle(wp.id, title, false)
       }
     }
   }

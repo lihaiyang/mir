@@ -192,17 +192,23 @@ export const useWebPageStore = defineStore('webPages', () => {
 
   // A browser tab reported a new document title. Sites with an explicit count
   // in the title ("(3) 微信", "收件箱 (3) - mail") drive the badge directly; a
-  // page that dropped its own count is treated as read again; anything else
-  // only has to raise the badge to "there is something new", because titles
-  // that change on a timer or progress indicator must not inflate the number.
-  async function noteTitle(id: string, title: string) {
+  // page that dropped its own count or is currently active/visible updates its
+  // baseline and clears unread; background title changes without a count raise
+  // the badge to 1 so background alerts are not missed.
+  async function noteTitle(id: string, title: string, isVisibleActive = false) {
     const w = webPages.value.find(w => w.id === id)
     if (!w || !title) return
     if (w.lastObservedTitle === title) return
+    const prevTitle = w.lastObservedTitle || ''
     w.lastObservedTitle = title
     const parsed = parseUnreadCount(title)
     if (parsed !== null) {
       await setUnread(id, parsed)
+      return
+    }
+    if (parseUnreadCount(prevTitle) !== null || isVisibleActive) {
+      w.baselineTitle = title
+      await setUnread(id, 0)
       return
     }
     if (stripUnreadCount(title) === stripUnreadCount(w.baselineTitle)) {

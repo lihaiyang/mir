@@ -19,6 +19,8 @@ export interface BrowserProject {
   name: string
   tabs: BrowserTabState[]
   activeTabId: string | null
+  verticalTabs?: boolean
+  verticalTabWidth?: number
 }
 
 export const NEWTAB_URL = 'mir://newtab'
@@ -226,9 +228,16 @@ export const useBrowserStore = defineStore('browser', () => {
   }
 
   async function activateProject(id: string) {
-    if (!projects.value.some(p => p.id === id)) return
+    const p = projects.value.find(proj => proj.id === id)
+    if (!p) return
     activeProjectId.value = id
     active.value = true
+    if (p.activeTabId) {
+      const tab = p.tabs.find(t => t.id === p.activeTabId)
+      if (tab && tabUnread[tab.id] && parseUnreadCount(tab.title || '') === null) {
+        delete tabUnread[tab.id]
+      }
+    }
     await persist()
   }
 
@@ -434,6 +443,22 @@ export const useBrowserStore = defineStore('browser', () => {
     }
   }
 
+  function setVerticalTabs(enabled: boolean, projectId?: string) {
+    const pid = projectId ?? activeProjectId.value ?? PINNED_BROWSER_PROJECT_ID
+    const p = getProject(pid)
+    if (!p) return
+    p.verticalTabs = enabled
+    persist()
+  }
+
+  function setVerticalTabWidth(width: number, projectId?: string) {
+    const pid = projectId ?? activeProjectId.value ?? PINNED_BROWSER_PROJECT_ID
+    const p = getProject(pid)
+    if (!p) return
+    p.verticalTabWidth = Math.max(140, Math.min(420, Math.round(width)))
+    persist()
+  }
+
   function updateTab(id: string, patch: Partial<BrowserTabState>, projectId?: string) {
     const pid = projectId ?? activeProjectId.value ?? PINNED_BROWSER_PROJECT_ID
     const p = getProject(pid)
@@ -451,7 +476,7 @@ export const useBrowserStore = defineStore('browser', () => {
     getProject, getTabs, getActiveTabId, getActiveTab,
     addProject, removeProject, renameProject, activateProject, activate, deactivate,
     openTab, closeTab, reopenClosedTab, duplicateTab, closeOtherTabs, closeTabsToRight,
-    setTabPinned, togglePinTab,
+    setTabPinned, togglePinTab, setVerticalTabs, setVerticalTabWidth,
     reorderTabs, cycleTab, switchToTabIndex, setActiveTab, updateTab,
     ensurePinned, resolveHomeUrl
   }
