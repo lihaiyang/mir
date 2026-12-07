@@ -93,6 +93,7 @@ const workspaceStore = useWorkspaceStore()
 const recentStore = useRecentStore()
 const fileMetaStore = useFileMetaStore()
 const acpStore = useAcpStore()
+const remoteStore = useRemoteStore()
 
 const showPalette = ref(false)
 const showQuickOpen = ref(false)
@@ -301,6 +302,7 @@ function pruneTerminalSessions() {
 function handleOpenExternalUrl(url: string) {
   if (!url || (!url.startsWith('http://') && !url.startsWith('https://'))) return
   const targetPid = browserStore.activeProjectId ?? PINNED_BROWSER_PROJECT_ID
+  remoteStore.deactivate()
   browserStore.openTab(url, targetPid)
   void browserStore.activateProject(targetPid)
   void projectStore.setActiveProject(null)
@@ -315,6 +317,7 @@ function handleWebviewNewWindow(url: string) {
     browserStore.openTab(url, browserStore.activeProjectId ?? PINNED_BROWSER_PROJECT_ID)
   } else if (webPageStore.selectedWebPageId) {
     // From a standalone web page bookmark → open in the fixed browser panel
+    remoteStore.deactivate()
     browserStore.openTab(url, PINNED_BROWSER_PROJECT_ID)
     browserStore.activate()
     projectStore.setActiveProject(null)
