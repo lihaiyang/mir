@@ -157,6 +157,9 @@ interface ElectronAPI {
   userscriptsOpenDir: () => Promise<void>
   userscriptsRescan: () => Promise<import('@shared/userscripts').UserScriptSummary[]>
   userscriptsRefreshCache: (id: string) => Promise<import('@shared/userscripts').UserScriptSummary>
+  userscriptsBackup: (id?: string) => Promise<import('@shared/userscripts').UserScriptBackupEntry[]>
+  userscriptsListBackups: (id?: string) => Promise<import('@shared/userscripts').UserScriptBackupEntry[]>
+  userscriptsRestoreBackup: (backupId: string) => Promise<import('@shared/userscripts').UserScriptSummary>
 
   // Remote Control（手机远程控制 / QQ 机器人）
   remoteGetState: () => Promise<import('@shared/remote').RemoteStateSnapshot>

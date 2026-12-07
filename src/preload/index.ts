@@ -22,6 +22,7 @@ import type {
 import type { HarnessConfig, HarnessConfigSnapshot } from '@shared/harness'
 import type { HarnessModelDiscoveryResult } from '@shared/harnessModels'
 import type {
+  UserScriptBackupEntry,
   UserScriptDetail,
   UserScriptSummary
 } from '@shared/userscripts'
@@ -261,6 +262,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   userscriptsRescan: (): Promise<UserScriptSummary[]> => ipcRenderer.invoke('userscripts:rescan'),
   userscriptsRefreshCache: (id: string): Promise<UserScriptSummary> =>
     ipcRenderer.invoke('userscripts:refresh-cache', id),
+  userscriptsBackup: (id?: string): Promise<UserScriptBackupEntry[]> =>
+    ipcRenderer.invoke('userscripts:backup', id),
+  userscriptsListBackups: (id?: string): Promise<UserScriptBackupEntry[]> =>
+    ipcRenderer.invoke('userscripts:list-backups', id),
+  userscriptsRestoreBackup: (backupId: string): Promise<UserScriptSummary> =>
+    ipcRenderer.invoke('userscripts:restore-backup', backupId),
 
   // -------------------------------------------------------------------------
   // Remote Control（手机远程控制 / QQ 机器人）— see src/shared/remote.ts

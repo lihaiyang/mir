@@ -56,6 +56,7 @@ import {
 } from './handlers/permission'
 import { disposeAllTerminals } from './handlers/terminal'
 import { registerSessionCwd, unregisterSessionCwd } from './handlers/fs'
+import { getMirControlMcpServer } from '../assistant'
 
 type SessionConfigSource = {
   modes?: SessionModeState | null
@@ -583,6 +584,18 @@ function configuredMcpServers(): McpServer[] {
     }))
 }
 
+async function resolveSessionMcpServers(agentId: string, extra?: McpServer[]): Promise<McpServer[]> {
+  const servers = [...configuredMcpServers(), ...(extra ?? [])]
+  if (agentId === 'mir-harness' && !servers.some((s) => s.name === 'mir-ide')) {
+    try {
+      servers.push(await getMirControlMcpServer())
+    } catch (err) {
+      console.warn('[acp] attach mir-ide MCP failed:', err)
+    }
+  }
+  return servers
+}
+
 export async function createSession(
   agentId: string,
   cwd?: string,
@@ -593,7 +606,7 @@ export async function createSession(
   const workingDirectory = resolveCwd(cwd)
 
   try {
-    const mcpServers = [...configuredMcpServers(), ...(options?.extraMcpServers ?? [])]
+    const mcpServers = await resolveSessionMcpServers(agentId, options?.extraMcpServers)
     const response = await connection.newSession({
       cwd: workingDirectory,
       mcpServers
@@ -656,7 +669,7 @@ export async function loadSession(
   emitStatus(runtime)
 
   try {
-    const mcpServers = [...configuredMcpServers(), ...(options?.extraMcpServers ?? [])]
+    const mcpServers = await resolveSessionMcpServers(agentId, options?.extraMcpServers)
     const response = await connection.loadSession({
       sessionId,
       cwd: workingDirectory,
@@ -712,10 +725,11 @@ export async function resumeSession(
   drainPendingUpdates(sessionId)
 
   try {
+    const mcpServers = await resolveSessionMcpServers(agentId)
     const response = await connection.resumeSession({
       sessionId,
       cwd: workingDirectory,
-      mcpServers: configuredMcpServers()
+      mcpServers
     })
 
     detail.status = 'active'

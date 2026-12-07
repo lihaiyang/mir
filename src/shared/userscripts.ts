@@ -80,6 +80,19 @@ export interface UserScriptDetail extends UserScriptSummary {
   source: string
 }
 
+/** 脚本备份条目（存放在 userData/userscripts/backups/） */
+export interface UserScriptBackupEntry {
+  backupId: string
+  scriptId: string
+  name: string
+  namespace: string
+  version: string
+  file: string
+  size: number
+  createdAt: number
+  reason?: string
+}
+
 /** GM_info 的静态快照 */
 export interface UserScriptInfoSnapshot {
   script: {
@@ -184,6 +197,12 @@ export const USERSCRIPT_CHANNELS = {
   rescan: 'userscripts:rescan',
   /** 重新下载 @require / @resource：id => UserScriptSummary */
   refreshCache: 'userscripts:refresh-cache',
+  /** 备份单个或全部脚本：id? => UserScriptBackupEntry[] */
+  backup: 'userscripts:backup',
+  /** 列出备份：id? => UserScriptBackupEntry[] */
+  listBackups: 'userscripts:list-backups',
+  /** 从备份恢复：backupId => UserScriptSummary */
+  restoreBackup: 'userscripts:restore-backup',
   /** 同步查询某 URL 该注入哪些脚本：url => UserScriptsForUrlPayload */
   forUrl: 'userscripts:for-url',
   /** 持久化 GM 值：{ scriptId, key, value } => void */

@@ -4,14 +4,18 @@
  * 接收主进程 `assistant:command` 指令，直接操作 Pinia Store、Monaco 编辑器、
  * 可见 xterm 终端与内置 <webview>，并将结果通过 `assistant:result` 回传。
  */
+import { nextTick } from 'vue'
 import * as monaco from 'monaco-editor'
 import type { AssistantCommandRequest, AssistantCommandResult } from '@shared/assistant'
+import { getRegistry } from '../composables/useCommandPalette'
+import { openPluginManager, openSettings } from '../composables/useGlobalActions'
 import { useBrowserStore, PINNED_BROWSER_PROJECT_ID } from '../stores/browser'
 import { useLayoutStore } from '../stores/layout'
 import { useProjectStore } from '../stores/projects'
 import { useRemoteStore } from '../stores/remote'
 import { useSettingsStore, type Settings } from '../stores/settings'
 import { useTabStore } from '../stores/tabs'
+import { useUIStore } from '../stores/ui'
 import { useWebPageStore } from '../stores/webPages'
 
 type WebviewEl = HTMLElement & {
@@ -257,6 +261,54 @@ async function runAction(req: AssistantCommandRequest): Promise<unknown> {
       }
     }
 
+    case 'ui_action': {
+      const uiStore = useUIStore()
+      const action = String(p.action || '')
+      if (action === 'open_settings') {
+        openSettings()
+        const section = typeof p.section === 'string' ? p.section.trim() : ''
+        if (section) {
+          await nextTick()
+          window.dispatchEvent(new CustomEvent('mir-settings-section', { detail: section }))
+        }
+        return { opened: 'settings', section: section || null }
+      }
+      if (action === 'open_plugins') {
+        openPluginManager()
+        return { opened: 'plugin-manager' }
+      }
+      if (action === 'close_overlay') {
+        uiStore.closeOverlay()
+        return { closed: true }
+      }
+      if (action === 'open_remote_panel') {
+        webPageStore.selectWebPage(null)
+        browserStore.deactivate()
+        await projectStore.setActiveProject(null)
+        remoteStore.activate()
+        return { opened: 'remote-panel' }
+      }
+      if (action === 'open_browser') {
+        remoteStore.deactivate()
+        webPageStore.selectWebPage(null)
+        await projectStore.setActiveProject(null)
+        const bpId = browserStore.activeProjectId ?? PINNED_BROWSER_PROJECT_ID
+        await browserStore.activateProject(bpId)
+        return { opened: 'browser', projectId: bpId }
+      }
+      if (action === 'open_command_palette') {
+        window.dispatchEvent(new CustomEvent('open-command-palette'))
+        return { opened: 'command-palette' }
+      }
+      if (action === 'open_quick_open') {
+        const cmd = getRegistry().find((c) => c.id === 'mir.quickOpen')
+        if (!cmd) throw new Error('快速打开命令尚未注册')
+        cmd.run()
+        return { opened: 'quick-open' }
+      }
+      throw new Error(`未知 ui_action：${action}`)
+    }
+
     case 'notify': {
       const text = String(p.text || '')
       const type = p.type === 'success' || p.type === 'error' ? p.type : 'info'
@@ -370,7 +422,32 @@ async function runAction(req: AssistantCommandRequest): Promise<unknown> {
         browserStore.closeTab(tabId, bpId)
         return { closed: tabId }
       }
+      if (op === 'pin' || op === 'unpin') {
+        browserStore.setTabPinned(tabId, op === 'pin', bpId)
+        return { tabId, pinned: op === 'pin' }
+      }
+      if (op === 'set_vertical') {
+        const vertical = Boolean(p.vertical)
+        browserStore.setVerticalTabs(vertical, bpId)
+        return { projectId: bpId, verticalTabs: vertical }
+      }
       throw new Error(`未知 browser_tabs 操作：${op}`)
+    }
+
+    case 'browser_tab_pin': {
+      const bpId = browserStore.activeProjectId ?? PINNED_BROWSER_PROJECT_ID
+      const tabId = String(p.tabId || '')
+      if (!tabId) throw new Error('缺少 tabId')
+      const pinned = Boolean(p.pinned)
+      browserStore.setTabPinned(tabId, pinned, bpId)
+      return { tabId, pinned }
+    }
+
+    case 'browser_set_vertical': {
+      const bpId = browserStore.activeProjectId ?? PINNED_BROWSER_PROJECT_ID
+      const vertical = Boolean(p.vertical)
+      browserStore.setVerticalTabs(vertical, bpId)
+      return { projectId: bpId, verticalTabs: vertical }
     }
 
     case 'webpage_list':

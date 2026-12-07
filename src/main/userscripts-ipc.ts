@@ -6,24 +6,27 @@
 import { ipcMain } from 'electron'
 import { USERSCRIPT_CHANNELS } from '../shared/userscripts'
 import {
+  backupUserScripts,
   getUserScriptDetail,
   gmDeleteValue,
   gmSetValue,
   gmXhr,
   installUserScript,
   installUserScriptsFromFiles,
+  listUserScriptBackups,
   listUserScripts,
   openUrlInBrowserTab,
   openUserScriptsDir,
   refreshUserScriptCache,
   removeUserScript,
   rescanUserScripts,
+  restoreUserScriptBackup,
   saveUserScript,
   setUserScriptEnabled,
   showUserScriptNotification,
   userScriptsForUrl
 } from './userscripts'
-import type { GmXhrRequest, UserScriptSummary } from '../shared/userscripts'
+import type { GmXhrRequest, UserScriptBackupEntry, UserScriptSummary } from '../shared/userscripts'
 
 let registered = false
 
@@ -60,6 +63,18 @@ export function registerUserscriptIpc(): void {
   ipcMain.handle(USERSCRIPT_CHANNELS.rescan, (): UserScriptSummary[] => rescanUserScripts())
 
   ipcMain.handle(USERSCRIPT_CHANNELS.refreshCache, (_e, id: string) => refreshUserScriptCache(id))
+
+  ipcMain.handle(USERSCRIPT_CHANNELS.backup, (_e, id?: string): UserScriptBackupEntry[] =>
+    backupUserScripts(typeof id === 'string' && id ? id : undefined)
+  )
+
+  ipcMain.handle(USERSCRIPT_CHANNELS.listBackups, (_e, id?: string): UserScriptBackupEntry[] =>
+    listUserScriptBackups(typeof id === 'string' && id ? id : undefined)
+  )
+
+  ipcMain.handle(USERSCRIPT_CHANNELS.restoreBackup, (_e, backupId: string) =>
+    restoreUserScriptBackup(backupId)
+  )
 
   // 同步通道：webview preload 在页面脚本执行前用 sendSync 拿到该 URL 该注入的脚本。
   // 必须用 ipcMain.on + event.returnValue，sendSync 只认同步返回值。

@@ -22,6 +22,7 @@ import {
   USERSCRIPT_RUN_AT_VALUES,
   type GmXhrRequest,
   type GmXhrResponse,
+  type UserScriptBackupEntry,
   type UserScriptDetail,
   type UserScriptInjection,
   type UserScriptMeta,
@@ -45,8 +46,12 @@ function valuesDir(): string {
   return path.join(userscriptsDir(), 'values')
 }
 
+function backupsDir(): string {
+  return path.join(userscriptsDir(), 'backups')
+}
+
 function ensureDirs(): void {
-  for (const dir of [userscriptsDir(), cacheDir(), valuesDir()]) {
+  for (const dir of [userscriptsDir(), cacheDir(), valuesDir(), backupsDir()]) {
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
   }
 }
@@ -442,10 +447,132 @@ async function writeScript(id: string, source: string): Promise<void> {
   recordCache.delete(file)
 }
 
+const MAX_BACKUPS_PER_SCRIPT = 30
+
+function parseBackupEntry(fileName: string): UserScriptBackupEntry | null {
+  if (!fileName.endsWith('.user.js')) return null
+  const fullPath = path.join(backupsDir(), fileName)
+  let stat: fs.Stats
+  try {
+    stat = fs.statSync(fullPath)
+  } catch {
+    return null
+  }
+  const backupId = fileName.slice(0, -'.user.js'.length)
+  const parts = backupId.split('__')
+  const scriptId = parts[0] || backupId
+  const reason = parts.length >= 3 ? parts.slice(2).join('__') : undefined
+  let name = scriptId
+  let namespace = ''
+  let version = ''
+  try {
+    const source = fs.readFileSync(fullPath, 'utf8')
+    const parsed = parseUserScript(source)
+    name = parsed.meta.name
+    namespace = parsed.meta.namespace
+    version = parsed.meta.version
+  } catch {
+    // 兼容损坏或旧格式备份文件
+  }
+  return {
+    backupId,
+    scriptId,
+    name,
+    namespace,
+    version,
+    file: fullPath,
+    size: stat.size,
+    createdAt: stat.mtimeMs,
+    reason
+  }
+}
+
+function pruneBackupsForScript(scriptId: string): void {
+  const all = listUserScriptBackups(scriptId)
+  if (all.length <= MAX_BACKUPS_PER_SCRIPT) return
+  for (const old of all.slice(MAX_BACKUPS_PER_SCRIPT)) {
+    try {
+      fs.unlinkSync(old.file)
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+function createBackupSnapshot(id: string, reason = 'manual'): UserScriptBackupEntry | null {
+  const file = findScriptFile(id)
+  if (!file) return null
+  ensureDirs()
+  const source = fs.readFileSync(file, 'utf8')
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+  const safeReason = reason.replace(/[^a-zA-Z0-9_-]/g, '-') || 'manual'
+  let backupFile = path.join(backupsDir(), `${id}__${stamp}__${safeReason}.user.js`)
+  if (fs.existsSync(backupFile)) {
+    const suffix = crypto.randomBytes(2).toString('hex')
+    backupFile = path.join(backupsDir(), `${id}__${stamp}-${suffix}__${safeReason}.user.js`)
+  }
+  const tmp = `${backupFile}.tmp`
+  fs.writeFileSync(tmp, source.replace(/\r\n/g, '\n'))
+  fs.renameSync(tmp, backupFile)
+  pruneBackupsForScript(id)
+  return parseBackupEntry(path.basename(backupFile))
+}
+
+export function backupUserScripts(id?: string): UserScriptBackupEntry[] {
+  ensureDirs()
+  if (id) {
+    const entry = createBackupSnapshot(id, 'manual')
+    if (!entry) throw new Error('脚本不存在')
+    return [entry]
+  }
+  const scripts = listUserScripts()
+  const out: UserScriptBackupEntry[] = []
+  for (const s of scripts) {
+    const entry = createBackupSnapshot(s.id, 'manual')
+    if (entry) out.push(entry)
+  }
+  return out
+}
+
+export function listUserScriptBackups(id?: string): UserScriptBackupEntry[] {
+  ensureDirs()
+  let entries: string[]
+  try {
+    entries = fs.readdirSync(backupsDir())
+  } catch {
+    return []
+  }
+  const out: UserScriptBackupEntry[] = []
+  for (const name of entries) {
+    const parsed = parseBackupEntry(name)
+    if (!parsed) continue
+    if (id && parsed.scriptId !== id) continue
+    out.push(parsed)
+  }
+  out.sort((a, b) => b.createdAt - a.createdAt)
+  return out
+}
+
+export async function restoreUserScriptBackup(backupId: string): Promise<UserScriptSummary> {
+  const safeName = `${path.basename(backupId.replace(/\.user\.js$/, ''))}.user.js`
+  const backupFile = path.join(backupsDir(), safeName)
+  if (!fs.existsSync(backupFile)) throw new Error(`未找到备份：${backupId}`)
+  const source = fs.readFileSync(backupFile, 'utf8')
+  const parsed = parseUserScript(source)
+  const id = userScriptId(parsed.meta)
+  if (findScriptFile(id)) {
+    createBackupSnapshot(id, 'before-restore')
+  }
+  return installUserScript(source)
+}
+
 export async function installUserScript(source: string): Promise<UserScriptSummary> {
   const parsed = parseUserScript(source)
   const id = userScriptId(parsed.meta)
   const existed = findScriptFile(id) !== null
+  if (existed) {
+    createBackupSnapshot(id, 'before-reinstall')
+  }
   await writeScript(id, source)
   const cacheError = await ensureAssets(parsed.meta)
   const file = path.join(userscriptsDir(), `${id}.user.js`)
@@ -463,6 +590,7 @@ export async function installUserScript(source: string): Promise<UserScriptSumma
 export async function saveUserScript(id: string, source: string): Promise<UserScriptSummary> {
   const file = findScriptFile(id)
   if (!file) throw new Error('脚本不存在')
+  createBackupSnapshot(id, 'before-save')
   const parsed = parseUserScript(source)
   const newId = userScriptId(parsed.meta)
   if (newId !== id) {
@@ -488,6 +616,7 @@ export async function saveUserScript(id: string, source: string): Promise<UserSc
 export function removeUserScript(id: string): void {
   const file = findScriptFile(id)
   if (file) {
+    createBackupSnapshot(id, 'before-remove')
     try {
       fs.unlinkSync(file)
     } catch {

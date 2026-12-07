@@ -49,6 +49,7 @@ jobs:
         run: npm run build && npx electron-builder --mac --arm64 --publish=never
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NODE_OPTIONS: --max-old-space-size=4096
 
       # Guards failures that are invisible until runtime and have each shipped
       # once: a channel mix-up (dev build packed as MIR.app would install over

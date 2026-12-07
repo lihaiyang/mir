@@ -18,6 +18,7 @@ export interface AssistantCommandRequest {
     | 'open_diff'
     | 'tab_manage'
     | 'set_layout'
+    | 'ui_action'
     | 'notify'
     | 'terminal_list'
     | 'terminal_exec'
@@ -26,6 +27,8 @@ export interface AssistantCommandRequest {
     | 'browser_read'
     | 'browser_eval'
     | 'browser_tabs'
+    | 'browser_tab_pin'
+    | 'browser_set_vertical'
     | 'webpage_list'
     | 'webpage_open'
   params: Record<string, unknown>

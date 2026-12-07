@@ -47,10 +47,15 @@ import {
   setAutoUpdate
 } from '../updater'
 import {
+  backupUserScripts,
+  getUserScriptDetail,
   installUserScript,
+  listUserScriptBackups,
   listUserScripts,
   refreshUserScriptCache,
   removeUserScript,
+  restoreUserScriptBackup,
+  saveUserScript,
   setUserScriptEnabled
 } from '../userscripts'
 import {
@@ -332,6 +337,70 @@ const TOOLS: ToolDescriptor[] = [
         rightCollapsed: { type: 'boolean' },
         rightActivePanel: { type: 'string', enum: ['files', 'git', 'search', 'acp'] }
       }
+    }
+  },
+  {
+    name: 'mir_ui',
+    description:
+      '打开或切换 MIR 桌面界面窗口与浮层：open_settings（打开设置窗口，可传 section 直接跳转到指定设置分组）、open_plugins（打开插件管理）、close_overlay（关闭当前浮层）、open_remote_panel（打开远程控制面板）、open_browser（切换到内置浏览器）、open_command_palette（打开命令面板）、open_quick_open（打开快速文件跳转）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: [
+            'open_settings',
+            'open_plugins',
+            'close_overlay',
+            'open_remote_panel',
+            'open_browser',
+            'open_command_palette',
+            'open_quick_open'
+          ]
+        },
+        section: {
+          type: 'string',
+          enum: [
+            'appearance',
+            'shortcuts',
+            'editor',
+            'terminal',
+            'git',
+            'browser',
+            'acp',
+            'remote',
+            'userscripts',
+            'plugins'
+          ],
+          description: 'action=open_settings 时可选：直接跳转到指定设置分组'
+        }
+      },
+      required: ['action']
+    }
+  },
+  {
+    name: 'mir_window',
+    description: '查询或控制 MIR 主窗口状态：status（查询聚焦/最大化/全屏/尺寸）、focus（置顶聚焦）、minimize（最小化）、maximize（最大化）、unmaximize（还原）、toggle_fullscreen（切换全屏）、reload（重新加载界面）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['status', 'focus', 'minimize', 'maximize', 'unmaximize', 'toggle_fullscreen', 'reload']
+        }
+      },
+      required: ['action']
+    }
+  },
+  {
+    name: 'mir_default_browser',
+    description: '查询或设置 MIR 为系统默认浏览器（http / https 协议）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['status', 'set'] }
+      },
+      required: ['action']
     }
   },
   {
@@ -632,12 +701,13 @@ const TOOLS: ToolDescriptor[] = [
   },
   {
     name: 'mir_browser_tabs',
-    description: '管理 MIR 内置浏览器标签页：list（列出）、activate（切换）、close（关闭）。',
+    description: '管理 MIR 内置浏览器标签页：list（列出）、activate（切换）、close（关闭）、pin（固定标签）、unpin（取消固定）、set_vertical（切换垂直标签布局）。',
     inputSchema: {
       type: 'object',
       properties: {
-        op: { type: 'string', enum: ['list', 'activate', 'close'] },
-        tabId: { type: 'string', description: 'activate/close 时必填' }
+        op: { type: 'string', enum: ['list', 'activate', 'close', 'pin', 'unpin', 'set_vertical'] },
+        tabId: { type: 'string', description: 'activate/close/pin/unpin 时必填' },
+        vertical: { type: 'boolean', description: 'op=set_vertical 时必填' }
       },
       required: ['op']
     }
@@ -680,13 +750,18 @@ const TOOLS: ToolDescriptor[] = [
   },
   {
     name: 'mir_userscripts',
-    description: '管理 MIR 油猴脚本：list（列出）、enable/disable（启停）、install（传入源码安装）、refresh（刷新远程缓存/更新）、remove（删除）。',
+    description:
+      '管理与编辑 MIR 浏览器油猴脚本（支持自动与手动备份）：list（列出）、detail（读取完整源码）、install（安装新脚本或覆盖重装）、save（编辑保存已有脚本，保存前自动备份旧版本）、enable/disable（启停）、refresh（刷新远程 @require/@resource 缓存）、remove（删除，删除前自动备份）、backup（手动备份指定或全部脚本）、list_backups（列出可用备份）、restore（从指定 backupId 恢复脚本）。',
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['list', 'enable', 'disable', 'install', 'refresh', 'remove'] },
-        id: { type: 'string', description: 'enable/disable/refresh/remove 时必填' },
-        source: { type: 'string', description: 'install 时的脚本源码' }
+        action: {
+          type: 'string',
+          enum: ['list', 'detail', 'install', 'save', 'enable', 'disable', 'refresh', 'remove', 'backup', 'list_backups', 'restore']
+        },
+        id: { type: 'string', description: 'detail/save/enable/disable/refresh/remove 时必填；backup/list_backups 时可选（不传则针对全部）' },
+        source: { type: 'string', description: 'install/save 时的完整脚本源码（含 ==UserScript== 头）' },
+        backupId: { type: 'string', description: 'action=restore 时的备份 ID（从 list_backups 或 backup 返回获取）' }
       },
       required: ['action']
     }
@@ -769,6 +844,7 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
           channel: updater.channel,
           isPackaged: updater.isPackaged,
           isDevRuntime: Boolean(process.env.ELECTRON_RENDERER_URL),
+          isDefaultBrowser: app.isDefaultProtocolClient('http') && app.isDefaultProtocolClient('https'),
           hasPendingUpdate: updater.hasPendingUpdate,
           downloadedVersion: updater.downloadedVersion,
           harnessEngine: {
@@ -946,6 +1022,58 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
             rightActivePanel: strArg(args, 'rightActivePanel') || undefined
           })
         )
+      case 'mir_ui':
+        return okText(
+          await callRenderer('ui_action', {
+            action: strArg(args, 'action'),
+            section: strArg(args, 'section') || undefined
+          })
+        )
+      case 'mir_window': {
+        const win = mainWindow()
+        const action = strArg(args, 'action')
+        if (action === 'focus') {
+          if (win.isMinimized()) win.restore()
+          win.show()
+          win.focus()
+        } else if (action === 'minimize') {
+          win.minimize()
+        } else if (action === 'maximize') {
+          win.maximize()
+        } else if (action === 'unmaximize') {
+          win.unmaximize()
+        } else if (action === 'toggle_fullscreen') {
+          win.setFullScreen(!win.isFullScreen())
+        } else if (action === 'reload') {
+          win.webContents.reload()
+        } else if (action !== 'status') {
+          return errText(`未知窗口操作：${action}`)
+        }
+        return okText({
+          isFocused: win.isFocused(),
+          isMinimized: win.isMinimized(),
+          isMaximized: win.isMaximized(),
+          isFullScreen: win.isFullScreen(),
+          bounds: win.getBounds()
+        })
+      }
+      case 'mir_default_browser': {
+        const action = strArg(args, 'action')
+        if (action === 'set') {
+          const okHttp = app.setAsDefaultProtocolClient('http')
+          const okHttps = app.setAsDefaultProtocolClient('https')
+          return okText({
+            ok: okHttp && okHttps,
+            isDefaultBrowser: app.isDefaultProtocolClient('http') && app.isDefaultProtocolClient('https')
+          })
+        }
+        if (action === 'status') {
+          return okText({
+            isDefaultBrowser: app.isDefaultProtocolClient('http') && app.isDefaultProtocolClient('https')
+          })
+        }
+        return errText(`未知默认浏览器操作：${action}`)
+      }
       case 'mir_notify':
         return okText(
           await callRenderer('notify', {
@@ -1123,13 +1251,20 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
         return okText(showBrowserTarget(numArg(args, 'targetId'), boolArg(args, 'visible') ?? true))
       case 'mir_browser_close':
         return okText(closeBrowserTarget(numArg(args, 'targetId')))
-      case 'mir_browser_tabs':
+      case 'mir_browser_tabs': {
+        const op = strArg(args, 'op')
+        if (op === 'set_vertical') {
+          const vertical = boolArg(args, 'vertical')
+          if (vertical === undefined) return errText('op=set_vertical 时缺少 vertical 参数')
+          return okText(await callRenderer('browser_set_vertical', { vertical }))
+        }
         return okText(
           await callRenderer('browser_tabs', {
-            op: strArg(args, 'op'),
+            op,
             tabId: strArg(args, 'tabId')
           })
         )
+      }
       case 'mir_webpage_list':
         return okText(await callRenderer('webpage_list'))
       case 'mir_webpage_open':
@@ -1176,6 +1311,19 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
       case 'mir_userscripts': {
         const action = strArg(args, 'action')
         if (action === 'list') return okText(listUserScripts())
+        if (action === 'backup') {
+          const id = strArg(args, 'id')
+          return okText(backupUserScripts(id || undefined))
+        }
+        if (action === 'list_backups') {
+          const id = strArg(args, 'id')
+          return okText(listUserScriptBackups(id || undefined))
+        }
+        if (action === 'restore') {
+          const backupId = strArg(args, 'backupId')
+          if (!backupId) return errText('缺少 backupId')
+          return okText(await restoreUserScriptBackup(backupId))
+        }
         if (action === 'install') {
           const source = strArg(args, 'source')
           if (!source) return errText('缺少 source')
@@ -1183,6 +1331,16 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
         }
         const id = strArg(args, 'id')
         if (!id) return errText('缺少 id')
+        if (action === 'detail') {
+          const detail = getUserScriptDetail(id)
+          if (!detail) return errText(`未找到脚本：${id}`)
+          return okText(detail)
+        }
+        if (action === 'save') {
+          const source = strArg(args, 'source')
+          if (!source) return errText('缺少 source')
+          return okText(await saveUserScript(id, source))
+        }
         if (action === 'enable') return okText(setUserScriptEnabled(id, true))
         if (action === 'disable') return okText(setUserScriptEnabled(id, false))
         if (action === 'refresh') return okText(await refreshUserScriptCache(id))
