@@ -29,6 +29,16 @@ import { shutdownAssistantBridge } from './assistant'
 import { shutdownRemote } from './remote'
 import { initUpdater, checkForUpdateNow, setUpdaterStateListener, performPendingUpdate, hasPendingUpdate, openReleasesPage, UpdaterEvent } from './updater'
 import { registerPluginScheme, registerPluginProtocol, initMainPlugins } from './plugins'
+import {
+  getRestoredWindowBounds,
+  applyWindowState,
+  trackWindowState,
+  DEFAULT_WINDOW_WIDTH,
+  DEFAULT_WINDOW_HEIGHT,
+  MIN_WINDOW_WIDTH,
+  MIN_WINDOW_HEIGHT,
+  flushWindowState
+} from './windowState'
 
 // Prevent "Error: write EIO/EPIPE" uncaught exceptions: when the app is launched
 // from a terminal that later closes (or its stdout/stderr pipe breaks), any
@@ -343,11 +353,16 @@ function configureWebviewSession(webContents: Electron.WebContents): void {
 }
 
 function createWindow(): void {
+  // Restore the geometry the user left the app in (position, size, maximized,
+  // full screen). Falls back to the defaults when nothing was saved or the
+  // saved rectangle is no longer on a connected display.
+  const restored = getRestoredWindowBounds()
   const win = new BrowserWindow({
-    width: 1400,
-    height: 900,
-    minWidth: 800,
-    minHeight: 600,
+    width: restored.width ?? DEFAULT_WINDOW_WIDTH,
+    height: restored.height ?? DEFAULT_WINDOW_HEIGHT,
+    ...(restored.x !== undefined && restored.y !== undefined ? { x: restored.x, y: restored.y } : {}),
+    minWidth: MIN_WINDOW_WIDTH,
+    minHeight: MIN_WINDOW_HEIGHT,
     titleBarStyle: 'hiddenInset',
     ...(existsSync(ICON_PATH) ? { icon: ICON_PATH } : {}),
     webPreferences: {
@@ -358,6 +373,11 @@ function createWindow(): void {
     }
   })
   mainWindow = win
+
+  // Re-apply maximized / full screen and persist every later geometry change,
+  // so the next launch restores exactly the state from the last shutdown.
+  applyWindowState(win)
+  trackWindowState(win)
 
   // Intercept reload shortcuts (Cmd/Ctrl+R, F5) and close-tab (Cmd/Ctrl+W) on
   // the host so they never reload or close the entire window — instead forward
@@ -585,6 +605,9 @@ app.on('window-all-closed', () => {
 // force-kill during shutdown cannot leave /Applications/MIR.app missing.
 let isApplyingUpdate = false
 app.on('before-quit', (event) => {
+  // Persist the window geometry so the next launch restores it. Done before the
+  // preventDefault() branch below because that path re-enters before-quit.
+  flushWindowState()
   // Kill every PTY child process so no shells outlive the app.
   killAllPtyProcesses()
   shutdownAssistantBridge()
