@@ -195,7 +195,7 @@
 import { ref, computed, nextTick, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useProjectStore, type Project } from '../../stores/projects'
-import { useWebPageStore, type WebPage } from '../../stores/webPages'
+import { useWebPageStore, parseUnreadCount, type WebPage } from '../../stores/webPages'
 import { useBrowserStore, type BrowserProject, PINNED_BROWSER_PROJECT_ID } from '../../stores/browser'
 import { useRemoteStore } from '../../stores/remote'
 import { useLayoutStore } from '../../stores/layout'
@@ -424,8 +424,12 @@ function onItemClick(item: OrderedItem) {
     layout.rightCollapsed = true
     layout.persist()
     browserStore.deactivate()
-    webPageStore.selectWebPage((item.data as WebPage).id)
+    const wp = item.data as WebPage
+    webPageStore.selectWebPage(wp.id)
     projectStore.setActiveProject(null)
+    if (wp.hasNotification && parseUnreadCount(wp.lastObservedTitle || '') === null) {
+      void webPageStore.markAsRead(wp.id)
+    }
   }
 }
 

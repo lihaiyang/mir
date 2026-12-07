@@ -184,6 +184,17 @@ export function setupIpcHandlers(): void {
   // --- App ---
   ipcMain.handle('app:getVersion', () => app.getVersion())
   ipcMain.handle('app:getPath', (_e, name: 'home' | 'appData' | 'userData' | 'sessionData' | 'temp' | 'exe' | 'module' | 'desktop' | 'documents' | 'downloads' | 'music' | 'pictures' | 'videos' | 'recent' | 'logs' | 'crashDumps') => app.getPath(name))
+  ipcMain.on('app:setBadgeCount', (_e, count: number) => {
+    const n = Math.max(0, Math.floor(Number(count) || 0))
+    if (process.platform === 'darwin') {
+      app.dock?.setBadge(n > 0 ? (n > 999 ? '999+' : String(n)) : '')
+    }
+    try {
+      app.setBadgeCount(n)
+    } catch {
+      // Some platforms/environments do not support setBadgeCount
+    }
+  })
 
   // --- Updater (macOS: download zip from GitHub Releases, silent replace on quit) ---
   ipcMain.handle('updater:check', async () => {

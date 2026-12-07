@@ -4,6 +4,7 @@ import { v4 as uuidv4 } from 'uuid'
 import { toPlainObject } from '../utils'
 import i18n from '../i18n'
 import { useSettingsStore } from './settings'
+import { MAX_UNREAD, parseUnreadCount } from './webPages'
 
 export interface BrowserTabState {
   id: string
@@ -51,6 +52,38 @@ export const useBrowserStore = defineStore('browser', () => {
   const activeProjectId = ref<string | null>(null)
   // Kept in sync with activeProjectId; legacy code uses this boolean a lot.
   const active = ref(false)
+
+  // Transient unread notification counts per browser tab (driven by title
+  // counters like "(3) X" or Web Notification API events).
+  const tabUnread = reactive<Record<string, number>>({})
+
+  const totalUnreadCount = computed(() => {
+    let total = 0
+    for (const p of projects.value) {
+      for (const t of p.tabs) {
+        total += Math.max(0, tabUnread[t.id] || 0)
+      }
+    }
+    return total
+  })
+
+  function getTabUnread(id: string): number {
+    return Math.max(0, tabUnread[id] || 0)
+  }
+
+  function setTabUnread(id: string, count: number) {
+    const next = Math.max(0, Math.min(MAX_UNREAD, Math.round(count)))
+    if (next > 0) tabUnread[id] = next
+    else delete tabUnread[id]
+  }
+
+  function bumpTabUnread(id: string) {
+    setTabUnread(id, getTabUnread(id) + 1)
+  }
+
+  function clearTabUnread(id: string) {
+    delete tabUnread[id]
+  }
 
   const activeProject = computed<BrowserProject | null>(() =>
     projects.value.find(p => p.id === activeProjectId.value) ?? null
@@ -174,6 +207,8 @@ export const useBrowserStore = defineStore('browser', () => {
     if (id === PINNED_BROWSER_PROJECT_ID) return
     const idx = projects.value.findIndex(p => p.id === id)
     if (idx === -1) return
+    const p = projects.value[idx]
+    for (const t of p.tabs) delete tabUnread[t.id]
     projects.value.splice(idx, 1)
     if (activeProjectId.value === id) {
       activeProjectId.value = null
@@ -235,6 +270,7 @@ export const useBrowserStore = defineStore('browser', () => {
     const idx = p.tabs.findIndex(t => t.id === id)
     if (idx === -1) return
     pushClosedTab(pid, p.tabs[idx])
+    delete tabUnread[id]
     p.tabs.splice(idx, 1)
     if (p.activeTabId === id) {
       p.activeTabId = p.tabs[Math.max(0, idx - 1)]?.id ?? p.tabs[0]?.id ?? null
@@ -288,7 +324,10 @@ export const useBrowserStore = defineStore('browser', () => {
     const keep = p.tabs.find(t => t.id === id)
     if (!keep) return
     for (const t of p.tabs) {
-      if (t.id !== id && !t.pinned) pushClosedTab(pid, t)
+      if (t.id !== id && !t.pinned) {
+        pushClosedTab(pid, t)
+        delete tabUnread[t.id]
+      }
     }
     p.tabs = p.tabs.filter(t => t.id === id || t.pinned)
     if (!p.tabs.some(t => t.id === p.activeTabId)) {
@@ -310,6 +349,7 @@ export const useBrowserStore = defineStore('browser', () => {
         kept.push(t)
       } else {
         pushClosedTab(pid, t)
+        delete tabUnread[t.id]
       }
     }
     p.tabs = kept
@@ -382,8 +422,14 @@ export const useBrowserStore = defineStore('browser', () => {
   function setActiveTab(id: string, projectId?: string) {
     const pid = projectId ?? activeProjectId.value ?? PINNED_BROWSER_PROJECT_ID
     const p = getProject(pid)
-    if (p && p.tabs.some(t => t.id === id)) {
+    const tab = p?.tabs.find(t => t.id === id)
+    if (p && tab) {
       p.activeTabId = id
+      // Clear Notification-bumped unread when the user switches to this tab,
+      // unless the page title itself still shows an explicit count.
+      if (tabUnread[id] && parseUnreadCount(tab.title || '') === null) {
+        delete tabUnread[id]
+      }
       persist()
     }
   }
@@ -400,6 +446,7 @@ export const useBrowserStore = defineStore('browser', () => {
 
   return {
     projects, activeProjectId, active, activeProject,
+    tabUnread, totalUnreadCount, getTabUnread, setTabUnread, bumpTabUnread, clearTabUnread,
     load, persist,
     getProject, getTabs, getActiveTabId, getActiveTab,
     addProject, removeProject, renameProject, activateProject, activate, deactivate,

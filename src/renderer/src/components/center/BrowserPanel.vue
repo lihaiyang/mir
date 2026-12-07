@@ -31,6 +31,7 @@
           />
           <Icon v-else name="globe" :size="13" class="bp-tab-globe" />
           <span v-if="!tab.pinned" class="bp-tab-title">{{ tab.title || tab.url || $t('browser.newTab') }}</span>
+          <span v-if="browserStore.getTabUnread(tab.id) > 0" class="bp-tab-unread" :class="{ compact: tab.pinned }">{{ browserStore.getTabUnread(tab.id) > 99 ? '99+' : browserStore.getTabUnread(tab.id) }}</span>
           <button
             v-if="!tab.pinned"
             class="bp-tab-close"
@@ -197,6 +198,7 @@
               />
               <Icon v-else name="globe" :size="13" class="bp-tab-globe" />
               <span class="bp-tab-title">{{ tab.title || tab.url || $t('browser.newTab') }}</span>
+              <span v-if="browserStore.getTabUnread(tab.id) > 0" class="bp-tab-unread">{{ browserStore.getTabUnread(tab.id) > 99 ? '99+' : browserStore.getTabUnread(tab.id) }}</span>
               <button
                 v-if="tab.pinned"
                 class="bp-vtab-pin"
@@ -432,6 +434,8 @@
 import { ref, computed, watch, reactive, nextTick, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useBrowserStore, browserReloadBus, browserActionBus, PINNED_BROWSER_PROJECT_ID, NEWTAB_URL, type BrowserTabState } from '../../stores/browser'
+import { useWebPageStore, parseUnreadCount } from '../../stores/webPages'
+import { useProjectStore } from '../../stores/projects'
 import { useBookmarkStore, type BookmarkItem } from '../../stores/bookmarks'
 import { useSettingsStore } from '../../stores/settings'
 import { openSettings } from '../../composables/useGlobalActions'
@@ -461,6 +465,8 @@ const props = withDefaults(defineProps<{ projectId?: string }>(), {
 
 const { t } = useI18n()
 const browserStore = useBrowserStore()
+const webPageStore = useWebPageStore()
+const projectStore = useProjectStore()
 const bookmarkStore = useBookmarkStore()
 const settingsStore = useSettingsStore()
 
@@ -1166,6 +1172,18 @@ function onUpdateTargetUrl(id: string, e: UpdateTargetUrlEvent) {
   hoverUrl.value = e.url || ''
 }
 function onIpcMessage(tabId: string, e: any) {
+  if (e?.channel === 'mir:web-notification') {
+    const isVisibleHere =
+      document.hasFocus() &&
+      browserStore.activeProjectId === props.projectId &&
+      activeTabId.value === tabId &&
+      !webPageStore.selectedWebPageId &&
+      !projectStore.activeProject
+    if (!isVisibleHere) {
+      browserStore.bumpTabUnread(tabId)
+    }
+    return
+  }
   if (e?.channel !== USERSCRIPT_HOST_CHANNEL) return
   const msg = e.args?.[0] as UserScriptHostMessage | undefined
   if (msg?.type === 'menu') {
@@ -1242,7 +1260,14 @@ function onNavigatedInPage(id: string, e: DidNavigateInPageEvent) {
 
 function onTitleUpdated(id: string, e: PageTitleUpdatedEvent) {
   const title = e?.title
-  if (title) browserStore.updateTab(id, { title }, props.projectId)
+  if (!title) return
+  browserStore.updateTab(id, { title }, props.projectId)
+  const parsed = parseUnreadCount(title)
+  if (parsed !== null) {
+    browserStore.setTabUnread(id, parsed)
+  } else if (browserStore.getTabUnread(id) > 0) {
+    browserStore.clearTabUnread(id)
+  }
 }
 
 function onFaviconUpdated(id: string, e: PageFaviconUpdatedEvent) {
@@ -1405,6 +1430,30 @@ onUnmounted(() => {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.bp-tab-unread {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--text-warning);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  flex-shrink: 0;
+}
+.bp-tab-unread.compact {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 13px;
+  height: 13px;
+  padding: 0 3px;
+  font-size: 9px;
 }
 .bp-tab-close {
   display: inline-flex;

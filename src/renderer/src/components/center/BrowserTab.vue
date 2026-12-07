@@ -89,6 +89,9 @@ const { show: showMenu } = useContextMenu()
 
 // Standalone = this tab is a left-panel webpage browser (tab IDs start with "standalone-browser-")
 const isStandalone = computed(() => props.tab.id.startsWith('standalone-browser-'))
+const standaloneWebPageId = computed(() =>
+  isStandalone.value ? props.tab.id.slice('standalone-browser-'.length) : null
+)
 
 const wv = ref<WebviewTag | null>(null)
 const urlInput = ref<HTMLInputElement | null>(null)
@@ -142,6 +145,26 @@ watch(() => standaloneNavBus.cmd, (cmd) => {
 })
 
 function onIpcMessage(e: any) {
+  if (e?.channel === 'mir:web-notification') {
+    const isVisibleHere =
+      document.hasFocus() &&
+      isStandalone.value &&
+      webPageStore.selectedWebPageId === standaloneWebPageId.value &&
+      !browserStore.active &&
+      !projectStore.activeProject
+    if (isVisibleHere) return
+    if (standaloneWebPageId.value) {
+      void webPageStore.bumpNotification(standaloneWebPageId.value)
+    } else {
+      const currentUrl = wv.value?.getURL()
+      if (currentUrl) {
+        for (const wp of webPageStore.webPages) {
+          if (wp.url === currentUrl) void webPageStore.bumpNotification(wp.id)
+        }
+      }
+    }
+    return
+  }
   if (e?.channel !== USERSCRIPT_HOST_CHANNEL) return
   const msg = e.args?.[0] as UserScriptHostMessage | undefined
   if (msg?.type === 'menu') {
@@ -290,6 +313,11 @@ function onTitleUpdate(e: any) {
 
   if (projectStore.activeProject) {
     tabStore.renameTab(projectStore.activeProject.id, props.tab.id, title)
+  }
+
+  if (standaloneWebPageId.value) {
+    void webPageStore.noteTitle(standaloneWebPageId.value, title)
+    return
   }
 
   const currentUrl = wv.value?.getURL()

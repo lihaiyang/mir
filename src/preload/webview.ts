@@ -70,6 +70,58 @@ const patchCode = `(function () {
 
 webFrame.executeJavaScript(patchCode).catch(() => {})
 
+/* ------------------------------------------------------ Web Notification 拦截 */
+
+contextBridge.exposeInMainWorld('__mirNotifyHost', (title: string, body: string) => {
+  try {
+    ipcRenderer.sendToHost('mir:web-notification', { title, body })
+  } catch {
+    /* ignore */
+  }
+})
+
+const notificationPatchCode = `(function () {
+  if (!window.__mirNotificationPatched && typeof window.Notification === 'function') {
+    window.__mirNotificationPatched = true
+    var OrigNotification = window.Notification
+    var WrappedNotification = function (title, options) {
+      try {
+        if (typeof window.__mirNotifyHost === 'function') {
+          window.__mirNotifyHost(String(title || ''), String((options && options.body) || ''))
+        }
+      } catch (e) {}
+      if (new.target) {
+        return new OrigNotification(title, options)
+      }
+      return OrigNotification(title, options)
+    }
+    WrappedNotification.prototype = OrigNotification.prototype
+    try {
+      Object.defineProperty(WrappedNotification, 'permission', {
+        get: function () { return OrigNotification.permission }
+      })
+      WrappedNotification.requestPermission = OrigNotification.requestPermission.bind(OrigNotification)
+    } catch (e) {}
+    window.Notification = WrappedNotification
+  }
+  if (typeof ServiceWorkerRegistration !== 'undefined' && ServiceWorkerRegistration.prototype && !ServiceWorkerRegistration.prototype.__mirNotifyPatched) {
+    ServiceWorkerRegistration.prototype.__mirNotifyPatched = true
+    var origShow = ServiceWorkerRegistration.prototype.showNotification
+    if (typeof origShow === 'function') {
+      ServiceWorkerRegistration.prototype.showNotification = function (title, options) {
+        try {
+          if (typeof window.__mirNotifyHost === 'function') {
+            window.__mirNotifyHost(String(title || ''), String((options && options.body) || ''))
+          }
+        } catch (e) {}
+        return origShow.apply(this, arguments)
+      }
+    }
+  }
+})()`
+
+webFrame.executeJavaScript(notificationPatchCode).catch(() => {})
+
 /* ------------------------------------------------------------ 用户脚本引擎 */
 
 /** 每份脚本的 GM 值本地镜像：脚本是同步 API，只能靠快照 + 回写 */

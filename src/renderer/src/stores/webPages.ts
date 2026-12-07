@@ -220,10 +220,16 @@ export const useWebPageStore = defineStore('webPages', () => {
     await persist()
   }
 
+  async function bumpNotification(id: string) {
+    const w = webPages.value.find(w => w.id === id)
+    if (!w) return
+    await setUnread(id, Math.max(1, (w.unreadCount || 0) + 1))
+  }
+
   return {
     webPages, selectedWebPageId,
     load, persist, addWebPage, removeWebPage,
     renameWebPage, selectWebPage, markAsRead,
-    setNotification, setUnread, noteTitle, updateBaselineTitle
+    setNotification, setUnread, noteTitle, updateBaselineTitle, bumpNotification
   }
 })

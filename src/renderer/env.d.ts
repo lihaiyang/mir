@@ -67,6 +67,7 @@ interface ElectronAPI {
   onSearchError: (cb: (id: string, message: string) => void) => () => void
   getVersion: () => Promise<string>
   getPath: (name: string) => Promise<string>
+  setBadgeCount: (count: number) => void
   onReloadBrowser: (cb: () => void) => () => void
   onBrowserAction: (cb: (payload: { action: string; index?: number }) => void) => () => void
   onWebviewNewWindow: (cb: (url: string) => void) => () => void

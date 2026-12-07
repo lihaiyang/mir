@@ -116,6 +116,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // App
   getVersion: () => ipcRenderer.invoke('app:getVersion'),
   getPath: (name: string) => ipcRenderer.invoke('app:getPath', name),
+  setBadgeCount: (count: number) => ipcRenderer.send('app:setBadgeCount', count),
   onReloadBrowser: (cb: () => void) => {
     const listener = () => cb()
     ipcRenderer.on('shortcut:reload-browser', listener)

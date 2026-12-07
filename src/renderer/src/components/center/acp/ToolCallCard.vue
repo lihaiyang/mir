@@ -4,15 +4,15 @@
       <span class="tool-chevron" :class="{ 'is-open': expanded }">
         <Icon name="chevron-right" :size="11" />
       </span>
-      <Icon :name="kindIcon" :size="13" class="tool-kind" />
+      <Icon :name="kindIcon" :size="12" class="tool-kind" />
       <span class="tool-title" :title="title">{{ title }}</span>
       <span class="tool-status" :class="`tool-status--${status}`">
         <Icon
           :name="statusIcon"
-          :size="12"
+          :size="11"
           :class-name="status === 'in_progress' ? 'spin' : undefined"
         />
-        <span class="tool-status-label">{{ statusLabel }}</span>
+        <span v-if="status !== 'completed'" class="tool-status-label">{{ statusLabel }}</span>
       </span>
     </button>
 
@@ -352,47 +352,40 @@ function openTerminalTab(): void {
 
 <style scoped>
 .tool-card {
-  margin: 8px 0;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  background: var(--bg-secondary);
-  box-shadow: var(--shadow-1);
-  overflow: hidden;
-  transition: border-color var(--transition-fast) ease, background var(--transition-fast) ease;
-}
-.tool-card:hover { border-color: var(--border-color); }
-.tool-card--failed {
-  border-color: color-mix(in srgb, var(--text-danger) 35%, var(--border-color));
+  padding: 3px var(--space-5);
 }
 
 .tool-head {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: var(--space-2);
-  width: 100%;
-  min-height: 36px;
-  padding: 6px var(--space-4);
-  border-radius: 0;
+  gap: 6px;
+  max-width: 100%;
+  padding: 2px var(--space-1);
+  border-radius: var(--radius-sm);
   text-align: left;
-  color: var(--text-primary);
+  font-size: var(--text-xs);
+  color: var(--text-faint);
+  transition: color var(--transition-fast) ease;
 }
-.tool-head:hover { background: var(--bg-hover); }
+.tool-head:hover { color: var(--text-secondary); }
+.tool-card--in_progress .tool-head { color: var(--text-secondary); }
+.tool-card--failed .tool-head { color: var(--text-danger); }
 
 .tool-chevron {
   display: inline-flex;
-  color: var(--text-faint);
+  color: inherit;
   transition: transform var(--transition-fast) ease;
   flex-shrink: 0;
 }
 .tool-chevron.is-open { transform: rotate(90deg); }
 
-.tool-kind { color: var(--text-faint); flex-shrink: 0; }
+.tool-kind { color: inherit; opacity: 0.85; flex-shrink: 0; }
 
 .tool-title {
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
-  font-size: var(--text-md);
-  line-height: var(--leading-lg);
+  font-size: var(--text-xs);
+  line-height: 1.45;
   font-weight: 500;
   white-space: nowrap;
   overflow: hidden;
@@ -405,11 +398,12 @@ function openTerminalTab(): void {
   gap: 4px;
   flex-shrink: 0;
   font-size: var(--text-xs);
+  opacity: 0.85;
 }
 .tool-status--pending { color: var(--text-faint); }
-.tool-status--in_progress { color: var(--accent-strong); }
-.tool-status--completed { color: var(--text-success); }
-.tool-status--failed { color: var(--text-danger); }
+.tool-status--in_progress { color: var(--accent-strong); opacity: 1; }
+.tool-status--completed { color: var(--text-success); opacity: 0.75; }
+.tool-status--failed { color: var(--text-danger); opacity: 1; }
 
 .spin { animation: spin 1.1s linear infinite; }
 @keyframes spin {
@@ -417,15 +411,16 @@ function openTerminalTab(): void {
 }
 
 .tool-body {
-  padding: 0 var(--space-4) var(--space-4);
-  border-top: 1px solid var(--border-subtle);
-  background: var(--bg-sunken);
+  margin: var(--space-1) 0 var(--space-2) 18px;
+  padding-left: var(--space-3);
+  border-left: 1px solid var(--border-color);
 }
 
 .tool-block { margin-top: var(--space-2); }
+.tool-block:first-child { margin-top: 0; }
 
 .tool-text {
-  font-size: var(--text-sm);
+  font-size: var(--text-xs);
   line-height: 1.55;
   color: var(--text-secondary);
   word-break: break-word;
