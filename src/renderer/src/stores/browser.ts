@@ -10,6 +10,7 @@ export interface BrowserTabState {
   url: string
   title: string
   favicon?: string
+  pinned?: boolean
 }
 
 export interface BrowserProject {
@@ -108,8 +109,13 @@ export const useBrowserStore = defineStore('browser', () => {
       }
     }
 
-    // Make sure every project has at least one tab.
+    // Make sure every project has at least one tab, and pinned tabs stay grouped first.
     for (const p of projects.value) {
+      if (p.tabs.some(t => t.pinned)) {
+        const pinned = p.tabs.filter(t => t.pinned)
+        const unpinned = p.tabs.filter(t => !t.pinned)
+        p.tabs = [...pinned, ...unpinned]
+      }
       if (p.tabs.length > 0 && !p.activeTabId) p.activeTabId = p.tabs[0].id
       if (p.tabs.length === 0) {
         const tab: BrowserTabState = { id: uuidv4(), url: resolveHomeUrl(), title: '' }
@@ -267,7 +273,9 @@ export const useBrowserStore = defineStore('browser', () => {
       title: src.title,
       favicon: src.favicon
     }
-    p.tabs.splice(idx + 1, 0, tab)
+    const pinnedCount = p.tabs.filter(t => t.pinned).length
+    const insertAt = src.pinned ? pinnedCount : idx + 1
+    p.tabs.splice(insertAt, 0, tab)
     p.activeTabId = tab.id
     persist()
     return tab
@@ -280,10 +288,12 @@ export const useBrowserStore = defineStore('browser', () => {
     const keep = p.tabs.find(t => t.id === id)
     if (!keep) return
     for (const t of p.tabs) {
-      if (t.id !== id) pushClosedTab(pid, t)
+      if (t.id !== id && !t.pinned) pushClosedTab(pid, t)
     }
-    p.tabs = [keep]
-    p.activeTabId = keep.id
+    p.tabs = p.tabs.filter(t => t.id === id || t.pinned)
+    if (!p.tabs.some(t => t.id === p.activeTabId)) {
+      p.activeTabId = keep.id
+    }
     persist()
   }
 
@@ -293,23 +303,59 @@ export const useBrowserStore = defineStore('browser', () => {
     if (!p) return
     const idx = p.tabs.findIndex(t => t.id === id)
     if (idx === -1) return
-    for (let i = idx + 1; i < p.tabs.length; i++) {
-      pushClosedTab(pid, p.tabs[i])
+    const kept: BrowserTabState[] = []
+    for (let i = 0; i < p.tabs.length; i++) {
+      const t = p.tabs[i]
+      if (i <= idx || t.pinned) {
+        kept.push(t)
+      } else {
+        pushClosedTab(pid, t)
+      }
     }
-    p.tabs = p.tabs.slice(0, idx + 1)
+    p.tabs = kept
     if (!p.tabs.some(t => t.id === p.activeTabId)) {
       p.activeTabId = id
     }
     persist()
   }
 
+  function setTabPinned(id: string, pinned: boolean, projectId?: string) {
+    const pid = projectId ?? activeProjectId.value ?? PINNED_BROWSER_PROJECT_ID
+    const p = getProject(pid)
+    if (!p) return
+    const idx = p.tabs.findIndex(t => t.id === id)
+    if (idx === -1) return
+    const tab = p.tabs[idx]
+    if (Boolean(tab.pinned) === pinned) return
+    tab.pinned = pinned
+    // Maintain partition invariant: all pinned tabs precede unpinned tabs.
+    p.tabs.splice(idx, 1)
+    const pinnedCount = p.tabs.filter(t => t.pinned).length
+    p.tabs.splice(pinnedCount, 0, tab)
+    persist()
+  }
+
+  function togglePinTab(id: string, projectId?: string) {
+    const pid = projectId ?? activeProjectId.value ?? PINNED_BROWSER_PROJECT_ID
+    const p = getProject(pid)
+    const tab = p?.tabs.find(t => t.id === id)
+    if (!tab) return
+    setTabPinned(id, !tab.pinned, pid)
+  }
+
   function reorderTabs(fromIndex: number, toIndex: number, projectId?: string) {
     const pid = projectId ?? activeProjectId.value ?? PINNED_BROWSER_PROJECT_ID
     const p = getProject(pid)
     if (!p) return
-    if (fromIndex < 0 || fromIndex >= p.tabs.length || toIndex < 0 || toIndex >= p.tabs.length || fromIndex === toIndex) return
+    if (fromIndex < 0 || fromIndex >= p.tabs.length) return
+    const pinnedCount = p.tabs.filter(t => t.pinned).length
+    const isPinned = Boolean(p.tabs[fromIndex].pinned)
+    const minIdx = isPinned ? 0 : pinnedCount
+    const maxIdx = isPinned ? pinnedCount - 1 : p.tabs.length - 1
+    const clampedTo = Math.max(minIdx, Math.min(maxIdx, toIndex))
+    if (clampedTo === fromIndex) return
     const [moved] = p.tabs.splice(fromIndex, 1)
-    p.tabs.splice(toIndex, 0, moved)
+    p.tabs.splice(clampedTo, 0, moved)
     persist()
   }
 
@@ -358,6 +404,7 @@ export const useBrowserStore = defineStore('browser', () => {
     getProject, getTabs, getActiveTabId, getActiveTab,
     addProject, removeProject, renameProject, activateProject, activate, deactivate,
     openTab, closeTab, reopenClosedTab, duplicateTab, closeOtherTabs, closeTabsToRight,
+    setTabPinned, togglePinTab,
     reorderTabs, cycleTab, switchToTabIndex, setActiveTab, updateTab,
     ensurePinned, resolveHomeUrl
   }

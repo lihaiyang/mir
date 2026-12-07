@@ -331,6 +331,15 @@
                   <span class="toggle-track" />
                 </label>
               </div>
+              <div class="settings-row">
+                <div class="row-info">
+                  <div class="row-label">{{ $t('settings.browserVerticalTabs') }}</div>
+                </div>
+                <label class="toggle">
+                  <input role="switch" type="checkbox" v-model="draft.browserVerticalTabs" />
+                  <span class="toggle-track" />
+                </label>
+              </div>
             </div>
           </template>
 

@@ -13,6 +13,8 @@ export interface Settings {
   browserHomeUrl: string
   showBookmarksBar: boolean
   openBookmarksInNewTab: boolean
+  browserVerticalTabs: boolean
+  browserVerticalTabWidth: number
   autoSaveInterval: number
   language: 'en' | 'zh-CN'
   shortcuts: Record<string, string>
@@ -34,6 +36,8 @@ const defaults: Settings = {
   browserHomeUrl: '',
   showBookmarksBar: true,
   openBookmarksInNewTab: false,
+  browserVerticalTabs: false,
+  browserVerticalTabWidth: 200,
   autoSaveInterval: 0,
   language: 'en' as 'en' | 'zh-CN',
   shortcuts: {

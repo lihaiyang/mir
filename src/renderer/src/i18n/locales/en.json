@@ -150,6 +150,7 @@
     "builtinStartPage": "Built-in Start Page",
     "showBookmarksBar": "Show Bookmarks Bar",
     "openBookmarksInNewTab": "Open bookmarks in new tab by default",
+    "browserVerticalTabs": "Vertical browser tabs",
     "searchPlaceholder": "Search settings…",
 
     "clearSearch": "Clear search",    "groupGeneral": "General",
@@ -263,6 +264,13 @@
     "duplicateTab": "Duplicate Tab",
     "closeOthers": "Close Other Tabs",
     "closeToRight": "Close Tabs to the Right",
+    "closeBelow": "Close Tabs Below",
+    "pinTab": "Pin Tab",
+    "unpinTab": "Unpin Tab",
+    "verticalTabs": "Vertical Tabs",
+    "horizontalTabs": "Horizontal Tabs",
+    "switchToVerticalTabs": "Turn On Vertical Tabs",
+    "switchToHorizontalTabs": "Turn Off Vertical Tabs",
     "copyUrl": "Copy URL"
   },
   "agentCommands": {

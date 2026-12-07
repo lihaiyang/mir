@@ -150,6 +150,7 @@
     "builtinStartPage": "内置起始页",
     "showBookmarksBar": "显示书签栏",
     "openBookmarksInNewTab": "点击书签默认在新标签页打开",
+    "browserVerticalTabs": "浏览器垂直标签页",
     "searchPlaceholder": "搜索设置…",
 
     "clearSearch": "清除搜索",    "groupGeneral": "常规",
@@ -263,6 +264,13 @@
     "duplicateTab": "复制标签页",
     "closeOthers": "关闭其他标签页",
     "closeToRight": "关闭右侧标签页",
+    "closeBelow": "关闭下方标签页",
+    "pinTab": "固定标签页",
+    "unpinTab": "取消固定标签页",
+    "verticalTabs": "垂直标签页",
+    "horizontalTabs": "横向标签页",
+    "switchToVerticalTabs": "开启垂直标签页",
+    "switchToHorizontalTabs": "关闭垂直标签页",
     "copyUrl": "复制链接"
   },
   "agentCommands": {

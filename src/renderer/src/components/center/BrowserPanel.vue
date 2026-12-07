@@ -1,18 +1,24 @@
 <template>
   <div class="browser-panel">
-    <!-- Tab bar (teleported into the title bar) -->
+    <!-- Tab bar (teleported into the title bar in horizontal mode; caption in vertical mode) -->
     <Teleport :to="`#mir-browser-tabs-${projectId}`">
-      <div ref="tabbarRef" class="bp-tabbar" :class="{ 'is-reordering': draggingTabIdx !== null }" @wheel="onTabbarWheel">
+      <div v-if="!verticalTabs" ref="tabbarRef" class="bp-tabbar" :class="{ 'is-reordering': draggingTabIdx !== null }" @wheel="onTabbarWheel">
         <div
           v-for="(tab, idx) in tabs"
           :key="tab.id"
           :ref="(el: unknown) => setTabEl(tab.id, el)"
           class="bp-tab"
-          :class="{ active: tab.id === activeTabId, 'is-dragging': draggingTabIdx === idx }"
+          :class="{
+            active: tab.id === activeTabId,
+            pinned: tab.pinned,
+            'pinned-divider': Boolean(tab.pinned && tabs[idx + 1] && !tabs[idx + 1].pinned),
+            'is-dragging': draggingTabIdx === idx
+          }"
           :style="tabDragStyle(idx)"
+          :title="tab.title || tab.url || $t('browser.newTab')"
           @mousedown.left="onTabMouseDown($event, idx, tab)"
           @click="onTabClick(tab.id)"
-          @mousedown.middle="browserStore.closeTab(tab.id, projectId)"
+          @mousedown.middle="tab.pinned ? undefined : browserStore.closeTab(tab.id, projectId)"
           @contextmenu.prevent="showTabMenu($event, tab)"
         >
           <span v-if="state(tab.id).isLoading" class="bp-tab-spinner" />
@@ -24,10 +30,24 @@
             @error="browserStore.updateTab(tab.id, { favicon: undefined }, projectId)"
           />
           <Icon v-else name="globe" :size="13" class="bp-tab-globe" />
-          <span class="bp-tab-title">{{ tab.title || tab.url || $t('browser.newTab') }}</span>
-          <button class="bp-tab-close" @mousedown.stop @click.stop="browserStore.closeTab(tab.id, projectId)" :aria-label="$t('tab.close')"><Icon name="x" :size="12" /></button>
+          <span v-if="!tab.pinned" class="bp-tab-title">{{ tab.title || tab.url || $t('browser.newTab') }}</span>
+          <button
+            v-if="!tab.pinned"
+            class="bp-tab-close"
+            @mousedown.stop
+            @click.stop="browserStore.closeTab(tab.id, projectId)"
+            :aria-label="$t('tab.close')"
+          ><Icon name="x" :size="12" /></button>
         </div>
         <button class="bp-new-tab" :title="$t('browser.newTab')" @click="openNewTabAndFocus" :aria-label="$t('browser.newTab')"><Icon name="plus" :size="16" /></button>
+      </div>
+      <div v-else class="bp-titlebar-caption">
+        <template v-if="activeTab">
+          <span v-if="state(activeTab.id).isLoading" class="bp-tab-spinner" />
+          <img v-else-if="activeTab.favicon" :src="activeTab.favicon" class="bp-tab-favicon" alt="" />
+          <Icon v-else name="globe" :size="13" class="bp-tab-globe" />
+          <span class="bp-titlebar-caption-text">{{ activeTab.title || activeTab.url || $t('browser.newTab') }}</span>
+        </template>
       </div>
     </Teleport>
 
@@ -36,7 +56,7 @@
       <div
         v-if="dragGhost"
         class="bp-tab-ghost"
-        :class="{ active: dragGhost.active }"
+        :class="{ active: dragGhost.active, pinned: dragGhost.pinned }"
         :style="{
           left: dragGhost.x + 'px',
           top: dragGhost.y + 'px',
@@ -45,12 +65,19 @@
       >
         <img v-if="dragGhost.favicon" :src="dragGhost.favicon" class="bp-tab-favicon" alt="" />
         <Icon v-else name="globe" :size="13" class="bp-tab-globe" />
-        <span class="bp-tab-title">{{ dragGhost.title }}</span>
+        <span v-if="!dragGhost.pinned || verticalTabs" class="bp-tab-title">{{ dragGhost.title }}</span>
       </div>
     </Teleport>
 
     <!-- Toolbar: nav + address bar -->
     <div class="bp-toolbar">
+      <button
+        class="icon-btn"
+        :class="{ active: verticalTabs }"
+        :title="verticalTabs ? $t('browser.switchToHorizontalTabs') : $t('browser.switchToVerticalTabs')"
+        :aria-label="verticalTabs ? $t('browser.switchToHorizontalTabs') : $t('browser.switchToVerticalTabs')"
+        @click="toggleVerticalTabs"
+      ><Icon name="columns" :size="13" /></button>
       <button class="icon-btn" :disabled="!activeState.canGoBack" @click="goBack" :title="$t('browser.back')" :aria-label="$t('browser.back')"><Icon name="chevron-left" :size="13" /></button>
       <button class="icon-btn" :disabled="!activeState.canGoForward" @click="goForward" :title="$t('browser.forward')" :aria-label="$t('browser.forward')"><Icon name="chevron-right" :size="13" /></button>
       <button
@@ -125,37 +152,108 @@
       </div>
     </div>
 
-    <!-- Bookmarks bar -->
-    <div v-if="settingsStore.settings.showBookmarksBar && bookmarkStore.bookmarks.length > 0" class="bp-bookmarks-bar">
-      <button
-        v-for="f in bookmarkStore.folders"
-        :key="'folder-' + f"
-        class="bp-bookmark-item bp-bookmark-folder"
-        @click="openFolderMenu($event, f)"
-       :aria-label="f">
-        <Icon name="folder" :size="12" />
-        <span>{{ f }}</span>
-      </button>
-      <span
-        v-for="bm in rootBookmarks"
-        :key="bm.id"
-        class="bp-bookmark-item"
-        draggable="true"
-        @dragstart="onBmDragStart($event, bm.id)"
-        @dragover.prevent
-        @drop.prevent="onBmDrop(bm.id)"
-        @click="openBookmark(bm.url)"
-        @mousedown.middle.prevent="browserStore.openTab(bm.url, projectId)"
-        @contextmenu.prevent="showBmMenu($event, bm)"
+    <!-- Main body: optional vertical tab sidebar + main content (bookmarks + webviews) -->
+    <div class="bp-body">
+      <aside
+        v-if="verticalTabs"
+        class="bp-vertical-tabbar"
+        :class="{ 'is-reordering': draggingTabIdx !== null }"
+        :style="{ width: verticalTabWidth + 'px' }"
       >
-        <img v-if="bm.favicon" :src="bm.favicon" class="bp-bm-favicon" alt="" @error="bookmarkStore.updateBookmark(bm.id, { favicon: undefined })" />
-        <Icon v-else name="globe" :size="12" class="bp-bm-globe" />
-        <span>{{ bm.title }}</span>
-      </span>
-    </div>
+        <div class="bp-vtab-header">
+          <button class="bp-vtab-new" @click="openNewTabAndFocus" :aria-label="$t('browser.newTab')">
+            <Icon name="plus" :size="14" />
+            <span>{{ $t('browser.newTab') }}</span>
+          </button>
+        </div>
+        <div class="bp-vtab-list">
+          <template v-for="(tab, idx) in tabs" :key="tab.id">
+            <div
+              v-if="!tab.pinned && idx > 0 && tabs[idx - 1]?.pinned"
+              class="bp-vtab-divider"
+            />
+            <div
+              :ref="(el: unknown) => setTabEl(tab.id, el)"
+              class="bp-vtab"
+              :class="{
+                active: tab.id === activeTabId,
+                pinned: tab.pinned,
+                'is-dragging': draggingTabIdx === idx
+              }"
+              :style="tabDragStyle(idx)"
+              :title="tab.title || tab.url || $t('browser.newTab')"
+              @mousedown.left="onTabMouseDown($event, idx, tab)"
+              @click="onTabClick(tab.id)"
+              @mousedown.middle="tab.pinned ? undefined : browserStore.closeTab(tab.id, projectId)"
+              @contextmenu.prevent="showTabMenu($event, tab)"
+            >
+              <span v-if="state(tab.id).isLoading" class="bp-tab-spinner" />
+              <img
+                v-else-if="tab.favicon"
+                :src="tab.favicon"
+                class="bp-tab-favicon"
+                alt=""
+                @error="browserStore.updateTab(tab.id, { favicon: undefined }, projectId)"
+              />
+              <Icon v-else name="globe" :size="13" class="bp-tab-globe" />
+              <span class="bp-tab-title">{{ tab.title || tab.url || $t('browser.newTab') }}</span>
+              <button
+                v-if="tab.pinned"
+                class="bp-vtab-pin"
+                :title="$t('browser.unpinTab')"
+                :aria-label="$t('browser.unpinTab')"
+                @mousedown.stop
+                @click.stop="browserStore.togglePinTab(tab.id, projectId)"
+              ><Icon name="pin" :size="11" /></button>
+              <button
+                v-else
+                class="bp-tab-close"
+                @mousedown.stop
+                @click.stop="browserStore.closeTab(tab.id, projectId)"
+                :aria-label="$t('tab.close')"
+              ><Icon name="x" :size="12" /></button>
+            </div>
+          </template>
+        </div>
+        <div
+          class="bp-vtab-resizer"
+          :class="{ dragging: isResizingVTab }"
+          @mousedown.prevent="startVTabResize"
+        />
+      </aside>
 
-    <!-- Webviews: one per tab, kept in stable DOM order so tab reordering never detaches <webview> -->
-    <div class="bp-webviews">
+      <div class="bp-main">
+        <!-- Bookmarks bar -->
+        <div v-if="settingsStore.settings.showBookmarksBar && bookmarkStore.bookmarks.length > 0" class="bp-bookmarks-bar">
+          <button
+            v-for="f in bookmarkStore.folders"
+            :key="'folder-' + f"
+            class="bp-bookmark-item bp-bookmark-folder"
+            @click="openFolderMenu($event, f)"
+           :aria-label="f">
+            <Icon name="folder" :size="12" />
+            <span>{{ f }}</span>
+          </button>
+          <span
+            v-for="bm in rootBookmarks"
+            :key="bm.id"
+            class="bp-bookmark-item"
+            draggable="true"
+            @dragstart="onBmDragStart($event, bm.id)"
+            @dragover.prevent
+            @drop.prevent="onBmDrop(bm.id)"
+            @click="openBookmark(bm.url)"
+            @mousedown.middle.prevent="browserStore.openTab(bm.url, projectId)"
+            @contextmenu.prevent="showBmMenu($event, bm)"
+          >
+            <img v-if="bm.favicon" :src="bm.favicon" class="bp-bm-favicon" alt="" @error="bookmarkStore.updateBookmark(bm.id, { favicon: undefined })" />
+            <Icon v-else name="globe" :size="12" class="bp-bm-globe" />
+            <span>{{ bm.title }}</span>
+          </span>
+        </div>
+
+        <!-- Webviews: one per tab, kept in stable DOM order so tab reordering never detaches <webview> -->
+        <div class="bp-webviews">
       <div
         v-for="tab in stableWebviewTabs"
         :key="tab.id"
@@ -319,10 +417,12 @@
       <!-- Hover link preview pill -->
       <div v-if="hoverUrl" class="bp-hover-url">{{ hoverUrl }}</div>
 
-      <div v-if="tabs.length === 0" class="bp-empty">
-        <div class="empty-icon"><Icon name="globe" :size="28" /></div>
-        <p>{{ $t('browser.noTabs') }}</p>
-        <button class="btn-primary" @click="openNewTabAndFocus" :aria-label="$t('browser.newTab')"><Icon name="plus" :size="13" /> {{ $t('browser.newTab') }}</button>
+        <div v-if="tabs.length === 0" class="bp-empty">
+          <div class="empty-icon"><Icon name="globe" :size="28" /></div>
+          <p>{{ $t('browser.noTabs') }}</p>
+          <button class="btn-primary" @click="openNewTabAndFocus" :aria-label="$t('browser.newTab')"><Icon name="plus" :size="13" /> {{ $t('browser.newTab') }}</button>
+        </div>
+      </div>
       </div>
     </div>
   </div>
@@ -365,6 +465,43 @@ const bookmarkStore = useBookmarkStore()
 const settingsStore = useSettingsStore()
 
 const tabs = computed(() => browserStore.getTabs(props.projectId))
+const verticalTabs = computed(() => Boolean(settingsStore.settings.browserVerticalTabs))
+const verticalTabWidth = ref(settingsStore.settings.browserVerticalTabWidth || 200)
+watch(() => settingsStore.settings.browserVerticalTabWidth, (w) => {
+  if (typeof w === 'number' && w >= 140 && w <= 420 && !isResizingVTab.value) {
+    verticalTabWidth.value = w
+  }
+})
+
+function toggleVerticalTabs() {
+  void settingsStore.update({ browserVerticalTabs: !verticalTabs.value })
+}
+
+const isResizingVTab = ref(false)
+function startVTabResize(e: MouseEvent) {
+  const startX = e.clientX
+  const startW = verticalTabWidth.value
+  isResizingVTab.value = true
+  document.body.classList.add('mir-resizing')
+  document.body.style.cursor = 'col-resize'
+
+  const onMove = (ev: MouseEvent) => {
+    const next = Math.max(140, Math.min(420, startW + (ev.clientX - startX)))
+    verticalTabWidth.value = next
+  }
+  const onUp = () => {
+    window.removeEventListener('mousemove', onMove)
+    window.removeEventListener('mouseup', onUp)
+    window.removeEventListener('blur', onUp)
+    document.body.classList.remove('mir-resizing')
+    document.body.style.cursor = ''
+    isResizingVTab.value = false
+    void settingsStore.update({ browserVerticalTabWidth: verticalTabWidth.value })
+  }
+  window.addEventListener('mousemove', onMove)
+  window.addEventListener('mouseup', onUp)
+  window.addEventListener('blur', onUp)
+}
 
 // Keep <webview> DOM order append-only so dragging/reordering tabs never
 // detaches and re-attaches a <webview> element (which destroys its WebContents).
@@ -650,10 +787,12 @@ function setTabEl(id: string, el: unknown) {
 const draggingTabIdx = ref<number | null>(null)
 const dragTargetIdx = ref<number | null>(null)
 const dragStride = ref(0)
+const dragAxis = ref<'x' | 'y'>('x')
 const dragGhost = ref<{
   title: string
   favicon?: string
   active: boolean
+  pinned: boolean
   x: number
   y: number
   width: number
@@ -662,15 +801,20 @@ const dragGhost = ref<{
 let pendingDrag: {
   idx: number
   tab: BrowserTabState
+  axis: 'x' | 'y'
   startX: number
   startY: number
   offsetX: number
+  offsetY: number
+  left: number
   top: number
   width: number
   stride: number
   slotCenters: number[]
-  minX: number
-  maxX: number
+  minSlotIdx: number
+  maxSlotIdx: number
+  minCoord: number
+  maxCoord: number
   moved: boolean
 } | null = null
 let suppressNextTabClick = false
@@ -688,20 +832,21 @@ function tabDragStyle(idx: number): Record<string, string> | undefined {
   if (from === null || to === null) return undefined
   if (idx === from) return { opacity: '0', pointerEvents: 'none' }
   const stride = dragStride.value
+  const fn = dragAxis.value === 'y' ? 'translateY' : 'translateX'
   if (from < to && idx > from && idx <= to) {
-    return { transform: `translateX(${-stride}px)` }
+    return { transform: `${fn}(${-stride}px)` }
   }
   if (from > to && idx >= to && idx < from) {
-    return { transform: `translateX(${stride}px)` }
+    return { transform: `${fn}(${stride}px)` }
   }
-  return { transform: 'translateX(0px)' }
+  return { transform: `${fn}(0px)` }
 }
 
-function computeTargetSlot(ghostCenterX: number, slotCenters: number[]): number {
-  let best = 0
+function computeTargetSlot(ghostCenter: number, slotCenters: number[], minIdx: number, maxIdx: number): number {
+  let best = minIdx
   let bestDist = Infinity
-  for (let i = 0; i < slotCenters.length; i++) {
-    const d = Math.abs(ghostCenterX - slotCenters[i])
+  for (let i = minIdx; i <= maxIdx && i < slotCenters.length; i++) {
+    const d = Math.abs(ghostCenter - slotCenters[i])
     if (d < bestDist) {
       bestDist = d
       best = i
@@ -713,28 +858,65 @@ function computeTargetSlot(ghostCenterX: number, slotCenters: number[]): number 
 function onTabMouseDown(e: MouseEvent, idx: number, tab: BrowserTabState) {
   if (e.button !== 0) return
   const target = e.target as HTMLElement | null
-  if (target?.closest('.bp-tab-close')) return
+  if (target?.closest('.bp-tab-close') || target?.closest('.bp-vtab-pin')) return
+  const axis: 'x' | 'y' = verticalTabs.value ? 'y' : 'x'
   const el = tabEls.get(tab.id)
   const rect = el?.getBoundingClientRect()
   const slotRects = tabs.value.map(t => tabEls.get(t.id)?.getBoundingClientRect())
-  const slotCenters = slotRects.map((r, i) => (r ? r.left + r.width / 2 : i * 140))
-  const firstLeft = slotRects[0]?.left ?? (rect?.left ?? 0)
-  const lastRect = slotRects[slotRects.length - 1]
-  const width = rect ? rect.width : 140
-  const maxX = lastRect ? lastRect.right - width : firstLeft + 400
-  pendingDrag = {
-    idx,
-    tab,
-    startX: e.clientX,
-    startY: e.clientY,
-    offsetX: rect ? e.clientX - rect.left : 60,
-    top: rect ? rect.top : 4,
-    width,
-    stride: width + 4,
-    slotCenters,
-    minX: firstLeft - 8,
-    maxX: maxX + 8,
-    moved: false
+  const pinnedCount = tabs.value.filter(t => t.pinned).length
+  const minSlotIdx = tab.pinned ? 0 : pinnedCount
+  const maxSlotIdx = tab.pinned ? Math.max(0, pinnedCount - 1) : Math.max(0, tabs.value.length - 1)
+
+  if (axis === 'y') {
+    const slotCenters = slotRects.map((r, i) => (r ? r.top + r.height / 2 : i * 32))
+    const firstTop = slotRects[minSlotIdx]?.top ?? (rect?.top ?? 0)
+    const lastRect = slotRects[maxSlotIdx]
+    const height = rect ? rect.height : 30
+    const maxY = lastRect ? lastRect.bottom - height : firstTop + 400
+    pendingDrag = {
+      idx,
+      tab,
+      axis,
+      startX: e.clientX,
+      startY: e.clientY,
+      offsetX: rect ? e.clientX - rect.left : 60,
+      offsetY: rect ? e.clientY - rect.top : 15,
+      left: rect ? rect.left : 8,
+      top: rect ? rect.top : 4,
+      width: rect ? rect.width : verticalTabWidth.value - 16,
+      stride: height + 2,
+      slotCenters,
+      minSlotIdx,
+      maxSlotIdx,
+      minCoord: firstTop - 4,
+      maxCoord: maxY + 4,
+      moved: false
+    }
+  } else {
+    const slotCenters = slotRects.map((r, i) => (r ? r.left + r.width / 2 : i * 140))
+    const firstLeft = slotRects[minSlotIdx]?.left ?? (rect?.left ?? 0)
+    const lastRect = slotRects[maxSlotIdx]
+    const width = rect ? rect.width : 140
+    const maxX = lastRect ? lastRect.right - width : firstLeft + 400
+    pendingDrag = {
+      idx,
+      tab,
+      axis,
+      startX: e.clientX,
+      startY: e.clientY,
+      offsetX: rect ? e.clientX - rect.left : 60,
+      offsetY: rect ? e.clientY - rect.top : 15,
+      left: rect ? rect.left : 0,
+      top: rect ? rect.top : 4,
+      width,
+      stride: width + 4,
+      slotCenters,
+      minSlotIdx,
+      maxSlotIdx,
+      minCoord: firstLeft - 8,
+      maxCoord: maxX + 8,
+      moved: false
+    }
   }
   window.addEventListener('mousemove', onTabPointerMove)
   window.addEventListener('mouseup', onTabPointerUp)
@@ -757,23 +939,51 @@ function onTabPointerMove(e: MouseEvent) {
   if (!pendingDrag.moved) {
     if (Math.hypot(dx, dy) < 5) return
     pendingDrag.moved = true
+    dragAxis.value = pendingDrag.axis
     draggingTabIdx.value = pendingDrag.idx
     dragTargetIdx.value = pendingDrag.idx
     dragStride.value = pendingDrag.stride
     document.body.classList.add('mir-dragging')
     document.body.style.cursor = 'grabbing'
   }
-  const rawX = e.clientX - pendingDrag.offsetX
-  const clampedX = Math.max(pendingDrag.minX, Math.min(pendingDrag.maxX, rawX))
-  dragGhost.value = {
-    title: pendingDrag.tab.title || pendingDrag.tab.url || t('browser.newTab'),
-    favicon: pendingDrag.tab.favicon,
-    active: pendingDrag.tab.id === activeTabId.value,
-    x: clampedX,
-    y: pendingDrag.top,
-    width: pendingDrag.width
+  if (pendingDrag.axis === 'y') {
+    const rawY = e.clientY - pendingDrag.offsetY
+    const clampedY = Math.max(pendingDrag.minCoord, Math.min(pendingDrag.maxCoord, rawY))
+    const height = pendingDrag.stride - 2
+    dragGhost.value = {
+      title: pendingDrag.tab.title || pendingDrag.tab.url || t('browser.newTab'),
+      favicon: pendingDrag.tab.favicon,
+      active: pendingDrag.tab.id === activeTabId.value,
+      pinned: Boolean(pendingDrag.tab.pinned),
+      x: pendingDrag.left,
+      y: clampedY,
+      width: pendingDrag.width
+    }
+    dragTargetIdx.value = computeTargetSlot(
+      clampedY + height / 2,
+      pendingDrag.slotCenters,
+      pendingDrag.minSlotIdx,
+      pendingDrag.maxSlotIdx
+    )
+  } else {
+    const rawX = e.clientX - pendingDrag.offsetX
+    const clampedX = Math.max(pendingDrag.minCoord, Math.min(pendingDrag.maxCoord, rawX))
+    dragGhost.value = {
+      title: pendingDrag.tab.title || pendingDrag.tab.url || t('browser.newTab'),
+      favicon: pendingDrag.tab.favicon,
+      active: pendingDrag.tab.id === activeTabId.value,
+      pinned: Boolean(pendingDrag.tab.pinned),
+      x: clampedX,
+      y: pendingDrag.top,
+      width: pendingDrag.width
+    }
+    dragTargetIdx.value = computeTargetSlot(
+      clampedX + pendingDrag.width / 2,
+      pendingDrag.slotCenters,
+      pendingDrag.minSlotIdx,
+      pendingDrag.maxSlotIdx
+    )
   }
-  dragTargetIdx.value = computeTargetSlot(clampedX + pendingDrag.width / 2, pendingDrag.slotCenters)
 }
 
 function cleanupTabDrag() {
@@ -812,6 +1022,7 @@ function onTabClick(tabId: string) {
 
 function showTabMenu(e: MouseEvent, tab: BrowserTabState) {
   showMenu(e, [
+    { label: tab.pinned ? t('browser.unpinTab') : t('browser.pinTab'), action: () => browserStore.togglePinTab(tab.id, props.projectId) },
     { label: t('browser.reload'), action: () => {
       if (tab.url) webviews[tab.id]?.loadURL(tab.url)
       else webviews[tab.id]?.reload()
@@ -820,8 +1031,10 @@ function showTabMenu(e: MouseEvent, tab: BrowserTabState) {
     { label: t('browser.copyUrl'), action: () => navigator.clipboard.writeText(tab.url || '') },
     { separator: true },
     { label: t('browser.closeOthers'), action: () => browserStore.closeOtherTabs(tab.id, props.projectId) },
-    { label: t('browser.closeToRight'), action: () => browserStore.closeTabsToRight(tab.id, props.projectId) },
-    { label: t('tab.close'), danger: true, action: () => browserStore.closeTab(tab.id, props.projectId) }
+    { label: verticalTabs.value ? t('browser.closeBelow') : t('browser.closeToRight'), action: () => browserStore.closeTabsToRight(tab.id, props.projectId) },
+    { label: t('tab.close'), danger: true, action: () => browserStore.closeTab(tab.id, props.projectId) },
+    { separator: true },
+    { label: verticalTabs.value ? t('browser.switchToHorizontalTabs') : t('browser.switchToVerticalTabs'), action: toggleVerticalTabs }
   ])
 }
 
@@ -1118,6 +1331,46 @@ onUnmounted(() => {
   font-weight: 500;
   border-color: var(--border-hairline);
   box-shadow: var(--shadow-1);
+}
+.bp-tab.pinned {
+  min-width: 34px;
+  max-width: 34px;
+  padding: 0;
+  justify-content: center;
+}
+.bp-tab.pinned.pinned-divider {
+  margin-right: 6px;
+}
+.bp-tab.pinned.pinned-divider::after {
+  content: '';
+  position: absolute;
+  right: -6px;
+  top: 7px;
+  bottom: 7px;
+  width: 1px;
+  background: var(--border-subtle);
+  pointer-events: none;
+}
+.bp-titlebar-caption {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  width: 100%;
+  height: 100%;
+  padding: 0 12px;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  min-width: 0;
+  pointer-events: none;
+  user-select: none;
+  -webkit-app-region: drag;
+}
+.bp-titlebar-caption-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 480px;
 }
 .bp-tab-favicon {
   width: 14px;
@@ -1641,6 +1894,135 @@ onUnmounted(() => {
   text-overflow: ellipsis;
   pointer-events: none;
 }
+.bp-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+.bp-vertical-tabbar {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  background: var(--bg-secondary);
+  border-right: 1px solid var(--border-hairline);
+  min-height: 0;
+  user-select: none;
+}
+.bp-vtab-header {
+  padding: 8px 8px 6px;
+  flex-shrink: 0;
+}
+.bp-vtab-new {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--border-subtle);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  cursor: pointer;
+  transition: background var(--transition-fast) ease, color var(--transition-fast) ease, border-color var(--transition-fast) ease;
+}
+.bp-vtab-new:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+  border-color: var(--border-color);
+}
+.bp-vtab-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 2px 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.bp-vtab-divider {
+  height: 1px;
+  margin: 4px 4px;
+  background: var(--border-hairline);
+  flex-shrink: 0;
+}
+.bp-vtab {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background var(--transition-fast) ease, color var(--transition-fast) ease, border-color var(--transition-fast) ease, opacity var(--transition-fast) ease, transform var(--transition-fast) ease;
+}
+.bp-vertical-tabbar.is-reordering .bp-vtab {
+  transition: transform 160ms cubic-bezier(0.2, 0, 0, 1);
+}
+.bp-vtab:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.bp-vtab.active {
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-weight: 500;
+  border-color: var(--border-hairline);
+  box-shadow: var(--shadow-1);
+}
+.bp-vtab:hover .bp-tab-close,
+.bp-vtab.active .bp-tab-close { opacity: 1; }
+.bp-vtab.active .bp-tab-close { color: var(--text-secondary); opacity: 0.8; }
+.bp-vtab.active .bp-tab-close:hover { background: var(--bg-hover); color: var(--text-danger); opacity: 1; }
+.bp-vtab-pin {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: var(--radius-xs);
+  color: var(--text-faint);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background var(--transition-fast) ease, color var(--transition-fast) ease;
+}
+.bp-vtab:hover .bp-vtab-pin,
+.bp-vtab.active .bp-vtab-pin { color: var(--accent-strong); }
+.bp-vtab-pin:hover { background: var(--bg-hover); color: var(--text-primary); }
+.bp-vtab-resizer {
+  position: absolute;
+  top: 0;
+  right: -2px;
+  bottom: 0;
+  width: 4px;
+  cursor: col-resize;
+  z-index: 10;
+  transition: background var(--transition-fast) ease;
+}
+.bp-vtab-resizer:hover,
+.bp-vtab-resizer.dragging {
+  background: var(--accent-strong);
+}
+.bp-main {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
 .bp-webviews {
   position: relative;
   flex: 1;
@@ -1689,6 +2071,10 @@ onUnmounted(() => {
   background: var(--bg-primary);
   color: var(--text-primary);
   font-weight: 500;
+}
+.bp-tab-ghost.pinned {
+  justify-content: center;
+  padding: 0 8px;
 }
 .bp-tab-ghost .bp-tab-favicon {
   width: 14px;
