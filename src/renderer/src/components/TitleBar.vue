@@ -155,7 +155,8 @@ const firstRowSplitters = computed(() => {
 const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || navigator.userAgent)
 
 const hasUnreadWebPage = computed(() =>
-  webPageStore.webPages.some(w => w.unreadCount > 0 || w.hasNotification)
+  webPageStore.webPages.some(w => w.unreadCount > 0 || w.hasNotification) ||
+  browserStore.totalUnreadCount > 0
 )
 
 function toggleLeftSidebar() {

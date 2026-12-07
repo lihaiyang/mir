@@ -67,7 +67,10 @@ interface ElectronAPI {
   onSearchError: (cb: (id: string, message: string) => void) => () => void
   getVersion: () => Promise<string>
   getPath: (name: string) => Promise<string>
+  isDefaultBrowser: () => Promise<boolean>
+  setAsDefaultBrowser: () => Promise<{ ok: boolean; isDefault: boolean }>
   setBadgeCount: (count: number) => void
+  onOpenExternalUrl: (cb: (url: string) => void) => () => void
   onReloadBrowser: (cb: () => void) => () => void
   onBrowserAction: (cb: (payload: { action: string; index?: number }) => void) => () => void
   onWebviewNewWindow: (cb: (url: string) => void) => () => void

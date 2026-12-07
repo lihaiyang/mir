@@ -396,7 +396,45 @@ function createWindow(): void {
   } else {
     win.loadFile(join(__dirname, '../renderer/index.html'))
   }
+
+  win.webContents.once('did-finish-load', () => {
+    flushPendingExternalUrls()
+  })
 }
+
+const pendingExternalUrls: string[] = []
+function openExternalUrlInMir(rawUrl: string): void {
+  if (!rawUrl || (!rawUrl.startsWith('http://') && !rawUrl.startsWith('https://'))) return
+  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isLoadingMainFrame()) {
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.show()
+    mainWindow.focus()
+    mainWindow.webContents.send('app:open-url', rawUrl)
+  } else {
+    pendingExternalUrls.push(rawUrl)
+    if (app.isReady() && (!mainWindow || mainWindow.isDestroyed())) {
+      createWindow()
+    }
+  }
+}
+
+function flushPendingExternalUrls(): void {
+  if (!mainWindow || mainWindow.isDestroyed() || pendingExternalUrls.length === 0) return
+  while (pendingExternalUrls.length > 0) {
+    const url = pendingExternalUrls.shift()!
+    mainWindow.webContents.send('app:open-url', url)
+  }
+}
+
+app.on('open-url', (event, url) => {
+  event.preventDefault()
+  openExternalUrlInMir(url)
+})
+
+app.on('second-instance', (_event, argv) => {
+  const url = argv.find(a => a.startsWith('http://') || a.startsWith('https://'))
+  if (url) openExternalUrlInMir(url)
+})
 
 function isAuthPopupUrl(rawUrl: string): boolean {
   try {

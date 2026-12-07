@@ -340,6 +340,14 @@
                   <span class="toggle-track" />
                 </label>
               </div>
+              <div class="settings-row">
+                <div class="row-info">
+                  <div class="row-label">{{ $t('settings.defaultBrowser') }}</div>
+                  <div class="row-desc">{{ defaultBrowserFailed ? $t('settings.defaultBrowserFailed') : $t('settings.defaultBrowserDesc') }}</div>
+                </div>
+                <span v-if="isDefaultBrowser" class="settings-preset-btn active">{{ $t('settings.isDefaultBrowser') }}</span>
+                <button v-else type="button" class="settings-preset-btn" @click="setAsDefaultBrowser">{{ $t('settings.setAsDefaultBrowser') }}</button>
+              </div>
             </div>
           </template>
 
@@ -404,6 +412,20 @@ const draft = reactive<Settings>(JSON.parse(JSON.stringify(settingsStore.setting
 const saved = ref(false)
 const navQuery = ref('')
 let saveTimer: ReturnType<typeof setTimeout> | null = null
+
+const isDefaultBrowser = ref(false)
+const defaultBrowserFailed = ref(false)
+void window.electronAPI.isDefaultBrowser().then((v) => { isDefaultBrowser.value = v }).catch(() => {})
+async function setAsDefaultBrowser() {
+  defaultBrowserFailed.value = false
+  try {
+    const res = await window.electronAPI.setAsDefaultBrowser()
+    isDefaultBrowser.value = res.isDefault
+    if (!res.ok && !res.isDefault) defaultBrowserFailed.value = true
+  } catch {
+    defaultBrowserFailed.value = true
+  }
+}
 
 const ACCENT_SWATCHES: Array<{ id: NonNullable<Settings['accentColor']>; label: string; color: string }> = [
   { id: 'default', label: 'Default', color: '#0b6da9' },

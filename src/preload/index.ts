@@ -116,7 +116,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // App
   getVersion: () => ipcRenderer.invoke('app:getVersion'),
   getPath: (name: string) => ipcRenderer.invoke('app:getPath', name),
+  isDefaultBrowser: () => ipcRenderer.invoke('app:isDefaultBrowser'),
+  setAsDefaultBrowser: () => ipcRenderer.invoke('app:setAsDefaultBrowser'),
   setBadgeCount: (count: number) => ipcRenderer.send('app:setBadgeCount', count),
+  onOpenExternalUrl: (cb: (url: string) => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, url: string) => cb(url)
+    ipcRenderer.on('app:open-url', listener)
+    return () => ipcRenderer.removeListener('app:open-url', listener)
+  },
   onReloadBrowser: (cb: () => void) => {
     const listener = () => cb()
     ipcRenderer.on('shortcut:reload-browser', listener)

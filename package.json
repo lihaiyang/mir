@@ -80,6 +80,15 @@
   "build": {
     "appId": "com.mir.ide",
     "productName": "MIR",
+    "protocols": [
+      {
+        "name": "MIR Browser",
+        "schemes": [
+          "http",
+          "https"
+        ]
+      }
+    ],
     "directories": {
       "output": "release"
     },

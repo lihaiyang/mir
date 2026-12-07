@@ -151,6 +151,11 @@
     "showBookmarksBar": "Show Bookmarks Bar",
     "openBookmarksInNewTab": "Open bookmarks in new tab by default",
     "browserVerticalTabs": "Vertical browser tabs",
+    "defaultBrowser": "Default Browser",
+    "defaultBrowserDesc": "Open external http/https links in MIR's built-in browser",
+    "setAsDefaultBrowser": "Set as Default",
+    "isDefaultBrowser": "Default",
+    "defaultBrowserFailed": "Could not set as default browser (requires packaged app or system settings)",
     "searchPlaceholder": "Search settings…",
 
     "clearSearch": "Clear search",    "groupGeneral": "General",

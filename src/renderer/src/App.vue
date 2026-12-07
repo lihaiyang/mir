@@ -164,6 +164,7 @@ onMounted(async () => {
   unsubs.push(window.electronAPI.onReloadBrowser(() => { browserReloadBus.nonce++ }))
   unsubs.push(window.electronAPI.onBrowserAction(handleBrowserAction))
   unsubs.push(window.electronAPI.onWebviewNewWindow(handleWebviewNewWindow))
+  unsubs.push(window.electronAPI.onOpenExternalUrl(handleOpenExternalUrl))
   setupShortcuts()
   registerBuiltinCommands()
   await initRendererPlugins()
@@ -295,6 +296,15 @@ function pruneTerminalSessions() {
     }
   }
   terminalStore.prune(ids)
+}
+
+function handleOpenExternalUrl(url: string) {
+  if (!url || (!url.startsWith('http://') && !url.startsWith('https://'))) return
+  const targetPid = browserStore.activeProjectId ?? PINNED_BROWSER_PROJECT_ID
+  browserStore.openTab(url, targetPid)
+  void browserStore.activateProject(targetPid)
+  void projectStore.setActiveProject(null)
+  void webPageStore.selectWebPage(null)
 }
 
 // A link inside an embedded page requested a new window (target=_blank /

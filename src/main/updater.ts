@@ -291,6 +291,14 @@ async function fetchLatestRelease(): Promise<LatestRelease> {
     }
   }
 
+  // Only fall back to tag-derived version if the asset list request itself
+  // failed (network/HTML parse error). If the release page was fetched and
+  // contained no matching zip asset yet (e.g. CI still uploading), do not
+  // fabricate a URL that will 404.
+  if (assetName === null) {
+    throw new Error(`release ${tag} has no mac zip asset yet`)
+  }
+
   // Fallback: derive the version from the tag (dev-0.2.2 -> 0.2.2-dev.0).
   // This matches releases whose version is exactly X.Y.Z-dev.0.
   const fallbackAsset = localChannel === 'dev'
@@ -646,20 +654,17 @@ const rangeAgent = new https.Agent({
 
 // Resolve a github.com release URL to its final redirect target, so
 // subsequent range requests can hit the CDN directly without re-paying
-// redirect latency.
-let resolvedDownloadUrl: string | null = null
+// redirect latency. Resolved fresh per delta download so a stale/expired
+// CDN URL from an earlier update check is never reused.
 function resolveDownloadUrl(url: string): Promise<string> {
-  if (resolvedDownloadUrl) return Promise.resolve(resolvedDownloadUrl)
   const { promise, resolve, reject } = Promise.withResolvers<string>()
   const req = https.get(url, { headers: { 'User-Agent': UA } }, (res) => {
     const status = res.statusCode ?? 0
     const loc = res.headers.location
     res.resume()
     if ((status === 301 || status === 302) && loc) {
-      resolvedDownloadUrl = loc
       resolve(loc)
     } else if (status === 200) {
-      resolvedDownloadUrl = url
       resolve(url)
     } else {
       reject(new Error(`resolve URL HTTP ${status}`))

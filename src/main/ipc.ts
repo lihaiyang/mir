@@ -184,6 +184,15 @@ export function setupIpcHandlers(): void {
   // --- App ---
   ipcMain.handle('app:getVersion', () => app.getVersion())
   ipcMain.handle('app:getPath', (_e, name: 'home' | 'appData' | 'userData' | 'sessionData' | 'temp' | 'exe' | 'module' | 'desktop' | 'documents' | 'downloads' | 'music' | 'pictures' | 'videos' | 'recent' | 'logs' | 'crashDumps') => app.getPath(name))
+  ipcMain.handle('app:isDefaultBrowser', () => {
+    return app.isDefaultProtocolClient('http') && app.isDefaultProtocolClient('https')
+  })
+  ipcMain.handle('app:setAsDefaultBrowser', () => {
+    const okHttp = app.setAsDefaultProtocolClient('http')
+    const okHttps = app.setAsDefaultProtocolClient('https')
+    const isDefault = app.isDefaultProtocolClient('http') && app.isDefaultProtocolClient('https')
+    return { ok: okHttp && okHttps, isDefault }
+  })
   ipcMain.on('app:setBadgeCount', (_e, count: number) => {
     const n = Math.max(0, Math.floor(Number(count) || 0))
     if (process.platform === 'darwin') {

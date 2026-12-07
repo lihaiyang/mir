@@ -67,7 +67,7 @@
         class="left-item"
         :class="{
           active: isItemActive(row.item),
-          notifying: row.item.type === 'webpage' && row.item.data.hasNotification,
+          notifying: (row.item.type === 'webpage' && row.item.data.hasNotification) || (row.item.type === 'browser' && unreadOf(row.item) > 0),
           pinned: row.group === 'pinned',
           'section-start': row.group === 'normal' && row.idx === 0 && pinnedItems.length > 0
         }"
@@ -382,10 +382,20 @@ function itemSubtitle(item: OrderedItem): string {
   return (item.data as WebPage).url
 }
 
-/** Unread notification count; only web pages carry one. */
+/** Unread notification count for web pages and browser projects. */
 function unreadOf(item: OrderedItem): number {
-  if (item.type !== 'webpage') return 0
-  return Math.max(0, (item.data as WebPage).unreadCount || 0)
+  if (item.type === 'webpage') {
+    return Math.max(0, (item.data as WebPage).unreadCount || 0)
+  }
+  if (item.type === 'browser') {
+    const bp = item.data as BrowserProject
+    let total = 0
+    for (const t of bp.tabs) {
+      total += browserStore.getTabUnread(t.id)
+    }
+    return total
+  }
+  return 0
 }
 
 /** Badge text, clamped like other chat apps so the row never grows. */

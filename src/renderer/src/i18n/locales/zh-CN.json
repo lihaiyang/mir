@@ -151,6 +151,11 @@
     "showBookmarksBar": "显示书签栏",
     "openBookmarksInNewTab": "点击书签默认在新标签页打开",
     "browserVerticalTabs": "浏览器垂直标签页",
+    "defaultBrowser": "默认浏览器",
+    "defaultBrowserDesc": "将外部 http/https 链接直接通过 MIR 内置浏览器打开",
+    "setAsDefaultBrowser": "设为默认浏览器",
+    "isDefaultBrowser": "已是默认浏览器",
+    "defaultBrowserFailed": "设置失败，请在已打包应用中使用或前往系统设置手动选择 MIR",
     "searchPlaceholder": "搜索设置…",
 
     "clearSearch": "清除搜索",    "groupGeneral": "常规",

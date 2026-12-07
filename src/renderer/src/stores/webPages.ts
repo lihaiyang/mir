@@ -22,15 +22,20 @@ export interface WebPage {
 
 export const MAX_UNREAD = 999
 
-// Sites that expose unread counts put them at the start ("(3) 微信", "[12]
-// Slack"), at the end ("WhatsApp (3)") or in the middle ("收件箱 (3) - mail").
-// Only explicit bracketed numbers are trusted: a bare leading number would
-// false-positive on titles like "2024 年终总结", and the middle form is limited
-// to two digits so years such as "(2024)" are not mistaken for counts.
+// Sites that expose unread counts put them at the start ("(3) 微信", "（3）微信",
+// "[12] Slack", "(3条消息) 知乎"), at the end ("WhatsApp (3)"), or in the
+// middle ("收件箱(3) - QQ邮箱", "Inbox (12) - Gmail").
+// Only 1-3 digit counts (1..999) are matched so 4-digit years like "(2026)"
+// or bare numbers like "2024 年终总结" are not mistaken for unread counts.
 const COUNT_PATTERNS: RegExp[] = [
-  /^\s*[([{]\s*\d{1,3}\s*\+?\s*[)\]}]/,
-  /[([{]\s*\d{1,3}\s*\+?\s*[)\]}]\s*$/,
-  /(?:^|\s)[([{]\s*\d{1,2}\s*\+?\s*[)\]}](?=\s|$)/
+  // Leading bracketed count (ASCII or full-width), optional bullet/asterisk, optional "+/条消息/unread"
+  /^\s*(?:[*•●]\s*)?[(\[{（【［]\s*(\d{1,3})\s*(?:\+|条(?:新?消息|未读)?|封未读|unread|new)?\s*[)\]}）】］]/i,
+  // Trailing bracketed count
+  /[(\[{（【［]\s*(\d{1,3})\s*(?:\+|条(?:新?消息|未读)?|封未读|unread|new)?\s*[)\]}）】］]\s*$/i,
+  // Mid-title bracketed count (1-3 digits, e.g. "收件箱(3) - QQ邮箱", "Inbox (120) - Gmail")
+  /[(\[{（【［]\s*(\d{1,3})\s*(?:\+|条(?:新?消息|未读)?|封未读|unread|new)?\s*[)\]}）】］]/i,
+  // Leading unbracketed Chinese/English notification phrase ("3条新消息", "您有2条未读", "5 unread")
+  /^\s*(?:您有\s*)?(\d{1,3})\s*(?:条新?消息|条未读|封未读|\bunread\b|\bnew\s+(?:messages?|notifications?)\b)/i
 ]
 
 function findCountMatch(title: string): RegExpExecArray | null {
@@ -44,9 +49,9 @@ function findCountMatch(title: string): RegExpExecArray | null {
 export function parseUnreadCount(title: string): number | null {
   const match = findCountMatch(title)
   if (!match) return null
-  const digits = match[0].match(/\d+/)
+  const digits = match[1] ?? match[0].match(/\d+/)?.[0]
   if (!digits) return null
-  return Math.min(MAX_UNREAD, Number(digits[0]))
+  return Math.min(MAX_UNREAD, Number(digits))
 }
 
 // Title with the unread count removed, so a page that cleared its own counter
