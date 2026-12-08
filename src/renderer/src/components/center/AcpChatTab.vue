@@ -57,8 +57,14 @@
                   <span class="steps-chevron" :class="{ 'is-open': isStepGroupExpanded(block.key) }">
                     <Icon name="chevron-right" :size="11" />
                   </span>
-                  <span class="steps-summary">{{ stepsSummary(block) }}</span>
-                  <span v-if="block.durationMs > 0" class="steps-duration">· {{ formatDuration(block.durationMs) }}</span>
+                  <span v-if="block.active" class="steps-working-fx" aria-hidden="true">
+                    <span class="steps-orbit" />
+                    <span class="steps-core" />
+                  </span>
+                  <span class="steps-summary" :class="{ 'is-active': block.active }">{{ stepsSummary(block) }}</span>
+                  <span v-if="stepBlockDurationMs(block) > 0" class="steps-duration" :class="{ 'is-active': block.active }">
+                    · {{ formatDuration(stepBlockDurationMs(block)) }}
+                  </span>
                 </button>
                 <div v-if="isStepGroupExpanded(block.key)" class="steps-items">
                   <template v-for="step in block.items" :key="step.id">
@@ -215,6 +221,7 @@ type DisplayBlock =
       toolCount: number
       planCount: number
       durationMs: number
+      startedAt: number
       active: boolean
     }
 
@@ -234,7 +241,9 @@ function buildStepsBlock(stepItems: ChatItem[]): Extract<DisplayBlock, { kind: '
   let planCount = 0
   let durationMs = 0
   let active = false
+  let startedAt = Number.POSITIVE_INFINITY
   for (const entry of stepItems) {
+    if (entry.at && entry.at < startedAt) startedAt = entry.at
     if (entry.kind === 'thought') {
       thoughtCount += 1
       if (entry.streaming) active = true
@@ -255,6 +264,7 @@ function buildStepsBlock(stepItems: ChatItem[]): Extract<DisplayBlock, { kind: '
     toolCount,
     planCount,
     durationMs,
+    startedAt: Number.isFinite(startedAt) ? startedAt : 0,
     active
   }
 }
@@ -316,6 +326,13 @@ function isStepGroupExpanded(key: string): boolean {
 
 function toggleStepGroup(key: string): void {
   stepGroupExpanded.value[key] = !isStepGroupExpanded(key)
+}
+
+function stepBlockDurationMs(block: Extract<DisplayBlock, { kind: 'steps' }>): number {
+  if (block.active && block.startedAt > 0) {
+    return Math.max(block.durationMs, liveNow.value - block.startedAt)
+  }
+  return block.durationMs
 }
 
 function formatDuration(ms: number): string {
@@ -461,7 +478,34 @@ onMounted(() => {
   }
 })
 
+const liveNow = ref(Date.now())
+let liveTimer: number | null = null
+
+const hasActiveSteps = computed(() =>
+  displayBlocks.value.some((b) => b.kind === 'steps' && b.active)
+)
+
+watch(
+  hasActiveSteps,
+  (active) => {
+    if (active && liveTimer === null) {
+      liveNow.value = Date.now()
+      liveTimer = window.setInterval(() => {
+        liveNow.value = Date.now()
+      }, 100)
+    } else if (!active && liveTimer !== null) {
+      window.clearInterval(liveTimer)
+      liveTimer = null
+    }
+  },
+  { immediate: true }
+)
+
 onUnmounted(() => {
+  if (liveTimer !== null) {
+    window.clearInterval(liveTimer)
+    liveTimer = null
+  }
   scrollObserver?.disconnect()
   scrollObserver = null
   if (scrollFrame !== 0) cancelAnimationFrame(scrollFrame)
@@ -619,8 +663,52 @@ function openAgentsPanel(): void {
   transition: transform var(--transition-fast) ease;
 }
 .steps-chevron.is-open { transform: rotate(90deg); }
+.steps-working-fx {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+.steps-orbit {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 1.5px solid transparent;
+  border-top-color: var(--text-accent);
+  border-right-color: color-mix(in srgb, var(--text-accent) 45%, transparent);
+  animation: steps-spin 0.85s cubic-bezier(0.55, 0.25, 0.45, 0.75) infinite;
+}
+.steps-core {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--text-accent);
+  box-shadow: 0 0 6px var(--text-accent);
+  animation: steps-pulse 1.2s ease-in-out infinite;
+}
+@keyframes steps-spin {
+  to { transform: rotate(360deg); }
+}
+@keyframes steps-pulse {
+  0%, 100% { transform: scale(0.75); opacity: 0.6; }
+  50% { transform: scale(1.15); opacity: 1; }
+}
 .steps-summary { font-weight: 500; }
-.steps-duration { font-family: var(--font-mono); opacity: 0.75; }
+.steps-summary.is-active {
+  color: var(--text-secondary);
+}
+.steps-duration {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  opacity: 0.75;
+}
+.steps-duration.is-active {
+  color: var(--text-accent);
+  opacity: 0.95;
+}
 .steps-items {
   margin-top: 6px;
   padding-left: var(--space-3);
