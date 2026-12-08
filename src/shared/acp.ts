@@ -195,6 +195,30 @@ export type AcpPromptBlock =
   | { type: 'resource_link'; uri: string; name: string; mimeType?: string }
   | { type: 'image'; data: string; mimeType: string; name?: string }
 
+/* -------------------------------------------------------------------------- */
+/* 对话中随时插话（steering）                                                    */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * 用户在 Agent 正在干活时又发了一条消息，Agent 打算怎么接：
+ * - `started`   会话空闲，直接开了新一轮
+ * - `steered`   插进当前任务：当前 turn 的工具跑完后、下一次模型调用前送达
+ * - `preempted` 硬打断：中止当前运行（可能留下半成品），立刻按新消息重来
+ * - `deferred`  做完手头的事再看（排队）
+ * - `queued`    Agent 不支持插话，由 MIR 主进程代为排队，等本轮结束后再发
+ */
+export type AcpInputDisposition = 'started' | 'steered' | 'preempted' | 'deferred' | 'queued'
+
+/** 用户对「要不要打断」的显式意图；`auto` 表示交给 Agent 自己判断 */
+export type AcpInputMode = 'auto' | 'steer' | 'preempt' | 'defer'
+
+export interface AcpSubmitInputResult {
+  inputId: string
+  disposition: AcpInputDisposition
+  /** Agent 顺手给的一句即时回应（「收到，我做完这个再看」） */
+  note?: string
+}
+
 export interface AcpPersistedChatItem {
   kind: 'user' | 'agent' | 'thought' | 'tool' | 'plan' | 'notice'
   id: string
@@ -207,6 +231,14 @@ export interface AcpPersistedChatItem {
   toolCall?: ToolCall
   entries?: PlanEntry[]
   level?: 'info' | 'warn' | 'error'
+  /** 用户气泡对应的投递 id（用于回执） */
+  inputId?: string
+  /** 回执状态：pending 发送中 → acked 已收到 → delivered 已送达模型 */
+  delivery?: 'pending' | 'acked' | 'delivered'
+  /** Agent 决定怎么接这条消息 */
+  disposition?: AcpInputDisposition
+  /** Agent 的即时回应（不进入主上下文） */
+  ackNote?: string
 }
 
 export interface AcpChatSearchResult {
@@ -247,6 +279,18 @@ export type AcpEvent =
   | { type: 'permission-resolved'; requestId: string; optionId: string | null }
   | { type: 'prompt-start'; sessionId: string }
   | { type: 'prompt-end'; sessionId: string; stopReason?: StopReason; error?: string }
+  /** Agent 收到一条「对话中插话」并决定了怎么接 */
+  | {
+      type: 'input-ack'
+      sessionId: string
+      inputId: string
+      disposition: AcpInputDisposition
+      note?: string
+    }
+  /** 这条插话已经真正送达模型 */
+  | { type: 'input-delivered'; sessionId: string; inputId: string }
+  /** 待投递队列变化（用户可撤回） */
+  | { type: 'input-queue'; sessionId: string; pending: number }
   | { type: 'auth-required'; agentId: string; sessionId?: string; methods: AcpAuthMethod[] }
   | { type: 'file-written'; sessionId?: string; path: string }
   | { type: 'agent-stderr'; agentId: string; chunk: string }

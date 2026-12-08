@@ -105,6 +105,13 @@ interface ElectronAPI {
   acpDisconnectAgent: (agentId: string) => Promise<void>
   acpSendPrompt: (sessionId: string, blocks: import('@shared/acp').AcpPromptBlock[]) => Promise<{ stopReason: string }>
   acpCancelPrompt: (sessionId: string) => Promise<void>
+  acpSubmitInput: (
+    sessionId: string,
+    blocks: import('@shared/acp').AcpPromptBlock[],
+    mode?: import('@shared/acp').AcpInputMode,
+    inputId?: string
+  ) => Promise<import('@shared/acp').AcpSubmitInputResult>
+  acpWithdrawInputs: (sessionId: string) => Promise<{ withdrawn: string[] }>
   acpSetConfigOption: (sessionId: string, configId: string, value: string | boolean) => Promise<import('@shared/acp').SessionConfigOption[]>
   acpSetMode: (sessionId: string, modeId: string) => Promise<void>
   acpSetModel: (sessionId: string, modelId: string) => Promise<void>
@@ -197,6 +204,15 @@ interface ElectronAPI {
   assistantMemoryGet: () => Promise<{ path: string; content: string; count: number }>
   assistantMemorySave: (content: string) => Promise<{ path: string; content: string; count: number }>
   assistantMemoryOpenFile: () => Promise<string>
+  assistantTasksList: () => Promise<import('@shared/assistantTasks').AssistantTasksSnapshot>
+  assistantTaskAction: (
+    taskId: string,
+    action: 'cancel' | 'reopen' | 'done' | 'stop_worker'
+  ) => Promise<import('@shared/assistantTasks').AssistantTasksSnapshot>
+  onAssistantTasksUpdated: (
+    cb: (snap: import('@shared/assistantTasks').AssistantTasksSnapshot) => void
+  ) => () => void
+  onAssistantToast: (cb: (payload: { text: string; level: string }) => void) => () => void
 }
 
 interface PluginManifest {

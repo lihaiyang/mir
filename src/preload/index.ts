@@ -6,6 +6,7 @@ import type {
   AcpConfig,
   AcpEvent,
   AcpHistoryEntry,
+  AcpInputMode,
   AcpPermissionRequest,
   AcpPersistedChatItem,
   AcpPromptBlock,
@@ -14,6 +15,7 @@ import type {
   AcpSessionDetail,
   AcpSessionSummary,
   AcpStateSnapshot,
+  AcpSubmitInputResult,
   AcpTrafficEntry,
   AcpAgentRuntimeInfo,
   AcpAuthMethod,
@@ -34,6 +36,7 @@ import type {
   WebTunnelStatusView
 } from '@shared/remote'
 import type { AssistantCommandRequest, AssistantCommandResult } from '@shared/assistant'
+import type { AssistantTasksSnapshot } from '@shared/assistantTasks'
 
 
 contextBridge.exposeInMainWorld('electronAPI', {
@@ -188,6 +191,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
   acpSendPrompt: (sessionId: string, blocks: AcpPromptBlock[]): Promise<{ stopReason: string }> =>
     ipcRenderer.invoke('acp:send-prompt', { sessionId, blocks }),
   acpCancelPrompt: (sessionId: string): Promise<void> => ipcRenderer.invoke('acp:cancel-prompt', sessionId),
+  acpSubmitInput: (
+    sessionId: string,
+    blocks: AcpPromptBlock[],
+    mode: AcpInputMode = 'auto',
+    inputId?: string
+  ): Promise<AcpSubmitInputResult> =>
+    ipcRenderer.invoke('acp:submit-input', { sessionId, blocks, mode, inputId }),
+  acpWithdrawInputs: (sessionId: string): Promise<{ withdrawn: string[] }> =>
+    ipcRenderer.invoke('acp:withdraw-inputs', sessionId),
   acpSetConfigOption: (sessionId: string, configId: string, value: string | boolean): Promise<SessionConfigOption[]> =>
     ipcRenderer.invoke('acp:set-config-option', { sessionId, configId, value }),
   acpSetMode: (sessionId: string, modeId: string): Promise<void> =>
@@ -326,5 +338,20 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('assistant:memory-get'),
   assistantMemorySave: (content: string): Promise<{ path: string; content: string; count: number }> =>
     ipcRenderer.invoke('assistant:memory-save', content),
-  assistantMemoryOpenFile: (): Promise<string> => ipcRenderer.invoke('assistant:memory-open-file')
+  assistantMemoryOpenFile: (): Promise<string> => ipcRenderer.invoke('assistant:memory-open-file'),
+  assistantTasksList: (): Promise<AssistantTasksSnapshot> => ipcRenderer.invoke('assistant:tasks-list'),
+  assistantTaskAction: (
+    taskId: string,
+    action: 'cancel' | 'reopen' | 'done' | 'stop_worker'
+  ): Promise<AssistantTasksSnapshot> => ipcRenderer.invoke('assistant:task-action', taskId, action),
+  onAssistantTasksUpdated: (cb: (snap: AssistantTasksSnapshot) => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, snap: AssistantTasksSnapshot) => cb(snap)
+    ipcRenderer.on('assistant:tasks-updated', listener)
+    return () => ipcRenderer.removeListener('assistant:tasks-updated', listener)
+  },
+  onAssistantToast: (cb: (payload: { text: string; level: string }) => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, payload: { text: string; level: string }) => cb(payload)
+    ipcRenderer.on('assistant:toast', listener)
+    return () => ipcRenderer.removeListener('assistant:toast', listener)
+  }
 })

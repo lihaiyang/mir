@@ -1,0 +1,880 @@
+/**
+ * Mir 助手任务协调器（TaskCoordinator）：
+ *
+ * 借鉴 dsh-ria 的核心调度与跟进思想：
+ * 1. 异步派发：不阻塞 Mir 助手当前轮次，立即回执并把控制权交还给用户；
+ * 2. 事件驱动唤醒：监听 ACP 事件（prompt-start / prompt-end / permission-request / permission-resolved / session-removed）；
+ *    - Worker 完成轮次或出错/取消时，通过 Outbox 排队唤醒 Mir 助手（若助手正在回答用户则延后至 prompt-end）；
+ *    - 用户主动取消（stopReason === 'cancelled'）自动将任务置为 blocked，禁止静默重跑；
+ *    - Worker 发起权限审批时自动关联任务为 blocked(waitingOn='approval')，审批完成后自动恢复 working；
+ * 3. 60 秒首帧确认 + 30 秒 Outbox 定时器 + 启动恢复协调。
+ */
+import { app, BrowserWindow } from 'electron'
+import { randomUUID } from 'node:crypto'
+import { accessSync, constants as fsConstants, existsSync, statSync } from 'node:fs'
+import { join } from 'node:path'
+import type { AcpEvent } from '../../shared/acp'
+import type {
+  AssistantAttention,
+  AssistantTasksSnapshot,
+  AssistantTaskStatus,
+  AssistantTaskView
+} from '../../shared/assistantTasks'
+import { addAcpEventListener } from '../acp/events'
+import { loadChatItems } from '../acp/chatStore'
+import { getPendingPermissions } from '../acp/handlers/permission'
+import {
+  cancelPrompt,
+  createSession as createAcpSession,
+  getSessionDetail,
+  getState as getAcpState,
+  isSessionPrompting,
+  sendPrompt as sendAcpPrompt
+} from '../acp/sessionManager'
+import { getActiveAssistantSessionId, sendRemoteNotice } from '../remote/gateway'
+import { AssistantOutbox, OUTBOX_TICK_MS, type OutboxEntry } from './outbox'
+import { isTerminalStatus, MAX_RECOVERY_ATTEMPTS, TaskStore, TaskStoreError } from './taskStore'
+
+const WORKER_IDLE_THROTTLE_MS = 15_000
+const DISPATCH_CONFIRM_TIMEOUT_MS = 60_000
+
+let store: TaskStore | null = null
+let outbox: AssistantOutbox | null = null
+let disposeAcp: (() => void) | null = null
+let tickTimer: ReturnType<typeof setInterval> | null = null
+let pumping: Promise<void> | null = null
+let pumpAgain = false
+let initialized = false
+
+/** 记录每个 Worker 会话本轮正在累积的文本，用于 prompt-end 生成摘要 */
+const workerReplyBuffer = new Map<string, string>()
+/** 节流记录：sessionId|taskId -> lastWakeAt */
+const lastWakeAt = new Map<string, number>()
+
+function stateDir(): string {
+  return join(app.getPath('userData'), 'assistant-tasks')
+}
+
+export function ensureTaskCoordinator(): { store: TaskStore; outbox: AssistantOutbox } {
+  if (!store || !outbox) {
+    const dir = stateDir()
+    store = new TaskStore(dir)
+    outbox = new AssistantOutbox(dir)
+    store.onCommitted = () => broadcastTasksSnapshot()
+    store.onQueueEvent = (event) => handleQueueEvent(event)
+  }
+  return { store, outbox }
+}
+
+export function getTasksSnapshot(): AssistantTasksSnapshot {
+  const { store: s, outbox: o } = ensureTaskCoordinator()
+  const active = s.allTasks().map((t) => s.toView(t, false))
+  const archivedCount = s.archivedTasks(200).length
+  return {
+    tasks: active.sort((a, b) => b.updatedAt - a.updatedAt),
+    archivedCount,
+    outbox: o.summary(),
+    updatedAt: Date.now()
+  }
+}
+
+function broadcastTasksSnapshot(): void {
+  const snap = getTasksSnapshot()
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (win.isDestroyed()) continue
+    win.webContents.send('assistant:tasks-updated', snap)
+  }
+}
+
+function handleQueueEvent(event: {
+  kind: 'ready' | 'blocked' | 'invalidate'
+  taskId: string
+  readyAt?: number | null
+  alerts?: Array<{ ticketId: string; status: string }>
+}): void {
+  const { outbox: o } = ensureTaskCoordinator()
+  if (event.kind === 'ready' && typeof event.readyAt === 'number') {
+    o.enqueue({
+      kind: 'queue_wake',
+      dedupeKey: `queue_wake:${event.taskId}:${event.readyAt}`,
+      payload: { taskId: event.taskId, readyAt: event.readyAt }
+    })
+    void pumpOutbox('queue-ready')
+  } else if (event.kind === 'blocked' && event.alerts?.length) {
+    const sig = event.alerts.map((a) => `${a.ticketId}:${a.status}`).join(',')
+    o.enqueue({
+      kind: 'queue_blocked',
+      dedupeKey: `queue_blocked:${event.taskId}:${sig}`,
+      payload: { taskId: event.taskId, alerts: event.alerts }
+    })
+    void pumpOutbox('queue-blocked')
+  } else if (event.kind === 'invalidate') {
+    o.removeWhere(
+      (e) =>
+        (e.kind === 'queue_wake' || e.kind === 'queue_blocked') &&
+        e.payload.taskId === event.taskId
+    )
+  }
+}
+
+export function initTaskCoordinator(): void {
+  if (initialized) return
+  initialized = true
+  ensureTaskCoordinator()
+
+  disposeAcp = addAcpEventListener((event: AcpEvent) => {
+    void onAcpEvent(event)
+  })
+
+  if (!tickTimer) {
+    tickTimer = setInterval(() => {
+      void pumpOutbox('tick')
+    }, OUTBOX_TICK_MS)
+    tickTimer.unref?.()
+  }
+
+  // 启动恢复协调（延迟 1.5s，等 ACP/Remote 状态稳定）
+  setTimeout(() => {
+    startupReconcile()
+    void pumpOutbox('startup')
+  }, 1500).unref?.()
+}
+
+export function shutdownTaskCoordinator(): void {
+  disposeAcp?.()
+  disposeAcp = null
+  if (tickTimer) {
+    clearInterval(tickTimer)
+    tickTimer = null
+  }
+  initialized = false
+}
+
+function startupReconcile(): void {
+  const { store: s, outbox: o } = ensureTaskCoordinator()
+  s.archiveClosedTasks()
+
+  // 1. 审批请求仅存于内存，重启后将卡在 waitingOn='approval' 的任务回退为 open/working 待核查
+  const livePerms = new Set(getPendingPermissions().map((p) => p.requestId))
+  for (const t of s.allTasks()) {
+    if (t.status === 'blocked' && t.waitingOn === 'approval') {
+      const ref = t.attention?.ref
+      if (ref && livePerms.has(ref)) continue
+      try {
+        s.transitionTask(t.taskId, 'open', {
+          actor: 'system',
+          reason: '应用重启后审批队列已清空，恢复待核查'
+        })
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  // 2. 重启时原工作子进程已销毁，未完成的 working 任务不可能仍在执行：统计 recoveryCount，超过上限阻塞，否则生成恢复提示
+  const workingOrOpen = s
+    .allTasks()
+    .filter((t) => t.status === 'working' || (t.status === 'open' && t.waitingOn !== 'dependency'))
+
+  const recoverLines: string[] = []
+  for (const task of workingOrOpen) {
+    if (task.status === 'working') {
+      if (task.recoveryCount >= MAX_RECOVERY_ATTEMPTS) {
+        try {
+          s.transitionTask(task.taskId, 'blocked', {
+            actor: 'system',
+            waitingOn: 'user',
+            blockedReason: `自动恢复已达上限（${MAX_RECOVERY_ATTEMPTS}/${MAX_RECOVERY_ATTEMPTS}），需用户确认是否重派`,
+            failure: { code: 'recovery_exhausted', message: 'automatic recovery limit reached', at: Date.now() }
+          })
+        } catch {
+          // ignore
+        }
+        continue
+      }
+      s.bumpRecovery(task.taskId)
+      try {
+        s.transitionTask(task.taskId, 'open', {
+          actor: 'system',
+          reason: '应用重启：原 Worker 会话进程已退出，待核查后决定是否继续'
+        })
+      } catch {
+        // ignore
+      }
+      recoverLines.push(`- ${task.taskId} | 原状态=working | 目标=${task.goal} | 原会话=${task.executorSessionId ?? '无'}`)
+    }
+  }
+
+  // 3. 补齐尚未发出就绪通知的依赖任务
+  for (const task of s.allTasks()) {
+    if (task.status === 'open' && task.dependsOn.length > 0) {
+      s.syncDependents(task.taskId)
+      if (task.waitingOn === 'assistant' && task.readyAt && !task.readyNotifiedAt) {
+        o.enqueue({
+          kind: 'queue_wake',
+          dedupeKey: `queue_wake:${task.taskId}:${task.readyAt}`,
+          payload: { taskId: task.taskId, readyAt: task.readyAt }
+        })
+      }
+    }
+  }
+
+  if (recoverLines.length > 0) {
+    o.enqueue({
+      kind: 'assistant_wake',
+      dedupeKey: `startup_recovery:${Date.now()}`,
+      payload: {
+        kind: 'startup_recovery',
+        text: [
+          '[系统重启恢复] MIR 刚刚重启，以下原先处于执行中的任务已回退为 open，请用 mir_read_agent 检查对应会话和工作区状态后再决定继续派发或关单：',
+          ...recoverLines
+        ].join('\n')
+      }
+    })
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* ACP 事件响应                                                               */
+/* -------------------------------------------------------------------------- */
+
+async function onAcpEvent(event: AcpEvent): Promise<void> {
+  const { store: s, outbox: o } = ensureTaskCoordinator()
+  const assistantId = getActiveAssistantSessionId()
+
+  if (event.type === 'session-update') {
+    const u = event.update
+    if (u.sessionUpdate === 'agent_message_chunk' && u.content.type === 'text') {
+      const prev = workerReplyBuffer.get(event.sessionId) ?? ''
+      if (prev.length < 4000) {
+        workerReplyBuffer.set(event.sessionId, prev + u.content.text)
+      }
+    }
+    return
+  }
+
+  if (event.type === 'prompt-start') {
+    if (event.sessionId !== assistantId) {
+      workerReplyBuffer.set(event.sessionId, '')
+      s.confirmDispatchTurnStart(event.sessionId)
+    }
+    return
+  }
+
+  if (event.type === 'prompt-end') {
+    // 若是 Mir 助手自己结束轮次，立刻 pump 积压在 Outbox 里的唤醒队列
+    if (event.sessionId === assistantId) {
+      void pumpOutbox('assistant-turn-end')
+      return
+    }
+
+    const replySnippet = (workerReplyBuffer.get(event.sessionId) ?? '').trim().slice(0, 600)
+    workerReplyBuffer.delete(event.sessionId)
+
+    const workingTasks = s
+      .activeTasks()
+      .filter((t) => t.status === 'working' && t.executorSessionId === event.sessionId)
+    if (!workingTasks.length) return
+
+    const cancelled = event.stopReason === 'cancelled'
+    const now = Date.now()
+
+    for (const task of workingTasks) {
+      const lastTurn = {
+        at: now,
+        stopReason: event.stopReason,
+        ...(event.error ? { error: event.error } : {}),
+        ...(replySnippet ? { summary: replySnippet } : {})
+      }
+
+      if (cancelled) {
+        try {
+          s.transitionTask(task.taskId, 'blocked', {
+            actor: 'user',
+            waitingOn: 'user',
+            blockedReason: '用户手动中止了 Worker 本轮执行（cancelled），等待指示下一步',
+            lastTurn
+          })
+        } catch {
+          // ignore
+        }
+      } else {
+        // 保留 working 状态并记下 lastTurn，等待 Mir 助手审阅后决定 done/blocked/继续派发
+        try {
+          s.transitionTask(task.taskId, 'working', {
+            actor: 'system',
+            reason: `worker turn ended (${event.error ? 'error' : event.stopReason ?? 'end_turn'})`,
+            lastTurn
+          })
+        } catch {
+          // ignore
+        }
+      }
+
+      const throttleKey = `${event.sessionId}|${task.taskId}`
+      const prevAt = lastWakeAt.get(throttleKey) ?? 0
+      if (!cancelled && now - prevAt < WORKER_IDLE_THROTTLE_MS) continue
+      lastWakeAt.set(throttleKey, now)
+
+      const wakeText = buildWorkerIdleText(task.taskId, task.goal, event.sessionId, event.stopReason, event.error, replySnippet)
+      o.enqueue({
+        kind: 'assistant_wake',
+        dedupeKey: `worker_idle:${task.taskId}:${event.sessionId}:${Math.floor(now / 1000)}`,
+        payload: {
+          kind: cancelled ? 'worker_cancelled' : 'worker_idle',
+          taskId: task.taskId,
+          workerSessionId: event.sessionId,
+          text: wakeText
+        }
+      })
+    }
+    void pumpOutbox('worker-prompt-end')
+    return
+  }
+
+  if (event.type === 'session-removed') {
+    const workingTasks = s
+      .activeTasks()
+      .filter((t) => t.status === 'working' && t.executorSessionId === event.sessionId)
+    for (const task of workingTasks) {
+      try {
+        s.transitionTask(task.taskId, 'blocked', {
+          actor: 'system',
+          waitingOn: 'environment',
+          blockedReason: `Worker 会话（${event.sessionId}）已关闭或断开`
+        })
+      } catch {
+        // ignore
+      }
+      o.enqueue({
+        kind: 'assistant_wake',
+        dedupeKey: `worker_closed:${task.taskId}:${event.sessionId}`,
+        payload: {
+          kind: 'worker_closed',
+          taskId: task.taskId,
+          text: `[Worker 已关闭] 会话 ${event.sessionId} 已关闭，任务 ${task.taskId}（${task.goal}）已标为 blocked，请确认是否已产出结果或需重新指派。`
+        }
+      })
+    }
+    if (workingTasks.length) void pumpOutbox('session-removed')
+    return
+  }
+
+  if (event.type === 'permission-request') {
+    const req = event.request
+    const task = s.activeTasks().find((t) => t.status === 'working' && t.executorSessionId === req.sessionId)
+    if (!task) return
+    const title = req.toolCall.title || '工具调用'
+    const attention: AssistantAttention = {
+      kind: 'approval',
+      question: `Worker「${req.sessionId}」请求操作权限：${title}`,
+      askedAt: Date.now(),
+      askedBy: 'worker',
+      ref: req.requestId
+    }
+    try {
+      s.transitionTask(task.taskId, 'blocked', {
+        actor: 'system',
+        waitingOn: 'approval',
+        blockedReason: attention.question,
+        attention
+      })
+    } catch {
+      // ignore
+    }
+    return
+  }
+
+  if (event.type === 'permission-resolved') {
+    const waiting = s
+      .activeTasks()
+      .filter(
+        (t) =>
+          t.status === 'blocked' &&
+          t.waitingOn === 'approval' &&
+          t.attention?.ref === event.requestId
+      )
+    for (const task of waiting) {
+      try {
+        s.transitionTask(task.taskId, 'open', {
+          actor: 'system',
+          reason: `权限请求 ${event.requestId} 已处理`
+        })
+        s.transitionTask(task.taskId, 'working', {
+          actor: 'system',
+          waitingOn: 'worker',
+          reason: '恢复执行'
+        })
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+function buildWorkerIdleText(
+  taskId: string,
+  goal: string,
+  sessionId: string,
+  stopReason: string | undefined,
+  error: string | undefined,
+  replySnippet: string
+): string {
+  const lines = [
+    stopReason === 'cancelled' ? '[Worker 已取消]' : '[Worker 空闲通知]',
+    `taskId=${taskId} | workerSessionId=${sessionId}`,
+    `任务目标：${goal}`,
+    `结束原因：${error ? `error (${error})` : stopReason ?? 'end_turn'}`
+  ]
+  if (replySnippet) {
+    lines.push(`输出摘要：${replySnippet}${replySnippet.length >= 600 ? '…' : ''}`)
+  }
+  if (stopReason === 'cancelled') {
+    lines.push('用户手动中止了该 Worker 的执行。请先用 mir_read_agent 查看进度，向用户说明现状并等待指示，不要擅自重启或改派。')
+  } else {
+    lines.push('请调用 mir_read_agent 查看该 Worker 完整输出与文件变更，核对验收标准后：已完成则用 mir_task 标为 done 并向用户汇报；需要补充工作则用 mir_task_dispatch 续派；遇卡点则标为 blocked 并请用户拍板。')
+  }
+  return lines.join('\n')
+}
+
+/* -------------------------------------------------------------------------- */
+/* Outbox 泵送与超时检查                                                       */
+/* -------------------------------------------------------------------------- */
+
+function reconcileDispatchConfirmations(): void {
+  const { store: s, outbox: o } = ensureTaskCoordinator()
+  const now = Date.now()
+  for (const task of s.allTasks()) {
+    if (task.status !== 'working') continue
+    if (!task.attempt.lastRequestId || task.attempt.confirmedAt) continue
+    const startedAt = task.attempt.startedAt ?? task.updatedAt
+    if (now - startedAt < DISPATCH_CONFIRM_TIMEOUT_MS) continue
+    const msg = `派发给 ${task.executorSessionId ?? task.executorAgentId} 后 60 秒内未收到执行确认`
+    try {
+      s.transitionTask(task.taskId, 'blocked', {
+        actor: 'system',
+        waitingOn: 'environment',
+        blockedReason: msg,
+        failure: { code: 'dispatch_unconfirmed', message: msg, at: now }
+      })
+      o.enqueue({
+        kind: 'assistant_wake',
+        dedupeKey: `dispatch_unconfirmed:${task.taskId}:${task.attempt.lastRequestId}`,
+        payload: {
+          kind: 'dispatch_unconfirmed',
+          taskId: task.taskId,
+          text: `[派发超时告警] ${msg}（taskId=${task.taskId}，目标=${task.goal}），已标为 blocked，请检查 Worker 会话状态。`
+        }
+      })
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export function pumpOutbox(reason = 'manual'): Promise<void> {
+  if (pumping) {
+    pumpAgain = true
+    return pumping
+  }
+  const run = (async () => {
+    try {
+      do {
+        pumpAgain = false
+        await doPumpOutbox()
+      } while (pumpAgain)
+    } catch (err) {
+      console.warn(`[taskCoordinator] pumpOutbox(${reason}) failed:`, err)
+    }
+  })()
+  pumping = run.finally(() => {
+    pumping = null
+    if (pumpAgain) {
+      pumpAgain = false
+      void pumpOutbox('follow-up')
+    }
+  })
+  return pumping
+}
+
+async function doPumpOutbox(): Promise<void> {
+  reconcileDispatchConfirmations()
+  const { store: s, outbox: o } = ensureTaskCoordinator()
+  const due = o.due()
+  if (!due.length) {
+    o.prune()
+    return
+  }
+
+  for (const entry of due) {
+    try {
+      const outcome = await deliverEntry(entry, s)
+      if (outcome === 'defer') {
+        o.defer(entry.id, 3000)
+        continue
+      }
+      o.markDelivered(entry.id)
+      if (entry.kind === 'queue_wake' && typeof entry.payload.taskId === 'string' && typeof entry.payload.readyAt === 'number') {
+        s.markReadyNotified(entry.payload.taskId, entry.payload.readyAt)
+      }
+    } catch (err) {
+      o.markFailed(entry.id, err)
+    }
+  }
+  o.prune()
+}
+
+async function deliverEntry(entry: OutboxEntry, s: TaskStore): Promise<'ok' | 'defer'> {
+  if (entry.kind === 'remote_notice') {
+    const text = String(entry.payload.text ?? '')
+    if (text) sendRemoteNotice(text)
+    return 'ok'
+  }
+
+  if (entry.kind === 'desktop_toast') {
+    const text = String(entry.payload.text ?? '')
+    const level = String(entry.payload.level ?? 'info')
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (win.isDestroyed()) continue
+      win.webContents.send('assistant:toast', { text, level })
+    }
+    return 'ok'
+  }
+
+  // assistant_wake / queue_wake / queue_blocked：必须投递给当前活着的 Mir 助手会话，且不打断当前对话轮次
+  const assistantSessionId = getActiveAssistantSessionId()
+  if (!assistantSessionId) return 'defer'
+  const acpState = getAcpState()
+  const live = acpState.sessions.find((ses) => ses.sessionId === assistantSessionId && ses.status === 'active')
+  if (!live) return 'defer'
+  if (isSessionPrompting(assistantSessionId)) return 'defer'
+
+  let text = ''
+  if (entry.kind === 'assistant_wake') {
+    text = String(entry.payload.text ?? '').trim()
+  } else if (entry.kind === 'queue_wake') {
+    const taskId = String(entry.payload.taskId ?? '')
+    const task = s.getTask(taskId)
+    if (!task || task.status !== 'open' || task.waitingOn !== 'assistant') return 'ok'
+    const token = s.queueTokenFor(task)
+    if (!token) return 'ok'
+    text = [
+      '[依赖就绪通知] 以下任务的全部上游依赖已完成，可以开始派发：',
+      `- taskId=${task.taskId} | goal=${task.goal} | executor=${task.executorSessionId ?? task.executorAgentId} | queueToken=${token}`,
+      '请调用 mir_task_dispatch 派发该任务并传入 queueToken。'
+    ].join('\n')
+  } else if (entry.kind === 'queue_blocked') {
+    const taskId = String(entry.payload.taskId ?? '')
+    const task = s.getTask(taskId)
+    if (!task || task.status !== 'open') return 'ok'
+    text = `[依赖阻塞通知] 任务 ${task.taskId}（${task.goal}）的上游依赖失败或取消，请向用户汇报并确认处理方式。`
+  }
+
+  if (!text) return 'ok'
+  await sendAcpPrompt(assistantSessionId, [{ type: 'text', text }])
+  return 'ok'
+}
+
+/* -------------------------------------------------------------------------- */
+/* 派发预检与异步执行（供 mir_task_dispatch & UI 调用）                         */
+/* -------------------------------------------------------------------------- */
+
+function verifyDirectory(cwd: string): string | null {
+  if (!cwd) return '未指定工作目录 cwd'
+  if (!existsSync(cwd)) return `目录不存在：${cwd}`
+  try {
+    const st = statSync(cwd)
+    if (!st.isDirectory()) return `路径不是目录：${cwd}`
+    accessSync(cwd, fsConstants.R_OK | fsConstants.X_OK)
+    return null
+  } catch {
+    return `目录不可访问：${cwd}`
+  }
+}
+
+export interface DispatchTaskParams {
+  taskId?: string
+  goal?: string
+  acceptance?: string
+  checklist?: unknown
+  dependsOn?: string[]
+  agentId?: string
+  sessionId?: string
+  cwd?: string
+  prompt: string
+  note?: string
+  queueToken?: string
+}
+
+export async function dispatchAssistantTask(params: DispatchTaskParams): Promise<{
+  ok: boolean
+  dispatched?: boolean
+  code?: string
+  message: string
+  task?: AssistantTaskView
+  sessionId?: string
+  requestId?: string
+}> {
+  const { store: s, outbox: o } = ensureTaskCoordinator()
+  const assistantId = getActiveAssistantSessionId()
+
+  const promptText = params.prompt.trim()
+  if (!promptText) {
+    return { ok: false, code: 'prompt_empty', message: '派发指令 prompt 不能为空' }
+  }
+
+  // 1. 获取或新建任务
+  let taskId = params.taskId?.trim() || ''
+  if (!taskId) {
+    const goal = params.goal?.trim() || promptText.slice(0, 140)
+    const created = s.createTask({
+      goal,
+      acceptance: params.acceptance,
+      checklist: params.checklist,
+      dependsOn: params.dependsOn,
+      executorAgentId: params.agentId?.trim() || 'mir-harness',
+      executorSessionId: params.sessionId?.trim() || null,
+      executorCwd: params.cwd?.trim() || null
+    })
+    taskId = created.taskId
+  }
+
+  const task = s.getTask(taskId)
+  if (!task) {
+    return { ok: false, code: 'task_missing', message: `任务不存在：${taskId}` }
+  }
+  if (isTerminalStatus(task.status)) {
+    return { ok: false, code: 'task_closed', message: `任务 ${taskId} 已处于终态（${task.status}），请先重开或新建任务` }
+  }
+  if (task.status === 'blocked') {
+    return {
+      ok: false,
+      code: 'task_blocked',
+      message: `任务 ${taskId} 处于阻塞态（${task.blockedReason}），请先解除阻塞再派发`
+    }
+  }
+
+  // 2. 依赖门禁与 queueToken 校验
+  if (task.dependsOn.length > 0) {
+    const qInfo = s.queueInfo(task)
+    if (task.waitingOn === 'dependency') {
+      return { ok: false, code: 'task_not_ready', message: `任务 ${taskId} 尚未就绪：${qInfo.queueText}` }
+    }
+    const expectedToken = s.queueTokenFor(task)
+    if (task.status === 'open' && expectedToken && params.queueToken?.trim() !== expectedToken) {
+      return {
+        ok: false,
+        code: 'queue_token_mismatch',
+        message: `任务 ${taskId} 有前置依赖，派发必须提供最新 queueToken（当前期望：${expectedToken}）`
+      }
+    }
+  }
+
+  // 3. 确定并预检目标 Worker 会话
+  let targetSessionId = params.sessionId?.trim() || task.executorSessionId || ''
+  let targetAgentId = params.agentId?.trim() || task.executorAgentId || 'mir-harness'
+  let targetCwd = params.cwd?.trim() || task.executorCwd || ''
+
+  if (targetSessionId) {
+    if (assistantId && targetSessionId === assistantId) {
+      return { ok: false, code: 'cannot_dispatch_self', message: '不能把任务派发给 Mir 助手自身会话' }
+    }
+    const detail = getSessionDetail(targetSessionId)
+    if (!detail || detail.status === 'closed') {
+      return { ok: false, code: 'session_missing', message: `目标 ACP 会话未打开或已关闭：${targetSessionId}` }
+    }
+    if (isSessionPrompting(targetSessionId)) {
+      return {
+        ok: false,
+        code: 'worker_busy',
+        message: `目标 Worker 会话 ${targetSessionId} 正在执行任务中（prompting）。请改用 dependsOn 建立后续依赖，或等待其完成后再派发。`
+      }
+    }
+    targetAgentId = detail.agentId
+    targetCwd = detail.cwd
+  } else {
+    const cwdProblem = verifyDirectory(targetCwd)
+    if (cwdProblem) {
+      return { ok: false, code: 'workspace_missing', message: `创建 Worker 会话失败：${cwdProblem}` }
+    }
+    const createdSession = await createAcpSession(targetAgentId, targetCwd)
+    targetSessionId = createdSession.sessionId
+    targetAgentId = createdSession.agentId
+    targetCwd = createdSession.cwd
+  }
+
+  // 4. 先落盘状态为 working，再异步启动 sendAcpPrompt
+  const requestId = `req_${randomUUID().replace(/-/g, '').slice(0, 12)}`
+  const startedAt = Date.now()
+  const updated = s.transitionTask(taskId, 'working', {
+    actor: 'assistant',
+    reason: 'dispatched to worker',
+    waitingOn: 'worker',
+    executorAgentId: targetAgentId,
+    executorSessionId: targetSessionId,
+    executorCwd: targetCwd,
+    attempt: {
+      count: task.attempt.count + 1,
+      lastRequestId: requestId,
+      startedAt,
+      confirmedAt: null
+    }
+  })
+
+  // 异步执行，不 await prompt 结果；失败由 ACP 事件和 catch 兜底回写状态
+  void sendAcpPrompt(targetSessionId, [{ type: 'text', text: promptText }]).catch((err) => {
+    const msg = err instanceof Error ? err.message : String(err)
+    const { store: currentStore, outbox: currentOutbox } = ensureTaskCoordinator()
+    const current = currentStore.getTask(taskId)
+    if (current && current.status === 'working' && current.attempt.lastRequestId === requestId) {
+      try {
+        currentStore.transitionTask(taskId, 'blocked', {
+          actor: 'system',
+          waitingOn: 'environment',
+          blockedReason: `派发执行异常：${msg}`,
+          failure: { code: 'dispatch_failed', message: msg, at: Date.now() }
+        })
+        currentOutbox.enqueue({
+          kind: 'assistant_wake',
+          dedupeKey: `dispatch_err:${taskId}:${requestId}`,
+          payload: {
+            kind: 'dispatch_failed',
+            taskId,
+            text: `[派发失败] 任务 ${taskId}（${current.goal}）向 ${targetSessionId} 发送失败：${msg}`
+          }
+        })
+        void pumpOutbox('dispatch-error')
+      } catch {
+        // ignore
+      }
+    }
+  })
+
+  // 5. 副作用通知入队（桌面 Toast + 远程通道同步）
+  const note = params.note?.trim() || `已派发给 ${targetAgentId}（${targetSessionId.slice(0, 10)}）：${updated.goal}`
+  o.enqueue({
+    kind: 'desktop_toast',
+    dedupeKey: `toast:${taskId}:${requestId}`,
+    payload: { text: note, level: 'info' }
+  })
+  o.enqueue({
+    kind: 'remote_notice',
+    dedupeKey: `remote:${taskId}:${requestId}`,
+    payload: { text: `📌 ${note}` }
+  })
+  void pumpOutbox('dispatch')
+
+  return {
+    ok: true,
+    dispatched: true,
+    task: s.toView(updated),
+    sessionId: targetSessionId,
+    requestId,
+    message: `已异步派发任务 ${taskId} 至 ${targetAgentId}（会话 ${targetSessionId}）。请简明向用户说明安排并结束当前轮次，系统会在 Worker 完成后自动唤醒你验收。`
+  }
+}
+
+export function readAgentConversation(sessionId: string, limit = 20) {
+  const detail = getSessionDetail(sessionId)
+  const persisted = loadChatItems(sessionId)
+  const rawItems = persisted?.items ?? []
+  const messages = rawItems
+    .filter((item) => item.kind === 'user' || item.kind === 'agent' || item.kind === 'tool')
+    .slice(-Math.max(1, Math.min(80, limit)))
+    .map((item) => ({
+      kind: item.kind,
+      at: item.at,
+      ...(item.text ? { text: item.text.slice(0, 1500) } : {}),
+      ...(item.toolCall ? { toolTitle: item.toolCall.title, toolStatus: item.toolCall.status } : {})
+    }))
+
+  const pendingPermissions = getPendingPermissions()
+    .filter((p) => p.sessionId === sessionId)
+    .map((p) => ({ requestId: p.requestId, title: p.toolCall.title, kind: p.toolCall.kind }))
+
+  return {
+    sessionId,
+    live: Boolean(detail && detail.status === 'active'),
+    status: detail?.status ?? (persisted ? 'persisted_only' : 'unknown'),
+    prompting: isSessionPrompting(sessionId),
+    agentId: detail?.agentId ?? persisted?.agentId,
+    cwd: detail?.cwd ?? persisted?.cwd,
+    pendingPermissions,
+    messageCount: rawItems.length,
+    messages
+  }
+}
+
+export async function performUiTaskAction(
+  taskId: string,
+  action: 'cancel' | 'reopen' | 'done' | 'stop_worker'
+): Promise<AssistantTasksSnapshot> {
+  const { store: s } = ensureTaskCoordinator()
+  const task = s.getTask(taskId)
+  if (!task && action !== 'reopen') {
+    throw new TaskStoreError('task_missing', `任务不存在：${taskId}`)
+  }
+  if (action === 'stop_worker' && task?.executorSessionId) {
+    await cancelPrompt(task.executorSessionId)
+  } else if (action === 'cancel' && task) {
+    s.transitionTask(taskId, 'cancelled', {
+      actor: 'user',
+      reason: '用户在看板手动取消',
+      waiver: '用户在看板手动取消任务'
+    })
+  } else if (action === 'done' && task) {
+    s.transitionTask(taskId, 'done', {
+      actor: 'user',
+      reason: '用户在看板手动标记完成',
+      waiver: '用户在看板手动确认完成'
+    })
+  } else if (action === 'reopen') {
+    s.transitionTask(taskId, 'open', {
+      actor: 'user',
+      reason: '用户在看板重开任务'
+    })
+  }
+  return getTasksSnapshot()
+}
+
+export function getTaskRelatedIdForSession(sessionId: string): string | undefined {
+  const { store: s } = ensureTaskCoordinator()
+  return s.activeTasks().find((t) => t.executorSessionId === sessionId)?.taskId
+}
+
+export function listTasksForMcp(scope: 'active' | 'all' | 'history' = 'active', taskId?: string) {
+  const { store: s, outbox: o } = ensureTaskCoordinator()
+  if (taskId) {
+    const found = s.findKnownTask(taskId)
+    return {
+      scope: 'single',
+      task: found ? s.toView(found, Boolean((found as { archived?: boolean }).archived)) : null,
+      outbox: o.summary()
+    }
+  }
+  if (scope === 'history') {
+    return {
+      scope: 'history',
+      tasks: s.archivedTasks(50).map((t) => s.toView(t, true)),
+      outbox: o.summary()
+    }
+  }
+  const list = scope === 'active' ? s.activeTasks() : s.allTasks()
+  return {
+    scope,
+    tasks: list.map((t) => s.toView(t, false)).sort((a, b) => b.updatedAt - a.updatedAt),
+    outbox: o.summary()
+  }
+}
+
+export function formatTaskStatusLabel(status: AssistantTaskStatus): string {
+  const map: Record<AssistantTaskStatus, string> = {
+    open: '待派发',
+    working: '进行中',
+    blocked: '已阻塞',
+    done: '已完成',
+    failed: '失败',
+    cancelled: '已取消'
+  }
+  return map[status]
+}

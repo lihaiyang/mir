@@ -157,8 +157,8 @@
     "isDefaultBrowser": "已是默认浏览器",
     "defaultBrowserFailed": "设置失败，请在已打包应用中使用或前往系统设置手动选择 MIR",
     "searchPlaceholder": "搜索设置…",
-
-    "clearSearch": "清除搜索",    "groupGeneral": "常规",
+    "clearSearch": "清除搜索",
+    "groupGeneral": "常规",
     "groupWorkspace": "工作区",
     "groupExtensions": "AI 与扩展",
     "accentColor": "强调色"
@@ -262,9 +262,9 @@
     "projectName": "浏览器 {index}",
     "tabs": "个标签",
     "findInPage": "在页面中查找...",
-
     "findPrev": "上一个匹配",
-    "findNext": "下一个匹配",    "findNoMatch": "无匹配",
+    "findNext": "下一个匹配",
+    "findNoMatch": "无匹配",
     "zoomReset": "重置缩放",
     "duplicateTab": "复制标签页",
     "closeOthers": "关闭其他标签页",
@@ -559,12 +559,16 @@
       "truncated": "消息过长，已截断显示"
     },
     "composer": {
-      "busyHint": "Agent 正在工作…",
+      "busyHint": "正在干活，随时可以再发消息 · ⌘Enter 强制打断",
       "hint": "Enter 发送 · Shift+Enter 换行",
       "placeholder": "向 agent 提问…",
       "send": "发送",
       "stop": "停止",
-      "attachImage": "添加图片"
+      "attachImage": "添加图片",
+      "sendWhileBusy": "发给他（由他决定是否打断当前任务）",
+      "queued": "已交给他 {count} 条，还没送达",
+      "withdraw": "撤回",
+      "withdrawn": "已撤回"
     },
     "header": {
       "disconnect": "断开 agent",
@@ -604,6 +608,14 @@
       "serial": "串行（流水线）",
       "parallel": "与上一步并行",
       "promptPlaceholder": "本步骤提示词（支持 {{input}} 和 {{prev}} 变量）"
+    },
+    "receipt": {
+      "sending": "发送中…",
+      "started": "已开始",
+      "steered": "已插入当前任务",
+      "preempted": "已打断",
+      "deferred": "做完再看",
+      "queued": "已排队"
     }
   },
   "harness": {

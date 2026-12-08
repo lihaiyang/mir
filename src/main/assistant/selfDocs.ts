@@ -48,12 +48,13 @@ const SECTIONS: Record<Exclude<ArchitectureTopic, 'all'>, { title: string; summa
     ].join('\n')
   },
   assistant: {
-    title: 'Mir 助理（全量 IDE 控制桥）',
-    summary: '左栏顶部 Mir 入口背后的全局控制桥（HTTP + stdio MCP + 渲染进程 ActionExecutor）',
+    title: 'Mir 助理（全量 IDE 控制桥 + 异步任务编排）',
+    summary: '左栏顶部 Mir 入口背后的全局控制桥（HTTP + stdio MCP + 任务协调器 TaskCoordinator + 渲染进程 ActionExecutor）',
     details: [
       '- 通信链路: Mir 助理会话启动时自动注入 out/main/assistant-mcp/index.js（src/assistant-mcp/index.ts），将 tools/list 与 tools/call 通过本地回环 HTTP + 随机 Token 转发给主进程 src/main/assistant/bridge.ts。',
-      '- 主进程直控: 处理版本/通道查询 (mir_app_info)、更新器 (mir_updater)、Git (mir_git)、ACP 调度 (mir_spawn_agent/mir_ask_agent/mir_acp_permissions)、插件/油猴脚本管理、剪贴板、系统打开、窗口截图 (mir_capture_screenshot) 与跨会话记忆 (~/.mir/assistant-memory.md)。',
-      '- 渲染进程联动: src/renderer/src/utils/assistantBridge.ts 接收主进程 assistant:command IPC，直接操纵 Pinia Stores（projects/tabs/layout/browser/webPages/settings）、Monaco Editor、可见 xterm 终端与 <webview>，并通过 assistant:result 回传结果。'
+      '- 异步任务编排 (dsh-ria 启发): src/main/assistant/taskStore.ts 维护持久化任务状态机（open/working/blocked/done/failed/cancelled）、Checklist 门禁与 DAG 依赖；src/main/assistant/outbox.ts 提供幂等退避投递；src/main/assistant/taskCoordinator.ts 监听 ACP 事件（prompt-end/permission-request/session-removed），在 Worker 完成、中断或依赖就绪时自动唤醒 Mir 助手，并在重启后执行恢复协调。',
+      '- 主进程直控: 处理版本/通道查询 (mir_app_info)、更新器 (mir_updater)、Git (mir_git)、ACP 调度 (mir_task/mir_task_dispatch/mir_read_agent/mir_spawn_agent/mir_ask_agent/mir_acp_permissions)、插件/油猴脚本管理、剪贴板、系统打开、窗口截图与分层记忆 (~/.mir/assistant-memory.md + ~/.mir/assistant-memory-archive/)。',
+      '- 渲染进程联动: src/renderer/src/utils/assistantBridge.ts 接收主进程 assistant:command IPC，直接操纵 Pinia Stores、Monaco Editor、可见 xterm 终端与 <webview>；RemotePanel.vue 提供实时任务看板抽屉。'
     ].join('\n')
   },
   remote: {

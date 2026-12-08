@@ -96,6 +96,13 @@ function isSafeReadOnlyToolCall(toolCall: RequestPermissionRequest['toolCall']):
   return false
 }
 
+export function classifyPermissionRisk(toolCall: RequestPermissionRequest['toolCall']): 'low' | 'medium' | 'high' {
+  if (isHighRiskToolCall(toolCall)) return 'high'
+  if (isSafeReadOnlyToolCall(toolCall)) return 'low'
+  if (toolCall.kind === 'fetch' || toolCall.kind === 'delete') return 'high'
+  return 'medium'
+}
+
 export async function requestPermission(
   params: RequestPermissionRequest,
   agentId: string

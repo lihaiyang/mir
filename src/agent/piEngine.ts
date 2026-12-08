@@ -38,6 +38,8 @@ export interface PiEngineCallbacks {
   onToolEnd: (toolCallId: string, toolName: string, output: string, isError: boolean) => void
   onUsage: (inputTokens: number, outputTokens: number) => void
   checkPermission: (toolName: string, args: Record<string, unknown>) => Promise<void>
+  /** 排队中的插话队列变化（用于在 UI 上显示「待投递 N 条」） */
+  onQueueChange?: (pending: number) => void
 }
 
 export interface PiTurnResult {
@@ -45,6 +47,13 @@ export interface PiTurnResult {
   reasoning: string
   cancelled: boolean
   errorMessage?: string
+}
+
+/** 插话投递方式，与 Pi 的 deliverAs 对齐 */
+export type PiDeliveryMode = 'steer' | 'followUp'
+
+function toPiImages(images: ChatImage[]): ImageContent[] {
+  return images.map((img) => ({ type: 'image' as const, data: img.data, mimeType: img.mimeType }))
 }
 
 function extractToolText(result: unknown): string {
@@ -257,6 +266,7 @@ export class PiSessionEngine {
       params.systemPrompt
     )
 
+    // 一次 run 里可能因为插话（steer）而跨多个 assistant turn，累加器按 run 维度记。
     let fullText = ''
     let fullReasoning = ''
     let errorMessage: string | undefined
@@ -297,6 +307,13 @@ export class PiSessionEngine {
         return
       }
 
+      if (event.type === 'queue_update') {
+        const pending =
+          (event.steering?.length ?? 0) + (event.followUp?.length ?? 0)
+        this.callbacks.onQueueChange?.(pending)
+        return
+      }
+
       if (event.type === 'tool_execution_start') {
         const args = (event.args && typeof event.args === 'object' ? event.args : {}) as Record<string, unknown>
         this.callbacks.onToolStart(event.toolCallId, event.toolName, args)
@@ -325,11 +342,7 @@ export class PiSessionEngine {
     })
 
     try {
-      const piImages: ImageContent[] = params.images.map((img) => ({
-        type: 'image',
-        data: img.data,
-        mimeType: img.mimeType
-      }))
+      const piImages = toPiImages(params.images)
       await session.prompt(params.text, piImages.length > 0 ? { images: piImages } : undefined)
       return {
         text: fullText,
@@ -339,6 +352,51 @@ export class PiSessionEngine {
       }
     } finally {
       unsubscribe()
+    }
+  }
+
+  /**
+   * 对话中插话：消息会在「当前 assistant turn 的工具调用跑完之后、下一次模型调用之前」送达。
+   * 返回 false 表示当前没有任何进行中的 run（调用方应直接开新一轮）。
+   */
+  async steer(text: string, images: ChatImage[] = []): Promise<boolean> {
+    const session = this.session
+    if (!session) return false
+    const disposition = await session.steer(text, toPiImages(images))
+    return disposition === 'queued'
+  }
+
+  /** 做完手头所有事之后再处理（真正的排队）。 */
+  async followUp(text: string, images: ChatImage[] = []): Promise<boolean> {
+    const session = this.session
+    if (!session) return false
+    const disposition = await session.followUp(text, toPiImages(images))
+    return disposition === 'queued'
+  }
+
+  /** 当前排队中的插话条数（steering + followUp） */
+  pendingInputCount(): number {
+    const session = this.session
+    if (!session) return 0
+    return session.getSteeringMessages().length + session.getFollowUpMessages().length
+  }
+
+  /** 撤回还没送达的插话，返回被撤回的文本 */
+  clearQueuedInputs(): string[] {
+    const session = this.session
+    if (!session) return []
+    const { steering, followUp } = session.clearQueue()
+    return [...steering, ...followUp]
+  }
+
+  /** 一次只交付一条插话，避免多条插话挤在同一个 turn 边界里互相盖住 */
+  async setOneAtATime(enabled: boolean): Promise<void> {
+    const session = this.session
+    if (!session) return
+    try {
+      session.setSteeringMode(enabled ? 'one-at-a-time' : 'all')
+    } catch {
+      // 老版本内核没有这个开关，忽略即可（等价于 all）
     }
   }
 

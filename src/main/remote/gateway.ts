@@ -32,7 +32,7 @@ import {
   getState as getAcpState,
   loadSession,
   respondPermission,
-  sendPrompt
+  submitInput
 } from '../acp/sessionManager'
 import { QqBotService, type QqBotCreds, type QqInboundMessage } from './qqBot'
 import { WebConsoleService } from './webConsole'
@@ -407,7 +407,13 @@ async function handleQqInbound(msg: QqInboundMessage): Promise<void> {
     })
     webConsole.broadcast({ type: 'user', text: `[QQ] ${text}` })
     qqBot.beginTyping(msg.peer)
-    await sendPrompt(sessionId, [{ type: 'text', text }])
+    // 手机端同样可以随时插话：Agent 忙时不会拒绝，而是自己决定打断 / 插话 / 排队
+    const result = await submitInput(sessionId, [{ type: 'text', text }], 'auto')
+    if (result.disposition !== 'started') {
+      const note = result.note ?? '已收到'
+      void qqBot.sendText(`↩️ ${note}`, msg.peer)
+      webConsole.broadcast({ type: 'notice', text: `↩️ ${note}` })
+    }
   } catch (error) {
     qqBot.stopAllTyping()
     const errMsg = error instanceof Error ? error.message : String(error)
@@ -491,7 +497,10 @@ async function handleWebInbound(text: string): Promise<void> {
     }
   })
   webConsole.broadcast({ type: 'user', text })
-  await sendPrompt(sessionId, [{ type: 'text', text }])
+  const result = await submitInput(sessionId, [{ type: 'text', text }], 'auto')
+  if (result.disposition !== 'started') {
+    webConsole.broadcast({ type: 'notice', text: `↩️ ${result.note ?? '已收到'}` })
+  }
 }
 
 function onAcpEvent(event: AcpEvent): void {
@@ -668,4 +677,15 @@ export async function deleteRemoteSession(sessionId: string): Promise<string> {
     return ''
   }
   return activeBinding.sessionId
+}
+
+export function getActiveAssistantSessionId(): string {
+  return activeBinding.sessionId
+}
+
+export function sendRemoteNotice(text: string): void {
+  const clean = text.trim()
+  if (!clean) return
+  void qqBot.sendText(clean).catch(() => {})
+  webConsole.broadcast({ type: 'notice', text: clean })
 }

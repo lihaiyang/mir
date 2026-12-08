@@ -39,6 +39,8 @@ export interface AcpClientOptions {
   agentId: string
   onSessionUpdate: (notification: SessionNotification) => void
   requestPermission: (params: RequestPermissionRequest) => Promise<RequestPermissionResponse>
+  /** Agent → 客户端的扩展通知（插话回执 / 送达 / 队列） */
+  onExtNotification?: (method: string, params: Record<string, unknown>) => void
 }
 
 export class AcpClient implements Client {
@@ -47,12 +49,17 @@ export class AcpClient implements Client {
   private readonly permissionHandler: (
     params: RequestPermissionRequest
   ) => Promise<RequestPermissionResponse>
+  private readonly extNotificationHandler?: (
+    method: string,
+    params: Record<string, unknown>
+  ) => void
   private agent: Agent | null = null
 
   constructor(options: AcpClientOptions) {
     this.agentId = options.agentId
     this.onSessionUpdate = options.onSessionUpdate
     this.permissionHandler = options.requestPermission
+    this.extNotificationHandler = options.onExtNotification
   }
 
   /** ClientSideConnection 构造回调里注入，供后续需要主动调用 agent 的场景使用 */
@@ -72,6 +79,10 @@ export class AcpClient implements Client {
 
   async sessionUpdate(params: SessionNotification): Promise<void> {
     this.onSessionUpdate(params)
+  }
+
+  async extNotification(method: string, params: Record<string, unknown>): Promise<void> {
+    this.extNotificationHandler?.(method, params)
   }
 
   async readTextFile(params: ReadTextFileRequest): Promise<ReadTextFileResponse> {

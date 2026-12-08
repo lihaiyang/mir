@@ -1,18 +1,24 @@
 <template>
   <div class="chat-message" :class="`chat-message--${item.kind}`" :title="timeLabel">
-    <!-- User message: right-aligned plain-text bubble -->
+    <!-- User message: right-aligned plain-text bubble + 送达回执 -->
     <div v-if="item.kind === 'user'" class="user-row">
-      <div class="user-bubble">
-        <div v-if="item.images?.length" class="user-images">
-          <img
-            v-for="(img, idx) in item.images"
-            :key="idx"
-            :src="`data:${img.mimeType};base64,${img.data}`"
-            :alt="img.name || 'image'"
-            class="user-image"
-          />
+      <div class="user-col">
+        <div class="user-bubble" :class="{ 'is-pending': item.delivery === 'pending' }">
+          <div v-if="item.images?.length" class="user-images">
+            <img
+              v-for="(img, idx) in item.images"
+              :key="idx"
+              :src="`data:${img.mimeType};base64,${img.data}`"
+              :alt="img.name || 'image'"
+              class="user-image"
+            />
+          </div>
+          <span v-if="item.text">{{ item.text }}</span>
         </div>
-        <span v-if="item.text">{{ item.text }}</span>
+        <div v-if="receiptText" class="user-receipt" :class="`user-receipt--${receiptTone}`">
+          <span class="user-receipt-ticks">{{ receiptTicks }}</span>
+          <span>{{ receiptText }}</span>
+        </div>
       </div>
     </div>
 
@@ -65,6 +71,41 @@ import type { ChatItem } from '../../../stores/acp'
 import { useSmoothReveal } from './useSmoothReveal'
 
 const props = defineProps<{ item: ChatItem }>()
+
+/** 回执：让人看得到「他听见了，以及他打算怎么接」 */
+const receiptTicks = computed(() => {
+  if (props.item.kind !== 'user') return ''
+  if (props.item.delivery === 'delivered') return '✓✓'
+  if (props.item.delivery === 'acked') return '✓'
+  return '·'
+})
+
+const receiptTone = computed(() => {
+  if (props.item.kind !== 'user') return 'muted'
+  const d = props.item.disposition
+  if (d === 'preempted') return 'warn'
+  if (d === 'steered' || d === 'started') return 'ok'
+  return 'muted'
+})
+
+const receiptText = computed(() => {
+  if (props.item.kind !== 'user') return ''
+  const { delivery, disposition, ackNote } = props.item
+  if (delivery === 'pending') return t('acp.receipt.sending', '发送中…')
+  if (!disposition) return ackNote ?? ''
+  const key = `acp.receipt.${disposition}`
+  const fallback =
+    disposition === 'steered'
+      ? '已插入当前任务'
+      : disposition === 'preempted'
+        ? '已打断'
+        : disposition === 'deferred'
+          ? '做完再看'
+          : disposition === 'queued'
+            ? '已排队'
+            : '已开始'
+  return ackNote || t(key, fallback)
+})
 
 const { t } = useI18n()
 const tabStore = useTabStore()
@@ -186,6 +227,25 @@ function onMarkdownClick(event: MouseEvent): void {
   border-radius: var(--radius-sm);
   object-fit: cover;
 }
+.user-col {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+  max-width: 100%;
+}
+.user-receipt {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-right: 2px;
+  font-size: var(--text-xs);
+  color: var(--text-faint);
+}
+.user-receipt--ok { color: var(--text-secondary); }
+.user-receipt--warn { color: var(--text-danger); }
+.user-receipt-ticks { letter-spacing: -1px; }
+.user-bubble.is-pending { opacity: 0.72; }
 .user-bubble {
   max-width: 76%;
   padding: var(--space-3) var(--space-4);

@@ -179,6 +179,7 @@ export interface OpenAcpConnectionOptions {
   onExit: (exit: AgentExit) => void
   onSessionUpdate: (notification: SessionNotification) => void
   requestPermission: (params: RequestPermissionRequest) => Promise<RequestPermissionResponse>
+  onExtNotification?: (method: string, params: Record<string, unknown>) => void
 }
 
 export interface AcpConnectionHandle {
@@ -212,7 +213,8 @@ export async function openAcpConnection(
   const client = new AcpClient({
     agentId: options.agent.id,
     onSessionUpdate: options.onSessionUpdate,
-    requestPermission: options.requestPermission
+    requestPermission: options.requestPermission,
+    onExtNotification: options.onExtNotification
   })
 
   // tap 挂在字节流上（ndJsonStream 之后拿到的是已解析的 JSON-RPC 对象流）

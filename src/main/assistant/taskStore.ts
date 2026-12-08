@@ -1,0 +1,942 @@
+/**
+ * Mir 助手持久化任务账本与状态机（参考 dsh-ria/lib/tickets.mjs & RiaStore）。
+ *
+ * 特点：
+ * - 6 状态机 + 严格转移表 + 不变量校验
+ * - DAG 依赖（最多 8 个上游，三色 DFS 检环，readyAt + queueToken 防重派发）
+ * - Checklist 关闭门禁（未勾完必须传 waiver 才可置 done/cancelled）
+ * - 热存 JSON + 终态 JSONL 自动归档（原子写）
+ */
+import { randomUUID } from 'node:crypto'
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  writeSync
+} from 'node:fs'
+import { dirname, join } from 'node:path'
+import type {
+  AssistantAttention,
+  AssistantChecklistItem,
+  AssistantDependencyAlert,
+  AssistantTask,
+  AssistantTaskFailure,
+  AssistantTaskResolution,
+  AssistantTaskStatus,
+  AssistantTaskTurnSummary,
+  AssistantTaskView,
+  AssistantWaitingOn
+} from '../../shared/assistantTasks'
+
+export const TASK_STATUSES: readonly AssistantTaskStatus[] = [
+  'open',
+  'working',
+  'blocked',
+  'done',
+  'failed',
+  'cancelled'
+]
+export const TERMINAL_STATUSES: readonly AssistantTaskStatus[] = ['done', 'failed', 'cancelled']
+export const ACTIVE_STATUSES: readonly AssistantTaskStatus[] = ['open', 'working', 'blocked']
+
+export const MAX_DEPENDENCIES = 8
+export const CHECKLIST_MAX_ITEMS = 50
+export const CHECKLIST_TEXT_LIMIT = 200
+export const MAX_RECOVERY_ATTEMPTS = 3
+
+const TASK_ARCHIVE_WINDOW_MS = 24 * 60 * 60 * 1000
+const TASK_ARCHIVE_KEEP = 50
+
+export const TASK_TRANSITIONS: Record<AssistantTaskStatus, readonly AssistantTaskStatus[]> = {
+  open: ['open', 'working', 'blocked', 'cancelled', 'done', 'failed'],
+  working: ['working', 'done', 'failed', 'blocked', 'cancelled'],
+  blocked: ['open', 'cancelled', 'done', 'failed'],
+  done: ['open'],
+  failed: ['open'],
+  cancelled: ['open']
+}
+
+export const WAITING_ON_BY_STATUS: Record<AssistantTaskStatus, AssistantWaitingOn> = {
+  open: 'assistant',
+  working: 'worker',
+  blocked: 'user',
+  done: 'none',
+  failed: 'none',
+  cancelled: 'none'
+}
+
+export class TaskStoreError extends Error {
+  readonly code: string
+  readonly extra: Record<string, unknown>
+
+  constructor(code: string, message: string, extra: Record<string, unknown> = {}) {
+    super(message)
+    this.name = 'TaskStoreError'
+    this.code = code
+    this.extra = extra
+  }
+}
+
+export function isTerminalStatus(status: AssistantTaskStatus): boolean {
+  return TERMINAL_STATUSES.includes(status)
+}
+
+export function canTransitionTask(from: AssistantTaskStatus, to: AssistantTaskStatus): boolean {
+  return TASK_TRANSITIONS[from]?.includes(to) ?? false
+}
+
+function asString(v: unknown): string {
+  return typeof v === 'string' ? v.trim() : ''
+}
+
+function clipText(v: string, max: number): string {
+  const chars = [...v]
+  return chars.length > max ? chars.slice(0, max).join('') : v
+}
+
+function atomicWrite(file: string, text: string): void {
+  mkdirSync(dirname(file), { recursive: true })
+  const temp = `${file}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
+  const fd = openSync(temp, 'w', 0o600)
+  try {
+    writeSync(fd, text)
+    fsyncSync(fd)
+  } finally {
+    closeSync(fd)
+  }
+  renameSync(temp, file)
+}
+
+function appendJsonl(file: string, records: unknown[]): void {
+  if (records.length === 0) return
+  mkdirSync(dirname(file), { recursive: true })
+  const fd = openSync(file, 'a', 0o600)
+  try {
+    writeSync(fd, records.map((r) => JSON.stringify(r)).join('\n') + '\n')
+    fsyncSync(fd)
+  } finally {
+    closeSync(fd)
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Checklist                                                                  */
+/* -------------------------------------------------------------------------- */
+
+export function normalizeChecklist(raw: unknown): AssistantChecklistItem[] {
+  const items: AssistantChecklistItem[] = []
+  const seen = new Set<string>()
+  for (const entry of Array.isArray(raw) ? raw : []) {
+    let text = ''
+    let done = false
+    if (typeof entry === 'string') {
+      text = asString(entry)
+    } else if (entry && typeof entry === 'object') {
+      text = asString((entry as { text?: unknown }).text)
+      done = (entry as { done?: unknown }).done === true
+    }
+    if (!text || [...text].length > CHECKLIST_TEXT_LIMIT || seen.has(text)) continue
+    seen.add(text)
+    items.push({ text, done })
+    if (items.length >= CHECKLIST_MAX_ITEMS) break
+  }
+  return items
+}
+
+export function parseChecklistInput(raw: unknown): Array<AssistantChecklistItem & { explicitDone: boolean }> {
+  if (!Array.isArray(raw)) throw new TaskStoreError('checklist_invalid', 'checklist 必须是数组')
+  if (raw.length > CHECKLIST_MAX_ITEMS) {
+    throw new TaskStoreError('checklist_invalid', `checklist 最多支持 ${CHECKLIST_MAX_ITEMS} 项`)
+  }
+  const items: Array<AssistantChecklistItem & { explicitDone: boolean }> = []
+  const seen = new Set<string>()
+  for (const entry of raw) {
+    let text = ''
+    let done = false
+    let explicitDone = false
+    if (typeof entry === 'string') {
+      text = asString(entry)
+    } else if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+      const obj = entry as { text?: unknown; done?: unknown }
+      text = asString(obj.text)
+      if (obj.done !== undefined && typeof obj.done !== 'boolean') {
+        throw new TaskStoreError('checklist_invalid', 'checklist 条目的 done 必须是布尔值')
+      }
+      done = obj.done === true
+      explicitDone = typeof obj.done === 'boolean'
+    } else {
+      throw new TaskStoreError('checklist_invalid', 'checklist 条目必须是字符串或 { text, done }')
+    }
+    if (!text) throw new TaskStoreError('checklist_invalid', 'checklist 条目文本不能为空')
+    if ([...text].length > CHECKLIST_TEXT_LIMIT) {
+      throw new TaskStoreError('checklist_invalid', `checklist 单条不能超过 ${CHECKLIST_TEXT_LIMIT} 字符`)
+    }
+    if (seen.has(text)) throw new TaskStoreError('checklist_invalid', `checklist 条目重复：${text}`)
+    seen.add(text)
+    items.push({ text, done, explicitDone })
+  }
+  return items
+}
+
+export function applyChecklistUpdate(
+  current: AssistantChecklistItem[],
+  incoming: unknown,
+  options: { replaceAll?: boolean; drop?: number[] } = {}
+): AssistantChecklistItem[] {
+  const existing = normalizeChecklist(current)
+  const nextItems = incoming !== undefined ? parseChecklistInput(incoming) : []
+  if (options.replaceAll && options.drop !== undefined) {
+    throw new TaskStoreError('checklist_invalid', 'replaceAll 与 drop 不能同时使用')
+  }
+  if (options.replaceAll) {
+    if (incoming === undefined) throw new TaskStoreError('checklist_invalid', 'replaceAll 需要同时传 checklist')
+    return nextItems.map((item) => {
+      const old = existing.find((e) => e.text === item.text)
+      return { text: item.text, done: item.explicitDone ? item.done : Boolean(old?.done) }
+    })
+  }
+  const dropped = new Set<number>()
+  if (options.drop !== undefined) {
+    if (!Array.isArray(options.drop)) throw new TaskStoreError('checklist_invalid', 'drop 必须是索引数组')
+    for (const idx of options.drop) {
+      if (!Number.isSafeInteger(idx) || idx < 0 || idx >= existing.length) {
+        throw new TaskStoreError('checklist_index', `checklist 索引越界：${String(idx)}`)
+      }
+      dropped.add(idx)
+    }
+  }
+  const next = existing.filter((_, i) => !dropped.has(i)).map((i) => ({ ...i }))
+  for (const item of nextItems) {
+    const old = next.find((e) => e.text === item.text)
+    if (old) {
+      if (item.explicitDone) old.done = item.done
+    } else {
+      next.push({ text: item.text, done: item.done })
+    }
+  }
+  if (next.length > CHECKLIST_MAX_ITEMS) {
+    throw new TaskStoreError('checklist_invalid', `checklist 最多支持 ${CHECKLIST_MAX_ITEMS} 项`)
+  }
+  return next
+}
+
+export function checklistProgressText(checklist: AssistantChecklistItem[]): string {
+  const items = normalizeChecklist(checklist)
+  if (!items.length) return ''
+  const done = items.filter((i) => i.done).length
+  return `${done}/${items.length}`
+}
+
+export function checklistPendingSummary(checklist: AssistantChecklistItem[], limit = 5) {
+  const items = normalizeChecklist(checklist)
+  const pending = items.filter((i) => !i.done)
+  return {
+    total: items.length,
+    done: items.length - pending.length,
+    pendingCount: pending.length,
+    pending: pending.slice(0, limit).map((i) => i.text)
+  }
+}
+
+export function checklistCloseCheck(
+  task: Pick<AssistantTask, 'taskId' | 'checklist'>,
+  to: AssistantTaskStatus,
+  waiver?: string
+): { ok: true; waiver?: string; checklistPending?: { total: number; done: number; pending: string[] } } {
+  if (to !== 'done' && to !== 'cancelled') return { ok: true }
+  const summary = checklistPendingSummary(task.checklist)
+  if (summary.pendingCount === 0) return { ok: true }
+  const cleanWaiver = asString(waiver)
+  if (!cleanWaiver) {
+    throw new TaskStoreError(
+      'checklist_pending',
+      `任务 ${task.taskId} 还有 ${summary.pendingCount}/${summary.total} 项 checklist 未完成：${summary.pending.join('、')}${
+        summary.pendingCount > summary.pending.length ? '…' : ''
+      }。请先勾选完成，或传 waiver 参数说明豁免原因。`,
+      { checklistPending: summary }
+    )
+  }
+  return {
+    ok: true,
+    waiver: cleanWaiver,
+    checklistPending: {
+      total: summary.total,
+      done: summary.done,
+      pending: summary.pending
+    }
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* TaskStore                                                                  */
+/* -------------------------------------------------------------------------- */
+
+export interface CreateTaskInput {
+  goal: string
+  acceptance?: string
+  executorAgentId?: string
+  executorSessionId?: string | null
+  executorCwd?: string | null
+  dependsOn?: string[]
+  checklist?: unknown
+}
+
+export interface TransitionTaskOptions {
+  actor?: 'assistant' | 'system' | 'user'
+  reason?: string
+  waitingOn?: AssistantWaitingOn
+  blockedReason?: string
+  attention?: AssistantAttention | null
+  executorAgentId?: string
+  executorSessionId?: string | null
+  executorCwd?: string | null
+  attempt?: Partial<AssistantTask['attempt']>
+  lastTurn?: AssistantTaskTurnSummary | null
+  resolution?: AssistantTaskResolution | null
+  failure?: AssistantTaskFailure | null
+  waiver?: string
+  checklist?: AssistantChecklistItem[]
+  expectedRevision?: number
+}
+
+export interface QueueEvent {
+  kind: 'ready' | 'blocked' | 'invalidate'
+  taskId: string
+  readyAt?: number | null
+  alerts?: AssistantDependencyAlert[]
+}
+
+export class TaskStore {
+  private readonly stateDir: string
+  private readonly file: string
+  private readonly logFile: string
+  private tasks: AssistantTask[] = []
+  private archivedCache: AssistantTask[] | null = null
+
+  onCommitted?: () => void
+  onQueueEvent?: (event: QueueEvent) => void
+
+  constructor(stateDir: string) {
+    this.stateDir = stateDir
+    this.file = join(stateDir, 'tasks.json')
+    this.logFile = join(stateDir, 'tasks.log.jsonl')
+    this.load()
+  }
+
+  private load(): void {
+    mkdirSync(this.stateDir, { recursive: true })
+    if (!existsSync(this.file)) return
+    try {
+      const raw = readFileSync(this.file, 'utf8')
+      if (!raw.trim()) return
+      const parsed = JSON.parse(raw) as { tasks?: unknown[] }
+      if (Array.isArray(parsed?.tasks)) {
+        this.tasks = parsed.tasks
+          .map((t) => this.normalizeTask(t))
+          .filter((t): t is AssistantTask => t !== null)
+      }
+    } catch {
+      // 保留损坏文件供排查，不阻塞应用启动
+    }
+  }
+
+  private normalizeTask(raw: unknown): AssistantTask | null {
+    if (!raw || typeof raw !== 'object') return null
+    const obj = raw as Record<string, unknown>
+    const taskId = asString(obj.taskId)
+    if (!taskId) return null
+    const status = TASK_STATUSES.includes(obj.status as AssistantTaskStatus)
+      ? (obj.status as AssistantTaskStatus)
+      : 'open'
+    const now = Date.now()
+    const createdAt = typeof obj.createdAt === 'number' && Number.isFinite(obj.createdAt) ? obj.createdAt : now
+    const updatedAt = typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt) ? obj.updatedAt : createdAt
+    return {
+      taskId,
+      goal: asString(obj.goal) || '(未填写目标)',
+      acceptance: typeof obj.acceptance === 'string' ? obj.acceptance : '',
+      status,
+      waitingOn: (obj.waitingOn as AssistantWaitingOn) || WAITING_ON_BY_STATUS[status],
+      executorAgentId: asString(obj.executorAgentId) || 'mir-harness',
+      executorSessionId: typeof obj.executorSessionId === 'string' && obj.executorSessionId ? obj.executorSessionId : null,
+      executorCwd: typeof obj.executorCwd === 'string' && obj.executorCwd ? obj.executorCwd : null,
+      dependsOn: Array.isArray(obj.dependsOn)
+        ? [...new Set(obj.dependsOn.map(asString).filter(Boolean))]
+        : [],
+      dependencyAlerts: Array.isArray(obj.dependencyAlerts)
+        ? (obj.dependencyAlerts as AssistantDependencyAlert[])
+        : [],
+      readyAt: typeof obj.readyAt === 'number' && Number.isFinite(obj.readyAt) ? obj.readyAt : null,
+      readyNotifiedAt:
+        typeof obj.readyNotifiedAt === 'number' && Number.isFinite(obj.readyNotifiedAt)
+          ? obj.readyNotifiedAt
+          : null,
+      checklist: normalizeChecklist(obj.checklist),
+      blockedReason: typeof obj.blockedReason === 'string' ? obj.blockedReason : '',
+      attention: obj.attention && typeof obj.attention === 'object' ? (obj.attention as AssistantAttention) : null,
+      attempt:
+        obj.attempt && typeof obj.attempt === 'object'
+          ? {
+              count: Number((obj.attempt as AssistantTask['attempt']).count) || 0,
+              lastRequestId: (obj.attempt as AssistantTask['attempt']).lastRequestId ?? null,
+              startedAt: (obj.attempt as AssistantTask['attempt']).startedAt ?? null,
+              confirmedAt: (obj.attempt as AssistantTask['attempt']).confirmedAt ?? null
+            }
+          : { count: 0, lastRequestId: null, startedAt: null, confirmedAt: null },
+      lastTurn: obj.lastTurn && typeof obj.lastTurn === 'object' ? (obj.lastTurn as AssistantTaskTurnSummary) : null,
+      resolution:
+        obj.resolution && typeof obj.resolution === 'object' ? (obj.resolution as AssistantTaskResolution) : null,
+      failure: obj.failure && typeof obj.failure === 'object' ? (obj.failure as AssistantTaskFailure) : null,
+      recoveryCount: Number.isSafeInteger(obj.recoveryCount) ? Number(obj.recoveryCount) : 0,
+      revision: Number.isSafeInteger(obj.revision) && Number(obj.revision) > 0 ? Number(obj.revision) : 1,
+      history: Array.isArray(obj.history) ? (obj.history as AssistantTask['history']) : [],
+      createdAt,
+      updatedAt,
+      closedAt:
+        typeof obj.closedAt === 'number' && Number.isFinite(obj.closedAt)
+          ? obj.closedAt
+          : isTerminalStatus(status)
+            ? updatedAt
+            : null
+    }
+  }
+
+  private save(): void {
+    atomicWrite(this.file, JSON.stringify({ version: 1, tasks: this.tasks }, null, 2) + '\n')
+    try {
+      this.onCommitted?.()
+    } catch {
+      // ignore listener errors
+    }
+  }
+
+  allTasks(): AssistantTask[] {
+    return this.tasks.map((t) => ({ ...t }))
+  }
+
+  activeTasks(): AssistantTask[] {
+    return this.tasks.filter((t) => ACTIVE_STATUSES.includes(t.status))
+  }
+
+  getTask(taskId: string): AssistantTask | undefined {
+    return this.tasks.find((t) => t.taskId === taskId)
+  }
+
+  findKnownTask(taskId: string): (AssistantTask & { archived?: boolean }) | undefined {
+    const hot = this.getTask(taskId)
+    if (hot) return hot
+    const archived = this.archivedTasks().find((t) => t.taskId === taskId)
+    return archived ? { ...archived, archived: true } : undefined
+  }
+
+  archivedTasks(limit = 100): AssistantTask[] {
+    if (!this.archivedCache) {
+      if (!existsSync(this.logFile)) {
+        this.archivedCache = []
+      } else {
+        const list: AssistantTask[] = []
+        const seen = new Set<string>()
+        try {
+          const lines = readFileSync(this.logFile, 'utf8').split('\n')
+          for (const line of lines) {
+            if (!line.trim()) continue
+            try {
+              const parsed = this.normalizeTask(JSON.parse(line))
+              if (parsed && !seen.has(parsed.taskId)) {
+                seen.add(parsed.taskId)
+                list.push(parsed)
+              }
+            } catch {
+              // skip corrupt line
+            }
+          }
+        } catch {
+          // ignore
+        }
+        this.archivedCache = list.sort((a, b) => (b.closedAt ?? 0) - (a.closedAt ?? 0))
+      }
+    }
+    return this.archivedCache.slice(0, limit)
+  }
+
+  /* ---------------------------------------------------------------------- */
+  /* DAG 依赖评估与校验                                                      */
+  /* ---------------------------------------------------------------------- */
+
+  validateDependencies(taskId: string | null, raw: unknown): string[] {
+    if (!Array.isArray(raw)) throw new TaskStoreError('dependency_invalid', 'dependsOn 必须是 taskId 数组')
+    const list = raw.map(asString)
+    if (list.some((id) => !id)) throw new TaskStoreError('dependency_invalid', 'dependsOn 不能包含空 ID')
+    if (new Set(list).size !== list.length) throw new TaskStoreError('dependency_duplicate', 'dependsOn 存在重复项')
+    if (list.length > MAX_DEPENDENCIES) {
+      throw new TaskStoreError('dependency_limit', `最多依赖 ${MAX_DEPENDENCIES} 个上游任务`)
+    }
+    if (taskId && list.includes(taskId)) {
+      throw new TaskStoreError('dependency_self', '任务不能依赖自己')
+    }
+    for (const id of list) {
+      if (!this.findKnownTask(id)) {
+        throw new TaskStoreError('dependency_missing', `上游依赖任务不存在：${id}`)
+      }
+    }
+
+    // 三色 DFS 检环
+    const visiting = new Set<string>()
+    const done = new Set<string>()
+    const walk = (id: string): void => {
+      if (taskId && id === taskId) {
+        throw new TaskStoreError('dependency_cycle', `依赖关系在 ${taskId} 处形成环`)
+      }
+      if (done.has(id)) return
+      if (visiting.has(id)) throw new TaskStoreError('dependency_cycle', `依赖关系在 ${id} 处形成环`)
+      visiting.add(id)
+      const target = this.findKnownTask(id)
+      for (const next of target?.dependsOn ?? []) walk(next)
+      visiting.delete(id)
+      done.add(id)
+    }
+    for (const id of list) walk(id)
+    return list
+  }
+
+  assessDependencies(task: AssistantTask) {
+    const items = task.dependsOn.map((id) => {
+      const target = this.findKnownTask(id)
+      return target
+        ? { taskId: id, goal: target.goal, status: target.status }
+        : { taskId: id, goal: '', status: 'missing' as const }
+    })
+    const alerts: AssistantDependencyAlert[] = items
+      .filter((i) => i.status === 'failed' || i.status === 'cancelled')
+      .map((i) => ({
+        ticketId: i.taskId,
+        status: i.status as 'failed' | 'cancelled',
+        code: `dependency_${i.status}`,
+        at: Date.now()
+      }))
+    return {
+      items,
+      alerts,
+      ready: items.length > 0 && items.every((i) => i.status === 'done')
+    }
+  }
+
+  private applyDependencyGate(task: AssistantTask, at = Date.now()): boolean {
+    if (task.status !== 'open') {
+      task.dependencyAlerts = []
+      return false
+    }
+    const before = JSON.stringify([task.waitingOn, task.readyAt, task.dependencyAlerts])
+    if (task.dependsOn.length === 0) {
+      task.waitingOn = 'assistant'
+      task.dependencyAlerts = []
+      task.readyAt = null
+      task.readyNotifiedAt = null
+    } else {
+      const assessment = this.assessDependencies(task)
+      if (assessment.ready) {
+        task.waitingOn = 'assistant'
+        task.dependencyAlerts = []
+        if (!Number.isFinite(task.readyAt)) task.readyAt = at
+      } else {
+        task.waitingOn = 'dependency'
+        task.readyAt = null
+        task.readyNotifiedAt = null
+        task.dependencyAlerts = assessment.alerts
+      }
+    }
+    return before !== JSON.stringify([task.waitingOn, task.readyAt, task.dependencyAlerts])
+  }
+
+  queueTokenFor(task: AssistantTask): string | null {
+    if (!task.dependsOn.length) return null
+    if (task.status !== 'open' || task.waitingOn !== 'assistant' || !Number.isFinite(task.readyAt)) return null
+    return `${task.taskId}:${task.readyAt}:${task.revision}`
+  }
+
+  queueInfo(task: AssistantTask): Pick<AssistantTaskView, 'queueState' | 'queueText' | 'queueToken'> {
+    if (task.status === 'working') {
+      return { queueState: 'dispatched', queueText: '已派发，等待 Worker 执行', queueToken: null }
+    }
+    if (task.status === 'blocked') {
+      return {
+        queueState: 'blocked',
+        queueText: `已阻塞：${task.blockedReason || '等待处理'}`,
+        queueToken: null
+      }
+    }
+    if (task.status !== 'open') {
+      return { queueState: 'none', queueText: '', queueToken: null }
+    }
+    if (task.dependencyAlerts.length > 0) {
+      const names = task.dependencyAlerts.map((a) => `${a.ticketId}(${a.status})`).join('、')
+      return {
+        queueState: 'dependency_alert',
+        queueText: `上游依赖异常：${names}`,
+        queueToken: null
+      }
+    }
+    if (task.waitingOn === 'dependency') {
+      const pending = task.dependsOn
+        .map((id) => this.findKnownTask(id))
+        .filter((t) => !t || t.status !== 'done')
+        .map((t) => t?.goal || t?.taskId || '上游任务')
+      return {
+        queueState: 'waiting_dependency',
+        queueText: `排队中：等待 ${pending.join('、')}`,
+        queueToken: null
+      }
+    }
+    return {
+      queueState: 'ready',
+      queueText: task.dependsOn.length ? '依赖已就绪，可派发' : '可派发',
+      queueToken: this.queueTokenFor(task)
+    }
+  }
+
+  toView(task: AssistantTask, archived = false): AssistantTaskView {
+    return {
+      ...task,
+      checklistProgress: checklistProgressText(task.checklist),
+      ...this.queueInfo(task),
+      ...(archived ? { archived: true } : {})
+    }
+  }
+
+  /* ---------------------------------------------------------------------- */
+  /* CRUD & 状态机转移                                                       */
+  /* ---------------------------------------------------------------------- */
+
+  createTask(input: CreateTaskInput): AssistantTask {
+    const goal = asString(input.goal)
+    if (!goal) throw new TaskStoreError('invalid_goal', '任务目标 goal 不能为空')
+    const at = Date.now()
+    const taskId = `task_${at.toString(36)}_${randomUUID().replace(/-/g, '').slice(0, 6)}`
+    const dependsOn = input.dependsOn !== undefined ? this.validateDependencies(taskId, input.dependsOn) : []
+    const checklist =
+      input.checklist !== undefined
+        ? parseChecklistInput(input.checklist).map((i) => ({ text: i.text, done: i.done }))
+        : []
+
+    const task: AssistantTask = {
+      taskId,
+      goal: clipText(goal, 1000),
+      acceptance: typeof input.acceptance === 'string' ? input.acceptance.trim() : '',
+      status: 'open',
+      waitingOn: 'assistant',
+      executorAgentId: asString(input.executorAgentId) || 'mir-harness',
+      executorSessionId: asString(input.executorSessionId) || null,
+      executorCwd: asString(input.executorCwd) || null,
+      dependsOn,
+      dependencyAlerts: [],
+      readyAt: null,
+      readyNotifiedAt: null,
+      checklist,
+      blockedReason: '',
+      attention: null,
+      attempt: { count: 0, lastRequestId: null, startedAt: null, confirmedAt: null },
+      lastTurn: null,
+      resolution: null,
+      failure: null,
+      recoveryCount: 0,
+      revision: 1,
+      history: [{ at, from: 'open', to: 'open', actor: 'assistant', reason: 'created' }],
+      createdAt: at,
+      updatedAt: at,
+      closedAt: null
+    }
+    this.applyDependencyGate(task, at)
+    this.tasks.push(task)
+    this.save()
+    return { ...task }
+  }
+
+  updateTask(
+    taskId: string,
+    patch: {
+      goal?: string
+      acceptance?: string
+      executorAgentId?: string
+      executorSessionId?: string | null
+      executorCwd?: string | null
+      dependsOn?: string[]
+      checklist?: unknown
+      replaceAll?: boolean
+      drop?: number[]
+      check?: { index: number; done: boolean }
+      blockedReason?: string
+      attention?: AssistantAttention | null
+    }
+  ): AssistantTask {
+    const task = this.getTask(taskId)
+    if (!task) throw new TaskStoreError('task_missing', `任务不存在：${taskId}`)
+
+    if (patch.check !== undefined) {
+      if (isTerminalStatus(task.status)) {
+        throw new TaskStoreError('checklist_invalid', `任务 ${taskId} 已处于终态 ${task.status}，不可修改 checklist`)
+      }
+      const list = normalizeChecklist(task.checklist)
+      const { index, done } = patch.check
+      if (!Number.isSafeInteger(index) || index < 0 || index >= list.length) {
+        throw new TaskStoreError('checklist_index', `checklist 索引越界：${String(index)}`)
+      }
+      list[index] = { text: list[index].text, done: Boolean(done) }
+      task.checklist = list
+    } else if (patch.checklist !== undefined || patch.replaceAll !== undefined || patch.drop !== undefined) {
+      if (isTerminalStatus(task.status)) {
+        throw new TaskStoreError('checklist_invalid', `任务 ${taskId} 已处于终态 ${task.status}，不可修改 checklist`)
+      }
+      task.checklist = applyChecklistUpdate(task.checklist, patch.checklist, {
+        replaceAll: patch.replaceAll === true,
+        drop: patch.drop
+      })
+    }
+
+    if (patch.goal !== undefined) {
+      const goal = asString(patch.goal)
+      if (!goal) throw new TaskStoreError('invalid_goal', 'goal 不能为空')
+      task.goal = clipText(goal, 1000)
+    }
+    if (patch.acceptance !== undefined) task.acceptance = String(patch.acceptance).trim()
+    if (patch.executorAgentId !== undefined) task.executorAgentId = asString(patch.executorAgentId) || task.executorAgentId
+    if (patch.executorSessionId !== undefined) task.executorSessionId = patch.executorSessionId ? asString(patch.executorSessionId) : null
+    if (patch.executorCwd !== undefined) task.executorCwd = patch.executorCwd ? asString(patch.executorCwd) : null
+    if (patch.blockedReason !== undefined && task.status === 'blocked') task.blockedReason = patch.blockedReason
+    if (patch.attention !== undefined && task.status === 'blocked') task.attention = patch.attention
+
+    const at = Date.now()
+    if (patch.dependsOn !== undefined) {
+      task.dependsOn = this.validateDependencies(taskId, patch.dependsOn)
+      this.applyDependencyGate(task, at)
+    }
+    task.recoveryCount = 0
+    task.revision += 1
+    task.updatedAt = at
+    this.save()
+    return { ...task }
+  }
+
+  transitionTask(taskId: string, to: AssistantTaskStatus, options: TransitionTaskOptions = {}): AssistantTask {
+    // 允许重开已归档的任务
+    if (to === 'open' && !this.getTask(taskId)) {
+      const archived = this.archivedTasks(200).find((t) => t.taskId === taskId)
+      if (archived) {
+        this.tasks.push(archived)
+        this.archivedCache = null
+      }
+    }
+
+    const task = this.getTask(taskId)
+    if (!task) throw new TaskStoreError('task_missing', `任务不存在：${taskId}`)
+
+    if (options.expectedRevision !== undefined && options.expectedRevision !== task.revision) {
+      throw new TaskStoreError('stale_revision', `任务 ${taskId} 已被并发修改`)
+    }
+    if (!TASK_STATUSES.includes(to)) {
+      throw new TaskStoreError('invalid_status', `非法状态：${String(to)}`)
+    }
+    if (!canTransitionTask(task.status, to)) {
+      throw new TaskStoreError('invalid_transition', `任务 ${taskId} 不能从 ${task.status} 转换到 ${to}`)
+    }
+
+    const at = Date.now()
+    const nextChecklist = options.checklist ?? task.checklist
+    const closeCheck = checklistCloseCheck({ taskId: task.taskId, checklist: nextChecklist }, to, options.waiver)
+
+    const from = task.status
+    const prevReadyAt = task.readyAt
+
+    task.status = to
+    task.waitingOn = options.waitingOn ?? WAITING_ON_BY_STATUS[to]
+    task.checklist = nextChecklist
+
+    if (options.executorAgentId !== undefined) task.executorAgentId = options.executorAgentId
+    if (options.executorSessionId !== undefined) task.executorSessionId = options.executorSessionId
+    if (options.executorCwd !== undefined) task.executorCwd = options.executorCwd
+    if (options.attempt !== undefined) task.attempt = { ...task.attempt, ...options.attempt }
+    if (options.lastTurn !== undefined) task.lastTurn = options.lastTurn
+
+    if (to === 'blocked') {
+      const reason = asString(options.blockedReason) || options.attention?.question || '等待确认'
+      task.blockedReason = reason
+      task.attention = options.attention ?? task.attention
+    } else {
+      task.blockedReason = ''
+      task.attention = null
+    }
+
+    if (isTerminalStatus(to)) {
+      task.closedAt = at
+      if (to === 'done') {
+        const base = options.resolution ?? { kind: 'done', summary: task.goal }
+        task.resolution = closeCheck.waiver
+          ? {
+              ...base,
+              waiver: closeCheck.waiver,
+              checklistPending: closeCheck.checklistPending,
+              waivedAt: at
+            }
+          : base
+      } else if (to === 'cancelled') {
+        const base = options.resolution ?? { kind: 'cancelled', reason: options.reason || '已取消' }
+        task.resolution = closeCheck.waiver
+          ? {
+              ...base,
+              waiver: closeCheck.waiver,
+              checklistPending: closeCheck.checklistPending,
+              waivedAt: at
+            }
+          : base
+      } else if (to === 'failed') {
+        task.failure = options.failure ?? { code: 'task_failed', message: options.reason || '执行失败', at }
+      }
+    } else if (isTerminalStatus(from) && to === 'open') {
+      task.closedAt = null
+      task.resolution = null
+      task.failure = null
+      task.readyAt = null
+      task.readyNotifiedAt = null
+    }
+
+    if (to !== 'open') {
+      task.readyAt = null
+      task.readyNotifiedAt = null
+      task.dependencyAlerts = []
+    } else {
+      this.applyDependencyGate(task, at)
+    }
+
+    task.recoveryCount = 0
+    task.revision += 1
+    task.updatedAt = at
+    task.history.push({
+      at,
+      from,
+      to,
+      actor: options.actor ?? 'assistant',
+      ...(options.reason ? { reason: options.reason } : {})
+    })
+
+    this.save()
+
+    if (to !== 'open' && prevReadyAt !== null) {
+      this.onQueueEvent?.({ kind: 'invalidate', taskId: task.taskId, readyAt: prevReadyAt })
+    }
+    this.syncDependents(task.taskId, at)
+    return { ...task }
+  }
+
+  confirmDispatchTurnStart(sessionId: string, at = Date.now()): number {
+    let confirmed = 0
+    for (const task of this.tasks) {
+      if (task.status === 'working' && task.executorSessionId === sessionId && !task.attempt.confirmedAt) {
+        task.attempt.confirmedAt = at
+        task.revision += 1
+        task.updatedAt = at
+        confirmed += 1
+      }
+    }
+    if (confirmed > 0) this.save()
+    return confirmed
+  }
+
+  markReadyNotified(taskId: string, readyAt: number): void {
+    const task = this.getTask(taskId)
+    if (!task || task.readyAt !== readyAt) return
+    task.readyNotifiedAt = Date.now()
+    this.save()
+  }
+
+  bumpRecovery(taskId: string): AssistantTask | undefined {
+    const task = this.getTask(taskId)
+    if (!task) return undefined
+    task.recoveryCount += 1
+    task.revision += 1
+    task.updatedAt = Date.now()
+    this.save()
+    return { ...task }
+  }
+
+  syncDependents(sourceTaskId: string, at = Date.now()): void {
+    const affected = this.tasks.filter((t) => t.status === 'open' && t.dependsOn.includes(sourceTaskId))
+    let changedAny = false
+    for (const dep of affected) {
+      const beforeReady = dep.readyAt
+      const beforeAlerts = JSON.stringify(dep.dependencyAlerts)
+      const changed = this.applyDependencyGate(dep, at)
+      if (changed) {
+        dep.revision += 1
+        dep.updatedAt = at
+        changedAny = true
+      }
+      if (dep.waitingOn === 'assistant' && dep.readyAt !== null && beforeReady === null) {
+        this.onQueueEvent?.({ kind: 'ready', taskId: dep.taskId, readyAt: dep.readyAt })
+      } else if (
+        dep.waitingOn === 'dependency' &&
+        dep.dependencyAlerts.length > 0 &&
+        JSON.stringify(dep.dependencyAlerts) !== beforeAlerts
+      ) {
+        this.onQueueEvent?.({ kind: 'blocked', taskId: dep.taskId, alerts: dep.dependencyAlerts })
+      }
+    }
+    if (changedAny) this.save()
+  }
+
+  cascadeCancel(taskId: string, reason = '用户取消', waiver?: string): { cancelled: string[]; deferred: string[] } {
+    const cancelled: string[] = []
+    const deferred: string[] = []
+    const seen = new Set<string>()
+
+    this.transitionTask(taskId, 'cancelled', { actor: 'user', reason, waiver })
+    cancelled.push(taskId)
+    seen.add(taskId)
+
+    const visit = (id: string, upstreamId: string): void => {
+      if (seen.has(id)) return
+      seen.add(id)
+      const t = this.getTask(id)
+      if (!t) return
+      if (t.status === 'open' || t.status === 'blocked') {
+        this.transitionTask(id, 'cancelled', {
+          actor: 'system',
+          reason: `上游 ${upstreamId} 已取消`,
+          resolution: { kind: 'cascade_cancel', upstreamTaskId: upstreamId, reason: `上游 ${upstreamId} 已取消` },
+          waiver: waiver || `级联取消：上游 ${upstreamId} 已取消`
+        })
+        cancelled.push(id)
+      } else if (t.status === 'working') {
+        deferred.push(id)
+      }
+      for (const child of this.tasks.filter((item) => item.dependsOn.includes(id))) {
+        visit(child.taskId, id)
+      }
+    }
+
+    for (const child of this.tasks.filter((item) => item.dependsOn.includes(taskId))) {
+      visit(child.taskId, taskId)
+    }
+    return { cancelled, deferred }
+  }
+
+  archiveClosedTasks(now = Date.now()): number {
+    const cutoff = now - TASK_ARCHIVE_WINDOW_MS
+    const terminal = this.tasks
+      .filter((t) => isTerminalStatus(t.status))
+      .sort((a, b) => (b.closedAt ?? 0) - (a.closedAt ?? 0))
+    const overflow = terminal.filter((t, idx) => {
+      const recent = typeof t.closedAt === 'number' && t.closedAt >= cutoff
+      return !recent && idx >= TASK_ARCHIVE_KEEP
+    })
+    if (overflow.length === 0) return 0
+    appendJsonl(this.logFile, overflow)
+    const movedIds = new Set(overflow.map((t) => t.taskId))
+    this.tasks = this.tasks.filter((t) => !movedIds.has(t.taskId))
+    this.archivedCache = null
+    this.save()
+    return overflow.length
+  }
+}

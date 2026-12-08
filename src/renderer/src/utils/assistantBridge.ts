@@ -494,6 +494,10 @@ export function initAssistantBridge(): void {
         return window.electronAPI.sendAssistantResult(res)
       })
   })
+  window.electronAPI.onAssistantToast((payload) => {
+    const type = payload.level === 'success' || payload.level === 'error' ? payload.level : 'info'
+    window.dispatchEvent(new CustomEvent('mir-notification', { detail: { type, text: payload.text } }))
+  })
 }
 
 export function disposeAssistantBridge(): void {

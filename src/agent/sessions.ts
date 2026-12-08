@@ -22,9 +22,14 @@ import type {
   HarnessMode,
   PersistedSession,
   PersistedSessionSummary,
+  PersistedToolCall,
   SessionConfigValues,
-  ThoughtLevel
+  ThoughtLevel,
+  ToolKind
 } from './types'
+
+/** 单个会话落盘的工具卡片条数上限：超出后丢掉最早的 */
+const MAX_TOOL_HISTORY = 2000
 
 const SESSION_ID_PATTERN = /^[A-Za-z0-9._-]+$/
 const SESSION_FILE_SUFFIX = '.json'
@@ -121,6 +126,64 @@ function normalizeMessage(raw: unknown): ChatMessage | null {
   return message
 }
 
+const TOOL_KINDS: readonly ToolKind[] = [
+  'read',
+  'edit',
+  'delete',
+  'move',
+  'search',
+  'execute',
+  'think',
+  'fetch',
+  'other'
+]
+
+function isToolKind(value: unknown): value is ToolKind {
+  return typeof value === 'string' && (TOOL_KINDS as readonly string[]).includes(value)
+}
+
+function isFiniteNonNegativeNumber(value: unknown): value is number {
+  return isFiniteNumber(value) && value >= 0
+}
+
+/**
+ * 工具调用历史：字段不对就整条丢弃。
+ * 这是「重启后还能不能看到工具卡片」的唯一依据（Pi 内核的 tool 调用不进 messages）。
+ */
+function normalizeToolHistory(raw: unknown): PersistedToolCall[] {
+  if (!Array.isArray(raw)) return []
+  const calls: PersistedToolCall[] = []
+  for (const item of raw) {
+    if (!isRecord(item)) continue
+    if (typeof item.toolCallId !== 'string' || !item.toolCallId) continue
+    if (typeof item.title !== 'string') continue
+    const status = item.status
+    if (status !== 'in_progress' && status !== 'completed' && status !== 'failed') continue
+    if (!isFiniteNonNegativeNumber(item.anchor)) continue
+
+    const call: PersistedToolCall = {
+      toolCallId: item.toolCallId,
+      toolName: typeof item.toolName === 'string' ? item.toolName : '',
+      title: item.title,
+      kind: isToolKind(item.kind) ? item.kind : 'other',
+      status,
+      anchor: item.anchor,
+      at: isFiniteNumber(item.at) ? item.at : 0
+    }
+    if (typeof item.output === 'string' && item.output) call.output = item.output
+    if (item.rawInput !== undefined) call.rawInput = item.rawInput
+    if (Array.isArray(item.locations)) {
+      const locations = item.locations.filter(
+        (location): location is { path: string; line?: number } =>
+          isRecord(location) && typeof location.path === 'string'
+      )
+      if (locations.length > 0) call.locations = locations
+    }
+    calls.push(call)
+  }
+  return calls
+}
+
 /**
  * 会话配置：model 缺失视为文件不可用；thoughtLevel / mode 非法时回落到安全默认值，
  * 这样以后给枚举加值时，旧文件仍然能 load。
@@ -162,6 +225,8 @@ function normalizeSession(raw: unknown): PersistedSession | null {
     messages,
     config
   }
+  const toolHistory = normalizeToolHistory(raw.toolHistory)
+  if (toolHistory.length > 0) session.toolHistory = toolHistory
   const title = typeof raw.title === 'string' ? raw.title.trim() : ''
   if (title) session.title = title
   return session
@@ -246,6 +311,14 @@ export function readPersistedSession(sessionId: string): PersistedSession | null
 export function writePersistedSession(session: PersistedSession): void {
   const file = sessionFilePath(session.sessionId)
   if (!file) throw new Error(`非法的会话 id：${session.sessionId}`)
+
+  // 工具卡片历史不能无限长：只保留最近 MAX_TOOL_HISTORY 条
+  if (session.toolHistory && session.toolHistory.length > MAX_TOOL_HISTORY) {
+    session = {
+      ...session,
+      toolHistory: session.toolHistory.slice(-MAX_TOOL_HISTORY)
+    }
+  }
 
   const payload = `${JSON.stringify(session, null, 2)}\n`
   const dir = sessionsDir()
