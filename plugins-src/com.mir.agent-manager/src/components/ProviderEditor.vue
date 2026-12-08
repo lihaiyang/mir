@@ -14,7 +14,7 @@
     <div v-if="draft" class="pe-form">
       <div class="pe-field">
         <label>ID</label>
-        <input v-model="draft.id" :disabled="!isNew" class="pe-input" placeholder="example" />
+        <input v-model="draft.id" :disabled="!isNew" class="pe-input" placeholder="openai" />
       </div>
       <div class="pe-field">
         <label>Name</label>
@@ -66,7 +66,7 @@
       <p class="pe-hint">Enter provider ID to create a new provider:</p>
       <div class="pe-field">
         <label>ID</label>
-        <input v-model="newProviderId" class="pe-input" placeholder="e.g. example" @keydown.enter="confirmAddProvider" />
+        <input v-model="newProviderId" class="pe-input" placeholder="e.g. openai" @keydown.enter="confirmAddProvider" />
       </div>
       <div class="pe-actions">
         <button class="pe-btn pe-btn-primary" @click="confirmAddProvider">Create</button>

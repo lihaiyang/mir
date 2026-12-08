@@ -73,7 +73,7 @@ MIR 以左栏顶部的 **Mir** 作为全局协同大脑，将内置执行内核�
 - **多标签内置浏览器**：
   - 基于 Electron `<webview>` 与独立持久化分区（`persist:browser`），共享登录态与 Cookie；支持水平/垂直标签页布局、固定标签（Pin）、书签栏、前进/后退/刷新、DevTools，以及将 MIR 设为系统默认浏览器（`http` / `https`）。
 - **左侧独立网页常驻（Standalone WebApp）**：
-  - 可将高频 Web 应用（如Slack、Notion、Google Docs、内部研发平台等）固定在左侧栏独立常驻，支持网页标题变更通知徽标，也可将窗格中的浏览器标签拖拽到侧栏收藏。
+  - 可将高频 Web 应用（如 Notion、Slack、Google Docs 等）固定在左侧栏独立常驻，支持网页标题变更通知徽标，也可将窗格中的浏览器标签拖拽到侧栏收藏。
 - **后台静默 CDP 自动化与逆向调试**：
   - Mir 内置一整套无感浏览器探针工具（`mir_browser_open` / `attach` / `read` / `eval` / `network_list` / `network_detail` / `ws_frames` / `cookies` / `set_headers` / `screenshot` / `show`）：
     - 在后台静默打开受控页面或附着到已有 `<webview>`，**绝不抢占桌面焦点**；
@@ -129,8 +129,7 @@ MIR 提供覆盖 UI、主进程能力、浏览器脚本与智能体能力的统�
   - **工作区扩展 API**：支持在左栏注册全局独立视图、打开/操纵项目标签页、终端与工作区资源；
   - **声明式 AI 能力注入**：插件可在 `plugin.json` 中声明 `mcpServers`（支持 `${pluginDir}` 占位符）、`skills` 与 `rules`（如 `AGENTS.md`），启用插件时自动注入全局 ACP MCP 配置与活跃会话，无需用户手动复制配置。
 - **生态插件示例**：
-  - **`mir-mail`（独立邮箱工作台插件）**：提供左栏全局独立邮件视图、IMAP 收信与 SMTP 发信客户端、内置 MCP Server（让 Mir 直接检索/总结/起草邮件）及配套 Skills/Rules；
-  - **`my-plugin`（云开发工作台插件）**：集成 Remote Workspace / Remote Workspace SSO 登录、远程开发机管理、SSH 连接、端口转发与配套 MCP 工具链。
+  - **`mir-mail`（独立邮箱工作台插件）**：提供左栏全局独立邮件视图、IMAP 收信与 SMTP 发信客户端、内置 MCP Server（让 Mir 直接检索/总结/起草邮件）及配套 Skills/Rules。
 
 ---
 

@@ -843,7 +843,7 @@ const TOOLS: ToolDescriptor[] = [
   },
   {
     name: 'mir_webpage_list',
-    description: '列出左栏中保存的所有独立网页（如Slack等内置 WebApp）。',
+    description: '列出左栏中保存的所有独立网页（如 Notion、Slack 等内置 WebApp）。',
     inputSchema: { type: 'object', properties: {} }
   },
   {

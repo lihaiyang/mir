@@ -126,7 +126,7 @@
 
 ### 4.1 MIR 与 DSH 的本质架构差异
 
-| 维度 | DSH (`dsh-ria`) | MIR (`~/Documents/GitHub/mir`) |
+| 维度 | DSH (`dsh-ria`) | MIR (`<repo-root>`) |
 |---|---|---|
 | 运行形态 | Web 服务端 Daemon（Cordis 插件架构） | Electron 桌面应用（主进程 + Preload + Vue 3 渲染进程 + 独立 ACP 子进程） |
 | Agent 协议 | 宿主内原生 `sessionController` + `agent` 事件总线（`pre-step` / `turn-stopping` / `followup`） | **ACP（Agent Client Protocol）** JSON-RPC 2.0 stdio 连接多个异构 Agent（`mir-harness` / `pi` / `claude` / `codex` / `deepseek-harness` 等） |

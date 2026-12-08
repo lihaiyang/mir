@@ -36,7 +36,10 @@ import { getStore } from './store'
 
 const execAsync = promisify(execFile)
 
-export const DEFAULT_MARKET_URL = 'https://raw.githubusercontent.com/lihaiyang/mir-plugins/main/market.json'
+export const DEFAULT_MARKET_URL = 'https://raw.githubusercontent.com/lihaiyang/mir-market/main/market.json'
+const LEGACY_DEFAULT_MARKET_URLS = new Set([
+  'https://raw.githubusercontent.com/lihaiyang/mir-plugins/main/market.json'
+])
 export const BUILTIN_MARKET_URL = 'builtin://default'
 const STORE_KEY = 'pluginMarketSources'
 const REQUEST_TIMEOUT_MS = 12_000
@@ -68,34 +71,6 @@ export const BUILTIN_MARKET_ENTRIES: PluginMarketEntry[] = [
     tags: ['email', 'productivity', 'mcp', 'ai'],
     capabilities: ['mcpServers', 'skills', 'rules', 'globalPanel', 'mainProcess'],
     engines: { mir: '>=0.3.33' }
-  },
-  {
-    id: 'my-plugin',
-    name: 'Cloud Dev',
-    version: '0.1.0',
-    description:
-      '示例 Remote Workspace 与 Remote Workspace (MLP) 统一远程开发插件（公司内网专用）：双 SSO 登录、Slack 2FA 认证、SSH/Bastion 连接、端口转发、交互式 SSH 终端、远程文件浏览器、rsync 同步与内置 MCP Server。',
-    author: 'MIR Community',
-    homepage: 'https://github.com/example/my-plugin',
-    gitUrl: 'https://github.com/example/my-plugin.git',
-    intranetOnly: true,
-    tags: ['intranet', 'remote-dev', 'ssh', 'cloud-ide', 'mcp'],
-    capabilities: ['mcpServers', 'skills', 'rules', 'globalPanel', 'mainProcess'],
-    engines: { mir: '>=0.3.33' }
-  },
-  {
-    id: 'com.mir.agent-manager',
-    name: 'Agent Manager',
-    version: '0.1.0',
-    description:
-      '统一管理 opencode 与 pi 等编码智能体的配置、Skill 技能包、Provider 与历史会话。',
-    author: 'MIR',
-    homepage: 'https://github.com/lihaiyang/mir/tree/main/plugins-src/com.mir.agent-manager',
-    gitUrl: 'https://github.com/lihaiyang/mir.git',
-    subPath: 'plugins-src/com.mir.agent-manager',
-    tags: ['agent', 'skills', 'official'],
-    capabilities: ['globalPanel', 'mainProcess'],
-    engines: { mir: '>=0.2.2' }
   }
 ]
 
@@ -240,20 +215,30 @@ export function getMarketSources(): PluginMarketSource[] {
   }
   const normalized: PluginMarketSource[] = []
   const seen = new Set<string>()
+  let migrated = false
   for (const item of raw) {
     if (!isRecord(item)) continue
-    const url = str(item.url)
+    let url = str(item.url)
     if (!url) continue
     const id = str(item.id) ?? `source-${normalized.length + 1}`
     if (seen.has(id)) continue
     seen.add(id)
+    const isBuiltin = item.builtin === true
+    if ((id === 'official-default' || isBuiltin) && LEGACY_DEFAULT_MARKET_URLS.has(url)) {
+      url = DEFAULT_MARKET_URL
+      migrated = true
+    }
     normalized.push({
       id,
       name: str(item.name) ?? url,
       url,
       enabled: item.enabled !== false,
-      ...(item.builtin === true ? { builtin: true } : {})
+      ...(isBuiltin ? { builtin: true } : {})
     })
+  }
+  if (migrated && normalized.length > 0) {
+    getStore().set(STORE_KEY, normalized)
+    sourceCache.clear()
   }
   return normalized.length > 0 ? normalized : getDefaultMarketSources()
 }

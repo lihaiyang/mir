@@ -1,6 +1,6 @@
 # mir 界面评审（goodui 视角）
 
-- 评审对象：`mir`（Electron 桌面 IDE / 编码工作台），工作目录 `~/Documents/GitHub/mir`
+- 评审对象：`mir`（Electron 桌面 IDE / 编码工作台），工作目录 `<repo-root>`
 - 评审依据：`~/.agents/skills/goodui/SKILL.md`（366 行），逐条对照 `## Rules`（第 35–46 行，8 条）与 `## Review checklist`（第 47–54 行，5 条），并用 `## Quick decisions`（第 20–33 行）作为控件语义的判定框架
 - 评审方式：静态只读取证（读源码 + grep + 3 个一次性扫描脚本 + 1 个 Electron 行为探针）。**未修改任何源码、配置或锁文件，未安装依赖，未运行任何会写文件的构建/格式化/测试命令**；本次唯一新增文件是这份报告
 - 评审时间：2026-11-27 12:27
@@ -307,7 +307,7 @@ goodui 的判定是「即时生效的开关不该用复选框」——它在意�
 
 - **表现 A（遮挡）**：应用更新提示出现时，右下角的更新卡片正好压住通知卡片的位置（更新卡片在上层），错误提示被盖住。
 - **根因 A**：两个独立组件各自 `position: fixed` 抢同一块屏幕区域——`NotificationToast.vue:66-69`（`bottom: 40px; right: 16px; z-index: 1000`）与 `UpdateToast.vue:102-104`（同样的 `bottom: 40px; right: 16px`，`z-index: 9999`）。`App.vue:35-36` 同时挂载两者，却没有共享堆叠容器。
-- **表现 B（信息丢失）**：通知文本强制单行——`NotificationToast.vue:91` `max-width: 380px`、`:124` `white-space: nowrap; overflow: hidden; text-overflow: ellipsis`，也没有 `title` 或展开入口。带路径的 i18n 错误（如「打开文件失败：/Users/…/xxx.ts」）会被截成省略号，用户看不到真正原因。
+- **表现 B（信息丢失）**：通知文本强制单行——`NotificationToast.vue:91` `max-width: 380px`、`:124` `white-space: nowrap; overflow: hidden; text-overflow: ellipsis`，也没有 `title` 或展开入口。带路径的 i18n 错误（如「打开文件失败：~/…/xxx.ts」）会被截成省略号，用户看不到真正原因。
 - **修复方向**：建立单一 toast 容器（在 `App.vue` 里放一个 host，更新提示作为其中一种 item，或改锚到标题栏下方）；通知文本允许两行并用 `title` 兜底。这与 A7 是同一处改动，建议合并做。
 
 ### 检查范围与未覆盖

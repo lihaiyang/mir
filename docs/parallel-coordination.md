@@ -3,7 +3,7 @@
 当多个 Worker 需要在同一个本地项目（如 `mir`）中并行开发时，统一采用 **Git Worktree + 分支隔离 + 共享协调文档 + 主会话统一合并发布** 机制，避免 `.git/index.lock` 冲突、版本号冲突与代码互相覆盖。
 
 ## 1. 目录与分支隔离原则
-- **主仓库目录**（`~/Documents/GitHub/mir`）：保留给当前独占发布的任务或主会话合并发版使用。
+- **主仓库目录**（`<repo-root>`）：保留给当前独占发布的任务或主会话合并发版使用。
 - **并行开发工作树**（`/tmp/mir-wt-<task-slug>`）：主会话通过 `git worktree add -b feat/<task-slug> /tmp/mir-wt-<task-slug> <base-commit>` 创建独立工作树，并软链主仓库的 `node_modules`。
 - **Worker 禁止跨区修改**：每个并行 Worker 只能修改自己 `cwd`（worktree）内的文件；**并行开发阶段不要修改 `package.json` 版本号、不要打 tag、不要直接 push `main`**，由主会话在全部验收合并后统一升级版本与发版。
 
@@ -11,7 +11,6 @@
 
 | Task ID | Worktree / CWD | 分支 | 负责范围（互不重叠） | 当前状态 |
 | :--- | :--- | :--- | :--- | :--- |
-| `task_mxem2fxt_0993b6` | `~/a/code/my-plugin` | (独立仓库) | 云开发插件 `my-plugin` 剩余开发与构建 | 进行中 |
 | `scheduler-core` | `/tmp/mir-wt-scheduler-core` | `feat/scheduler-core` | 定时任务引擎、外部 Webhook 回调服务、`mir_schedule` MCP 工具、主进程 IPC & Preload（`src/shared/schedules.ts`、`src/main/assistant/scheduler.ts`、`src/main/assistant/bridge.ts`、`src/main/ipc.ts`、`src/main/index.ts`、`src/preload/index.ts`） | 并行中 |
 | `scheduler-ui` | `/tmp/mir-wt-scheduler-ui` | `feat/scheduler-ui` | 定时任务与外部回调前端管理界面（`src/renderer/src/stores/schedules.ts`、`src/renderer/src/components/center/RemotePanel.vue`、`src/renderer/src/components/center/AssistantSchedulesPanel.vue`、`src/renderer/src/i18n/locales/*.json`、`src/renderer/env.d.ts`） | 并行中 |
 | `mir-mail` | `~/a/code/mir-mail` | (独立仓库) | 独立 MIR 邮件插件（IMAP 收信 + SMTP 发信 + 全局工作台 UI + MCP Server + Skills/Rules） | 并行中 |

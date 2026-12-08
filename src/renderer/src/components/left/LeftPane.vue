@@ -51,7 +51,7 @@
       </button>
     </div>
 
-    <!-- Global plugin views (e.g. CloudDev workbench) -->
+    <!-- Global plugin views -->
     <div v-if="globalViews.length > 0" class="left-global-views">
       <div
         v-for="gv in globalViews"
