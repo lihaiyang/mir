@@ -93,6 +93,12 @@ interface ElectronAPI {
   pluginInstallGit: (gitUrl: string, subPath: string) => Promise<PluginInstallResult>
   pluginUninstall: (id: string) => Promise<PluginInstallResult>
   pluginPluginsDir: () => Promise<string>
+  pluginMarketList: (options?: { forceRefresh?: boolean; query?: string; tag?: string }) => Promise<import('@shared/plugins').PluginMarketListResult>
+  pluginMarketSourcesGet: () => Promise<import('@shared/plugins').PluginMarketSource[]>
+  pluginMarketSourcesSave: (sources: import('@shared/plugins').PluginMarketSource[]) => Promise<import('@shared/plugins').PluginMarketSource[]>
+  pluginMarketSourcesReset: () => Promise<import('@shared/plugins').PluginMarketSource[]>
+  pluginMarketInstall: (target: string | import('@shared/plugins').PluginMarketEntry) => Promise<PluginInstallResult>
+  onPluginChanged: (cb: () => void) => () => void
   pluginInvoke: (pluginId: string, channel: string, ...args: unknown[]) => Promise<unknown>
   pluginSend: (pluginId: string, channel: string, ...args: unknown[]) => void
   pluginOn: (pluginId: string, channel: string, cb: (...args: unknown[]) => void) => () => void

@@ -37,3 +37,72 @@ export interface PluginAgentContributions {
   skillPaths: string[]
   rulePaths: string[]
 }
+
+/* -------------------------------------------------------------------------- */
+/* 插件市场（Plugin Market）共享类型                                            */
+/* -------------------------------------------------------------------------- */
+
+export type PluginCapability = 'mcpServers' | 'skills' | 'rules' | 'globalPanel' | 'rightPanel' | 'tab' | 'mainProcess'
+
+export interface PluginMarketSource {
+  id: string
+  name: string
+  /**
+   * 市场源地址：
+   * - `builtin://default`：内置默认市场清单
+   * - `https://...` / `http://...`：远程 market.json 索引
+   * - `git+https://...` 或 `.git` 结尾的 Git 仓库（自动从仓库内读取 `market.json` / `plugins.json`）
+   * - 本地目录或本地 `market.json` 文件路径（支持 `~/` 展开）
+   */
+  url: string
+  enabled: boolean
+  builtin?: boolean
+}
+
+export interface PluginMarketEntry {
+  id: string
+  name: string
+  version: string
+  description?: string
+  author?: string
+  homepage?: string
+  tags?: string[]
+  capabilities?: PluginCapability[]
+  engines?: { mir?: string }
+  /** Git 安装源 */
+  gitUrl?: string
+  subPath?: string
+  branch?: string
+  /** 本地目录安装源（支持 `~/`） */
+  dirPath?: string
+  /** 来自哪个市场源（后端填充） */
+  sourceId?: string
+  sourceName?: string
+  /** 本地安装状态（后端对比已安装列表后填充） */
+  installed?: boolean
+  installedVersion?: string
+  updateAvailable?: boolean
+  enabled?: boolean
+}
+
+export interface PluginMarketSourceResult {
+  sourceId: string
+  sourceName: string
+  sourceUrl: string
+  ok: boolean
+  usedFallback?: boolean
+  error?: string
+  count: number
+}
+
+export interface PluginMarketListResult {
+  entries: PluginMarketEntry[]
+  sources: PluginMarketSourceResult[]
+  fetchedAt: number
+}
+
+export interface PluginInstallResult {
+  success: boolean
+  error?: string
+  pluginId?: string
+}

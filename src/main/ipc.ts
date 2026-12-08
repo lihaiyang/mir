@@ -22,6 +22,8 @@ import {
 import { registerRemoteIpc } from './remote'
 import { registerUserscriptIpc } from './userscripts-ipc'
 import { listPluginsForRenderer, setPluginEnabled, setSharedModuleKeys, installPluginFromDir, uninstallPlugin, getPluginsDirForRenderer, installPluginFromGit, syncPluginMcpConfig } from './plugins'
+import { getMarketSources, saveMarketSources, resetMarketSources, listMarketPlugins, installFromMarket } from './pluginMarket'
+import type { PluginMarketEntry, PluginMarketSource } from '../shared/plugins'
 
 export function setupIpcHandlers(): void {
   // --- Store ---
@@ -257,6 +259,15 @@ export function setupIpcHandlers(): void {
     if (res.success) syncPluginMcpConfig()
     return res
   })
+
+  // --- Plugin Market ---
+  ipcMain.handle('plugins:marketList', (_e, options?: { forceRefresh?: boolean; query?: string; tag?: string }) =>
+    listMarketPlugins(options)
+  )
+  ipcMain.handle('plugins:marketSourcesGet', () => getMarketSources())
+  ipcMain.handle('plugins:marketSourcesSave', (_e, sources: PluginMarketSource[]) => saveMarketSources(sources))
+  ipcMain.handle('plugins:marketSourcesReset', () => resetMarketSources())
+  ipcMain.handle('plugins:marketInstall', (_e, target: string | PluginMarketEntry) => installFromMarket(target))
 
   // --- ACP (Agent Client Protocol) ---
   registerAcpIpc()

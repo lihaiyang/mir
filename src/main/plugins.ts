@@ -88,9 +88,13 @@ export function getPluginsDir(): string {
 
 /** Where a plugin came from, recorded at install time for display/debugging. */
 interface PluginInstallSource {
-  type: 'git'
-  url: string
-  subPath: string
+  type: 'git' | 'dir'
+  url?: string
+  subPath?: string
+  branch?: string
+  dirPath?: string
+  marketSourceId?: string
+  marketUrl?: string
 }
 
 interface PluginStateRecord {
@@ -579,7 +583,10 @@ export function setPluginEnabled(pluginId: string, enabled: boolean): void {
   }
 }
 
-export function installPluginFromDir(srcDir: string): { success: boolean; error?: string; pluginId?: string } {
+export function installPluginFromDir(
+  srcDir: string,
+  sourceMeta?: { sourceId?: string; marketUrl?: string }
+): { success: boolean; error?: string; pluginId?: string } {
   // Validate source dir has plugin.json
   const manifestPath = join(srcDir, 'plugin.json')
   if (!existsSync(manifestPath)) {
@@ -608,8 +615,22 @@ export function installPluginFromDir(srcDir: string): { success: boolean; error?
     state[manifest.id].enabled = true
     state[manifest.id].installedAt = new Date().toISOString()
     state[manifest.id].version = manifest.version
+    state[manifest.id].source = {
+      type: 'dir',
+      dirPath: srcDir,
+      ...(sourceMeta?.sourceId ? { marketSourceId: sourceMeta.sourceId } : {}),
+      ...(sourceMeta?.marketUrl ? { marketUrl: sourceMeta.marketUrl } : {})
+    }
     getStore().set('plugins', state)
     syncPluginMcpConfig()
+
+    // Best-effort hot activation on main process
+    const installedRecord = discoverPlugins().find(r => r.manifest.id === manifest.id)
+    if (installedRecord) {
+      activatePluginMain(installedRecord).catch(e => {
+        console.error(`[plugins] Failed to activate ${manifest.id} after install:`, e)
+      })
+    }
 
     return { success: true, pluginId: manifest.id }
   } catch (e) {
@@ -645,12 +666,19 @@ export function getPluginsDirForRenderer(): string {
 
 export async function installPluginFromGit(
   gitUrl: string,
-  subPath: string
+  subPath: string,
+  branch?: string,
+  sourceMeta?: { sourceId?: string; marketUrl?: string }
 ): Promise<{ success: boolean; error?: string; pluginId?: string }> {
   const tmpDir = join(app.getPath('temp'), `mir-plugin-git-${Date.now()}`)
   try {
-    // Shallow clone
-    await execAsync('git', ['clone', '--depth', '1', gitUrl, tmpDir])
+    // Shallow clone (with optional branch)
+    const cloneArgs = ['clone', '--depth', '1']
+    if (branch && branch.trim()) {
+      cloneArgs.push('--branch', branch.trim())
+    }
+    cloneArgs.push(gitUrl, tmpDir)
+    await execAsync('git', cloneArgs)
 
     // Resolve the plugin directory inside the cloned repo
     const pluginSrcDir = subPath.trim() ? join(tmpDir, subPath.trim()) : tmpDir
@@ -682,9 +710,24 @@ export async function installPluginFromGit(
     state[manifest.id].enabled = true
     state[manifest.id].installedAt = new Date().toISOString()
     state[manifest.id].version = manifest.version
-    state[manifest.id].source = { type: 'git', url: gitUrl, subPath: subPath || '' }
+    state[manifest.id].source = {
+      type: 'git',
+      url: gitUrl,
+      subPath: subPath || '',
+      ...(branch && branch.trim() ? { branch: branch.trim() } : {}),
+      ...(sourceMeta?.sourceId ? { marketSourceId: sourceMeta.sourceId } : {}),
+      ...(sourceMeta?.marketUrl ? { marketUrl: sourceMeta.marketUrl } : {})
+    }
     getStore().set('plugins', state)
     syncPluginMcpConfig()
+
+    // Best-effort hot activation on main process
+    const installedRecord = discoverPlugins().find(r => r.manifest.id === manifest.id)
+    if (installedRecord) {
+      activatePluginMain(installedRecord).catch(e => {
+        console.error(`[plugins] Failed to activate ${manifest.id} after git install:`, e)
+      })
+    }
 
     return { success: true, pluginId: manifest.id }
   } catch (e: any) {

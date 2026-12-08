@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { PluginManifest } from '@shared/plugins'
+import type { PluginInstallResult, PluginManifest, PluginMarketEntry, PluginMarketListResult, PluginMarketSource } from '@shared/plugins'
 import type { SearchMatch } from '../main/search'
 import type { UpdaterEvent } from '../main/updater'
 import type {
@@ -175,6 +175,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
   pluginInstallGit: (gitUrl: string, subPath: string) => ipcRenderer.invoke('plugin:install-git', gitUrl, subPath),
   pluginUninstall: (id: string) => ipcRenderer.invoke('plugin:uninstall', id),
   pluginPluginsDir: () => ipcRenderer.invoke('plugin:plugins-dir'),
+  pluginMarketList: (options?: { forceRefresh?: boolean; query?: string; tag?: string }): Promise<PluginMarketListResult> =>
+    ipcRenderer.invoke('plugins:marketList', options),
+  pluginMarketSourcesGet: (): Promise<PluginMarketSource[]> =>
+    ipcRenderer.invoke('plugins:marketSourcesGet'),
+  pluginMarketSourcesSave: (sources: PluginMarketSource[]): Promise<PluginMarketSource[]> =>
+    ipcRenderer.invoke('plugins:marketSourcesSave', sources),
+  pluginMarketSourcesReset: (): Promise<PluginMarketSource[]> =>
+    ipcRenderer.invoke('plugins:marketSourcesReset'),
+  pluginMarketInstall: (target: string | PluginMarketEntry): Promise<PluginInstallResult> =>
+    ipcRenderer.invoke('plugins:marketInstall', target),
+  onPluginChanged: (cb: () => void) => {
+    const listener = () => cb()
+    ipcRenderer.on('plugin:changed', listener)
+    return () => ipcRenderer.removeListener('plugin:changed', listener)
+  },
   pluginInvoke: (pluginId: string, channel: string, ...args: unknown[]) => ipcRenderer.invoke(`plugin:${pluginId}:${channel}`, ...args),
   pluginSend: (pluginId: string, channel: string, ...args: unknown[]) => ipcRenderer.send(`plugin:${pluginId}:${channel}`, ...args),
   pluginOn: (pluginId: string, channel: string, cb: (...args: unknown[]) => void) => {
