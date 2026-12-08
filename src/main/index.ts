@@ -25,7 +25,7 @@ if (process.env.ELECTRON_RENDERER_URL || app.getVersion().includes('-dev')) {
 import { setupIpcHandlers } from './ipc'
 import { killAllPtyProcesses } from './pty'
 import { shutdownAcp } from './acp'
-import { shutdownAssistantBridge } from './assistant'
+import { initScheduler, shutdownAssistantBridge, stopScheduler } from './assistant'
 import { shutdownRemote } from './remote'
 import { initUpdater, checkForUpdateNow, setUpdaterStateListener, performPendingUpdate, hasPendingUpdate, openReleasesPage, UpdaterEvent } from './updater'
 import { registerPluginScheme, registerPluginProtocol, initMainPlugins } from './plugins'
@@ -584,6 +584,9 @@ app.whenReady().then(async () => {
   setupBrowserSession()
   setupMenu()
   setupIpcHandlers()
+  void initScheduler().catch((err) => {
+    console.warn('[scheduler] initScheduler failed:', err)
+  })
   registerPluginProtocol()
   await initMainPlugins()
   createWindow()
@@ -614,6 +617,7 @@ app.on('before-quit', (event) => {
   flushWindowState()
   // Kill every PTY child process so no shells outlive the app.
   killAllPtyProcesses()
+  stopScheduler()
   shutdownAssistantBridge()
   shutdownRemote()
   shutdownAcp()

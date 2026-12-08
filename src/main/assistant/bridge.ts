@@ -16,6 +16,7 @@ import { dirname, join } from 'node:path'
 import type { McpServer } from '@agentclientprotocol/sdk'
 import type { AcpEvent } from '../../shared/acp'
 import type { AssistantCommandRequest, AssistantCommandResult } from '../../shared/assistant'
+import type { ScheduleCreateInput, ScheduleKind, ScheduleUpdateInput } from '../../shared/schedules'
 import { getAcpConfig } from '../acp/config'
 import { searchChatItems } from '../acp/chatStore'
 import { addAcpEventListener } from '../acp/events'
@@ -80,6 +81,14 @@ import {
   shutdownTaskCoordinator
 } from './taskCoordinator'
 import { TASK_STATUSES, TaskStoreError } from './taskStore'
+import {
+  createSchedule,
+  deleteSchedule,
+  getScheduleWebhookInfo,
+  listSchedules,
+  triggerSchedule,
+  updateSchedule
+} from './scheduler'
 import { getMirArchitecture, listMirDocs, readMirDoc } from './selfDocs'
 import {
   attachExistingTarget,
@@ -878,6 +887,38 @@ const TOOLS: ToolDescriptor[] = [
       },
       required: ['action']
     }
+  },
+  {
+    name: 'mir_schedule',
+    description:
+      '管理 Mir 的定时任务与外部 HTTP Webhook 回调（list/create/update/delete/trigger/webhook_info）。支持 standard 5 段 cron（如 "*/5 * * * *"、"0 9 * * 1-5"）、固定间隔 intervalMs、一次性 runAt 时间戳，以及纯 webhook 外部事件触发（自动生成 webhookToken）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['list', 'create', 'update', 'delete', 'trigger', 'webhook_info']
+        },
+        id: { type: 'string', description: 'update/delete/trigger 时必填的任务 ID' },
+        name: { type: 'string', description: '任务名称（create 时必填）' },
+        kind: {
+          type: 'string',
+          enum: ['cron', 'interval', 'once', 'webhook'],
+          description: '调度类型（create 时必填）'
+        },
+        enabled: { type: 'boolean', description: '是否启用' },
+        cronExpr: { type: 'string', description: 'kind=cron 时的 5 段表达式，如 "0 9 * * 1-5"' },
+        intervalMs: { type: 'number', description: 'kind=interval 时的间隔毫秒数（>=1000）' },
+        runAt: { type: 'number', description: 'kind=once 时的触发时间戳（毫秒）' },
+        prompt: { type: 'string', description: '触发时执行的指令 prompt（create 时必填）' },
+        targetAgentId: { type: 'string', description: '可选：指定执行的 Agent ID（配合 targetCwd 使用）' },
+        targetCwd: { type: 'string', description: '可选：指定执行的工作目录（传空则直接唤醒 Mir 主会话）' },
+        webhookEnabled: { type: 'boolean', description: '是否允许外部 Webhook 触发（kind=webhook 默认 true）' },
+        webhookToken: { type: 'string', description: '可选：自定义或轮换的 Webhook Token（不传自动生成）' },
+        payload: { description: 'action=trigger 时可选附带的测试 payload' }
+      },
+      required: ['action']
+    }
   }
 ]
 
@@ -1580,6 +1621,69 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
         if (action === 'start_web') return okText(await startWebTunnel())
         if (action === 'stop_web') return okText(stopWebTunnel())
         return errText(`未知远程控制操作：${action}`)
+      }
+      case 'mir_schedule': {
+        const action = strArg(args, 'action')
+        if (action === 'list') {
+          return okText({
+            jobs: listSchedules(),
+            webhook: getScheduleWebhookInfo()
+          })
+        }
+        if (action === 'webhook_info') {
+          return okText(getScheduleWebhookInfo())
+        }
+        if (action === 'create') {
+          const kind = strArg(args, 'kind') as ScheduleKind
+          const input: ScheduleCreateInput = {
+            name: strArg(args, 'name'),
+            kind,
+            enabled: boolArg(args, 'enabled'),
+            cronExpr: strArg(args, 'cronExpr') || undefined,
+            intervalMs: numArg(args, 'intervalMs'),
+            runAt: numArg(args, 'runAt'),
+            prompt: strArg(args, 'prompt'),
+            targetAgentId: strArg(args, 'targetAgentId') || undefined,
+            targetCwd: strArg(args, 'targetCwd') || undefined,
+            webhookEnabled: boolArg(args, 'webhookEnabled'),
+            webhookToken: strArg(args, 'webhookToken') || undefined,
+            createdBy: 'assistant'
+          }
+          const created = createSchedule(input)
+          const webhook = getScheduleWebhookInfo()
+          return okText({
+            ok: true,
+            job: created,
+            ...(created.webhookEnabled && webhook.baseUrl
+              ? { webhookUrl: `${webhook.baseUrl}/hooks/schedule/${created.id}` }
+              : {})
+          })
+        }
+        const id = strArg(args, 'id')
+        if (!id) return errText(`action=${action} 需要传 id`)
+        if (action === 'update') {
+          const patch: ScheduleUpdateInput = {
+            ...(typeof args.name === 'string' ? { name: args.name } : {}),
+            ...(typeof args.enabled === 'boolean' ? { enabled: args.enabled } : {}),
+            ...(typeof args.kind === 'string' ? { kind: args.kind as ScheduleKind } : {}),
+            ...(typeof args.cronExpr === 'string' ? { cronExpr: args.cronExpr } : {}),
+            ...(numArg(args, 'intervalMs') !== undefined ? { intervalMs: numArg(args, 'intervalMs') } : {}),
+            ...(numArg(args, 'runAt') !== undefined ? { runAt: numArg(args, 'runAt') } : {}),
+            ...(typeof args.prompt === 'string' ? { prompt: args.prompt } : {}),
+            ...(typeof args.targetAgentId === 'string' ? { targetAgentId: args.targetAgentId } : {}),
+            ...(typeof args.targetCwd === 'string' ? { targetCwd: args.targetCwd } : {}),
+            ...(typeof args.webhookEnabled === 'boolean' ? { webhookEnabled: args.webhookEnabled } : {}),
+            ...(typeof args.webhookToken === 'string' ? { webhookToken: args.webhookToken } : {})
+          }
+          return okText({ ok: true, job: updateSchedule(id, patch) })
+        }
+        if (action === 'delete') {
+          return okText(deleteSchedule(id))
+        }
+        if (action === 'trigger') {
+          return okText(triggerSchedule(id, args.payload))
+        }
+        return errText(`未知定时任务操作：${action}`)
       }
 
       default:

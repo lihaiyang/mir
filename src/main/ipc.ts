@@ -9,7 +9,16 @@ import { startSearch, cancelSearch } from './search'
 import { checkForUpdateNow, applyUpdate, setAutoUpdate } from './updater'
 import { getStore } from './store'
 import { registerAcpIpc } from './acp'
-import { registerAssistantIpc } from './assistant'
+import type { ScheduleCreateInput, ScheduleUpdateInput } from '../shared/schedules'
+import {
+  createSchedule,
+  deleteSchedule,
+  getScheduleWebhookInfo,
+  listSchedules,
+  registerAssistantIpc,
+  triggerSchedule,
+  updateSchedule
+} from './assistant'
 import { registerRemoteIpc } from './remote'
 import { registerUserscriptIpc } from './userscripts-ipc'
 import { listPluginsForRenderer, setPluginEnabled, setSharedModuleKeys, installPluginFromDir, uninstallPlugin, getPluginsDirForRenderer, installPluginFromGit, syncPluginMcpConfig } from './plugins'
@@ -257,6 +266,14 @@ export function setupIpcHandlers(): void {
 
   // --- Mir Assistant Bridge ---
   registerAssistantIpc()
+
+  // --- Assistant Schedules & Webhooks ---
+  ipcMain.handle('schedules:list', () => listSchedules())
+  ipcMain.handle('schedules:create', (_e, input: ScheduleCreateInput) => createSchedule(input))
+  ipcMain.handle('schedules:update', (_e, id: string, patch: ScheduleUpdateInput) => updateSchedule(id, patch))
+  ipcMain.handle('schedules:delete', (_e, id: string) => deleteSchedule(id))
+  ipcMain.handle('schedules:trigger', (_e, id: string, payload?: unknown) => triggerSchedule(id, payload))
+  ipcMain.handle('schedules:webhookInfo', () => getScheduleWebhookInfo())
 
   // --- Userscripts (油猴脚本) ---
   registerUserscriptIpc()
