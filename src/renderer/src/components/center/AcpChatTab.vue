@@ -224,53 +224,89 @@ function isStepItem(item: ChatItem): boolean {
   return item.kind === 'thought' || item.kind === 'tool' || item.kind === 'plan'
 }
 
+function isEmptyAgentItem(item: ChatItem): boolean {
+  return item.kind === 'agent' && !item.text.trim()
+}
+
+function buildStepsBlock(stepItems: ChatItem[]): Extract<DisplayBlock, { kind: 'steps' }> {
+  let thoughtCount = 0
+  let toolCount = 0
+  let planCount = 0
+  let durationMs = 0
+  let active = false
+  for (const entry of stepItems) {
+    if (entry.kind === 'thought') {
+      thoughtCount += 1
+      if (entry.streaming) active = true
+      if (entry.durationMs) durationMs += entry.durationMs
+    } else if (entry.kind === 'tool') {
+      toolCount += 1
+      if (entry.toolCall.status === 'pending' || entry.toolCall.status === 'in_progress') active = true
+      if (entry.durationMs) durationMs += entry.durationMs
+    } else if (entry.kind === 'plan') {
+      planCount += 1
+    }
+  }
+  return {
+    kind: 'steps',
+    key: `steps:${stepItems[0].id}`,
+    items: stepItems,
+    thoughtCount,
+    toolCount,
+    planCount,
+    durationMs,
+    active
+  }
+}
+
 const displayBlocks = computed<DisplayBlock[]>(() => {
   const list = items.value
   const result: DisplayBlock[] = []
-  let buffer: ChatItem[] = []
 
-  const flush = () => {
-    if (buffer.length === 0) return
-    let thoughtCount = 0
-    let toolCount = 0
-    let planCount = 0
-    let durationMs = 0
-    let active = false
-    for (const entry of buffer) {
-      if (entry.kind === 'thought') {
-        thoughtCount += 1
-        if (entry.streaming) active = true
-        if (entry.durationMs) durationMs += entry.durationMs
-      } else if (entry.kind === 'tool') {
-        toolCount += 1
-        if (entry.toolCall.status === 'pending' || entry.toolCall.status === 'in_progress') active = true
-        if (entry.durationMs) durationMs += entry.durationMs
-      } else if (entry.kind === 'plan') {
-        planCount += 1
+  // 按用户消息（或 notice）切分轮次：同一轮次内的所有思考、工具、计划以及中间过程文本统一收进一个折叠组
+  let turnStart = 0
+  const flushTurn = (end: number) => {
+    if (turnStart >= end) return
+    const slice = list.slice(turnStart, end)
+    let firstStepIdx = -1
+    let lastStepIdx = -1
+    for (let i = 0; i < slice.length; i += 1) {
+      if (isStepItem(slice[i])) {
+        if (firstStepIdx === -1) firstStepIdx = i
+        lastStepIdx = i
       }
     }
-    result.push({
-      kind: 'steps',
-      key: `steps:${buffer[0].id}`,
-      items: buffer,
-      thoughtCount,
-      toolCount,
-      planCount,
-      durationMs,
-      active
-    })
-    buffer = []
-  }
 
-  for (const item of list) {
-    if (isStepItem(item)) {
-      buffer.push(item)
-    } else {
-      flush()
-      result.push({ kind: 'item', key: item.id, item })
+    if (firstStepIdx === -1) {
+      for (const item of slice) {
+        if (!isEmptyAgentItem(item)) {
+          result.push({ kind: 'item', key: item.id, item })
+        }
+      }
+      return
+    }
+
+    const groupItems = slice.slice(0, lastStepIdx + 1).filter((item) => !isEmptyAgentItem(item))
+    if (groupItems.length > 0) {
+      result.push(buildStepsBlock(groupItems))
+    }
+    for (let i = lastStepIdx + 1; i < slice.length; i += 1) {
+      const item = slice[i]
+      if (!isEmptyAgentItem(item)) {
+        result.push({ kind: 'item', key: item.id, item })
+      }
     }
   }
-  flush()
+
+  for (let i = 0; i < list.length; i += 1) {
+    const item = list[i]
+    if (item.kind === 'user' || item.kind === 'notice') {
+      flushTurn(i)
+      result.push({ kind: 'item', key: item.id, item })
+      turnStart = i + 1
+    }
+  }
+  flushTurn(list.length)
   return result
 })
 
