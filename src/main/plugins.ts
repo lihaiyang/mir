@@ -2,18 +2,21 @@ import { app, ipcMain, BrowserWindow, protocol, shell, dialog } from 'electron'
 import { join, resolve, isAbsolute } from 'path'
 import { pathToFileURL } from 'url'
 import { createRequire } from 'module'
-import { existsSync, readdirSync, readFileSync, statSync, mkdirSync, cpSync, rmSync } from 'fs'
+import { existsSync, readdirSync, readFileSync, statSync, mkdirSync, cpSync, rmSync, writeFileSync, renameSync } from 'fs'
 import { execFile } from 'child_process'
 import { promisify } from 'util'
 import { getStore } from './store'
 import { dispatchAssistantTask } from './assistant/taskCoordinator'
 import { getRemoteState } from './remote/gateway'
 import type { AcpMcpServerConfig } from '../shared/acp'
-import type { PluginManifest, PluginMcpServerDeclaration } from '../shared/plugins'
+import type { PluginInstallSourceInfo, PluginManifest, PluginMcpServerDeclaration, PluginVersionEntry } from '../shared/plugins'
 
 export type { PluginManifest, PluginMcpServerDeclaration }
 
 const execAsync = promisify(execFile)
+const NPM_BIN = process.platform === 'win32' ? 'npm.cmd' : 'npm'
+const NPM_INSTALL_TIMEOUT_MS = 180_000
+const NPM_BUILD_TIMEOUT_MS = 180_000
 
 interface PluginRecord {
   manifest: PluginManifest
@@ -109,11 +112,7 @@ export function getPluginsDir(): string {
 }
 
 /** Where a plugin came from, recorded at install time for display/debugging. */
-interface PluginInstallSource {
-  type: 'git'
-  url: string
-  subPath: string
-}
+type PluginInstallSource = PluginInstallSourceInfo
 
 interface PluginStateRecord {
   enabled?: boolean
@@ -122,8 +121,19 @@ interface PluginStateRecord {
   source?: PluginInstallSource
 }
 
-function readPluginState(): Record<string, PluginStateRecord> {
+const MAX_PLUGIN_VERSIONS = 10
+const VERSION_META_FILE = '.mir-version.json'
+
+function getPluginVersionsRoot(pluginId: string): string {
+  return join(getPluginsDir(), '.versions', pluginId)
+}
+
+function readStoreSafe(): Record<string, PluginStateRecord> {
   return (getStore().get('plugins') as Record<string, PluginStateRecord>) ?? {}
+}
+
+function readPluginState(): Record<string, PluginStateRecord> {
+  return readStoreSafe()
 }
 
 export function discoverPlugins(): PluginRecord[] {
@@ -133,6 +143,8 @@ export function discoverPlugins(): PluginRecord[] {
   const records: PluginRecord[] = []
 
   for (const entry of readdirSync(dir)) {
+    // Skip hidden internal directories such as `.versions`
+    if (entry.startsWith('.')) continue
     const pluginDir = join(dir, entry)
     if (!statSync(pluginDir).isDirectory()) continue
     const manifestPath = join(pluginDir, 'plugin.json')
@@ -150,6 +162,221 @@ export function discoverPlugins(): PluginRecord[] {
     }
   }
   return records
+}
+
+function notifyPluginsChanged(): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+      win.webContents.send('plugin:changed')
+    }
+  }
+}
+
+function sanitizeVersionSegment(v: string): string {
+  const clean = v.trim().replace(/[^a-zA-Z0-9._-]/g, '-')
+  return clean || '0.0.0'
+}
+
+function prunePluginVersions(pluginId: string): void {
+  const versions = listPluginVersions(pluginId)
+  if (versions.length <= MAX_PLUGIN_VERSIONS) return
+  const root = getPluginVersionsRoot(pluginId)
+  for (const old of versions.slice(MAX_PLUGIN_VERSIONS)) {
+    try {
+      rmSync(join(root, old.versionKey), { recursive: true, force: true })
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+/**
+ * 将当前正在使用的插件目录归档到 `plugins/.versions/<pluginId>/<version>-<timestamp>`。
+ */
+function archiveCurrentPluginVersion(pluginId: string, activeDir: string, reason = 'upgrade'): PluginVersionEntry | null {
+  if (!existsSync(activeDir)) return null
+  const manifestPath = join(activeDir, 'plugin.json')
+  if (!existsSync(manifestPath)) return null
+
+  let manifest: PluginManifest
+  try {
+    manifest = JSON.parse(readFileSync(manifestPath, 'utf-8')) as PluginManifest
+  } catch {
+    return null
+  }
+
+  const state = readPluginState()[pluginId]
+  const version = manifest.version || state?.version || '0.0.0'
+  const stamp = Date.now()
+  const baseKey = `${sanitizeVersionSegment(version)}-${stamp}`
+  const versionsRoot = getPluginVersionsRoot(pluginId)
+  mkdirSync(versionsRoot, { recursive: true })
+
+  let versionKey = baseKey
+  let idx = 1
+  while (existsSync(join(versionsRoot, versionKey))) {
+    versionKey = `${baseKey}-${idx++}`
+  }
+
+  const archiveDir = join(versionsRoot, versionKey)
+  try {
+    renameSync(activeDir, archiveDir)
+  } catch {
+    cpSync(activeDir, archiveDir, { recursive: true })
+    rmSync(activeDir, { recursive: true, force: true })
+  }
+
+  const meta: PluginVersionEntry = {
+    versionKey,
+    pluginId,
+    version,
+    ...(manifest.name ? { name: manifest.name } : {}),
+    archivedAt: new Date().toISOString(),
+    reason,
+    ...(state?.source ? { source: state.source } : {})
+  }
+  try {
+    writeFileSync(join(archiveDir, VERSION_META_FILE), JSON.stringify(meta, null, 2), 'utf-8')
+  } catch {
+    /* ignore */
+  }
+  prunePluginVersions(pluginId)
+  return meta
+}
+
+export function listPluginVersions(pluginId: string): PluginVersionEntry[] {
+  const root = getPluginVersionsRoot(pluginId)
+  if (!existsSync(root)) return []
+  const out: PluginVersionEntry[] = []
+  for (const entry of readdirSync(root)) {
+    if (entry.startsWith('.')) continue
+    const dir = join(root, entry)
+    try {
+      if (!statSync(dir).isDirectory()) continue
+    } catch {
+      continue
+    }
+    const metaFile = join(dir, VERSION_META_FILE)
+    let meta: PluginVersionEntry | null = null
+    if (existsSync(metaFile)) {
+      try {
+        meta = JSON.parse(readFileSync(metaFile, 'utf-8')) as PluginVersionEntry
+      } catch {
+        meta = null
+      }
+    }
+    if (!meta) {
+      const manifestPath = join(dir, 'plugin.json')
+      if (!existsSync(manifestPath)) continue
+      try {
+        const m = JSON.parse(readFileSync(manifestPath, 'utf-8')) as PluginManifest
+        const st = statSync(dir)
+        meta = {
+          versionKey: entry,
+          pluginId,
+          version: m.version || '0.0.0',
+          ...(m.name ? { name: m.name } : {}),
+          archivedAt: st.mtime.toISOString()
+        }
+      } catch {
+        continue
+      }
+    } else {
+      meta = { ...meta, versionKey: entry, pluginId }
+    }
+    out.push(meta)
+  }
+  out.sort((a, b) => Date.parse(b.archivedAt) - Date.parse(a.archivedAt))
+  return out
+}
+
+export async function switchPluginVersion(
+  pluginId: string,
+  versionKey: string
+): Promise<{ success: boolean; error?: string; pluginId?: string; version?: string }> {
+  if (!pluginId || !versionKey || versionKey.includes('/') || versionKey.includes('\\') || versionKey.includes('..')) {
+    return { success: false, error: 'Invalid pluginId or versionKey' }
+  }
+  const versionsRoot = getPluginVersionsRoot(pluginId)
+  const targetVersionDir = join(versionsRoot, versionKey)
+  if (!existsSync(targetVersionDir)) {
+    return { success: false, error: `Archived version "${versionKey}" not found` }
+  }
+
+  const manifestPath = join(targetVersionDir, 'plugin.json')
+  if (!existsSync(manifestPath)) {
+    return { success: false, error: 'Archived version is missing plugin.json' }
+  }
+
+  try {
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf-8')) as PluginManifest
+    const metaFile = join(targetVersionDir, VERSION_META_FILE)
+    let archivedMeta: PluginVersionEntry | null = null
+    if (existsSync(metaFile)) {
+      try {
+        archivedMeta = JSON.parse(readFileSync(metaFile, 'utf-8')) as PluginVersionEntry
+      } catch {
+        archivedMeta = null
+      }
+    }
+
+    const activeDir = join(getPluginsDir(), pluginId)
+    teardownPlugin(pluginId)
+    if (existsSync(activeDir)) {
+      archiveCurrentPluginVersion(pluginId, activeDir, 'before-switch')
+    }
+
+    mkdirSync(getPluginsDir(), { recursive: true })
+    cpSync(targetVersionDir, activeDir, { recursive: true })
+    // 清理激活目录内的版本元数据文件，并从归档列表移除本次已切回的快照（避免重复）
+    const activeMetaFile = join(activeDir, VERSION_META_FILE)
+    if (existsSync(activeMetaFile)) {
+      rmSync(activeMetaFile, { force: true })
+    }
+    rmSync(targetVersionDir, { recursive: true, force: true })
+
+    // 确保依赖与构建产物存在
+    await prepareInstalledPlugin(activeDir, manifest)
+
+    const state = readPluginState()
+    if (!state[pluginId]) state[pluginId] = {}
+    state[pluginId].enabled = true
+    state[pluginId].installedAt = new Date().toISOString()
+    state[pluginId].version = manifest.version
+    if (archivedMeta?.source) {
+      state[pluginId].source = archivedMeta.source
+    }
+    getStore().set('plugins', state)
+    syncPluginMcpConfig()
+
+    const installedRecord = discoverPlugins().find((r) => r.manifest.id === pluginId)
+    if (installedRecord) {
+      await activatePluginMain(installedRecord).catch((e) => {
+        console.error(`[plugins] Failed to activate ${pluginId} after switching version:`, e)
+      })
+    }
+
+    notifyPluginsChanged()
+    return { success: true, pluginId, version: manifest.version }
+  } catch (e: any) {
+    return { success: false, error: e?.message ? String(e.message) : String(e) }
+  }
+}
+
+export function deletePluginVersion(pluginId: string, versionKey: string): { success: boolean; error?: string } {
+  if (!pluginId || !versionKey || versionKey.includes('/') || versionKey.includes('\\') || versionKey.includes('..')) {
+    return { success: false, error: 'Invalid pluginId or versionKey' }
+  }
+  const targetDir = join(getPluginVersionsRoot(pluginId), versionKey)
+  if (!existsSync(targetDir)) {
+    return { success: false, error: 'Archived version not found' }
+  }
+  try {
+    rmSync(targetDir, { recursive: true, force: true })
+    return { success: true }
+  } catch (e: any) {
+    return { success: false, error: e?.message ? String(e.message) : String(e) }
+  }
 }
 
 function resolvePluginEntryVars(value: string, pluginDir: string, pluginDataDir: string): string {
@@ -649,8 +876,19 @@ export function getLoadedPlugins(): string[] {
   return Array.from(loadedPlugins.keys())
 }
 
-export function listPluginsForRenderer(): Array<{ manifest: PluginManifest; enabled: boolean }> {
-  return discoverPlugins().map(r => ({ manifest: r.manifest, enabled: r.enabled }))
+export function listPluginsForRenderer(): Array<{
+  manifest: PluginManifest
+  enabled: boolean
+  source?: PluginInstallSourceInfo
+  versionCount: number
+}> {
+  const state = readPluginState()
+  return discoverPlugins().map((r) => ({
+    manifest: r.manifest,
+    enabled: r.enabled,
+    ...(state[r.manifest.id]?.source ? { source: state[r.manifest.id].source } : {}),
+    versionCount: listPluginVersions(r.manifest.id).length
+  }))
 }
 
 export function setPluginEnabled(pluginId: string, enabled: boolean): void {
@@ -675,7 +913,75 @@ export function setPluginEnabled(pluginId: string, enabled: boolean): void {
   }
 }
 
-export function installPluginFromDir(srcDir: string): { success: boolean; error?: string; pluginId?: string } {
+function findPackageJsonDeps(pkg: Record<string, unknown>, includeDev: boolean): boolean {
+  const deps = pkg.dependencies && typeof pkg.dependencies === 'object' ? Object.keys(pkg.dependencies as Record<string, unknown>) : []
+  if (deps.length > 0) return true
+  if (includeDev) {
+    const devDeps = pkg.devDependencies && typeof pkg.devDependencies === 'object' ? Object.keys(pkg.devDependencies as Record<string, unknown>) : []
+    if (devDeps.length > 0) return true
+  }
+  return false
+}
+
+function pluginNeedsBuild(pluginDir: string, manifest: PluginManifest): boolean {
+  const entries = [manifest.main, manifest.mainMain].filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+  for (const rel of entries) {
+    if (!existsSync(join(pluginDir, rel.trim()))) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * 为刚安装/复制的插件准备运行时依赖与构建产物：
+ * 1) 若存在 package.json 且声明了 dependencies（或需 build 且含 devDependencies）但缺少 node_modules，自动执行 npm install
+ * 2) 若 plugin.json 声明的 main / mainMain 入口尚未生成，且 package.json 含 scripts.build，自动执行 npm run build
+ */
+async function prepareInstalledPlugin(pluginDir: string, manifest: PluginManifest): Promise<void> {
+  const pkgPath = join(pluginDir, 'package.json')
+  if (!existsSync(pkgPath)) return
+
+  let pkg: Record<string, unknown>
+  try {
+    pkg = JSON.parse(readFileSync(pkgPath, 'utf-8')) as Record<string, unknown>
+  } catch (e) {
+    console.warn(`[plugins] Failed to parse package.json for ${manifest.id}:`, e)
+    return
+  }
+
+  const scripts = pkg.scripts && typeof pkg.scripts === 'object' ? (pkg.scripts as Record<string, unknown>) : undefined
+  const hasBuildScript = typeof scripts?.build === 'string' && scripts.build.trim().length > 0
+  const needsBuild = hasBuildScript && pluginNeedsBuild(pluginDir, manifest)
+  const hasDeps = findPackageJsonDeps(pkg, needsBuild)
+  const hasNodeModules = existsSync(join(pluginDir, 'node_modules'))
+
+  if (hasDeps && !hasNodeModules) {
+    const npmArgs = needsBuild
+      ? ['install', '--no-audit', '--no-fund']
+      : ['install', '--omit=dev', '--no-audit', '--no-fund']
+    console.log(`[plugins] Installing dependencies for ${manifest.id}: npm ${npmArgs.join(' ')}`)
+    await execAsync(NPM_BIN, npmArgs, {
+      cwd: pluginDir,
+      timeout: NPM_INSTALL_TIMEOUT_MS,
+      maxBuffer: 10 * 1024 * 1024
+    })
+  }
+
+  if (needsBuild) {
+    console.log(`[plugins] Building plugin ${manifest.id}: npm run build`)
+    await execAsync(NPM_BIN, ['run', 'build'], {
+      cwd: pluginDir,
+      timeout: NPM_BUILD_TIMEOUT_MS,
+      maxBuffer: 10 * 1024 * 1024
+    })
+  }
+}
+
+export async function installPluginFromDir(
+  srcDir: string,
+  sourceMeta?: { sourceId?: string; marketUrl?: string }
+): Promise<{ success: boolean; error?: string; pluginId?: string }> {
   // Validate source dir has plugin.json
   const manifestPath = join(srcDir, 'plugin.json')
   if (!existsSync(manifestPath)) {
@@ -688,15 +994,18 @@ export function installPluginFromDir(srcDir: string): { success: boolean; error?
     const pluginsDir = getPluginsDir()
     const destDir = join(pluginsDir, manifest.id)
 
-    // Remove existing installation if any (also tears down its IPC handlers
+    // Archive existing installation instead of deleting it (and tear down its IPC handlers
     // so a later activate() won't hit "second handler" registration errors).
     if (existsSync(destDir)) {
       teardownPlugin(manifest.id)
-      rmSync(destDir, { recursive: true, force: true })
+      archiveCurrentPluginVersion(manifest.id, destDir, 'reinstall-dir')
     }
 
     // Copy entire directory
     cpSync(srcDir, destDir, { recursive: true })
+
+    // Prepare dependencies and build artifacts if needed
+    await prepareInstalledPlugin(destDir, manifest)
 
     // Initialize plugin state as enabled
     const state = readPluginState()
@@ -704,12 +1013,26 @@ export function installPluginFromDir(srcDir: string): { success: boolean; error?
     state[manifest.id].enabled = true
     state[manifest.id].installedAt = new Date().toISOString()
     state[manifest.id].version = manifest.version
+    state[manifest.id].source = {
+      type: 'dir',
+      dirPath: srcDir,
+      ...(sourceMeta?.sourceId ? { marketSourceId: sourceMeta.sourceId } : {}),
+      ...(sourceMeta?.marketUrl ? { marketUrl: sourceMeta.marketUrl } : {})
+    }
     getStore().set('plugins', state)
     syncPluginMcpConfig()
 
+    // Best-effort hot activation on main process
+    const installedRecord = discoverPlugins().find(r => r.manifest.id === manifest.id)
+    if (installedRecord) {
+      activatePluginMain(installedRecord).catch(e => {
+        console.error(`[plugins] Failed to activate ${manifest.id} after install:`, e)
+      })
+    }
+
     return { success: true, pluginId: manifest.id }
-  } catch (e) {
-    return { success: false, error: String(e) }
+  } catch (e: any) {
+    return { success: false, error: e?.message ? String(e.message) : String(e) }
   }
 }
 
@@ -741,12 +1064,22 @@ export function getPluginsDirForRenderer(): string {
 
 export async function installPluginFromGit(
   gitUrl: string,
-  subPath: string
+  subPath: string,
+  branch?: string,
+  sourceMeta?: { sourceId?: string; marketUrl?: string }
 ): Promise<{ success: boolean; error?: string; pluginId?: string }> {
+  const cleanUrl = gitUrl.trim()
+  if (!cleanUrl) return { success: false, error: 'Git repository URL is required' }
+  const normalizedGitUrl = cleanUrl.startsWith('git+') ? cleanUrl.slice(4) : cleanUrl
   const tmpDir = join(app.getPath('temp'), `mir-plugin-git-${Date.now()}`)
   try {
-    // Shallow clone
-    await execAsync('git', ['clone', '--depth', '1', gitUrl, tmpDir])
+    // Shallow clone (with optional branch)
+    const cloneArgs = ['clone', '--depth', '1']
+    if (branch && branch.trim()) {
+      cloneArgs.push('--branch', branch.trim())
+    }
+    cloneArgs.push(normalizedGitUrl, tmpDir)
+    await execAsync('git', cloneArgs, { timeout: 120_000 })
 
     // Resolve the plugin directory inside the cloned repo
     const pluginSrcDir = subPath.trim() ? join(tmpDir, subPath.trim()) : tmpDir
@@ -763,14 +1096,18 @@ export async function installPluginFromGit(
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf-8')) as PluginManifest
     if (!manifest.id) return { success: false, error: 'plugin.json missing "id" field' }
 
-    // Install: copy to plugins dir
+    // Install: archive existing version (if any) and copy to plugins dir
     const pluginsDir = getPluginsDir()
     const destDir = join(pluginsDir, manifest.id)
     if (existsSync(destDir)) {
       teardownPlugin(manifest.id)
-      rmSync(destDir, { recursive: true, force: true })
+      archiveCurrentPluginVersion(manifest.id, destDir, sourceMeta?.sourceId ? 'market-upgrade' : 'reinstall-git')
     }
+    mkdirSync(pluginsDir, { recursive: true })
     cpSync(pluginSrcDir, destDir, { recursive: true })
+
+    // Prepare dependencies (npm install) and build (npm run build) if needed
+    await prepareInstalledPlugin(destDir, manifest)
 
     // Record state
     const state = readPluginState()
@@ -778,9 +1115,24 @@ export async function installPluginFromGit(
     state[manifest.id].enabled = true
     state[manifest.id].installedAt = new Date().toISOString()
     state[manifest.id].version = manifest.version
-    state[manifest.id].source = { type: 'git', url: gitUrl, subPath: subPath || '' }
+    state[manifest.id].source = {
+      type: 'git',
+      url: normalizedGitUrl,
+      subPath: subPath || '',
+      ...(branch && branch.trim() ? { branch: branch.trim() } : {}),
+      ...(sourceMeta?.sourceId ? { marketSourceId: sourceMeta.sourceId } : {}),
+      ...(sourceMeta?.marketUrl ? { marketUrl: sourceMeta.marketUrl } : {})
+    }
     getStore().set('plugins', state)
     syncPluginMcpConfig()
+
+    // Best-effort hot activation on main process
+    const installedRecord = discoverPlugins().find(r => r.manifest.id === manifest.id)
+    if (installedRecord) {
+      activatePluginMain(installedRecord).catch(e => {
+        console.error(`[plugins] Failed to activate ${manifest.id} after git install:`, e)
+      })
+    }
 
     return { success: true, pluginId: manifest.id }
   } catch (e: any) {

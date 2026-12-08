@@ -2,12 +2,64 @@
   <div class="plugin-manager">
     <!-- Header -->
     <div class="pm-header">
-      <span class="pm-title">{{ t('plugins.title') }}</span>
-      <div class="pm-header-actions">
-        <button class="pm-btn" @click="openFolder" :disabled="!pluginsDir" :title="t('plugins.openFolder')" :aria-label="t('plugins.openFolder')"><Icon name="folder-open" :size="13" /> {{ t('plugins.openFolder') }}</button>
-        <button class="pm-btn" @click="showGitModal = true" :aria-label="t('plugins.installFromGit')"><Icon name="git-branch" :size="13" /> {{ t('plugins.installFromGit') }}</button>
-        <button class="pm-btn pm-btn-primary" @click="installFromDir" :aria-label="t('plugins.installFromFolder')"><Icon name="folder-plus" :size="13" /> {{ t('plugins.installFromFolder') }}</button>
-        <button class="pm-btn" @click="reload" title="Refresh" aria-label="Refresh"><Icon name="refresh" :size="13" /></button>
+      <div class="pm-header-left">
+        <span class="pm-title">{{ t('plugins.title') }}</span>
+        <div class="pm-tabs" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            class="pm-tab-btn"
+            :class="{ active: activeTab === 'installed' }"
+            :aria-selected="activeTab === 'installed'"
+            @click="activeTab = 'installed'"
+          >
+            <span>{{ t('plugins.tabInstalled') }}</span>
+            <span class="pm-tab-count">{{ plugins.length }}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="pm-tab-btn"
+            :class="{ active: activeTab === 'market' }"
+            :aria-selected="activeTab === 'market'"
+            @click="switchToMarket"
+          >
+            <span>{{ t('plugins.tabMarket') }}</span>
+            <span v-if="marketEntries.length > 0" class="pm-tab-count">{{ marketEntries.length }}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="pm-tab-btn"
+            :class="{ active: activeTab === 'userscripts' }"
+            :aria-selected="activeTab === 'userscripts'"
+            @click="switchToUserscripts"
+          >
+            <span>{{ t('plugins.tabUserscripts') }}</span>
+            <span v-if="userscriptsCount !== null" class="pm-tab-count">{{ userscriptsCount }}</span>
+          </button>
+        </div>
+      </div>
+
+      <div v-if="activeTab !== 'userscripts'" class="pm-header-actions">
+        <button class="pm-btn" @click="openFolder" :disabled="!pluginsDir" :title="t('plugins.openFolder')" :aria-label="t('plugins.openFolder')">
+          <Icon name="folder-open" :size="13" /> {{ t('plugins.openFolder') }}
+        </button>
+        <button class="pm-btn" @click="showGitModal = true" :aria-label="t('plugins.installFromGit')">
+          <Icon name="git-branch" :size="13" /> {{ t('plugins.installFromGit') }}
+        </button>
+        <button class="pm-btn pm-btn-primary" @click="installFromDir" :aria-label="t('plugins.installFromFolder')">
+          <Icon name="folder-plus" :size="13" /> {{ t('plugins.installFromFolder') }}
+        </button>
+        <button
+          class="pm-btn"
+          @click="activeTab === 'market' ? loadMarket(true) : reload()"
+          :disabled="marketLoading"
+          :title="t('common.refresh')"
+          :aria-label="t('common.refresh')"
+        >
+          <Icon name="refresh" :size="13" />
+        </button>
       </div>
     </div>
 
@@ -15,6 +67,9 @@
     <div v-if="showGitModal" class="pm-modal-overlay" @click.self="showGitModal = false">
       <div class="pm-modal">
         <div class="pm-modal-title"><Icon name="git-branch" :size="15" /> {{ t('plugins.installFromGit') }}</div>
+        <div v-if="gitTargetPluginName" class="pm-modal-hint">
+          {{ t('plugins.market.gitCustomHint', { name: gitTargetPluginName }) }}
+        </div>
         <div class="pm-modal-field">
           <label>{{ t('plugins.gitUrl') }}</label>
           <input
@@ -24,80 +79,450 @@
             @keydown.enter="installFromGit"
           />
         </div>
-        <div class="pm-modal-field">
-          <label>{{ t('plugins.subPath') }}</label>
-          <input
-            v-model="gitSubPath"
-            class="pm-input"
-            :placeholder="t('plugins.subPathPlaceholder')"
-            @keydown.enter="installFromGit"
-          />
+        <div class="pm-modal-field-row">
+          <div class="pm-modal-field pm-modal-field-half">
+            <label>{{ t('plugins.branch') }}</label>
+            <input
+              v-model="gitBranch"
+              class="pm-input"
+              :placeholder="t('plugins.branchPlaceholder')"
+              @keydown.enter="installFromGit"
+            />
+          </div>
+          <div class="pm-modal-field pm-modal-field-half">
+            <label>{{ t('plugins.subPath') }}</label>
+            <input
+              v-model="gitSubPath"
+              class="pm-input"
+              :placeholder="t('plugins.subPathPlaceholder')"
+              @keydown.enter="installFromGit"
+            />
+          </div>
         </div>
         <div v-if="gitInstalling" class="pm-modal-status">{{ t('plugins.scanning') }}</div>
         <div class="pm-modal-actions">
-          <button class="pm-btn" @click="showGitModal = false" :disabled="gitInstalling">{{ t('common.cancel') }}</button>
+          <button class="pm-btn" @click="closeGitModal" :disabled="gitInstalling">{{ t('common.cancel') }}</button>
           <button
             class="pm-btn pm-btn-primary"
             :disabled="!gitUrl.trim() || gitInstalling"
             @click="installFromGit"
-          >{{ t('plugins.installFromGit') }}</button>
+          >{{ gitInstalling ? t('plugins.market.installing') : t('plugins.installFromGit') }}</button>
         </div>
       </div>
     </div>
 
-    <!-- Plugins dir hint -->
-    <div class="pm-hint">
-      {{ t('plugins.dropHint') }} <code>{{ pluginsDir }}</code>
-    </div>
-
-    <!-- Install result -->
+    <!-- Install / operation feedback -->
     <div v-if="installMsg" :class="['pm-msg', installMsg.success ? 'ok' : 'fail']">
       {{ installMsg.success ? '✓ ' : '✗ ' }}{{ installMsg.text }}
-    </div>
-
-    <!-- Plugin list -->
-    <div v-if="plugins.length === 0" class="pm-empty">
-      {{ t('plugins.noPlugins') }}
-    </div>
-    <div
-      v-for="p in plugins"
-      :key="p.manifest.id"
-      class="pm-card"
-      :class="{ disabled: !p.enabled }"
-    >
-      <div class="pm-card-info">
-        <div class="pm-card-name">
-          {{ p.manifest.name }}
-          <span class="pm-card-version">v{{ p.manifest.version }}</span>
-        </div>
-        <div class="pm-card-id">{{ p.manifest.id }}</div>
-        <div v-if="p.manifest.description" class="pm-card-desc">{{ p.manifest.description }}</div>
-        <div v-if="p.manifest.author" class="pm-card-author">by {{ p.manifest.author }}</div>
-      </div>
-      <div class="pm-card-actions">
-        <button
-          class="pm-btn pm-btn-sm"
-          :class="{ 'pm-btn-primary': !p.enabled }"
-          @click="toggleEnabled(p)"
-        >{{ p.enabled ? t('plugins.disable') : t('plugins.enable') }}</button>
-        <button
-          class="pm-btn pm-btn-sm pm-btn-danger"
-          @click="uninstall(p)"
-        >{{ t('plugins.uninstall') }}</button>
-      </div>
     </div>
 
     <!-- Restart hint -->
     <div v-if="needsRestart" class="pm-restart-hint">
       <Icon name="alert-triangle" :size="14" /> {{ t('plugins.restartHint') }}
     </div>
+
+    <!-- TAB 1: Installed Plugins -->
+    <template v-if="activeTab === 'installed'">
+      <div class="pm-hint">
+        {{ t('plugins.dropHint') }} <code>{{ pluginsDir }}</code>
+      </div>
+
+      <div v-if="plugins.length === 0" class="pm-empty">
+        {{ t('plugins.noPlugins') }}
+      </div>
+      <div
+        v-for="p in plugins"
+        :key="p.manifest.id"
+        class="pm-card-wrap"
+      >
+        <div class="pm-card" :class="{ disabled: !p.enabled }">
+          <div class="pm-card-info">
+            <div class="pm-card-name">
+              {{ p.manifest.name }}
+              <span class="pm-card-version">v{{ p.manifest.version }}</span>
+            </div>
+            <div class="pm-card-id">
+              <span>{{ p.manifest.id }}</span>
+              <span v-if="p.source" class="pm-card-source"> · {{ formatPluginSource(p.source) }}</span>
+            </div>
+            <div v-if="p.manifest.description" class="pm-card-desc">{{ p.manifest.description }}</div>
+            <div v-if="p.manifest.author" class="pm-card-author">by {{ p.manifest.author }}</div>
+          </div>
+          <div class="pm-card-actions">
+            <button
+              class="pm-btn pm-btn-sm"
+              :class="{ 'pm-btn-primary': !p.enabled }"
+              @click="toggleEnabled(p)"
+            >{{ p.enabled ? t('plugins.disable') : t('plugins.enable') }}</button>
+            <button
+              class="pm-btn pm-btn-sm"
+              @click="togglePluginVersions(p.manifest.id)"
+            >{{ expandedPluginVersions[p.manifest.id] ? t('plugins.versions.hide') : t('plugins.versions.show', { count: p.versionCount ?? 0 }) }}</button>
+            <button
+              class="pm-btn pm-btn-sm pm-btn-danger"
+              @click="uninstall(p)"
+            >{{ t('plugins.uninstall') }}</button>
+          </div>
+        </div>
+
+        <div v-if="expandedPluginVersions[p.manifest.id]" class="pm-versions-drawer">
+          <div class="pm-versions-head">
+            <span class="pm-versions-title">{{ t('plugins.versions.title', { name: p.manifest.name }) }}</span>
+            <span class="pm-versions-current">{{ t('plugins.versions.current', { version: p.manifest.version }) }}</span>
+          </div>
+          <div v-if="loadingPluginVersions[p.manifest.id]" class="pm-versions-empty">{{ t('common.loading') }}</div>
+          <div v-else-if="(pluginVersionsMap[p.manifest.id] ?? []).length === 0" class="pm-versions-empty">
+            {{ t('plugins.versions.empty') }}
+          </div>
+          <div v-else class="pm-versions-list">
+            <div
+              v-for="ver in pluginVersionsMap[p.manifest.id]"
+              :key="ver.versionKey"
+              class="pm-version-row"
+            >
+              <div class="pm-version-meta">
+                <span class="pm-version-tag">v{{ ver.version }}</span>
+                <span class="pm-version-time">{{ formatIsoTime(ver.archivedAt) }}</span>
+                <span v-if="ver.reason" class="pm-version-reason">{{ formatPluginReason(ver.reason) }}</span>
+                <span v-if="ver.source" class="pm-version-source">{{ formatPluginSource(ver.source) }}</span>
+              </div>
+              <div class="pm-version-actions">
+                <button
+                  class="pm-btn pm-btn-sm pm-btn-primary"
+                  :disabled="switchingVersionKey === ver.versionKey"
+                  @click="switchPluginToVersion(p.manifest.id, ver)"
+                >{{ switchingVersionKey === ver.versionKey ? t('plugins.versions.switching') : t('plugins.versions.switch') }}</button>
+                <button
+                  class="pm-btn pm-btn-sm pm-btn-danger"
+                  :disabled="switchingVersionKey === ver.versionKey"
+                  @click="removePluginVersion(p.manifest.id, ver)"
+                >{{ t('common.delete') }}</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </template>
+
+    <!-- TAB 2: Plugin Market -->
+    <template v-else-if="activeTab === 'market'">
+      <!-- Market source bar -->
+      <div class="pm-market-source-bar">
+        <div class="pm-market-source-summary">
+          <span class="pm-market-source-label">{{ t('plugins.market.sourceLabel') }}</span>
+          <span class="pm-market-source-active" :title="activeSourceSummary">
+            {{ activeSourceSummary }}
+          </span>
+          <span
+            v-if="marketFallbackNotice"
+            class="pm-market-fallback-pill"
+            :title="marketFallbackNotice"
+          >
+            {{ t('plugins.market.offlineFallback') }}
+          </span>
+        </div>
+        <div class="pm-market-source-actions">
+          <button class="pm-btn pm-btn-sm" @click="toggleSourceEditor">
+            <Icon name="settings" :size="12" /> {{ showSourceEditor ? t('common.collapse') : t('plugins.market.manageSources') }}
+          </button>
+          <button class="pm-btn pm-btn-sm" @click="resetMarketSources" :disabled="marketLoading">
+            <Icon name="rotate" :size="12" /> {{ t('plugins.market.resetDefault') }}
+          </button>
+          <button class="pm-btn pm-btn-sm" @click="loadMarket(true)" :disabled="marketLoading">
+            <Icon name="refresh" :size="12" /> {{ marketLoading ? t('common.loading') : t('plugins.market.refreshIndex') }}
+          </button>
+        </div>
+      </div>
+
+      <!-- Source manager drawer -->
+      <div v-if="showSourceEditor" class="pm-source-panel">
+        <div class="pm-source-list">
+          <div v-for="src in sourceDrafts" :key="src.id" class="pm-source-row">
+            <label class="pm-source-toggle" :title="src.enabled ? t('plugins.enable') : t('plugins.disable')">
+              <input type="checkbox" v-model="src.enabled" />
+            </label>
+            <input
+              v-model="src.name"
+              class="pm-input pm-source-name-input"
+              :placeholder="t('plugins.market.sourceNamePlaceholder')"
+            />
+            <input
+              v-model="src.url"
+              class="pm-input pm-source-url-input"
+              :placeholder="t('plugins.market.sourceUrlPlaceholder')"
+            />
+            <span v-if="src.builtin" class="pm-badge-muted">{{ t('plugins.market.builtinTag') }}</span>
+            <button
+              v-else
+              class="pm-btn pm-btn-sm pm-btn-danger"
+              @click="removeSourceRow(src.id)"
+              :title="t('common.delete')"
+            >
+              <Icon name="trash" :size="12" />
+            </button>
+          </div>
+        </div>
+
+        <div class="pm-source-add">
+          <input
+            v-model="newSourceName"
+            class="pm-input pm-source-name-input"
+            :placeholder="t('plugins.market.newSourceNamePlaceholder')"
+            @keydown.enter="addSourceRow"
+          />
+          <input
+            v-model="newSourceUrl"
+            class="pm-input pm-source-url-input"
+            :placeholder="t('plugins.market.newSourceUrlPlaceholder')"
+            @keydown.enter="addSourceRow"
+          />
+          <button class="pm-btn pm-btn-sm" @click="addSourceRow" :disabled="!newSourceUrl.trim()">
+            <Icon name="plus" :size="12" /> {{ t('common.add') }}
+          </button>
+        </div>
+
+        <div class="pm-source-footer">
+          <span class="pm-source-hint">{{ t('plugins.market.sourceHint') }}</span>
+          <div class="pm-source-footer-actions">
+            <button class="pm-btn pm-btn-sm" @click="useBuiltinOfflineSource">
+              {{ t('plugins.market.useBuiltin') }}
+            </button>
+            <button class="pm-btn pm-btn-sm pm-btn-primary" @click="saveSourceDrafts">
+              {{ t('common.save') }}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Quick install from Git HTTP URL -->
+      <div class="pm-git-quick-bar">
+        <div class="pm-git-quick-title">
+          <Icon name="git-branch" :size="13" />
+          <span>{{ t('plugins.market.quickGitLabel') }}</span>
+        </div>
+        <div class="pm-git-quick-inputs">
+          <input
+            v-model="quickGitUrl"
+            class="pm-input pm-git-quick-url"
+            :placeholder="t('plugins.market.quickGitPlaceholder')"
+            :disabled="quickGitInstalling"
+            @keydown.enter="installFromQuickGit"
+          />
+          <input
+            v-model="quickGitBranch"
+            class="pm-input pm-git-quick-branch"
+            :placeholder="t('plugins.branchPlaceholder')"
+            :disabled="quickGitInstalling"
+            @keydown.enter="installFromQuickGit"
+          />
+          <input
+            v-model="quickGitSubPath"
+            class="pm-input pm-git-quick-subpath"
+            :placeholder="t('plugins.market.quickGitSubPathPlaceholder')"
+            :disabled="quickGitInstalling"
+            @keydown.enter="installFromQuickGit"
+          />
+          <button
+            class="pm-btn pm-btn-sm pm-btn-primary"
+            :disabled="!quickGitUrl.trim() || quickGitInstalling"
+            @click="installFromQuickGit"
+          >
+            {{ quickGitInstalling ? t('plugins.market.installing') : t('plugins.market.quickGitInstall') }}
+          </button>
+        </div>
+      </div>
+
+      <!-- Source errors (for custom sources) -->
+      <div v-if="sourceErrors.length > 0" class="pm-source-errors">
+        <div v-for="err in sourceErrors" :key="err.sourceId" class="pm-source-error-item">
+          <Icon name="alert-triangle" :size="13" />
+          <span>{{ err.sourceName }}: {{ err.error }}</span>
+        </div>
+      </div>
+
+      <!-- Search & Tag Filters -->
+      <div class="pm-market-toolbar">
+        <div class="pm-search-box">
+          <Icon name="search" :size="13" />
+          <input
+            v-model="marketQuery"
+            class="pm-search-input"
+            :placeholder="t('plugins.market.searchPlaceholder')"
+          />
+          <button v-if="marketQuery" class="pm-search-clear" @click="marketQuery = ''" :aria-label="t('common.close')">
+            <Icon name="x" :size="12" />
+          </button>
+        </div>
+
+        <div v-if="availableTags.length > 0" class="pm-tag-filters">
+          <button
+            type="button"
+            class="pm-filter-pill"
+            :class="{ active: selectedTag === '' }"
+            @click="selectedTag = ''"
+          >
+            {{ t('plugins.market.allTags') }}
+          </button>
+          <button
+            v-for="tag in availableTags"
+            :key="tag"
+            type="button"
+            class="pm-filter-pill"
+            :class="{ active: selectedTag === tag }"
+            @click="selectedTag = selectedTag === tag ? '' : tag"
+          >
+            {{ tag }}
+          </button>
+        </div>
+      </div>
+
+      <!-- Market list -->
+      <div v-if="marketLoading && marketEntries.length === 0" class="pm-empty">
+        {{ t('common.loading') }}
+      </div>
+      <div v-else-if="filteredMarketEntries.length === 0" class="pm-empty">
+        {{ t('plugins.market.empty') }}
+      </div>
+
+      <div
+        v-for="entry in filteredMarketEntries"
+        :key="entry.id"
+        class="pm-card"
+      >
+        <div class="pm-card-info">
+          <div class="pm-card-name">
+            <span>{{ entry.name }}</span>
+            <span class="pm-card-version">v{{ entry.version }}</span>
+            <span v-if="entry.intranetOnly" class="pm-status-badge intranet">
+              {{ t('plugins.market.intranetTag') }}
+            </span>
+            <span v-if="entry.installed && !entry.updateAvailable" class="pm-status-badge installed">
+              {{ t('plugins.market.installed') }}
+            </span>
+            <span v-else-if="entry.updateAvailable" class="pm-status-badge update">
+              {{ t('plugins.market.updateBadge', { version: entry.installedVersion }) }}
+            </span>
+          </div>
+          <div class="pm-card-id">
+            <span>{{ entry.id }}</span>
+            <span v-if="entry.sourceName" class="pm-card-source"> · {{ entry.sourceName }}</span>
+          </div>
+          <div v-if="entry.description" class="pm-card-desc">{{ entry.description }}</div>
+          <div class="pm-card-meta-row">
+            <span v-if="entry.author" class="pm-card-author">by {{ entry.author }}</span>
+            <a
+              v-if="entry.homepage"
+              href="#"
+              class="pm-card-link"
+              @click.prevent="openHomepage(entry.homepage)"
+            >
+              <Icon name="external-link" :size="11" /> {{ t('plugins.market.homepage') }}
+            </a>
+          </div>
+          <div v-if="(entry.capabilities && entry.capabilities.length) || (entry.tags && entry.tags.length)" class="pm-card-badges">
+            <span v-for="cap in entry.capabilities ?? []" :key="'cap-' + cap" class="pm-cap-badge">
+              {{ capabilityLabel(cap) }}
+            </span>
+            <span v-for="tag in entry.tags ?? []" :key="'tag-' + tag" class="pm-tag-badge">
+              #{{ tag }}
+            </span>
+          </div>
+        </div>
+
+        <div class="pm-card-actions">
+          <template v-if="entry.intranetOnly && !entry.installed">
+            <button
+              class="pm-btn pm-btn-sm pm-btn-primary"
+              @click="openCustomGitForEntry(entry)"
+            >
+              {{ t('plugins.market.installWithCustomUrl') }}
+            </button>
+            <button
+              class="pm-btn pm-btn-sm"
+              :disabled="installingId === entry.id"
+              @click="installMarketPlugin(entry)"
+            >
+              {{ installingId === entry.id ? t('plugins.market.installing') : t('plugins.market.install') }}
+            </button>
+          </template>
+          <button
+            v-else-if="!entry.installed"
+            class="pm-btn pm-btn-sm pm-btn-primary"
+            :disabled="installingId === entry.id"
+            @click="installMarketPlugin(entry)"
+          >
+            {{ installingId === entry.id ? t('plugins.market.installing') : t('plugins.market.install') }}
+          </button>
+          <template v-else-if="entry.updateAvailable">
+            <button
+              class="pm-btn pm-btn-sm pm-btn-primary"
+              :disabled="installingId === entry.id"
+              @click="installMarketPlugin(entry)"
+            >
+              {{ installingId === entry.id ? t('plugins.market.updating') : t('plugins.market.update') }}
+            </button>
+            <button
+              v-if="entry.intranetOnly"
+              class="pm-btn pm-btn-sm"
+              @click="openCustomGitForEntry(entry)"
+            >
+              {{ t('plugins.market.installWithCustomUrl') }}
+            </button>
+          </template>
+          <template v-else>
+            <button
+              class="pm-btn pm-btn-sm"
+              @click="activeTab = 'installed'"
+            >
+              {{ t('plugins.market.manageInstalled') }}
+            </button>
+            <button
+              v-if="entry.intranetOnly"
+              class="pm-btn pm-btn-sm"
+              @click="openCustomGitForEntry(entry)"
+            >
+              {{ t('plugins.market.installWithCustomUrl') }}
+            </button>
+            <button
+              v-else
+              class="pm-btn pm-btn-sm"
+              :disabled="installingId === entry.id"
+              @click="installMarketPlugin(entry)"
+            >
+              {{ installingId === entry.id ? t('plugins.market.installing') : t('plugins.market.reinstall') }}
+            </button>
+          </template>
+        </div>
+      </div>
+    </template>
+
+    <!-- TAB 3: Userscripts -->
+    <template v-else-if="activeTab === 'userscripts'">
+      <UserscriptsSettingsSection @updated="onUserscriptsUpdated" />
+    </template>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import type {
+  PluginCapability,
+  PluginInstallSourceInfo,
+  PluginMarketEntry,
+  PluginMarketSource,
+  PluginMarketSourceResult,
+  PluginVersionEntry
+} from '@shared/plugins'
+import type { PluginManagerTab } from '../stores/ui'
 import Icon from './ui/Icon.vue'
+import UserscriptsSettingsSection from './UserscriptsSettingsSection.vue'
+
+const props = withDefaults(defineProps<{
+  initialTab?: PluginManagerTab
+}>(), {
+  initialTab: 'installed'
+})
 
 const { t } = useI18n()
 
@@ -112,49 +537,391 @@ interface PluginEntry {
     mainMain?: string
   }
   enabled: boolean
+  source?: PluginInstallSourceInfo
+  versionCount?: number
 }
 
+const expandedPluginVersions = ref<Record<string, boolean>>({})
+const loadingPluginVersions = ref<Record<string, boolean>>({})
+const pluginVersionsMap = ref<Record<string, PluginVersionEntry[]>>({})
+const switchingVersionKey = ref<string | null>(null)
+
+const activeTab = ref<PluginManagerTab>(props.initialTab ?? 'installed')
+const userscriptsCount = ref<number | null>(null)
 const plugins = ref<PluginEntry[]>([])
 const pluginsDir = ref('')
 const installMsg = ref<{ success: boolean; text: string } | null>(null)
 const needsRestart = ref(false)
 const showGitModal = ref(false)
 const gitUrl = ref('')
+const gitBranch = ref('')
 const gitSubPath = ref('')
+const gitTargetPluginName = ref('')
 const gitInstalling = ref(false)
 
+// Quick Git HTTP install bar inside market tab
+const quickGitUrl = ref('')
+const quickGitBranch = ref('')
+const quickGitSubPath = ref('')
+const quickGitInstalling = ref(false)
+
+// Market state
+const marketLoading = ref(false)
+const marketLoaded = ref(false)
+const marketEntries = ref<PluginMarketEntry[]>([])
+const marketSources = ref<PluginMarketSource[]>([])
+const sourceResults = ref<PluginMarketSourceResult[]>([])
+const sourceDrafts = ref<PluginMarketSource[]>([])
+const showSourceEditor = ref(false)
+const newSourceName = ref('')
+const newSourceUrl = ref('')
+const marketQuery = ref('')
+const selectedTag = ref('')
+const installingId = ref<string | null>(null)
+
+let unsubPluginChanged: (() => void) | null = null
+
+const activeSourceSummary = computed(() => {
+  const enabled = marketSources.value.filter((s) => s.enabled)
+  if (enabled.length === 0) return t('plugins.market.noActiveSource')
+  if (enabled.length === 1) return `${enabled[0].name} (${enabled[0].url})`
+  return t('plugins.market.multipleSources', { count: enabled.length, first: enabled[0].name })
+})
+
+const marketFallbackNotice = computed(() => {
+  const fb = sourceResults.value.find((s) => s.usedFallback && s.error)
+  return fb ? `${fb.sourceName}: ${fb.error}` : ''
+})
+
+const sourceErrors = computed(() =>
+  sourceResults.value.filter((s) => !s.ok && !s.usedFallback && s.error)
+)
+
+const availableTags = computed(() => {
+  const counts = new Map<string, number>()
+  for (const entry of marketEntries.value) {
+    for (const tag of entry.tags ?? []) {
+      counts.set(tag, (counts.get(tag) ?? 0) + 1)
+    }
+  }
+  return Array.from(counts.entries())
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 10)
+    .map(([tag]) => tag)
+})
+
+const filteredMarketEntries = computed(() => {
+  const q = marketQuery.value.trim().toLowerCase()
+  const tag = selectedTag.value.trim().toLowerCase()
+  return marketEntries.value.filter((entry) => {
+    if (tag) {
+      const hasTag = (entry.tags ?? []).some((item) => item.toLowerCase() === tag)
+      if (!hasTag) return false
+    }
+    if (q) {
+      const hay = `${entry.id} ${entry.name} ${entry.description ?? ''} ${entry.author ?? ''} ${(entry.tags ?? []).join(' ')}`.toLowerCase()
+      if (!hay.includes(q)) return false
+    }
+    return true
+  })
+})
+
+function capabilityLabel(cap: PluginCapability): string {
+  const map: Record<PluginCapability, string> = {
+    mcpServers: 'MCP',
+    skills: 'Skills',
+    rules: 'Rules',
+    globalPanel: 'App Panel',
+    rightPanel: 'Side Panel',
+    tab: 'Tab',
+    mainProcess: 'Main'
+  }
+  return map[cap] ?? cap
+}
+
+function showFeedback(success: boolean, text: string) {
+  installMsg.value = { success, text }
+  setTimeout(() => {
+    if (installMsg.value?.text === text) installMsg.value = null
+  }, 5000)
+}
+
+function formatIsoTime(iso: string): string {
+  const ts = Date.parse(iso)
+  if (!Number.isFinite(ts)) return iso
+  return new Date(ts).toLocaleString()
+}
+
+function formatPluginSource(src: PluginInstallSourceInfo): string {
+  if (src.type === 'git') {
+    const branch = src.branch ? `#${src.branch}` : ''
+    const sub = src.subPath ? ` (${src.subPath})` : ''
+    return `${src.url ?? ''}${branch}${sub}`
+  }
+  return src.dirPath ?? ''
+}
+
+function formatPluginReason(reason: string): string {
+  const map: Record<string, string> = {
+    'market-upgrade': t('plugins.versions.reasonMarketUpgrade'),
+    'reinstall-git': t('plugins.versions.reasonReinstallGit'),
+    'reinstall-dir': t('plugins.versions.reasonReinstallDir'),
+    'before-switch': t('plugins.versions.reasonBeforeSwitch')
+  }
+  return map[reason] ?? reason
+}
+
+async function fetchPluginVersions(pluginId: string) {
+  loadingPluginVersions.value[pluginId] = true
+  try {
+    pluginVersionsMap.value[pluginId] = await window.electronAPI.pluginVersions(pluginId)
+  } finally {
+    loadingPluginVersions.value[pluginId] = false
+  }
+}
+
+async function togglePluginVersions(pluginId: string) {
+  const next = !expandedPluginVersions.value[pluginId]
+  expandedPluginVersions.value[pluginId] = next
+  if (next) {
+    await fetchPluginVersions(pluginId)
+  }
+}
+
+async function switchPluginToVersion(pluginId: string, ver: PluginVersionEntry) {
+  if (switchingVersionKey.value) return
+  switchingVersionKey.value = ver.versionKey
+  try {
+    const res = await window.electronAPI.pluginSwitchVersion(pluginId, ver.versionKey)
+    if (res.success) {
+      showFeedback(true, t('plugins.versions.switched', { id: pluginId, version: res.version ?? ver.version }))
+      needsRestart.value = true
+      window.dispatchEvent(new CustomEvent('mir-plugin-enable', { detail: pluginId }))
+      await Promise.all([load(), fetchPluginVersions(pluginId)])
+      if (marketLoaded.value) await loadMarket(false)
+    } else {
+      showFeedback(false, res.error || 'Switch version failed')
+    }
+  } finally {
+    switchingVersionKey.value = null
+  }
+}
+
+async function removePluginVersion(pluginId: string, ver: PluginVersionEntry) {
+  if (!confirm(t('plugins.versions.deleteConfirm', { version: ver.version }))) return
+  const res = await window.electronAPI.pluginDeleteVersion(pluginId, ver.versionKey)
+  if (res.success) {
+    await Promise.all([load(), fetchPluginVersions(pluginId)])
+  } else {
+    showFeedback(false, res.error || 'Delete version failed')
+  }
+}
+
 async function load() {
-  plugins.value = await window.electronAPI.pluginList() as PluginEntry[]
-  pluginsDir.value = await window.electronAPI.pluginPluginsDir() as string
+  plugins.value = (await window.electronAPI.pluginList()) as PluginEntry[]
+  pluginsDir.value = (await window.electronAPI.pluginPluginsDir()) as string
+  for (const id of Object.keys(expandedPluginVersions.value)) {
+    if (expandedPluginVersions.value[id]) {
+      void fetchPluginVersions(id)
+    }
+  }
+}
+
+async function loadSources() {
+  marketSources.value = await window.electronAPI.pluginMarketSourcesGet()
+  sourceDrafts.value = marketSources.value.map((s) => ({ ...s }))
+}
+
+async function loadMarket(forceRefresh = false) {
+  marketLoading.value = true
+  try {
+    await loadSources()
+    const res = await window.electronAPI.pluginMarketList({ forceRefresh })
+    marketEntries.value = res.entries
+    sourceResults.value = res.sources
+    marketLoaded.value = true
+  } catch (err: any) {
+    showFeedback(false, err?.message ? String(err.message) : String(err))
+  } finally {
+    marketLoading.value = false
+  }
+}
+
+function switchToMarket() {
+  activeTab.value = 'market'
+  if (!marketLoaded.value) {
+    void loadMarket(false)
+  }
+}
+
+function switchToUserscripts() {
+  activeTab.value = 'userscripts'
+  void loadUserscriptsCount()
+}
+
+async function loadUserscriptsCount() {
+  try {
+    const list = await window.electronAPI.userscriptsList()
+    userscriptsCount.value = list.length
+  } catch {
+    // ignore
+  }
+}
+
+function onUserscriptsUpdated(count: number) {
+  userscriptsCount.value = count
+}
+
+function applyTab(tab: PluginManagerTab) {
+  if (tab === 'market') {
+    switchToMarket()
+  } else if (tab === 'userscripts') {
+    switchToUserscripts()
+  } else {
+    activeTab.value = 'installed'
+  }
+}
+
+function onTabSwitchEvent(e: Event) {
+  const tab = (e as CustomEvent<PluginManagerTab>).detail
+  if (tab === 'installed' || tab === 'market' || tab === 'userscripts') {
+    applyTab(tab)
+  }
+}
+
+watch(() => props.initialTab, (tab) => {
+  if (tab) applyTab(tab)
+})
+
+function toggleSourceEditor() {
+  showSourceEditor.value = !showSourceEditor.value
+  if (showSourceEditor.value) {
+    sourceDrafts.value = marketSources.value.map((s) => ({ ...s }))
+  }
+}
+
+function addSourceRow() {
+  const url = newSourceUrl.value.trim()
+  if (!url) return
+  const name = newSourceName.value.trim() || url
+  sourceDrafts.value.push({
+    id: `custom-${Date.now()}`,
+    name,
+    url,
+    enabled: true
+  })
+  newSourceName.value = ''
+  newSourceUrl.value = ''
+}
+
+function removeSourceRow(id: string) {
+  sourceDrafts.value = sourceDrafts.value.filter((s) => s.id !== id)
+}
+
+async function saveSourceDrafts() {
+  // If user typed something in the add inputs without clicking Add, include it conveniently
+  if (newSourceUrl.value.trim()) {
+    addSourceRow()
+  }
+  const saved = await window.electronAPI.pluginMarketSourcesSave(
+    sourceDrafts.value.map((s) => ({
+      id: s.id,
+      name: s.name,
+      url: s.url,
+      enabled: s.enabled,
+      ...(s.builtin ? { builtin: true } : {})
+    }))
+  )
+  marketSources.value = saved
+  sourceDrafts.value = saved.map((s) => ({ ...s }))
+  showSourceEditor.value = false
+  await loadMarket(true)
+}
+
+async function useBuiltinOfflineSource() {
+  const updated = [
+    {
+      id: 'official-builtin',
+      name: t('plugins.market.builtinSourceName'),
+      url: 'builtin://default',
+      enabled: true,
+      builtin: true
+    }
+  ]
+  const saved = await window.electronAPI.pluginMarketSourcesSave(updated)
+  marketSources.value = saved
+  sourceDrafts.value = saved.map((s) => ({ ...s }))
+  showSourceEditor.value = false
+  await loadMarket(true)
+}
+
+async function resetMarketSources() {
+  const reset = await window.electronAPI.pluginMarketSourcesReset()
+  marketSources.value = reset
+  sourceDrafts.value = reset.map((s) => ({ ...s }))
+  showSourceEditor.value = false
+  await loadMarket(true)
+}
+
+async function installMarketPlugin(entry: PluginMarketEntry) {
+  if (installingId.value) return
+  installingId.value = entry.id
+  try {
+    const result = await window.electronAPI.pluginMarketInstall(entry)
+    if (result.success) {
+      showFeedback(true, t('plugins.installed', { id: result.pluginId ?? entry.id }))
+      needsRestart.value = true
+      if (result.pluginId) {
+        window.dispatchEvent(new CustomEvent('mir-plugin-enable', { detail: result.pluginId }))
+      }
+      await Promise.all([load(), loadMarket(false)])
+    } else {
+      showFeedback(false, result.error || 'Installation failed')
+    }
+  } finally {
+    installingId.value = null
+  }
+}
+
+function openHomepage(url?: string) {
+  if (url) window.open(url, '_blank', 'noopener')
 }
 
 async function installFromDir() {
   const dir = await window.electronAPI.openFolder()
   if (!dir) return
-  const result = await window.electronAPI.pluginInstall(dir) as { success: boolean; error?: string; pluginId?: string }
+  const result = (await window.electronAPI.pluginInstall(dir)) as {
+    success: boolean
+    error?: string
+    pluginId?: string
+  }
   if (result.success) {
-    installMsg.value = { success: true, text: t('plugins.installed', { id: result.pluginId }) }
+    showFeedback(true, t('plugins.installed', { id: result.pluginId }))
     needsRestart.value = true
     if (result.pluginId) {
       window.dispatchEvent(new CustomEvent('mir-plugin-enable', { detail: result.pluginId }))
     }
   } else {
-    installMsg.value = { success: false, text: result.error || 'Installation failed' }
+    showFeedback(false, result.error || 'Installation failed')
   }
   await load()
-  setTimeout(() => { installMsg.value = null }, 5000)
+  if (marketLoaded.value) await loadMarket(false)
 }
 
 async function uninstall(p: PluginEntry) {
   if (!confirm(t('plugins.uninstallConfirm', { name: p.manifest.name }))) return
-  const result = await window.electronAPI.pluginUninstall(p.manifest.id) as { success: boolean; error?: string }
+  const result = (await window.electronAPI.pluginUninstall(p.manifest.id)) as {
+    success: boolean
+    error?: string
+  }
   if (result.success) {
     needsRestart.value = true
     window.dispatchEvent(new CustomEvent('mir-plugin-disable', { detail: p.manifest.id }))
   } else {
-    installMsg.value = { success: false, text: result.error || 'Uninstall failed' }
+    showFeedback(false, result.error || 'Uninstall failed')
   }
   await load()
+  if (marketLoaded.value) await loadMarket(false)
 }
 
 async function toggleEnabled(p: PluginEntry) {
@@ -167,6 +934,7 @@ async function toggleEnabled(p: PluginEntry) {
   }
   needsRestart.value = true
   await load()
+  if (marketLoaded.value) await loadMarket(false)
 }
 
 function openFolder() {
@@ -175,24 +943,72 @@ function openFolder() {
   }
 }
 
+function closeGitModal() {
+  if (gitInstalling.value) return
+  showGitModal.value = false
+  gitTargetPluginName.value = ''
+}
+
+function openCustomGitForEntry(entry: PluginMarketEntry) {
+  gitTargetPluginName.value = entry.name
+  gitUrl.value = ''
+  gitBranch.value = entry.branch ?? ''
+  gitSubPath.value = entry.subPath ?? ''
+  showGitModal.value = true
+}
+
+async function installFromQuickGit() {
+  const url = quickGitUrl.value.trim()
+  if (!url || quickGitInstalling.value) return
+  quickGitInstalling.value = true
+  try {
+    const result = (await window.electronAPI.pluginInstallGit(
+      url,
+      quickGitSubPath.value.trim(),
+      quickGitBranch.value.trim() || undefined
+    )) as { success: boolean; error?: string; pluginId?: string }
+    if (result.success) {
+      showFeedback(true, t('plugins.installed', { id: result.pluginId }))
+      needsRestart.value = true
+      if (result.pluginId) {
+        window.dispatchEvent(new CustomEvent('mir-plugin-enable', { detail: result.pluginId }))
+      }
+      quickGitUrl.value = ''
+      quickGitBranch.value = ''
+      quickGitSubPath.value = ''
+      await Promise.all([load(), loadMarket(false)])
+    } else {
+      showFeedback(false, result.error || 'Installation failed')
+    }
+  } finally {
+    quickGitInstalling.value = false
+  }
+}
+
 async function installFromGit() {
   if (!gitUrl.value.trim() || gitInstalling.value) return
   gitInstalling.value = true
-  const result = await window.electronAPI.pluginInstallGit(gitUrl.value.trim(), gitSubPath.value.trim()) as { success: boolean; error?: string; pluginId?: string }
+  const result = (await window.electronAPI.pluginInstallGit(
+    gitUrl.value.trim(),
+    gitSubPath.value.trim(),
+    gitBranch.value.trim() || undefined
+  )) as { success: boolean; error?: string; pluginId?: string }
   gitInstalling.value = false
   if (result.success) {
-    installMsg.value = { success: true, text: t('plugins.installed', { id: result.pluginId }) }
+    showFeedback(true, t('plugins.installed', { id: result.pluginId }))
     needsRestart.value = true
     if (result.pluginId) {
       window.dispatchEvent(new CustomEvent('mir-plugin-enable', { detail: result.pluginId }))
     }
     showGitModal.value = false
     gitUrl.value = ''
+    gitBranch.value = ''
     gitSubPath.value = ''
+    gitTargetPluginName.value = ''
     await load()
-    setTimeout(() => { installMsg.value = null }, 5000)
+    if (marketLoaded.value) await loadMarket(false)
   } else {
-    installMsg.value = { success: false, text: result.error || 'Installation failed' }
+    showFeedback(false, result.error || 'Installation failed')
   }
 }
 
@@ -206,11 +1022,27 @@ async function reload() {
     }
   }
   await load()
-  installMsg.value = { success: true, text: t('plugins.reloaded', 'Plugins reloaded') }
+  showFeedback(true, t('plugins.reloaded', 'Plugins reloaded'))
 }
 
 onMounted(() => {
-  load()
+  void load()
+  void loadSources()
+  void loadUserscriptsCount()
+  if (activeTab.value === 'market') {
+    void loadMarket(false)
+  }
+  window.addEventListener('mir-plugin-manager-tab', onTabSwitchEvent)
+  unsubPluginChanged = window.electronAPI.onPluginChanged(() => {
+    void load()
+    if (marketLoaded.value) void loadMarket(false)
+  })
+})
+
+onUnmounted(() => {
+  window.removeEventListener('mir-plugin-manager-tab', onTabSwitchEvent)
+  unsubPluginChanged?.()
+  unsubPluginChanged = null
 })
 </script>
 
@@ -218,7 +1050,7 @@ onMounted(() => {
 .plugin-manager {
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 16px;
   padding: 24px;
   height: 100%;
   overflow: auto;
@@ -230,9 +1062,56 @@ onMounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.pm-header-left {
+  display: flex;
+  align-items: center;
+  gap: 16px;
 }
 .pm-title { font-size: var(--text-xl); line-height: var(--leading-xl); font-weight: 600; }
-.pm-header-actions { display: flex; gap: 8px; }
+.pm-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+}
+.pm-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border-radius: var(--radius-md);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  transition: background var(--transition-fast) ease, color var(--transition-fast) ease;
+}
+.pm-tab-btn:hover { color: var(--text-primary); }
+.pm-tab-btn.active {
+  background: var(--bg-elevated, var(--bg-tertiary));
+  color: var(--text-primary);
+  box-shadow: var(--shadow-1);
+}
+.pm-tab-count {
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: var(--text-3xs, 10px);
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+}
+.pm-tab-btn.active .pm-tab-count {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+.pm-header-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .pm-hint {
   font-size: var(--text-sm);
   color: var(--text-secondary);
@@ -267,15 +1146,82 @@ onMounted(() => {
 }
 .pm-card.disabled { opacity: 0.5; }
 .pm-card-info { flex: 1; min-width: 0; }
-.pm-card-name { font-weight: 600; font-size: var(--text-base); line-height: var(--leading-base); }
-.pm-card-version { font-weight: 400; font-size: var(--text-xs); color: var(--text-faint); margin-left: 6px; }
+.pm-card-name {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-weight: 600;
+  font-size: var(--text-base);
+  line-height: var(--leading-base);
+}
+.pm-card-version { font-weight: 400; font-size: var(--text-xs); color: var(--text-faint); }
 .pm-card-id { font-size: var(--text-xs); color: var(--text-faint); font-family: var(--font-mono); margin-top: 2px; }
-.pm-card-desc { font-size: var(--text-sm); color: var(--text-secondary); margin-top: 6px; }
-.pm-card-author { font-size: var(--text-xs); color: var(--text-faint); margin-top: 4px; }
-.pm-card-actions { display: flex; flex-direction: column; gap: 4px; flex-shrink: 0; }
+.pm-card-source { font-family: var(--font-sans, inherit); color: var(--text-faint); }
+.pm-card-desc { font-size: var(--text-sm); color: var(--text-secondary); margin-top: 6px; line-height: 1.5; }
+.pm-card-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 6px;
+  flex-wrap: wrap;
+}
+.pm-card-author { font-size: var(--text-xs); color: var(--text-faint); }
+.pm-card-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--text-xs);
+  color: var(--accent-strong);
+  text-decoration: none;
+}
+.pm-card-link:hover { text-decoration: underline; }
+.pm-card-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.pm-cap-badge,
+.pm-tag-badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: var(--text-xs);
+  border: 1px solid var(--border-subtle);
+}
+.pm-cap-badge {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  border-color: transparent;
+}
+.pm-tag-badge {
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+}
+.pm-status-badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: var(--text-xs);
+  font-weight: 500;
+}
+.pm-status-badge.installed {
+  background: var(--success-soft);
+  color: var(--text-success);
+}
+.pm-status-badge.update {
+  background: var(--warning-soft);
+  color: var(--text-warning);
+}
+.pm-status-badge.intranet {
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-subtle);
+}
+.pm-card-actions { display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; }
 .pm-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
   padding: 7px 14px;
   background: var(--bg-tertiary);
@@ -286,12 +1232,13 @@ onMounted(() => {
   font-size: var(--text-sm);
   white-space: nowrap;
 }
-.pm-btn:hover { background: var(--bg-hover); }
-.pm-btn-sm { padding: 3px 10px; font-size: var(--text-xs); }
+.pm-btn:hover:not(:disabled) { background: var(--bg-hover); }
+.pm-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.pm-btn-sm { padding: 4px 10px; font-size: var(--text-xs); }
 .pm-btn-primary { background: var(--text-primary); color: var(--bg-primary); border-color: transparent; font-weight: 600; }
-.pm-btn-primary:hover { opacity: 0.9; }
+.pm-btn-primary:hover:not(:disabled) { opacity: 0.9; background: var(--text-primary); }
 .pm-btn-danger { color: var(--text-danger); }
-.pm-btn-danger:hover { background: var(--danger-soft); }
+.pm-btn-danger:hover:not(:disabled) { background: var(--danger-soft); }
 .pm-restart-hint {
   display: flex;
   align-items: center;
@@ -301,6 +1248,316 @@ onMounted(() => {
   color: var(--text-warning);
   border-radius: var(--radius-sm);
   font-size: var(--text-sm);
+}
+
+/* Market source bar & drawer */
+.pm-market-source-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  flex-wrap: wrap;
+}
+.pm-market-source-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+  flex-wrap: wrap;
+}
+.pm-market-source-label {
+  font-size: var(--text-xs);
+  color: var(--text-faint);
+  flex-shrink: 0;
+}
+.pm-market-source-active {
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 480px;
+}
+.pm-market-fallback-pill {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: var(--text-xs);
+  background: var(--warning-soft);
+  color: var(--text-warning);
+}
+.pm-market-source-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.pm-source-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+}
+.pm-source-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pm-source-row,
+.pm-source-add {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.pm-source-toggle {
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+}
+.pm-source-name-input {
+  width: 170px;
+  flex-shrink: 0;
+}
+.pm-source-url-input {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+.pm-badge-muted {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: var(--text-xs);
+  background: var(--bg-tertiary);
+  color: var(--text-faint);
+  flex-shrink: 0;
+}
+.pm-source-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-hairline, var(--border-subtle));
+}
+.pm-source-hint {
+  font-size: var(--text-xs);
+  color: var(--text-faint);
+}
+.pm-source-footer-actions {
+  display: flex;
+  gap: 8px;
+}
+.pm-source-errors {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pm-source-error-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--danger-soft);
+  color: var(--text-danger);
+  font-size: var(--text-xs);
+}
+
+/* Quick Git HTTP install bar */
+.pm-git-quick-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+.pm-git-quick-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+.pm-git-quick-inputs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pm-git-quick-url {
+  flex: 1;
+  min-width: 240px;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+.pm-git-quick-branch {
+  width: 110px;
+  font-size: var(--text-xs);
+}
+.pm-git-quick-subpath {
+  width: 140px;
+  font-size: var(--text-xs);
+}
+
+/* Search & Tag filters */
+.pm-market-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.pm-search-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  min-width: 240px;
+  flex: 1;
+  max-width: 360px;
+  color: var(--text-faint);
+}
+.pm-search-input {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: none;
+  outline: none;
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+}
+.pm-search-clear {
+  background: transparent;
+  border: none;
+  color: var(--text-faint);
+  cursor: pointer;
+  padding: 2px;
+  display: inline-flex;
+  align-items: center;
+}
+.pm-search-clear:hover { color: var(--text-primary); }
+.pm-tag-filters {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.pm-filter-pill {
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: var(--text-xs);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-subtle);
+  cursor: pointer;
+}
+.pm-filter-pill:hover { color: var(--text-primary); }
+.pm-filter-pill.active {
+  background: var(--text-primary);
+  color: var(--bg-primary);
+  border-color: transparent;
+}
+
+.pm-card-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pm-versions-drawer {
+  padding: 12px 14px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pm-versions-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--text-xs);
+}
+.pm-versions-title {
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.pm-versions-current {
+  color: var(--text-faint);
+  font-family: var(--font-mono);
+}
+.pm-versions-empty {
+  font-size: var(--text-xs);
+  color: var(--text-faint);
+  padding: 6px 0;
+}
+.pm-versions-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pm-version-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  background: var(--bg-tertiary);
+  border-radius: var(--radius-sm);
+  flex-wrap: wrap;
+}
+.pm-version-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1;
+}
+.pm-version-tag {
+  font-weight: 600;
+  font-size: var(--text-xs);
+  font-family: var(--font-mono);
+  color: var(--accent-strong);
+}
+.pm-version-time,
+.pm-version-reason,
+.pm-version-source {
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+.pm-version-reason {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-secondary);
+}
+.pm-version-source {
+  font-family: var(--font-mono);
+  color: var(--text-faint);
+  word-break: break-all;
+}
+.pm-version-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 .pm-modal-overlay {
   position: fixed;
@@ -325,7 +1582,16 @@ onMounted(() => {
   gap: 18px;
 }
 .pm-modal-title { font-size: var(--text-lg); line-height: var(--leading-lg); font-weight: 600; display: flex; align-items: center; gap: 8px; }
+.pm-modal-hint {
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  padding: 8px 10px;
+  background: var(--bg-tertiary);
+  border-radius: var(--radius-sm);
+}
 .pm-modal-field { display: flex; flex-direction: column; gap: 4px; }
+.pm-modal-field-row { display: flex; gap: 10px; }
+.pm-modal-field-half { flex: 1; min-width: 0; }
 .pm-modal-field label { font-size: var(--text-xs); color: var(--text-secondary); }
 .pm-input {
   padding: 7px 12px;

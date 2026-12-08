@@ -44,34 +44,74 @@
     </div>
 
     <div v-else class="userscripts-list">
-      <div v-for="script in scripts" :key="script.id" class="us-card" :class="{ disabled: !script.enabled }">
-        <div class="us-card-main">
-          <div class="us-card-title-row">
-            <span class="us-card-name">{{ script.meta.name }}</span>
-            <span v-if="script.meta.version" class="us-card-version">v{{ script.meta.version }}</span>
-            <span v-if="script.meta.namespace" class="us-card-ns">{{ script.meta.namespace }}</span>
+      <div v-for="script in scripts" :key="script.id" class="us-card-wrap">
+        <div class="us-card" :class="{ disabled: !script.enabled }">
+          <div class="us-card-main">
+            <div class="us-card-title-row">
+              <span class="us-card-name">{{ script.meta.name }}</span>
+              <span v-if="script.meta.version" class="us-card-version">v{{ script.meta.version }}</span>
+              <span v-if="script.meta.namespace" class="us-card-ns">{{ script.meta.namespace }}</span>
+            </div>
+            <p v-if="script.meta.description" class="us-card-desc">{{ script.meta.description }}</p>
+            <div class="us-card-meta">
+              <span v-if="script.meta.author">{{ t('userscripts.author') }}: {{ script.meta.author }}</span>
+              <span>{{ t('userscripts.matchCount', { count: script.meta.matches.length + script.meta.includes.length }) }}</span>
+              <span>{{ t('userscripts.size', { size: formatSize(script.size) }) }}</span>
+            </div>
+            <div v-if="script.cacheError" class="us-card-warn">{{ script.cacheError }}</div>
           </div>
-          <p v-if="script.meta.description" class="us-card-desc">{{ script.meta.description }}</p>
-          <div class="us-card-meta">
-            <span v-if="script.meta.author">{{ t('userscripts.author') }}: {{ script.meta.author }}</span>
-            <span>{{ t('userscripts.matchCount', { count: script.meta.matches.length + script.meta.includes.length }) }}</span>
-            <span>{{ t('userscripts.size', { size: formatSize(script.size) }) }}</span>
+
+          <div class="us-card-actions">
+            <label class="us-toggle" :title="t('userscripts.enable')">
+              <input role="switch" type="checkbox" :checked="script.enabled" @change="toggle(script, $event)" />
+              <span>{{ t('userscripts.enabled') }}</span>
+            </label>
+            <button class="us-btn us-btn-sm" :disabled="busy" @click="edit(script)">{{ t('common.edit') }}</button>
+            <button class="us-btn us-btn-sm" :disabled="busy" @click="toggleHistory(script)">
+              {{ expandedHistory[script.id] ? t('userscripts.history.hide') : t('userscripts.history.show', { count: backupCounts[script.id] ?? 0 }) }}
+            </button>
+            <button class="us-btn us-btn-sm" :disabled="busy" @click="refreshCache(script)">
+              {{ t('userscripts.refreshCache') }}
+            </button>
+            <button class="us-btn us-btn-sm us-btn-danger" :disabled="busy" @click="remove(script)">
+              {{ t('common.delete') }}
+            </button>
           </div>
-          <div v-if="script.cacheError" class="us-card-warn">{{ script.cacheError }}</div>
         </div>
 
-        <div class="us-card-actions">
-          <label class="us-toggle" :title="t('userscripts.enable')">
-            <input role="switch" type="checkbox" :checked="script.enabled" @change="toggle(script, $event)" />
-            <span>{{ t('userscripts.enabled') }}</span>
-          </label>
-          <button class="us-btn us-btn-sm" :disabled="busy" @click="edit(script)">{{ t('common.edit') }}</button>
-          <button class="us-btn us-btn-sm" :disabled="busy" @click="refreshCache(script)">
-            {{ t('userscripts.refreshCache') }}
-          </button>
-          <button class="us-btn us-btn-sm us-btn-danger" :disabled="busy" @click="remove(script)">
-            {{ t('common.delete') }}
-          </button>
+        <div v-if="expandedHistory[script.id]" class="us-history-drawer">
+          <div class="us-history-head">
+            <span class="us-history-title">{{ t('userscripts.history.title', { name: script.meta.name }) }}</span>
+            <button class="us-btn us-btn-sm" :disabled="busy" @click="createManualSnapshot(script)">
+              {{ t('userscripts.history.snapshotNow') }}
+            </button>
+          </div>
+          <div v-if="loadingHistory[script.id]" class="us-history-empty">{{ t('common.loading') }}</div>
+          <div v-else-if="(historyByScript[script.id] ?? []).length === 0" class="us-history-empty">
+            {{ t('userscripts.history.empty') }}
+          </div>
+          <div v-else class="us-history-list">
+            <div v-for="bk in historyByScript[script.id]" :key="bk.backupId" class="us-history-row">
+              <div class="us-history-meta">
+                <span class="us-history-ver">{{ bk.version ? `v${bk.version}` : t('userscripts.history.noVersion') }}</span>
+                <span class="us-history-time">{{ formatBackupTime(bk.createdAt) }}</span>
+                <span v-if="bk.reason" class="us-history-reason">{{ formatBackupReason(bk.reason) }}</span>
+                <span class="us-history-size">{{ formatSize(bk.size) }}</span>
+              </div>
+              <div class="us-history-actions">
+                <button class="us-btn us-btn-sm" :disabled="busy" @click="previewBackup(bk)">
+                  {{ previewingBackupId === bk.backupId ? t('common.collapse') : t('userscripts.history.preview') }}
+                </button>
+                <button class="us-btn us-btn-sm us-btn-primary" :disabled="busy" @click="restoreBackup(script, bk)">
+                  {{ t('userscripts.history.restore') }}
+                </button>
+                <button class="us-btn us-btn-sm us-btn-danger" :disabled="busy" @click="deleteBackup(script, bk)">
+                  {{ t('common.delete') }}
+                </button>
+              </div>
+              <pre v-if="previewingBackupId === bk.backupId" class="us-history-preview">{{ previewSource }}</pre>
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -94,9 +134,13 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { UserScriptDetail, UserScriptSummary } from '@shared/userscripts'
+import type { UserScriptBackupEntry, UserScriptDetail, UserScriptSummary } from '@shared/userscripts'
 
 const { t } = useI18n()
+
+const emit = defineEmits<{
+  updated: [count: number]
+}>()
 
 const scripts = ref<UserScriptSummary[]>([])
 const loading = ref(true)
@@ -109,6 +153,13 @@ const pasteText = ref('')
 
 const editing = ref<UserScriptDetail | null>(null)
 const editorSource = ref('')
+
+const expandedHistory = ref<Record<string, boolean>>({})
+const loadingHistory = ref<Record<string, boolean>>({})
+const historyByScript = ref<Record<string, UserScriptBackupEntry[]>>({})
+const backupCounts = ref<Record<string, number>>({})
+const previewingBackupId = ref<string | null>(null)
+const previewSource = ref('')
 
 function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -134,10 +185,109 @@ async function run<T>(fn: () => Promise<T>): Promise<T | null> {
   }
 }
 
+async function refreshBackupCounts(): Promise<void> {
+  try {
+    const all = await window.electronAPI.userscriptsListBackups()
+    const counts: Record<string, number> = {}
+    for (const bk of all) {
+      counts[bk.scriptId] = (counts[bk.scriptId] ?? 0) + 1
+    }
+    backupCounts.value = counts
+  } catch {
+    // ignore
+  }
+}
+
+async function fetchHistory(scriptId: string): Promise<void> {
+  loadingHistory.value[scriptId] = true
+  try {
+    const list = await window.electronAPI.userscriptsListBackups(scriptId)
+    historyByScript.value[scriptId] = list
+    backupCounts.value[scriptId] = list.length
+  } finally {
+    loadingHistory.value[scriptId] = false
+  }
+}
+
+async function toggleHistory(script: UserScriptSummary): Promise<void> {
+  const next = !expandedHistory.value[script.id]
+  expandedHistory.value[script.id] = next
+  if (next) {
+    await fetchHistory(script.id)
+  }
+}
+
+async function createManualSnapshot(script: UserScriptSummary): Promise<void> {
+  const created = await run(() => window.electronAPI.userscriptsBackup(script.id))
+  if (!created) return
+  noticeMsg.value = t('userscripts.history.snapshotCreated', { name: script.meta.name })
+  await fetchHistory(script.id)
+}
+
+async function previewBackup(bk: UserScriptBackupEntry): Promise<void> {
+  if (previewingBackupId.value === bk.backupId) {
+    previewingBackupId.value = null
+    previewSource.value = ''
+    return
+  }
+  const detail = await run(() => window.electronAPI.userscriptsBackupDetail(bk.backupId))
+  if (!detail) return
+  previewingBackupId.value = bk.backupId
+  previewSource.value = detail.source
+}
+
+async function restoreBackup(script: UserScriptSummary, bk: UserScriptBackupEntry): Promise<void> {
+  const restored = await run(() => window.electronAPI.userscriptsRestoreBackup(bk.backupId))
+  if (!restored) return
+  previewingBackupId.value = null
+  previewSource.value = ''
+  noticeMsg.value = t('userscripts.history.restored', {
+    name: restored.meta.name,
+    version: bk.version ? `v${bk.version}` : bk.backupId
+  })
+  await Promise.all([load(), fetchHistory(script.id)])
+}
+
+async function deleteBackup(script: UserScriptSummary, bk: UserScriptBackupEntry): Promise<void> {
+  if (!window.confirm(t('userscripts.history.deleteConfirm'))) return
+  const ok = await run(async () => {
+    await window.electronAPI.userscriptsDeleteBackup(bk.backupId)
+    return true
+  })
+  if (!ok) return
+  if (previewingBackupId.value === bk.backupId) {
+    previewingBackupId.value = null
+    previewSource.value = ''
+  }
+  await fetchHistory(script.id)
+}
+
+function formatBackupTime(ts: number): string {
+  return new Date(ts).toLocaleString()
+}
+
+function formatBackupReason(reason: string): string {
+  const map: Record<string, string> = {
+    'before-save': t('userscripts.history.reasonSave'),
+    'before-reinstall': t('userscripts.history.reasonReinstall'),
+    'before-restore': t('userscripts.history.reasonRestore'),
+    'before-remove': t('userscripts.history.reasonRemove'),
+    manual: t('userscripts.history.reasonManual')
+  }
+  return map[reason] ?? reason
+}
+
 async function load(): Promise<void> {
   loading.value = true
   try {
     scripts.value = await window.electronAPI.userscriptsList()
+    emit('updated', scripts.value.length)
+    void refreshBackupCounts()
+    for (const id of Object.keys(expandedHistory.value)) {
+      if (expandedHistory.value[id]) {
+        void fetchHistory(id)
+      }
+    }
   } catch (e) {
     errorMsg.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -431,6 +581,90 @@ onMounted(load)
   white-space: nowrap;
 }
 
+.us-card-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.us-history-drawer {
+  padding: 10px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md, 6px);
+  background: var(--bg-secondary, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.us-history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.us-history-title {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.us-history-empty {
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  padding: 4px 0;
+}
+.us-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.us-history-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-tertiary, rgba(128, 128, 128, 0.08));
+}
+.us-history-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+.us-history-ver {
+  font-weight: 600;
+  font-family: var(--font-mono, monospace);
+  color: var(--text-accent);
+}
+.us-history-reason {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-secondary, transparent);
+}
+.us-history-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.us-history-preview {
+  width: 100%;
+  max-height: 220px;
+  overflow: auto;
+  margin: 4px 0 0;
+  padding: 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-xs);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
 .userscripts-editor {
   display: flex;
   flex-direction: column;

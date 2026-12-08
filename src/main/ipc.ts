@@ -21,7 +21,21 @@ import {
 } from './assistant'
 import { registerRemoteIpc } from './remote'
 import { registerUserscriptIpc } from './userscripts-ipc'
-import { listPluginsForRenderer, setPluginEnabled, setSharedModuleKeys, installPluginFromDir, uninstallPlugin, getPluginsDirForRenderer, installPluginFromGit, syncPluginMcpConfig } from './plugins'
+import {
+  listPluginsForRenderer,
+  setPluginEnabled,
+  setSharedModuleKeys,
+  installPluginFromDir,
+  uninstallPlugin,
+  getPluginsDirForRenderer,
+  installPluginFromGit,
+  syncPluginMcpConfig,
+  listPluginVersions,
+  switchPluginVersion,
+  deletePluginVersion
+} from './plugins'
+import { getMarketSources, saveMarketSources, resetMarketSources, listMarketPlugins, installFromMarket } from './pluginMarket'
+import type { PluginMarketEntry, PluginMarketSource } from '../shared/plugins'
 
 export function setupIpcHandlers(): void {
   // --- Store ---
@@ -241,8 +255,8 @@ export function setupIpcHandlers(): void {
   ipcMain.handle('plugin:disable', (_e, pluginId: string) => {
     setPluginEnabled(pluginId, false)
   })
-  ipcMain.handle('plugin:install', (_e, srcDir: string) => {
-    const res = installPluginFromDir(srcDir)
+  ipcMain.handle('plugin:install', async (_e, srcDir: string) => {
+    const res = await installPluginFromDir(srcDir)
     if (res.success) syncPluginMcpConfig()
     return res
   })
@@ -252,11 +266,27 @@ export function setupIpcHandlers(): void {
   ipcMain.handle('plugin:plugins-dir', () => {
     return getPluginsDirForRenderer()
   })
-  ipcMain.handle('plugin:install-git', async (_e, gitUrl: string, subPath: string) => {
-    const res = await installPluginFromGit(gitUrl, subPath)
+  ipcMain.handle('plugin:install-git', async (_e, gitUrl: string, subPath: string, branch?: string) => {
+    const res = await installPluginFromGit(gitUrl, subPath, branch)
     if (res.success) syncPluginMcpConfig()
     return res
   })
+  ipcMain.handle('plugin:versions', (_e, pluginId: string) => listPluginVersions(pluginId))
+  ipcMain.handle('plugin:switch-version', (_e, pluginId: string, versionKey: string) =>
+    switchPluginVersion(pluginId, versionKey)
+  )
+  ipcMain.handle('plugin:delete-version', (_e, pluginId: string, versionKey: string) =>
+    deletePluginVersion(pluginId, versionKey)
+  )
+
+  // --- Plugin Market ---
+  ipcMain.handle('plugins:marketList', (_e, options?: { forceRefresh?: boolean; query?: string; tag?: string }) =>
+    listMarketPlugins(options)
+  )
+  ipcMain.handle('plugins:marketSourcesGet', () => getMarketSources())
+  ipcMain.handle('plugins:marketSourcesSave', (_e, sources: PluginMarketSource[]) => saveMarketSources(sources))
+  ipcMain.handle('plugins:marketSourcesReset', () => resetMarketSources())
+  ipcMain.handle('plugins:marketInstall', (_e, target: string | PluginMarketEntry) => installFromMarket(target))
 
   // --- ACP (Agent Client Protocol) ---
   registerAcpIpc()

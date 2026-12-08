@@ -1,5 +1,13 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { PluginManifest } from '@shared/plugins'
+import type {
+  PluginInstallResult,
+  PluginInstallSourceInfo,
+  PluginManifest,
+  PluginMarketEntry,
+  PluginMarketListResult,
+  PluginMarketSource,
+  PluginVersionEntry
+} from '@shared/plugins'
 import type { SearchMatch } from '../main/search'
 import type { UpdaterEvent } from '../main/updater'
 import type {
@@ -168,13 +176,39 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Plugins
   pluginSetSharedKeys: (moduleName: string, keys: string[]) => ipcRenderer.invoke('plugin:set-shared-keys', moduleName, keys),
-  pluginList: (): Promise<Array<{ manifest: PluginManifest; enabled: boolean }>> => ipcRenderer.invoke('plugin:list'),
+  pluginList: (): Promise<Array<{
+    manifest: PluginManifest
+    enabled: boolean
+    source?: PluginInstallSourceInfo
+    versionCount: number
+  }>> => ipcRenderer.invoke('plugin:list'),
   pluginEnable: (id: string) => ipcRenderer.invoke('plugin:enable', id),
   pluginDisable: (id: string) => ipcRenderer.invoke('plugin:disable', id),
   pluginInstall: (srcDir: string) => ipcRenderer.invoke('plugin:install', srcDir),
-  pluginInstallGit: (gitUrl: string, subPath: string) => ipcRenderer.invoke('plugin:install-git', gitUrl, subPath),
+  pluginInstallGit: (gitUrl: string, subPath: string, branch?: string) => ipcRenderer.invoke('plugin:install-git', gitUrl, subPath, branch),
   pluginUninstall: (id: string) => ipcRenderer.invoke('plugin:uninstall', id),
   pluginPluginsDir: () => ipcRenderer.invoke('plugin:plugins-dir'),
+  pluginVersions: (pluginId: string): Promise<PluginVersionEntry[]> =>
+    ipcRenderer.invoke('plugin:versions', pluginId),
+  pluginSwitchVersion: (pluginId: string, versionKey: string): Promise<{ success: boolean; error?: string; pluginId?: string; version?: string }> =>
+    ipcRenderer.invoke('plugin:switch-version', pluginId, versionKey),
+  pluginDeleteVersion: (pluginId: string, versionKey: string): Promise<{ success: boolean; error?: string }> =>
+    ipcRenderer.invoke('plugin:delete-version', pluginId, versionKey),
+  pluginMarketList: (options?: { forceRefresh?: boolean; query?: string; tag?: string }): Promise<PluginMarketListResult> =>
+    ipcRenderer.invoke('plugins:marketList', options),
+  pluginMarketSourcesGet: (): Promise<PluginMarketSource[]> =>
+    ipcRenderer.invoke('plugins:marketSourcesGet'),
+  pluginMarketSourcesSave: (sources: PluginMarketSource[]): Promise<PluginMarketSource[]> =>
+    ipcRenderer.invoke('plugins:marketSourcesSave', sources),
+  pluginMarketSourcesReset: (): Promise<PluginMarketSource[]> =>
+    ipcRenderer.invoke('plugins:marketSourcesReset'),
+  pluginMarketInstall: (target: string | PluginMarketEntry): Promise<PluginInstallResult> =>
+    ipcRenderer.invoke('plugins:marketInstall', target),
+  onPluginChanged: (cb: () => void) => {
+    const listener = () => cb()
+    ipcRenderer.on('plugin:changed', listener)
+    return () => ipcRenderer.removeListener('plugin:changed', listener)
+  },
   pluginInvoke: (pluginId: string, channel: string, ...args: unknown[]) => ipcRenderer.invoke(`plugin:${pluginId}:${channel}`, ...args),
   pluginSend: (pluginId: string, channel: string, ...args: unknown[]) => ipcRenderer.send(`plugin:${pluginId}:${channel}`, ...args),
   pluginOn: (pluginId: string, channel: string, cb: (...args: unknown[]) => void) => {
@@ -296,6 +330,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('userscripts:list-backups', id),
   userscriptsRestoreBackup: (backupId: string): Promise<UserScriptSummary> =>
     ipcRenderer.invoke('userscripts:restore-backup', backupId),
+  userscriptsDeleteBackup: (backupId: string): Promise<void> =>
+    ipcRenderer.invoke('userscripts:delete-backup', backupId),
+  userscriptsBackupDetail: (backupId: string): Promise<{ backup: UserScriptBackupEntry; source: string } | null> =>
+    ipcRenderer.invoke('userscripts:backup-detail', backupId),
 
   // -------------------------------------------------------------------------
   // Remote Control（手机远程控制 / QQ 机器人）— see src/shared/remote.ts

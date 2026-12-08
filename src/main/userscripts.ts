@@ -566,6 +566,25 @@ export async function restoreUserScriptBackup(backupId: string): Promise<UserScr
   return installUserScript(source)
 }
 
+export function deleteUserScriptBackup(backupId: string): void {
+  const safeName = `${path.basename(backupId.replace(/\.user\.js$/, ''))}.user.js`
+  const backupFile = path.join(backupsDir(), safeName)
+  if (!fs.existsSync(backupFile)) throw new Error(`未找到备份：${backupId}`)
+  fs.unlinkSync(backupFile)
+}
+
+export function getUserScriptBackupDetail(backupId: string): { backup: UserScriptBackupEntry; source: string } | null {
+  const safeName = `${path.basename(backupId.replace(/\.user\.js$/, ''))}.user.js`
+  const backupFile = path.join(backupsDir(), safeName)
+  if (!fs.existsSync(backupFile)) return null
+  const entry = parseBackupEntry(safeName)
+  if (!entry) return null
+  return {
+    backup: entry,
+    source: fs.readFileSync(backupFile, 'utf8')
+  }
+}
+
 export async function installUserScript(source: string): Promise<UserScriptSummary> {
   const parsed = parseUserScript(source)
   const id = userScriptId(parsed.meta)

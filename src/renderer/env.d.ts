@@ -86,13 +86,27 @@ interface ElectronAPI {
 
   // Plugins
   pluginSetSharedKeys: (moduleName: string, keys: string[]) => Promise<void>
-  pluginList: () => Promise<{ manifest: PluginManifest; enabled: boolean }[]>
+  pluginList: () => Promise<{
+    manifest: PluginManifest
+    enabled: boolean
+    source?: import('@shared/plugins').PluginInstallSourceInfo
+    versionCount: number
+  }[]>
   pluginEnable: (id: string) => Promise<void>
   pluginDisable: (id: string) => Promise<void>
   pluginInstall: (srcDir: string) => Promise<PluginInstallResult>
-  pluginInstallGit: (gitUrl: string, subPath: string) => Promise<PluginInstallResult>
+  pluginInstallGit: (gitUrl: string, subPath: string, branch?: string) => Promise<PluginInstallResult>
   pluginUninstall: (id: string) => Promise<PluginInstallResult>
   pluginPluginsDir: () => Promise<string>
+  pluginVersions: (pluginId: string) => Promise<import('@shared/plugins').PluginVersionEntry[]>
+  pluginSwitchVersion: (pluginId: string, versionKey: string) => Promise<{ success: boolean; error?: string; pluginId?: string; version?: string }>
+  pluginDeleteVersion: (pluginId: string, versionKey: string) => Promise<{ success: boolean; error?: string }>
+  pluginMarketList: (options?: { forceRefresh?: boolean; query?: string; tag?: string }) => Promise<import('@shared/plugins').PluginMarketListResult>
+  pluginMarketSourcesGet: () => Promise<import('@shared/plugins').PluginMarketSource[]>
+  pluginMarketSourcesSave: (sources: import('@shared/plugins').PluginMarketSource[]) => Promise<import('@shared/plugins').PluginMarketSource[]>
+  pluginMarketSourcesReset: () => Promise<import('@shared/plugins').PluginMarketSource[]>
+  pluginMarketInstall: (target: string | import('@shared/plugins').PluginMarketEntry) => Promise<PluginInstallResult>
+  onPluginChanged: (cb: () => void) => () => void
   pluginInvoke: (pluginId: string, channel: string, ...args: unknown[]) => Promise<unknown>
   pluginSend: (pluginId: string, channel: string, ...args: unknown[]) => void
   pluginOn: (pluginId: string, channel: string, cb: (...args: unknown[]) => void) => () => void
@@ -174,6 +188,8 @@ interface ElectronAPI {
   userscriptsBackup: (id?: string) => Promise<import('@shared/userscripts').UserScriptBackupEntry[]>
   userscriptsListBackups: (id?: string) => Promise<import('@shared/userscripts').UserScriptBackupEntry[]>
   userscriptsRestoreBackup: (backupId: string) => Promise<import('@shared/userscripts').UserScriptSummary>
+  userscriptsDeleteBackup: (backupId: string) => Promise<void>
+  userscriptsBackupDetail: (backupId: string) => Promise<{ backup: import('@shared/userscripts').UserScriptBackupEntry; source: string } | null>
 
   // Remote Control（手机远程控制 / QQ 机器人）
   remoteGetState: () => Promise<import('@shared/remote').RemoteStateSnapshot>

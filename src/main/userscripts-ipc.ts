@@ -7,6 +7,8 @@ import { ipcMain } from 'electron'
 import { USERSCRIPT_CHANNELS } from '../shared/userscripts'
 import {
   backupUserScripts,
+  deleteUserScriptBackup,
+  getUserScriptBackupDetail,
   getUserScriptDetail,
   gmDeleteValue,
   gmSetValue,
@@ -74,6 +76,14 @@ export function registerUserscriptIpc(): void {
 
   ipcMain.handle(USERSCRIPT_CHANNELS.restoreBackup, (_e, backupId: string) =>
     restoreUserScriptBackup(backupId)
+  )
+
+  ipcMain.handle(USERSCRIPT_CHANNELS.deleteBackup, (_e, backupId: string) => {
+    deleteUserScriptBackup(backupId)
+  })
+
+  ipcMain.handle('userscripts:backup-detail', (_e, backupId: string) =>
+    getUserScriptBackupDetail(backupId)
   )
 
   // 同步通道：webview preload 在页面脚本执行前用 sendSync 拿到该 URL 该注入的脚本。

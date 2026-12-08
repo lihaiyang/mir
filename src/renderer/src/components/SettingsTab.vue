@@ -49,7 +49,7 @@
       <main class="settings-content" :class="{ 'settings-content-flush': activeSection === 'plugins' }">
         <div v-if="activeSection !== 'plugins'" class="settings-container">
           <!-- Section header -->
-          <header v-if="activeSection !== 'acp' && activeSection !== 'userscripts' && activeSection !== 'remote'" class="section-header">
+          <header v-if="activeSection !== 'acp' && activeSection !== 'remote'" class="section-header">
             <h2 class="section-title">{{ currentSection?.label }}</h2>
           </header>
 
@@ -351,11 +351,6 @@
             </div>
           </template>
 
-          <!-- Userscripts -->
-          <template v-if="activeSection === 'userscripts'">
-            <UserscriptsSettingsSection />
-          </template>
-
           <!-- Shortcuts -->
           <template v-if="activeSection === 'shortcuts'">
             <div class="settings-card">
@@ -391,9 +386,9 @@
           </template>
         </div>
 
-        <!-- Plugins (full-bleed) -->
+        <!-- Plugins & Extensions (full-bleed) -->
         <template v-if="activeSection === 'plugins'">
-          <PluginManager class="settings-plugin-manager" />
+          <PluginManager class="settings-plugin-manager" :initial-tab="pluginInitialTab" />
         </template>
       </main>
     </div>
@@ -404,11 +399,11 @@
 import { ref, reactive, computed, watch, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useSettingsStore, type Settings } from '../stores/settings'
+import type { PluginManagerTab } from '../stores/ui'
 import AcpSettingsSection from './AcpSettingsSection.vue'
 import PluginManager from './PluginManager.vue'
 import RemoteSettingsSection from './RemoteSettingsSection.vue'
 import TokenStatsSection from './TokenStatsSection.vue'
-import UserscriptsSettingsSection from './UserscriptsSettingsSection.vue'
 import Icon from './ui/Icon.vue'
 
 const { t } = useI18n()
@@ -470,8 +465,7 @@ const navGroups = computed<Array<{ title: string; items: NavItem[] }>>(() => [
       { id: 'acp', label: t('settings.acp'), icon: 'robot' },
       { id: 'token-stats', label: t('settings.tokenStats', 'Token 统计'), icon: 'activity' },
       { id: 'remote', label: t('settings.remote', 'Remote Control (QQ)'), icon: 'activity' },
-      { id: 'userscripts', label: t('userscripts.title'), icon: 'code' },
-      { id: 'plugins', label: t('plugins.title'), icon: 'plugin' }
+      { id: 'plugins', label: t('settings.pluginsAndExtensions', 'Plugins & Extensions'), icon: 'plugin' }
     ]
   }
 ])
@@ -488,10 +482,24 @@ const filteredNavGroups = computed(() => {
 })
 
 const activeSection = ref('appearance')
+const pluginInitialTab = ref<PluginManagerTab>('installed')
 
 function onSwitchSection(event: Event): void {
   const section = (event as CustomEvent<string>).detail
-  if (typeof section === 'string' && section) activeSection.value = section
+  if (typeof section === 'string' && section) {
+    if (section === 'userscripts') {
+      pluginInitialTab.value = 'userscripts'
+      activeSection.value = 'plugins'
+      window.dispatchEvent(new CustomEvent('mir-plugin-manager-tab', { detail: 'userscripts' }))
+      return
+    }
+    if (section === 'plugins') {
+      pluginInitialTab.value = 'installed'
+      activeSection.value = 'plugins'
+      return
+    }
+    activeSection.value = section
+  }
 }
 window.addEventListener('mir-settings-section', onSwitchSection)
 onBeforeUnmount(() => {

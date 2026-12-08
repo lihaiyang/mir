@@ -1,4 +1,4 @@
-import { useUIStore } from '../stores/ui'
+import { useUIStore, type PluginManagerTab } from '../stores/ui'
 
 // Settings and plugin manager are always opened as a global floating overlay,
 // regardless of the current mode (project / browser panel / standalone page).
@@ -7,6 +7,6 @@ export function openSettings() {
   useUIStore().openOverlay('settings')
 }
 
-export function openPluginManager() {
-  useUIStore().openOverlay('plugin-manager')
+export function openPluginManager(tab?: PluginManagerTab) {
+  useUIStore().openOverlay('plugin-manager', tab)
 }

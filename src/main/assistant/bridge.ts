@@ -36,9 +36,19 @@ import {
   installPluginFromDir,
   installPluginFromGit,
   listPluginsForRenderer,
+  listPluginVersions,
   setPluginEnabled,
+  switchPluginVersion,
   uninstallPlugin
 } from '../plugins'
+import {
+  getMarketSources,
+  installFromMarket,
+  listMarketPlugins,
+  resetMarketSources,
+  saveMarketSources
+} from '../pluginMarket'
+import type { PluginMarketSource } from '../../shared/plugins'
 import { getRemoteState, startWebTunnel, stopWebTunnel } from '../remote/gateway'
 import {
   applyUpdate,
@@ -846,15 +856,48 @@ const TOOLS: ToolDescriptor[] = [
   // 7. 插件、油猴脚本与远程控制
   {
     name: 'mir_plugins',
-    description: '管理 MIR 插件：list（列出）、enable/disable（启停）、install_dir（从本地目录安装）、install_git（从 Git 仓库安装）、uninstall（卸载）。',
+    description:
+      '管理 MIR 插件与插件市场：list（列出已安装）、enable/disable（启停）、install_dir（从本地目录安装）、install_git（从 Git 仓库安装）、uninstall（卸载）、list_versions（查看本地保留的历史版本）、switch_version（一键切换到指定历史版本）、market_list（浏览/搜索插件市场）、market_sources（查看/设置/重置市场源）、market_install（从市场一键安装或升级插件）。',
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['list', 'enable', 'disable', 'install_dir', 'install_git', 'uninstall'] },
-        pluginId: { type: 'string', description: 'enable/disable/uninstall 时必填' },
+        action: {
+          type: 'string',
+          enum: [
+            'list',
+            'enable',
+            'disable',
+            'install_dir',
+            'install_git',
+            'uninstall',
+            'list_versions',
+            'switch_version',
+            'market_list',
+            'market_sources',
+            'market_install'
+          ]
+        },
+        pluginId: { type: 'string', description: 'enable/disable/uninstall/list_versions/switch_version/market_install 时必填' },
+        versionKey: { type: 'string', description: 'switch_version 时必填：从 list_versions 获取的 versionKey' },
         srcDir: { type: 'string', description: 'install_dir 时的本地目录路径' },
-        gitUrl: { type: 'string', description: 'install_git 时的仓库地址' },
-        subPath: { type: 'string', description: 'install_git 时可选的子目录' }
+        gitUrl: { type: 'string', description: 'install_git 时的仓库地址（支持 http:// / https:// / ssh）' },
+        subPath: { type: 'string', description: 'install_git 时可选的子目录' },
+        branch: { type: 'string', description: 'install_git 时可选的分支名' },
+        query: { type: 'string', description: 'market_list 时可选：按名称/描述/标签筛选' },
+        tag: { type: 'string', description: 'market_list 时可选：按标签或能力过滤' },
+        forceRefresh: { type: 'boolean', description: 'market_list 时可选：跳过缓存强制刷新远程索引' },
+        sourcesOp: {
+          type: 'string',
+          enum: ['get', 'save', 'add', 'reset'],
+          description: 'market_sources 时的操作类型（默认 get）'
+        },
+        sources: {
+          type: 'array',
+          description: 'market_sources 且 sourcesOp=save 时的完整市场源列表',
+          items: { type: 'object' }
+        },
+        sourceName: { type: 'string', description: 'market_sources 且 sourcesOp=add 时的市场名称' },
+        sourceUrl: { type: 'string', description: 'market_sources 且 sourcesOp=add 时的市场 URL 或本地路径' }
       },
       required: ['action']
     }
@@ -1548,18 +1591,59 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
       case 'mir_plugins': {
         const action = strArg(args, 'action')
         if (action === 'list') return okText(listPluginsForRenderer())
+        if (action === 'market_list') {
+          return okText(
+            await listMarketPlugins({
+              forceRefresh: boolArg(args, 'forceRefresh'),
+              query: strArg(args, 'query') || undefined,
+              tag: strArg(args, 'tag') || undefined
+            })
+          )
+        }
+        if (action === 'market_sources') {
+          const op = strArg(args, 'sourcesOp') || 'get'
+          if (op === 'get') return okText(getMarketSources())
+          if (op === 'reset') return okText(resetMarketSources())
+          if (op === 'save') {
+            const raw = Array.isArray(args.sources) ? (args.sources as PluginMarketSource[]) : null
+            if (!raw) return errText('sourcesOp=save 时缺少 sources 数组')
+            return okText(saveMarketSources(raw))
+          }
+          if (op === 'add') {
+            const url = strArg(args, 'sourceUrl')
+            if (!url) return errText('sourcesOp=add 时缺少 sourceUrl')
+            const name = strArg(args, 'sourceName') || url
+            const current = getMarketSources()
+            const id = `custom-${Date.now()}`
+            return okText(saveMarketSources([...current, { id, name, url, enabled: true }]))
+          }
+          return errText(`未知 sourcesOp：${op}`)
+        }
+        if (action === 'market_install') {
+          const pluginId = strArg(args, 'pluginId')
+          if (!pluginId) return errText('缺少 pluginId')
+          return okText(await installFromMarket(pluginId))
+        }
         if (action === 'install_dir') {
           const srcDir = strArg(args, 'srcDir')
           if (!srcDir) return errText('缺少 srcDir')
-          return okText(installPluginFromDir(srcDir))
+          return okText(await installPluginFromDir(srcDir))
         }
         if (action === 'install_git') {
           const gitUrl = strArg(args, 'gitUrl')
           if (!gitUrl) return errText('缺少 gitUrl')
-          return okText(await installPluginFromGit(gitUrl, strArg(args, 'subPath')))
+          return okText(await installPluginFromGit(gitUrl, strArg(args, 'subPath'), strArg(args, 'branch') || undefined))
         }
         const pluginId = strArg(args, 'pluginId')
         if (!pluginId) return errText('缺少 pluginId')
+        if (action === 'list_versions') {
+          return okText(listPluginVersions(pluginId))
+        }
+        if (action === 'switch_version') {
+          const versionKey = strArg(args, 'versionKey')
+          if (!versionKey) return errText('缺少 versionKey')
+          return okText(await switchPluginVersion(pluginId, versionKey))
+        }
         if (action === 'enable') {
           setPluginEnabled(pluginId, true)
           return okText({ pluginId, enabled: true })
