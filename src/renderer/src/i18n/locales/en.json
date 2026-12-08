@@ -584,6 +584,8 @@
       "more": "More options",
       "openPanel": "Open agent panel",
       "context": "Context",
+      "cumulative": "Total",
+      "cumulativeTitle": "Cumulative usage: {total} tokens (In {in} · Out {out})",
       "turns": "Turns",
       "modelTime": "Model",
       "toolTime": "Tools",
@@ -596,7 +598,7 @@
       },
       "stop": "Stop",
       "unknownAgent": "Agent",
-      "usageTitle": "{used} / {size} tokens",
+      "usageTitle": "Current context: {used} / {size} tokens (auto-compacts at 65%)",
       "fork": "Fork session"
     },
     "workflowTab": "Workflow",

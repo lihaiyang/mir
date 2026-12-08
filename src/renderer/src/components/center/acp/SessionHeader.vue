@@ -4,18 +4,23 @@
       <span class="status-dot" :class="`status-dot--${statusTone}`" :title="statusLabel" />
       <span class="agent-name" :title="agentName">{{ agentName }}</span>
       <span v-if="cwdName" class="cwd" :title="session.cwd">{{ cwdName }}</span>
-      <div v-if="metricsChips.length || usagePercent !== null" class="header-metrics">
+      <div v-if="metricsChips.length || usagePercent !== null || totalUsageText" class="header-metrics">
         <div v-if="usageText" class="context-pill" :title="usageTitle">
           <span class="context-label">{{ t('acp.header.context', 'Context') }}</span>
           <span v-if="usagePercent !== null" class="context-bar">
             <span
               class="context-bar-fill"
-              :class="{ 'is-warn': usagePercent >= 75, 'is-high': usagePercent >= 90 }"
+              :class="{ 'is-warn': usagePercent >= 55, 'is-high': usagePercent >= 65 }"
               :style="{ width: `${Math.min(100, usagePercent)}%` }"
             />
           </span>
           <span class="metric-mono">{{ usageText }}<template v-if="usagePercent !== null"> ({{ usagePercent }}%)</template></span>
         </div>
+
+        <span v-if="totalUsageText" class="metric-chip" :title="totalUsageTitle">
+          <span class="metric-label">{{ t('acp.header.cumulative', 'Total') }}</span>
+          <span class="metric-mono">{{ totalUsageText }}</span>
+        </span>
 
         <span
           v-for="chip in metricsChips"
@@ -224,11 +229,46 @@ const usagePercent = computed<number | null>(() => {
 const usageTitle = computed(() => {
   const usage = props.session.usage
   if (!usage) return ''
-  const base = t('acp.header.usageTitle', '{used} / {size} tokens', {
+  const base = t('acp.header.usageTitle', 'Context: {used} / {size} tokens (auto-compact at 65%)', {
     named: { used: numberFormat.format(usage.used), size: numberFormat.format(usage.size) }
   })
   if (!usage.cost) return base
   return `${base} · ${usage.cost.amount.toFixed(2)} ${usage.cost.currency}`
+})
+
+const totalUsageStats = computed(() => {
+  const usage = props.session.usage
+  const meta = usage?._meta
+  const metaInput = typeof meta?.totalInputTokens === 'number' ? meta.totalInputTokens : undefined
+  const metaOutput = typeof meta?.totalOutputTokens === 'number' ? meta.totalOutputTokens : undefined
+  const metaTotal = typeof meta?.totalTokens === 'number' ? meta.totalTokens : undefined
+
+  const input = usage?.totalInputTokens ?? metaInput ?? props.metrics?.totalInputTokens ?? 0
+  const output = usage?.totalOutputTokens ?? metaOutput ?? props.metrics?.totalOutputTokens ?? 0
+  const total = usage?.totalTokens ?? metaTotal ?? (input + output)
+  return {
+    input: Math.max(0, Math.round(input)),
+    output: Math.max(0, Math.round(output)),
+    total: Math.max(0, Math.round(total))
+  }
+})
+
+const totalUsageText = computed(() => {
+  const { total } = totalUsageStats.value
+  if (total <= 0) return ''
+  return formatCompactTokens(total)
+})
+
+const totalUsageTitle = computed(() => {
+  const { input, output, total } = totalUsageStats.value
+  if (total <= 0) return ''
+  return t('acp.header.cumulativeTitle', 'Cumulative: {total} tokens (In {in} · Out {out})', {
+    named: {
+      total: numberFormat.format(total),
+      in: numberFormat.format(input),
+      out: numberFormat.format(output)
+    }
+  })
 })
 
 function formatCompactTokens(n: number): string {

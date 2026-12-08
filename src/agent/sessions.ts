@@ -227,6 +227,20 @@ function normalizeSession(raw: unknown): PersistedSession | null {
   }
   const toolHistory = normalizeToolHistory(raw.toolHistory)
   if (toolHistory.length > 0) session.toolHistory = toolHistory
+  if (isRecord(raw.usage)) {
+    const inputTokens = isFiniteNonNegativeNumber(raw.usage.inputTokens) ? Math.round(raw.usage.inputTokens) : 0
+    const outputTokens = isFiniteNonNegativeNumber(raw.usage.outputTokens) ? Math.round(raw.usage.outputTokens) : 0
+    const contextTokens = isFiniteNonNegativeNumber(raw.usage.contextTokens)
+      ? Math.round(raw.usage.contextTokens)
+      : undefined
+    if (inputTokens > 0 || outputTokens > 0 || (contextTokens !== undefined && contextTokens > 0)) {
+      session.usage = {
+        inputTokens,
+        outputTokens,
+        ...(contextTokens !== undefined ? { contextTokens } : {})
+      }
+    }
+  }
   const title = typeof raw.title === 'string' ? raw.title.trim() : ''
   if (title) session.title = title
   return session

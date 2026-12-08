@@ -584,6 +584,8 @@
       "more": "更多选项",
       "openPanel": "打开 Agent 面板",
       "context": "上下文",
+      "cumulative": "累计",
+      "cumulativeTitle": "历史累计消耗：{total} tokens（输入 {in} · 输出 {out}）",
       "turns": "轮次",
       "modelTime": "模型",
       "toolTime": "工具",
@@ -596,7 +598,7 @@
       },
       "stop": "停止",
       "unknownAgent": "Agent",
-      "usageTitle": "{used} / {size} tokens",
+      "usageTitle": "当前上下文占用：{used} / {size} tokens（达 65% 自动压缩）",
       "fork": "分支会话"
     },
     "workflowTab": "多智能体编排",

@@ -23,8 +23,7 @@ import type {
   SessionModeState,
   SessionUpdate,
   ToolCall,
-  ToolCallUpdate,
-  UsageUpdate
+  ToolCallUpdate
 } from '@shared/acp'
 import i18n from '../i18n'
 import { useTabStore } from './tabs'
@@ -838,7 +837,35 @@ export const useAcpStore = defineStore('acp', () => {
         break
       }
       case 'usage_update': {
-        state.session.usage = { used: update.used, size: update.size, cost: update.cost } as UsageUpdate
+        const meta = (update._meta ?? null) as {
+          totalTokens?: unknown
+          totalInputTokens?: unknown
+          totalOutputTokens?: unknown
+        } | null
+        const prev = state.session.usage
+        const totalInputTokens =
+          typeof meta?.totalInputTokens === 'number' && Number.isFinite(meta.totalInputTokens)
+            ? Math.max(0, Math.round(meta.totalInputTokens))
+            : prev?.totalInputTokens
+        const totalOutputTokens =
+          typeof meta?.totalOutputTokens === 'number' && Number.isFinite(meta.totalOutputTokens)
+            ? Math.max(0, Math.round(meta.totalOutputTokens))
+            : prev?.totalOutputTokens
+        const totalTokens =
+          typeof meta?.totalTokens === 'number' && Number.isFinite(meta.totalTokens)
+            ? Math.max(0, Math.round(meta.totalTokens))
+            : totalInputTokens !== undefined || totalOutputTokens !== undefined
+              ? (totalInputTokens ?? 0) + (totalOutputTokens ?? 0)
+              : prev?.totalTokens
+        state.session.usage = {
+          used: update.used,
+          size: update.size,
+          cost: update.cost,
+          ...(meta ? { _meta: update._meta ?? undefined } : {}),
+          ...(totalTokens !== undefined ? { totalTokens } : {}),
+          ...(totalInputTokens !== undefined ? { totalInputTokens } : {}),
+          ...(totalOutputTokens !== undefined ? { totalOutputTokens } : {})
+        }
         break
       }
     }

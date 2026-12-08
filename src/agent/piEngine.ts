@@ -44,7 +44,7 @@ export interface PiEngineCallbacks {
   onToolStart: (toolCallId: string, toolName: string, args: Record<string, unknown>) => void
   onToolUpdate: (toolCallId: string, toolName: string, args: Record<string, unknown>, output: string) => void
   onToolEnd: (toolCallId: string, toolName: string, output: string, isError: boolean) => void
-  onUsage: (inputTokens: number, outputTokens: number) => void
+  onUsage: (inputTokens: number, outputTokens: number, contextTokens?: number) => void
   checkPermission: (toolName: string, args: Record<string, unknown>) => Promise<void>
   /** 排队中的插话队列变化（用于在 UI 上显示「待投递 N 条」） */
   onQueueChange?: (pending: number) => void
@@ -133,6 +133,30 @@ function buildMcpCustomTools(mcp: SessionMcpRegistry): ToolDefinition[] {
   }))
 }
 
+const AUTO_COMPACT_RATIO = 0.65
+const COMPACT_KEEP_RECENT_MIN_TOKENS = 4_000
+const COMPACT_KEEP_RECENT_DEFAULT_TOKENS = 20_000
+
+function computeCompactionSettings(contextWindow: number): {
+  enabled: boolean
+  reserveTokens: number
+  keepRecentTokens: number
+} {
+  const windowTokens = Math.max(1_000, Math.round(contextWindow || 1_000_000))
+  const thresholdTokens = Math.floor(windowTokens * AUTO_COMPACT_RATIO)
+  // Pi 内核判断条件为 contextTokens > contextWindow - reserveTokens，+1 使 >= thresholdTokens 即触发
+  const reserveTokens = Math.max(1, windowTokens - thresholdTokens + 1)
+  const keepRecentTokens = Math.min(
+    COMPACT_KEEP_RECENT_DEFAULT_TOKENS,
+    Math.max(COMPACT_KEEP_RECENT_MIN_TOKENS, Math.floor(thresholdTokens * 0.25))
+  )
+  return {
+    enabled: true,
+    reserveTokens,
+    keepRecentTokens
+  }
+}
+
 export class PiSessionEngine {
   private readonly cwd: string
   private readonly mcp: SessionMcpRegistry
@@ -146,18 +170,15 @@ export class PiSessionEngine {
   private activeModelId = ''
   /** 已注册的模型清单指纹：新增 / 删除 / 改接口地址都要重新注册 provider */
   private registeredModelsKey = ''
-  /**
-   * 最新一轮要用的 system prompt（模式切换会改它）。
-   * 每轮开始时由 before_agent_start 钩子写回内核，因此改模式无需重建会话。
-   */
+  /** 最新一轮要用的 system prompt（模式切换会改它）。 */
   private systemPromptText = ''
-  /**
-   * session/load、session/resume 恢复出来的历史（还没交给内核）。
-   * 内核只从 SessionManager 里读历史，而每个引擎自己新建 manager，
-   * 所以必须在这里把历史一次性塞进去，否则恢复后的第一轮模型看不到任何上下文。
-   */
+  /** session/load、session/resume 恢复出来的历史（还没交给内核）。 */
   private pendingHistory: ChatMessage[] = []
   private unsubscribeSessionEvents: (() => void) | null = null
+  /** 正在进行的压缩Promise，避免重复并发触发 */
+  private compactingPromise: Promise<string> | null = null
+  /** 最近一次已知上下文占用（在消息刚结束但内核尚未刷新或压缩后同步） */
+  private lastKnownContextTokens = 0
 
   constructor(params: {
     cwd: string
@@ -225,6 +246,10 @@ export class PiSessionEngine {
       if (idle && session.thinkingLevel !== thinkingLevel) {
         session.setThinkingLevel(thinkingLevel)
       }
+      // 3) 同步当前模型的 65% 自动压缩阈值配置
+      session.settingsManager.applyOverrides({
+        compaction: computeCompactionSettings(resolved.contextWindow)
+      })
       return session
     }
 
@@ -234,7 +259,7 @@ export class PiSessionEngine {
 
     const agentDir = pi.getAgentDir()
     const settingsManager = pi.SettingsManager.inMemory({
-      compaction: { enabled: true },
+      compaction: computeCompactionSettings(resolved.contextWindow),
       retry: { enabled: true, maxRetries: 2 }
     })
 
@@ -362,6 +387,7 @@ export class PiSessionEngine {
     this.unsubscribeSessionEvents?.()
     this.unsubscribeSessionEvents = session.subscribe((event: AgentSessionEvent) => {
       if (event.type === 'compaction_end' && !event.aborted && event.result?.summary) {
+        this.lastKnownContextTokens = this.getContextTokens()
         this.callbacks.onCompacted?.(event.result.summary)
       }
     })
@@ -507,13 +533,20 @@ export class PiSessionEngine {
       params.systemPrompt
     )
 
+    const resolved = resolveHarnessModel(params.config, params.sessionModelId)
     // 一次 run 里可能因为插话（steer）而跨多个 assistant turn，累加器按 run 维度记。
     let fullText = ''
     let fullReasoning = ''
     let errorMessage: string | undefined
     let aborted = false
+    let compactedThisTurn = false
 
     const unsubscribe = session.subscribe((event: AgentSessionEvent) => {
+      if (event.type === 'compaction_end' && !event.aborted && event.result?.summary) {
+        compactedThisTurn = true
+        return
+      }
+
       if (event.type === 'message_update') {
         const ae = event.assistantMessageEvent
         if (ae.type === 'text_delta' && ae.delta) {
@@ -531,14 +564,28 @@ export class PiSessionEngine {
           role?: string
           stopReason?: string
           errorMessage?: string
-          usage?: { input?: number; output?: number }
+          usage?: {
+            input?: number
+            output?: number
+            cacheRead?: number
+            cacheWrite?: number
+            totalTokens?: number
+          }
         }
         if (msg?.role === 'assistant') {
           if (msg.usage) {
-            this.callbacks.onUsage(
-              Math.max(0, Math.round(msg.usage.input ?? 0)),
-              Math.max(0, Math.round(msg.usage.output ?? 0))
+            const input = Math.max(
+              0,
+              Math.round((msg.usage.input ?? 0) + (msg.usage.cacheRead ?? 0) + (msg.usage.cacheWrite ?? 0))
             )
+            const output = Math.max(0, Math.round(msg.usage.output ?? 0))
+            const singleTurnTotal = Math.max(0, Math.round(msg.usage.totalTokens ?? input + output))
+            const kernelTokens = this.readKernelContextTokens(session)
+            const contextTokens = kernelTokens > 0 ? kernelTokens : singleTurnTotal
+            if (contextTokens > 0) {
+              this.lastKnownContextTokens = contextTokens
+            }
+            this.callbacks.onUsage(input, output, this.lastKnownContextTokens)
           }
           if (msg.stopReason === 'aborted') aborted = true
           if (msg.stopReason === 'error' && msg.errorMessage) {
@@ -585,6 +632,21 @@ export class PiSessionEngine {
     try {
       const piImages = toPiImages(params.images)
       await session.prompt(params.text, piImages.length > 0 ? { images: piImages } : undefined)
+
+      // 兜底检查：若本轮未触发内核自动压缩（例如在单轮或消息数变化后达到 >= 65% 阈值），
+      // 在本轮正常结束、且当前非流式/非压缩状态时按 65% 阈值静默触发一次压缩
+      if (!aborted && !errorMessage && !compactedThisTurn && !session.isStreaming && !session.isCompacting) {
+        const currentTokens = this.getContextTokens()
+        const threshold = Math.floor(resolved.contextWindow * AUTO_COMPACT_RATIO)
+        if (resolved.contextWindow > 0 && currentTokens >= threshold) {
+          try {
+            await this.compact()
+          } catch {
+            // 对话过短（如单条消息本身就超阈值）时内核会抛出 Nothing to compact，静默忽略
+          }
+        }
+      }
+
       return {
         text: fullText,
         reasoning: fullReasoning,
@@ -651,16 +713,66 @@ export class PiSessionEngine {
     return this.session !== null
   }
 
-  getContextUsageTokens(): number {
-    const usage = this.session?.getContextUsage()
+  private readKernelContextTokens(session: AgentSession | null = this.session): number {
+    if (!session) return 0
+    const usage = session.getContextUsage()
     if (!usage) return 0
-    return Math.max(0, Math.round(usage.tokens ?? 0))
+    if (typeof usage.tokens === 'number' && Number.isFinite(usage.tokens) && usage.tokens > 0) {
+      return Math.max(0, Math.round(usage.tokens))
+    }
+    return 0
+  }
+
+  /** 获取当前真实上下文占用（tokens），优先读 Pi 内核上下文统计，其次回退最近一次有效占用 */
+  getContextTokens(): number {
+    if (!this.session) return 0
+    const usage = this.session.getContextUsage()
+    if (usage) {
+      // usage.tokens === null 表示刚刚压缩完且之后还没有新 assistant 回复，此时用投影消息估算压缩后上下文
+      if (usage.tokens === null) {
+        try {
+          const projection = this.session.sessionManager.buildSessionProjection()
+          const est = projection.messages.reduce((sum, m) => {
+            const raw = JSON.stringify(m)
+            return sum + Math.ceil(raw.length / 4)
+          }, 0)
+          this.lastKnownContextTokens = est
+          return est
+        } catch {
+          return 0
+        }
+      }
+      if (typeof usage.tokens === 'number' && Number.isFinite(usage.tokens)) {
+        const tokens = Math.max(0, Math.round(usage.tokens))
+        this.lastKnownContextTokens = tokens
+        return tokens
+      }
+    }
+    return this.lastKnownContextTokens
+  }
+
+  getContextUsageTokens(): number {
+    return this.getContextTokens()
   }
 
   async compact(instructions?: string): Promise<string> {
-    if (!this.session) return ''
-    const result = await this.session.compact(instructions)
-    return result.summary || ''
+    const session = this.session
+    if (!session) return ''
+    if (this.compactingPromise) return this.compactingPromise
+    if (session.isCompacting) return ''
+    this.compactingPromise = (async () => {
+      try {
+        const result = await session.compact(instructions)
+        this.lastKnownContextTokens =
+          typeof result.estimatedTokensAfter === 'number' && Number.isFinite(result.estimatedTokensAfter)
+            ? Math.max(0, Math.round(result.estimatedTokensAfter))
+            : this.getContextTokens()
+        return result.summary || ''
+      } finally {
+        this.compactingPromise = null
+      }
+    })()
+    return this.compactingPromise
   }
 
   async reset(): Promise<void> {
@@ -670,6 +782,8 @@ export class PiSessionEngine {
     this.session = null
     // /clear：只清上下文。provider 注册与模型清单可以留着复用，下一轮继续用同一个 runtime
     this.activeModelId = ''
+    this.lastKnownContextTokens = 0
+    this.compactingPromise = null
   }
 
   dispose(): void {
@@ -681,5 +795,7 @@ export class PiSessionEngine {
     this.activeProviderKey = ''
     this.activeModelId = ''
     this.registeredModelsKey = ''
+    this.lastKnownContextTokens = 0
+    this.compactingPromise = null
   }
 }

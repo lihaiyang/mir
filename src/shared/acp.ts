@@ -146,11 +146,27 @@ export interface AcpSessionSummary {
   supportsResume: boolean
 }
 
+export interface AcpUsageMeta {
+  totalTokens?: number
+  totalInputTokens?: number
+  totalOutputTokens?: number
+}
+
+export interface AcpUsageState {
+  used: number
+  size: number
+  cost?: UsageUpdate['cost']
+  _meta?: AcpUsageMeta | null
+  totalTokens?: number
+  totalInputTokens?: number
+  totalOutputTokens?: number
+}
+
 export interface AcpSessionDetail extends AcpSessionSummary {
   modes?: SessionModeState
   configOptions?: SessionConfigOption[]
   availableCommands?: AvailableCommand[]
-  usage?: UsageUpdate
+  usage?: AcpUsageState
 }
 
 /** Agent 端 session/list 返回的条目（用于历史会话列表） */

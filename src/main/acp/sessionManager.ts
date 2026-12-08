@@ -1328,9 +1328,37 @@ export function applySessionUpdate(notification: SessionNotification): void {
       patch = { title: session.detail.title, updatedAt: session.detail.updatedAt }
       break
     }
-    case 'usage_update':
-      session.detail.usage = update
+    case 'usage_update': {
+      const meta = (update._meta ?? null) as {
+        totalTokens?: unknown
+        totalInputTokens?: unknown
+        totalOutputTokens?: unknown
+      } | null
+      const totalInputTokens =
+        typeof meta?.totalInputTokens === 'number' && Number.isFinite(meta.totalInputTokens)
+          ? Math.max(0, Math.round(meta.totalInputTokens))
+          : undefined
+      const totalOutputTokens =
+        typeof meta?.totalOutputTokens === 'number' && Number.isFinite(meta.totalOutputTokens)
+          ? Math.max(0, Math.round(meta.totalOutputTokens))
+          : undefined
+      const totalTokens =
+        typeof meta?.totalTokens === 'number' && Number.isFinite(meta.totalTokens)
+          ? Math.max(0, Math.round(meta.totalTokens))
+          : totalInputTokens !== undefined || totalOutputTokens !== undefined
+            ? (totalInputTokens ?? 0) + (totalOutputTokens ?? 0)
+            : undefined
+      session.detail.usage = {
+        used: update.used,
+        size: update.size,
+        cost: update.cost,
+        ...(meta ? { _meta: update._meta ?? undefined } : {}),
+        ...(totalTokens !== undefined ? { totalTokens } : {}),
+        ...(totalInputTokens !== undefined ? { totalInputTokens } : {}),
+        ...(totalOutputTokens !== undefined ? { totalOutputTokens } : {})
+      }
       break
+    }
     default: {
       const derived = deriveTitle(update)
       if (derived && !session.detail.title) {

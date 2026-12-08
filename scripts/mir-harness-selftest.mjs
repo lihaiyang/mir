@@ -138,12 +138,17 @@ function pickScenario(messages) {
         ? lastUser.content.map((part) => part?.text ?? '').join(' ')
         : ''
 
-  // 只有「最后一条是工具结果」才算工具续轮；历史里残留的 tool 消息不能算，
-  // 否则同一会话的后续所有请求都会掉进 followup 剧本
   const lastMessage = messages[messages.length - 1]
   if (lastMessage && lastMessage.role === 'tool') return 'tool-followup'
+  if (
+    /context summarization assistant/i.test(String(messages[0]?.content ?? '')) ||
+    /<conversation>[\s\S]*<\/conversation>/i.test(text)
+  ) {
+    return 'compact-summary'
+  }
   if (/authfail/i.test(text)) return 'authfail'
   if (/\bslow\b/i.test(text)) return 'slow'
+  if (/\bcompact-trigger\b/i.test(text)) return 'compact-trigger'
   if (/\btool\b/i.test(text)) return 'tool-first'
   return 'default'
 }
@@ -188,6 +193,20 @@ async function playDefault(writer) {
   await writer.frame(chunkFrame({ content: ' from' }))
   await writer.frame(chunkFrame({ content: ' fake model.' }))
   await writer.frame(usageFrame(32, 9))
+  await writer.frame(chunkFrame({}, 'stop'))
+}
+
+/** 超过 65% 上下文阈值的剧本：返回一个接近 70% contextWindow 的 usage，触发 65% 自动压缩 */
+async function playCompactTrigger(writer) {
+  await writer.frame(chunkFrame({ content: 'Large context response.' }))
+  await writer.frame(usageFrame(680_000, 10_000))
+  await writer.frame(chunkFrame({}, 'stop'))
+}
+
+/** 压缩摘要剧本 */
+async function playCompactSummary(writer) {
+  await writer.frame(chunkFrame({ content: '## Goal\nSummarized conversation.\n\n## Progress\n### Done\n- [x] Tested compaction' }))
+  await writer.frame(usageFrame(100, 30))
   await writer.frame(chunkFrame({}, 'stop'))
 }
 
@@ -272,6 +291,8 @@ async function startFakeLlmServer() {
       if (scenario === 'slow') await playSlow(writer)
       else if (scenario === 'tool-first') await playToolFirst(writer)
       else if (scenario === 'tool-followup') await playToolFollowup(writer)
+      else if (scenario === 'compact-trigger') await playCompactTrigger(writer)
+      else if (scenario === 'compact-summary') await playCompactSummary(writer)
       else await playDefault(writer)
     } catch {
       // 客户端取消 / 断开是预期路径，安静收尾
@@ -560,10 +581,19 @@ async function main() {
     check('收到 ≥2 个 agent_message_chunk', textChunks.length >= 2, `got ${textChunks.length}`)
     checkEqual('拼接文本 === "Hello from fake model."', agent.client.text(), 'Hello from fake model.')
 
-    const usageUpdate = agent.client.ofKind('usage_update')[0]?.update
+    const usageUpdates = agent.client.ofKind('usage_update')
+    const usageUpdate = usageUpdates[usageUpdates.length - 1]?.update
     check(
       '收到 usage_update 且 used / size 为正',
       typeof usageUpdate?.used === 'number' && usageUpdate.used > 0 && typeof usageUpdate?.size === 'number' && usageUpdate.size > 0,
+      `got ${JSON.stringify(usageUpdate)}`
+    )
+    check(
+      'usage_update 区分当前上下文占用(used)与历史累计(_meta.totalTokens)',
+      usageUpdate?.used === 41 &&
+        usageUpdate?._meta?.totalInputTokens === 32 &&
+        usageUpdate?._meta?.totalOutputTokens === 9 &&
+        usageUpdate?._meta?.totalTokens === 41,
       `got ${JSON.stringify(usageUpdate)}`
     )
 
@@ -743,6 +773,55 @@ async function main() {
     )
     checkEqual('401 之后正常提示仍能 end_turn', retry?.stopReason, 'end_turn')
     checkEqual('401 之后文本仍正确', agent.client.text(), 'Hello from fake model.')
+
+    /* ------- 10. 上下文真实占用 vs 历史累计 & 65% 自动压缩阈值 ------- */
+    section('10. 上下文真实占用 vs 历史累计 & 65% 自动压缩阈值')
+    const latestUsage = agent.client.ofKind('usage_update').at(-1)?.update
+    check(
+      '多轮后 current used 反映最新上下文占用而非无限累加，而 _meta.totalTokens 持续累计',
+      latestUsage?.used === 41 &&
+        typeof latestUsage?._meta?.totalTokens === 'number' &&
+        latestUsage._meta.totalTokens > latestUsage.used,
+      `got ${JSON.stringify(latestUsage)}`
+    )
+
+    // 先构造足够多轮次以便压缩切分点存在（总字符 > keepRecentTokens=20000 tokens 对应约 80000 chars），
+    // 然后发一条触发 690k / 1M (69% >= 65%) 的响应
+    agent.client.reset()
+    for (let i = 0; i < 5; i += 1) {
+      await withTimeout(
+        agent.connection.prompt({
+          sessionId,
+          prompt: [{ type: 'text', text: `padding turn ${i} ` + 'x'.repeat(20_000) }]
+        }),
+        20_000,
+        `padding turn ${i}`
+      )
+    }
+    const beforeCompactTotal = agent.client.ofKind('usage_update').at(-1)?.update?._meta?.totalTokens ?? 0
+    agent.client.reset()
+    const compactTurn = await withTimeout(
+      agent.connection.prompt({
+        sessionId,
+        prompt: [{ type: 'text', text: 'please run compact-trigger now ' + 'y'.repeat(20_000) }]
+      }),
+      25_000,
+      'prompt(compact-trigger)'
+    )
+    checkEqual('达到 65% 阈值后本轮仍正常 end_turn', compactTurn?.stopReason, 'end_turn')
+    check(
+      '达到 65% 阈值后自动触发了摘要压缩请求',
+      fakeLlm.requests.some((entry) => entry.scenario === 'compact-summary'),
+      `scenarios=${JSON.stringify(fakeLlm.requests.map((entry) => entry.scenario))}`
+    )
+    const afterCompactUsage = agent.client.ofKind('usage_update').at(-1)?.update
+    check(
+      '压缩后 usage_update 的当前上下文占用(used)显著下降，而累计 totalTokens 保持递增',
+      typeof afterCompactUsage?.used === 'number' &&
+        afterCompactUsage.used < 690_000 &&
+        (afterCompactUsage?._meta?.totalTokens ?? 0) > beforeCompactTotal,
+      `beforeTotal=${beforeCompactTotal}, after=${JSON.stringify(afterCompactUsage)}`
+    )
   } catch (error) {
     fail('自测流程未中断', `${describeError(error)}\n${error instanceof Error ? (error.stack ?? '') : ''}`)
   } finally {

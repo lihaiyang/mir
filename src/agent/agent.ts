@@ -244,8 +244,10 @@ interface HarnessSession {
   allowances: Set<string>
   /** 进行中的一轮；null 表示空闲 */
   abort: AbortController | null
-  /** 会话累计 tokens（usage_update 展示用） */
+  /** 会话历史累计消耗 tokens（usage_update._meta 展示用） */
   usage: TurnUsage
+  /** 当前真实上下文占用（tokens，最新一次有效上下文大小） */
+  contextTokens: number
   /** 已经发过 ACP tool_call 的 id，避免同一 id 的卡片互相覆盖 */
   usedToolCallIds: Set<string>
   /** 会话级 MCP client 与工具注册表 */
@@ -559,6 +561,7 @@ export class HarnessAgent implements Agent {
       allowances: new Set<string>(),
       abort: null,
       usage: { inputTokens: 0, outputTokens: 0 },
+      contextTokens: 0,
       usedToolCallIds: new Set<string>(),
       pendingInputs: new Map<string, string>(),
       toolHistory: [],
@@ -595,6 +598,9 @@ export class HarnessAgent implements Agent {
     this.seedEngineHistory(session)
     await this.replayHistory(session)
     this.announceCommands(session)
+    if (session.contextTokens > 0 || session.usage.inputTokens > 0 || session.usage.outputTokens > 0) {
+      await this.emitUsage(session, config)
+    }
 
     return { modes: this.modesFor(session), configOptions: this.configOptionsFor(session, config) }
   }
@@ -611,6 +617,9 @@ export class HarnessAgent implements Agent {
     this.register(session)
     this.seedEngineHistory(session)
     this.announceCommands(session)
+    if (session.contextTokens > 0 || session.usage.inputTokens > 0 || session.usage.outputTokens > 0) {
+      await this.emitUsage(session, config)
+    }
 
     return { modes: this.modesFor(session), configOptions: this.configOptionsFor(session, config) }
   }
@@ -980,12 +989,15 @@ export class HarnessAgent implements Agent {
     session.toolHistory = []
     session.openToolCalls.clear()
     session.usage = { inputTokens: 0, outputTokens: 0 }
+    session.contextTokens = 0
     session.updatedAt = Date.now()
     log(`session ${session.sessionId} 上下文已清空`)
     await this.emitQuiet(session, {
       sessionUpdate: 'agent_message_chunk',
       content: { type: 'text', text: '上下文已清空' }
     })
+    const clearConfig = this.loadConfig('clear')
+    await this.emitUsage(session, clearConfig)
     await this.persist(session)
     return { stopReason: 'end_turn' }
   }
@@ -1050,6 +1062,8 @@ export class HarnessAgent implements Agent {
     }
 
     await this.persist(session)
+    const compactConfig = this.loadConfig('compact')
+    await this.emitUsage(session, compactConfig)
     await this.emitQuiet(session, {
       sessionUpdate: 'agent_message_chunk',
       content: {
@@ -1074,7 +1088,10 @@ export class HarnessAgent implements Agent {
     }
 
     const resolved = config ? resolveModelForSession(config, session.config.model) : null
-    const used = Math.max(0, Math.round(session.usage.inputTokens + session.usage.outputTokens))
+    const contextUsed = this.currentContextTokens(session)
+    const totalInput = Math.max(0, Math.round(session.usage.inputTokens))
+    const totalOutput = Math.max(0, Math.round(session.usage.outputTokens))
+    const totalUsed = totalInput + totalOutput
     const lines = [
       '当前会话状态：',
       `- 模型：${resolved?.label ?? session.config.model}（${resolved?.id ?? session.config.model}）`,
@@ -1082,7 +1099,8 @@ export class HarnessAgent implements Agent {
       `- 推理强度：${session.config.thoughtLevel}`,
       `- 模式：${session.config.mode}`,
       `- 历史消息：${session.messages.length} 条`,
-      `- 上下文占用：${used} / ${resolved?.contextWindow ?? 0} tokens`,
+      `- 当前上下文占用：${contextUsed} / ${resolved?.contextWindow ?? 0} tokens`,
+      `- 历史累计消耗：${totalUsed} tokens（输入 ${totalInput} / 输出 ${totalOutput}）`,
       `- 最大输出：${resolved?.maxTokens ?? 0} tokens`,
       `- 工作目录：${session.cwd}`,
       `- 配置文件：${configPath || '(未知)'}`
@@ -1326,11 +1344,32 @@ export class HarnessAgent implements Agent {
     if (typeof timer.unref === 'function') timer.unref()
   }
 
+  private currentContextTokens(session: HarnessSession): number {
+    const fromPi = session.pi?.getContextTokens() ?? 0
+    if (fromPi > 0) {
+      session.contextTokens = fromPi
+      return fromPi
+    }
+    return Math.max(0, Math.round(session.contextTokens))
+  }
+
   private async emitUsage(session: HarnessSession, config: HarnessConfig): Promise<void> {
-    const used = Math.max(0, Math.round(session.usage.inputTokens + session.usage.outputTokens))
+    const used = this.currentContextTokens(session)
     const resolved = resolveModelForSession(config, session.config.model)
     const size = Math.max(1, Math.round(resolved.contextWindow || 1))
-    await this.emitQuiet(session, { sessionUpdate: 'usage_update', used, size })
+    const totalInputTokens = Math.max(0, Math.round(session.usage.inputTokens))
+    const totalOutputTokens = Math.max(0, Math.round(session.usage.outputTokens))
+    const totalTokens = totalInputTokens + totalOutputTokens
+    await this.emitQuiet(session, {
+      sessionUpdate: 'usage_update',
+      used,
+      size,
+      _meta: {
+        totalTokens,
+        totalInputTokens,
+        totalOutputTokens
+      }
+    })
   }
 
   private async persist(session: HarnessSession): Promise<void> {
@@ -1344,6 +1383,13 @@ export class HarnessAgent implements Agent {
     }
     if (session.title) record.title = session.title
     if (session.toolHistory.length > 0) record.toolHistory = session.toolHistory
+    if (session.usage.inputTokens > 0 || session.usage.outputTokens > 0 || session.contextTokens > 0) {
+      record.usage = {
+        inputTokens: Math.max(0, Math.round(session.usage.inputTokens)),
+        outputTokens: Math.max(0, Math.round(session.usage.outputTokens)),
+        contextTokens: Math.max(0, Math.round(session.contextTokens))
+      }
+    }
     try {
       writePersistedSession(record)
     } catch (error) {
@@ -1416,7 +1462,11 @@ export class HarnessAgent implements Agent {
       config: { model, thoughtLevel, mode },
       allowances: new Set<string>(),
       abort: null,
-      usage: { inputTokens: 0, outputTokens: 0 },
+      usage: {
+        inputTokens: persisted.usage?.inputTokens ?? 0,
+        outputTokens: persisted.usage?.outputTokens ?? 0
+      },
+      contextTokens: persisted.usage?.contextTokens ?? 0,
       usedToolCallIds: new Set<string>(),
       pendingInputs: new Map<string, string>(),
       toolHistory: persisted.toolHistory ? [...persisted.toolHistory] : [],
@@ -1858,18 +1908,37 @@ export class HarnessAgent implements Agent {
               }
             }
           },
-          onUsage: (input, output) => {
+          onUsage: (input, output, contextTokens) => {
             if (session.turnContext) {
               session.turnContext.turnUsage.inputTokens += input
               session.turnContext.turnUsage.outputTokens += output
             }
             session.usage.inputTokens += input
             session.usage.outputTokens += output
+            if (typeof contextTokens === 'number' && Number.isFinite(contextTokens) && contextTokens > 0) {
+              session.contextTokens = Math.round(contextTokens)
+            } else {
+              session.contextTokens = Math.max(0, Math.round(input + output))
+            }
+            try {
+              const latestConfig = loadHarnessConfig().config
+              void this.emitUsage(session, latestConfig)
+            } catch {
+              // ignore usage broadcast error
+            }
           },
           onCompacted: (summary) => {
             this.applyCompactedSummaryToSession(session, summary)
+            const tokensAfter = session.pi?.getContextTokens() ?? 0
+            session.contextTokens = tokensAfter
             void this.persist(session)
-            log(`session ${session.sessionId} 内核已自动压缩上下文，同步落盘（保留 ${session.messages.length} 条记录）`)
+            try {
+              const latestConfig = loadHarnessConfig().config
+              void this.emitUsage(session, latestConfig)
+            } catch {
+              // ignore usage broadcast error
+            }
+            log(`session ${session.sessionId} 内核已自动压缩上下文，同步落盘（保留 ${session.messages.length} 条记录，当前上下文约 ${tokensAfter} tokens）`)
           },
           checkPermission: async (toolName, args) => {
             if (session.config.mode === 'readonly') {

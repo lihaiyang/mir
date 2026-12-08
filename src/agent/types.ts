@@ -195,6 +195,12 @@ export interface PersistedSession {
   /** 工具调用卡片历史（Pi 内核的 tool 调用不进 messages，单独存一份供回放） */
   toolHistory?: PersistedToolCall[]
   config: SessionConfigValues
+  /** 历史累计与最近上下文占用（恢复会话时同步给前端） */
+  usage?: {
+    inputTokens: number
+    outputTokens: number
+    contextTokens?: number
+  }
 }
 
 export interface PersistedSessionSummary {
