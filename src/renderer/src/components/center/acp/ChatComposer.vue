@@ -368,7 +368,7 @@ function onKeydown(event: KeyboardEvent): void {
 .composer {
   position: relative;
   flex-shrink: 0;
-  padding: var(--space-3) var(--space-5) var(--space-4);
+  padding: var(--space-3) max(var(--space-6), calc((100% - 920px) / 2)) var(--space-4);
   border-top: 1px solid var(--border-subtle);
   background: var(--bg-primary);
 }
@@ -525,8 +525,8 @@ function onKeydown(event: KeyboardEvent): void {
 /* slash command popup */
 .slash-popup {
   position: absolute;
-  left: var(--space-4);
-  right: var(--space-4);
+  left: max(var(--space-6), calc((100% - 920px) / 2));
+  right: max(var(--space-6), calc((100% - 920px) / 2));
   bottom: calc(100% - var(--space-1));
   z-index: 20;
   max-height: 260px;

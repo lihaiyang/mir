@@ -644,7 +644,7 @@ onUnmounted(() => {
 }
 
 .session-sidebar {
-  width: 248px;
+  width: 268px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
@@ -731,7 +731,7 @@ onUnmounted(() => {
 .session-item {
   width: 100%;
   text-align: left;
-  padding: 7px 8px;
+  padding: 8px 10px;
   border-radius: 7px;
   border: 1px solid transparent;
   background: transparent;
@@ -765,13 +765,13 @@ onUnmounted(() => {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
 }
 
 .session-item-top {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   min-width: 0;
 }
 
@@ -796,6 +796,7 @@ onUnmounted(() => {
   min-width: 0;
   font-size: 12px;
   font-weight: 500;
+  line-height: 1.35;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -806,9 +807,15 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding-left: 12px;
+  padding-left: 13px;
   font-size: 11px;
   color: var(--text-secondary);
+}
+
+.session-meta > span:last-child {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .remote-main {
@@ -898,6 +905,8 @@ onUnmounted(() => {
 }
 
 .history-cwd {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

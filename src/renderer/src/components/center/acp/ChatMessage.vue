@@ -220,7 +220,7 @@ function onMarkdownClick(event: MouseEvent): void {
 
 <style scoped>
 .chat-message {
-  padding: 6px var(--space-5);
+  padding: 6px 0;
 }
 
 /* ── user ── */
@@ -245,7 +245,7 @@ function onMarkdownClick(event: MouseEvent): void {
   flex-direction: column;
   align-items: flex-end;
   gap: 3px;
-  max-width: 100%;
+  max-width: 78%;
 }
 .user-receipt {
   display: flex;
@@ -260,11 +260,12 @@ function onMarkdownClick(event: MouseEvent): void {
 .user-receipt-ticks { letter-spacing: -1px; }
 .user-bubble.is-pending { opacity: 0.72; }
 .user-bubble {
-  max-width: 76%;
-  padding: var(--space-3) var(--space-4);
+  width: fit-content;
+  max-width: 100%;
+  padding: 8px 14px;
   background: var(--bg-tertiary);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-xl) var(--radius-xl) var(--radius-xs) var(--radius-xl);
+  border-radius: 16px 16px 4px 16px;
   color: var(--text-primary);
   font-size: var(--text-md);
   line-height: var(--leading-base);
