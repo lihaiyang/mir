@@ -12,7 +12,7 @@ import { registerAcpIpc } from './acp'
 import { registerAssistantIpc } from './assistant'
 import { registerRemoteIpc } from './remote'
 import { registerUserscriptIpc } from './userscripts-ipc'
-import { listPluginsForRenderer, setPluginEnabled, setSharedModuleKeys, installPluginFromDir, uninstallPlugin, getPluginsDirForRenderer, installPluginFromGit } from './plugins'
+import { listPluginsForRenderer, setPluginEnabled, setSharedModuleKeys, installPluginFromDir, uninstallPlugin, getPluginsDirForRenderer, installPluginFromGit, syncPluginMcpConfig } from './plugins'
 
 export function setupIpcHandlers(): void {
   // --- Store ---
@@ -233,7 +233,9 @@ export function setupIpcHandlers(): void {
     setPluginEnabled(pluginId, false)
   })
   ipcMain.handle('plugin:install', (_e, srcDir: string) => {
-    return installPluginFromDir(srcDir)
+    const res = installPluginFromDir(srcDir)
+    if (res.success) syncPluginMcpConfig()
+    return res
   })
   ipcMain.handle('plugin:uninstall', (_e, pluginId: string) => {
     return uninstallPlugin(pluginId)
@@ -242,7 +244,9 @@ export function setupIpcHandlers(): void {
     return getPluginsDirForRenderer()
   })
   ipcMain.handle('plugin:install-git', async (_e, gitUrl: string, subPath: string) => {
-    return installPluginFromGit(gitUrl, subPath)
+    const res = await installPluginFromGit(gitUrl, subPath)
+    if (res.success) syncPluginMcpConfig()
+    return res
   })
 
   // --- ACP (Agent Client Protocol) ---

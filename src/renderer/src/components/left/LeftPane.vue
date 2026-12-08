@@ -51,6 +51,40 @@
       </button>
     </div>
 
+    <!-- Global plugin views (e.g. CloudDev workbench) -->
+    <div v-if="globalViews.length > 0" class="left-global-views">
+      <div
+        v-for="gv in globalViews"
+        :key="gv.id"
+        class="left-global-item"
+        :class="{ active: activeGlobalViewId === gv.id }"
+        role="button"
+        tabindex="0"
+        :title="gv.label"
+        @click="openGlobalView(gv.id)"
+        @keydown.enter="openGlobalView(gv.id)"
+      >
+        <span class="left-global-icon">
+          <Icon :name="gv.icon" :size="16" />
+        </span>
+        <div class="left-global-meta">
+          <span class="left-global-name">{{ gv.label }}</span>
+          <span v-if="gv.subtitle" class="left-global-sub">{{ gv.subtitle }}</span>
+        </div>
+        <span v-if="gv.badge" class="left-global-badge">{{ gv.badge }}</span>
+        <button
+          v-if="gv.onSettings"
+          class="left-global-gear"
+          type="button"
+          :title="$t('common.settings')"
+          :aria-label="$t('common.settings')"
+          @click.stop="gv.onSettings?.()"
+        >
+          <Icon name="settings" :size="12" />
+        </button>
+      </div>
+    </div>
+
     <!-- The browser panel is a regular, pinnable row (it lives in itemOrder /
          pinnedOrder like everything else) so it can be moved below any item. -->
     <div class="item-list">
@@ -201,6 +235,11 @@ import { useLayoutStore } from '../../stores/layout'
 import { useTabStore } from '../../stores/tabs'
 import { useContextMenu } from '../../composables/useContextMenu'
 import { openSettings } from '../../composables/useGlobalActions'
+import {
+  getAllGlobalViews,
+  getActiveGlobalViewId,
+  setActiveGlobalViewId
+} from '../../plugins/registries'
 import AgentCommandsModal from './AgentCommandsModal.vue'
 import Icon from '../ui/Icon.vue'
 
@@ -254,10 +293,35 @@ function openRemoteSettings(): void {
   }, 30)
 }
 
+const globalViews = computed(() =>
+  getAllGlobalViews().map((v) => ({
+    id: v.id,
+    label: typeof v.label === 'function' ? v.label() : v.label,
+    subtitle: v.subtitle ? (typeof v.subtitle === 'function' ? v.subtitle() : v.subtitle) : '',
+    icon: v.icon,
+    badge: v.badge ? (typeof v.badge === 'function' ? v.badge() : v.badge) : '',
+    onSettings: v.onSettings
+  }))
+)
+
+const activeGlobalViewId = computed(() => getActiveGlobalViewId())
+
+function openGlobalView(id: string): void {
+  if (projectStore.activeProject) rightCollapsedSnapshot = layout.rightCollapsed
+  layout.rightCollapsed = true
+  layout.persist()
+  remoteStore.deactivate()
+  browserStore.deactivate()
+  webPageStore.selectWebPage(null)
+  projectStore.setActiveProject(null)
+  setActiveGlobalViewId(id)
+}
+
 function openRemoteSession(): void {
   if (projectStore.activeProject) rightCollapsedSnapshot = layout.rightCollapsed
   layout.rightCollapsed = true
   layout.persist()
+  setActiveGlobalViewId(null)
   browserStore.deactivate()
   webPageStore.selectWebPage(null)
   projectStore.setActiveProject(null)
@@ -408,6 +472,7 @@ function unreadTitle(item: OrderedItem): string {
 
 function onItemClick(item: OrderedItem) {
   remoteStore.deactivate()
+  setActiveGlobalViewId(null)
   if (item.type === 'project') {
     // Restore right-pane state that was saved before entering webpage mode
     layout.rightCollapsed = rightCollapsedSnapshot
@@ -1264,6 +1329,90 @@ function cancelEdit() { editing.value = false }
 }
 .left-remote-gear:hover {
   background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.left-global-views {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0 8px 6px;
+}
+.left-global-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.07));
+  background: var(--bg-surface, rgba(255, 255, 255, 0.02));
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: background var(--transition-fast) ease, border-color var(--transition-fast) ease;
+}
+.left-global-item:hover {
+  background: var(--bg-hover);
+}
+.left-global-item.active {
+  background: var(--accent-soft, rgba(11, 109, 169, 0.14));
+  border-color: var(--accent, rgba(11, 109, 169, 0.45));
+}
+.left-global-icon {
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+.left-global-item.active .left-global-icon {
+  color: var(--accent-strong);
+}
+.left-global-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.left-global-name {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.left-global-sub {
+  font-size: 10px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.left-global-badge {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  font-size: var(--text-3xs);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.left-global-gear {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-xs);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.left-global-gear:hover {
+  background: var(--bg-tertiary);
   color: var(--text-primary);
 }
 .left-footer {

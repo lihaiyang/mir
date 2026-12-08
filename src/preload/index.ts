@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
+import type { PluginManifest } from '@shared/plugins'
 import type { SearchMatch } from '../main/search'
 import type { UpdaterEvent } from '../main/updater'
 import type {
@@ -160,7 +161,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Plugins
   pluginSetSharedKeys: (moduleName: string, keys: string[]) => ipcRenderer.invoke('plugin:set-shared-keys', moduleName, keys),
-  pluginList: () => ipcRenderer.invoke('plugin:list'),
+  pluginList: (): Promise<Array<{ manifest: PluginManifest; enabled: boolean }>> => ipcRenderer.invoke('plugin:list'),
   pluginEnable: (id: string) => ipcRenderer.invoke('plugin:enable', id),
   pluginDisable: (id: string) => ipcRenderer.invoke('plugin:disable', id),
   pluginInstall: (srcDir: string) => ipcRenderer.invoke('plugin:install', srcDir),

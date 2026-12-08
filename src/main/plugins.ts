@@ -1,23 +1,17 @@
-import { app, ipcMain, BrowserWindow, protocol } from 'electron'
-import { join } from 'path'
+import { app, ipcMain, BrowserWindow, protocol, shell, dialog } from 'electron'
+import { join, resolve, isAbsolute } from 'path'
 import { pathToFileURL } from 'url'
+import { createRequire } from 'module'
 import { existsSync, readdirSync, readFileSync, statSync, mkdirSync, cpSync, rmSync } from 'fs'
 import { execFile } from 'child_process'
 import { promisify } from 'util'
 import { getStore } from './store'
+import type { AcpMcpServerConfig } from '../shared/acp'
+import type { PluginManifest, PluginMcpServerDeclaration } from '../shared/plugins'
+
+export type { PluginManifest, PluginMcpServerDeclaration }
 
 const execAsync = promisify(execFile)
-
-export interface PluginManifest {
-  id: string
-  name: string
-  version: string
-  description?: string
-  author?: string
-  main?: string
-  mainMain?: string
-  engines?: { mir?: string }
-}
 
 interface PluginRecord {
   manifest: PluginManifest
@@ -25,10 +19,23 @@ interface PluginRecord {
   enabled: boolean
 }
 
+export interface PluginAuthWindowOptions {
+  url: string
+  title?: string
+  width?: number
+  height?: number
+  partition?: string
+  /** URL pattern or substring; when matched during navigation/redirect, resolves with the full URL and closes the window. */
+  redirectMatch?: string | RegExp
+  /** Optional custom matcher; return true (or a string result) to finish login and close the window. */
+  onNavigate?: (url: string) => boolean | string | void
+}
+
 interface MainPluginContext {
   ipc: {
     registerHandler: (channel: string, fn: (...args: any[]) => any) => void
     registerOn: (channel: string, fn: (...args: any[]) => void) => void
+    send: (channel: string, ...args: unknown[]) => void
   }
   store: {
     get: (key: string) => unknown
@@ -39,7 +46,22 @@ interface MainPluginContext {
     userData: string
     home: string
     pluginsDir: string
+    pluginDir: string
   }
+  shell: {
+    openExternal: (url: string) => Promise<void>
+    openPath: (target: string) => Promise<string>
+    showItemInFolder: (target: string) => void
+  }
+  dialog: {
+    showOpenDialog: (options: Electron.OpenDialogOptions) => Promise<Electron.OpenDialogReturnValue>
+    showSaveDialog: (options: Electron.SaveDialogOptions) => Promise<Electron.SaveDialogReturnValue>
+    showMessageBox: (options: Electron.MessageBoxOptions) => Promise<Electron.MessageBoxReturnValue>
+  }
+  authWindow: {
+    open: (options: PluginAuthWindowOptions) => Promise<{ url: string | null; cancelled: boolean }>
+  }
+  require: NodeRequire
   app: Electron.App
   getWindow: () => BrowserWindow | null
   logger: {
@@ -108,13 +130,108 @@ export function discoverPlugins(): PluginRecord[] {
   return records
 }
 
-function createMainContext(pluginId: string): { ctx: MainPluginContext; channels: string[] } {
+function resolvePluginEntryVars(value: string, pluginDir: string, pluginDataDir: string): string {
+  return value
+    .replace(/\$\{pluginDir\}/g, pluginDir)
+    .replace(/\$\{PLUGIN_ROOT\}/g, pluginDir)
+    .replace(/\$\{pluginDataDir\}/g, pluginDataDir)
+    .replace(/\$\{PLUGIN_DATA\}/g, pluginDataDir)
+}
+
+function pluginDataDirFor(pluginId: string): string {
+  return join(app.getPath('userData'), 'plugin-data', pluginId)
+}
+
+function getMainWindowOrFirst(): BrowserWindow | null {
+  return BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find((w) => !w.isDestroyed()) ?? null
+}
+
+function openPluginAuthWindow(options: PluginAuthWindowOptions): Promise<{ url: string | null; cancelled: boolean }> {
+  return new Promise((resolvePromise) => {
+    let settled = false
+    const parent = getMainWindowOrFirst() ?? undefined
+    const win = new BrowserWindow({
+      width: options.width ?? 520,
+      height: options.height ?? 700,
+      title: options.title ?? 'Sign In',
+      parent,
+      modal: false,
+      autoHideMenuBar: true,
+      webPreferences: {
+        nodeIntegration: false,
+        contextIsolation: true,
+        ...(options.partition ? { partition: options.partition } : {})
+      }
+    })
+
+    const finish = (url: string | null, cancelled: boolean) => {
+      if (settled) return
+      settled = true
+      if (!win.isDestroyed()) win.close()
+      resolvePromise({ url, cancelled })
+    }
+
+    const checkUrl = (targetUrl: string): boolean => {
+      if (!targetUrl) return false
+      if (options.onNavigate) {
+        try {
+          const res = options.onNavigate(targetUrl)
+          if (typeof res === 'string' && res) {
+            finish(res, false)
+            return true
+          }
+          if (res === true) {
+            finish(targetUrl, false)
+            return true
+          }
+        } catch {
+          // ignore matcher errors
+        }
+      }
+      if (options.redirectMatch instanceof RegExp) {
+        if (options.redirectMatch.test(targetUrl)) {
+          finish(targetUrl, false)
+          return true
+        }
+      } else if (typeof options.redirectMatch === 'string' && options.redirectMatch.length > 0) {
+        if (targetUrl.includes(options.redirectMatch)) {
+          finish(targetUrl, false)
+          return true
+        }
+      }
+      return false
+    }
+
+    win.webContents.on('will-redirect', (event, url) => {
+      if (checkUrl(url)) event.preventDefault()
+    })
+    win.webContents.on('will-navigate', (event, url) => {
+      if (checkUrl(url)) event.preventDefault()
+    })
+    win.webContents.on('did-navigate', (_event, url) => {
+      checkUrl(url)
+    })
+    win.webContents.on('did-redirect-navigation', (_event, url) => {
+      checkUrl(url)
+    })
+    win.on('closed', () => {
+      if (!settled) {
+        settled = true
+        resolvePromise({ url: null, cancelled: true })
+      }
+    })
+
+    void win.loadURL(options.url).catch(() => {
+      finish(null, true)
+    })
+  })
+}
+
+function createMainContext(pluginId: string, pluginDir: string): { ctx: MainPluginContext; channels: string[] } {
   const store = getStore()
   const log = (...args: unknown[]) => console.log(`[plugin:${pluginId}]`, ...args)
-  // Track every ipcMain channel this plugin registers so disable/uninstall
-  // can remove them — otherwise the module's closures stay reachable through
-  // ipcMain's listener registry (and stay callable) for the process lifetime.
   const channels: string[] = []
+  const pluginRequire = createRequire(join(pluginDir, 'package.json'))
   return {
     ctx: {
       ipc: {
@@ -127,6 +244,14 @@ function createMainContext(pluginId: string): { ctx: MainPluginContext; channels
           const full = `plugin:${pluginId}:${channel}`
           ipcMain.on(full, (_e, ...args) => fn(...args))
           channels.push(full)
+        },
+        send(channel: string, ...args: unknown[]) {
+          const full = `plugin:${pluginId}:${channel}`
+          for (const win of BrowserWindow.getAllWindows()) {
+            if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+              win.webContents.send(full, ...args)
+            }
+          }
         }
       },
       store: {
@@ -137,10 +262,34 @@ function createMainContext(pluginId: string): { ctx: MainPluginContext; channels
       paths: {
         userData: app.getPath('userData'),
         home: app.getPath('home'),
-        pluginsDir: getPluginsDir()
+        pluginsDir: getPluginsDir(),
+        pluginDir
       },
+      shell: {
+        openExternal: (url: string) => shell.openExternal(url),
+        openPath: (target: string) => shell.openPath(target),
+        showItemInFolder: (target: string) => shell.showItemInFolder(target)
+      },
+      dialog: {
+        showOpenDialog: (options: Electron.OpenDialogOptions) => {
+          const win = getMainWindowOrFirst()
+          return win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options)
+        },
+        showSaveDialog: (options: Electron.SaveDialogOptions) => {
+          const win = getMainWindowOrFirst()
+          return win ? dialog.showSaveDialog(win, options) : dialog.showSaveDialog(options)
+        },
+        showMessageBox: (options: Electron.MessageBoxOptions) => {
+          const win = getMainWindowOrFirst()
+          return win ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options)
+        }
+      },
+      authWindow: {
+        open: openPluginAuthWindow
+      },
+      require: pluginRequire,
       app,
-      getWindow: () => BrowserWindow.getFocusedWindow(),
+      getWindow: () => getMainWindowOrFirst(),
       logger: {
         info: log,
         warn: (...args: unknown[]) => console.warn(`[plugin:${pluginId}]`, ...args),
@@ -174,17 +323,166 @@ async function activatePluginMain(record: PluginRecord): Promise<void> {
   const entryPath = join(record.dir, record.manifest.mainMain)
   const entryUrl = pathToFileURL(entryPath).href
   const mod = await import(entryUrl)
-  if (typeof mod.activate !== 'function') return
-  const { ctx, channels } = createMainContext(record.manifest.id)
-  await mod.activate(ctx)
+  const exportsObj = (typeof mod.activate === 'function' ? mod : mod.default) as
+    | { activate?: (ctx: MainPluginContext) => unknown; deactivate?: (ctx: MainPluginContext) => unknown }
+    | undefined
+  if (!exportsObj || typeof exportsObj.activate !== 'function') return
+  const { ctx, channels } = createMainContext(record.manifest.id, record.dir)
+  await exportsObj.activate(ctx)
   loadedPlugins.set(record.manifest.id, {
-    deactivate: typeof mod.deactivate === 'function' ? () => mod.deactivate(ctx) : undefined,
+    deactivate: typeof exportsObj.deactivate === 'function' ? () => exportsObj.deactivate!(ctx) : undefined,
     channels
   })
   console.log(`[plugins] Loaded main entry: ${record.manifest.id}`)
 }
 
+/* -------------------------------------------------------------------------- */
+/* 声明式 MCP / Skills / Rules 收集与清理                                       */
+/* -------------------------------------------------------------------------- */
+
+const PLUGIN_MCP_ID_PREFIX = 'plugin:'
+
+export function getPluginMcpServerId(pluginId: string, serverKey: string): string {
+  return `${PLUGIN_MCP_ID_PREFIX}${pluginId}:${serverKey}`
+}
+
+/**
+ * 收集所有已启用插件在 `plugin.json` 中声明的 `mcpServers`（已展开 `${pluginDir}` / `${pluginDataDir}`）。
+ */
+export function getEnabledPluginMcpServers(): AcpMcpServerConfig[] {
+  const result: AcpMcpServerConfig[] = []
+  for (const record of discoverPlugins()) {
+    if (!record.enabled) continue
+    const decls = record.manifest.mcpServers
+    if (!decls || typeof decls !== 'object') continue
+    const dataDir = pluginDataDirFor(record.manifest.id)
+    for (const [serverKey, spec] of Object.entries(decls)) {
+      if (!spec || typeof spec.command !== 'string' || !spec.command.trim()) continue
+      if (spec.enabled === false) continue
+      const command = resolvePluginEntryVars(spec.command.trim(), record.dir, dataDir)
+      const args = Array.isArray(spec.args)
+        ? spec.args.map((a) => resolvePluginEntryVars(String(a), record.dir, dataDir))
+        : []
+      const env: Record<string, string> = {}
+      if (spec.env && typeof spec.env === 'object') {
+        for (const [k, v] of Object.entries(spec.env)) {
+          if (typeof v === 'string') {
+            env[k] = resolvePluginEntryVars(v, record.dir, dataDir)
+          }
+        }
+      }
+      result.push({
+        id: getPluginMcpServerId(record.manifest.id, serverKey),
+        name: `${record.manifest.id}:${serverKey}`,
+        command,
+        args,
+        ...(Object.keys(env).length > 0 ? { env } : {}),
+        enabled: true
+      })
+    }
+  }
+  return result
+}
+
+/**
+ * 将已启用插件声明的 `mcpServers` 同步合并到全局 ACP MCP 配置中，
+ * 并清理已禁用/已卸载插件残留的 `plugin:*` 条目。
+ *
+ * 用户手动配置（非 `plugin:` 前缀）完全保留不被覆盖；
+ * 若某个插件在全局配置中被用户手动禁用（`enabled: false`），保留用户的禁用状态，
+ * 除非插件本身被禁用或卸载。
+ */
+export function syncPluginMcpConfig(acpConfigStore?: {
+  get: () => AcpMcpServerConfig[]
+  set: (servers: AcpMcpServerConfig[]) => void
+}): void {
+  const store = getStore()
+  const readServers = (): AcpMcpServerConfig[] => {
+    if (acpConfigStore) return acpConfigStore.get()
+    const raw = store.get('acp') as { mcpServers?: AcpMcpServerConfig[] } | undefined
+    return Array.isArray(raw?.mcpServers) ? raw.mcpServers : []
+  }
+  const writeServers = (servers: AcpMcpServerConfig[]) => {
+    if (acpConfigStore) {
+      acpConfigStore.set(servers)
+      return
+    }
+    const raw = (store.get('acp') as Record<string, unknown> | undefined) ?? {}
+    store.set('acp', { ...raw, mcpServers: servers })
+  }
+
+  const existing = readServers()
+  const existingById = new Map(existing.map((s) => [s.id, s]))
+  const userServers = existing.filter((s) => !s.id.startsWith(PLUGIN_MCP_ID_PREFIX))
+  const pluginServers = getEnabledPluginMcpServers().map((ps) => {
+    const prev = existingById.get(ps.id)
+    if (prev && prev.enabled === false) {
+      return { ...ps, enabled: false }
+    }
+    return ps
+  })
+  const next = [...userServers, ...pluginServers]
+  if (JSON.stringify(existing) !== JSON.stringify(next)) {
+    writeServers(next)
+  }
+}
+
+/**
+ * 返回已启用插件声明的所有 skill 绝对路径（传给 Pi ResourceLoader 的 `additionalSkillPaths`）。
+ */
+export function getEnabledPluginSkillPaths(): string[] {
+  const paths: string[] = []
+  const seen = new Set<string>()
+  for (const record of discoverPlugins()) {
+    if (!record.enabled) continue
+    const skills = record.manifest.skills
+    if (!Array.isArray(skills)) continue
+    for (const rel of skills) {
+      if (typeof rel !== 'string' || !rel.trim()) continue
+      const target = isAbsolute(rel) ? resolve(rel) : resolve(record.dir, rel.trim())
+      if (!target.startsWith(resolve(record.dir))) continue
+      if (!existsSync(target) || seen.has(target)) continue
+      seen.add(target)
+      paths.push(target)
+    }
+  }
+  return paths
+}
+
+/**
+ * 读取已启用插件声明的所有 rule 文件内容（用于注入 MIR Harness 上下文）。
+ */
+export function getEnabledPluginRules(): Array<{ pluginId: string; pluginName: string; relPath: string; content: string }> {
+  const out: Array<{ pluginId: string; pluginName: string; relPath: string; content: string }> = []
+  for (const record of discoverPlugins()) {
+    if (!record.enabled) continue
+    const rules = record.manifest.rules
+    if (!Array.isArray(rules)) continue
+    for (const rel of rules) {
+      if (typeof rel !== 'string' || !rel.trim()) continue
+      const target = isAbsolute(rel) ? resolve(rel) : resolve(record.dir, rel.trim())
+      if (!target.startsWith(resolve(record.dir))) continue
+      if (!existsSync(target)) continue
+      try {
+        if (!statSync(target).isFile()) continue
+        const content = readFileSync(target, 'utf-8').trim()
+        if (!content) continue
+        out.push({
+          pluginId: record.manifest.id,
+          pluginName: record.manifest.name || record.manifest.id,
+          relPath: rel.trim(),
+          content
+        })
+      } catch {
+        // ignore unreadable rule file
+      }
+    }
+  }
+  return out
+}
+
 export async function initMainPlugins(): Promise<void> {
+  syncPluginMcpConfig()
   const records = discoverPlugins()
   for (const record of records) {
     if (!record.enabled) continue
@@ -264,6 +562,7 @@ export function setPluginEnabled(pluginId: string, enabled: boolean): void {
   if (!state[pluginId]) state[pluginId] = {}
   state[pluginId].enabled = enabled
   getStore().set('plugins', state)
+  syncPluginMcpConfig()
   if (!enabled) {
     // Unload the main-process side immediately so its IPC handlers and module
     // closures don't stay resident (and callable) after disabling.
@@ -310,6 +609,7 @@ export function installPluginFromDir(srcDir: string): { success: boolean; error?
     state[manifest.id].installedAt = new Date().toISOString()
     state[manifest.id].version = manifest.version
     getStore().set('plugins', state)
+    syncPluginMcpConfig()
 
     return { success: true, pluginId: manifest.id }
   } catch (e) {
@@ -318,7 +618,6 @@ export function installPluginFromDir(srcDir: string): { success: boolean; error?
 }
 
 export function uninstallPlugin(pluginId: string): { success: boolean; error?: string } {
-  const pluginsDir = getPluginsDir()
   // Find the plugin directory (it may be named after the id, or we search by manifest)
   const records = discoverPlugins()
   const record = records.find(r => r.manifest.id === pluginId)
@@ -333,6 +632,7 @@ export function uninstallPlugin(pluginId: string): { success: boolean; error?: s
     const state = readPluginState()
     delete state[pluginId]
     getStore().set('plugins', state)
+    syncPluginMcpConfig()
     return { success: true }
   } catch (e) {
     return { success: false, error: String(e) }
@@ -384,6 +684,7 @@ export async function installPluginFromGit(
     state[manifest.id].version = manifest.version
     state[manifest.id].source = { type: 'git', url: gitUrl, subPath: subPath || '' }
     getStore().set('plugins', state)
+    syncPluginMcpConfig()
 
     return { success: true, pluginId: manifest.id }
   } catch (e: any) {
