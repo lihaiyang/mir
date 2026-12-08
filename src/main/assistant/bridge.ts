@@ -585,14 +585,14 @@ const TOOLS: ToolDescriptor[] = [
   {
     name: 'mir_task_dispatch',
     description:
-      '【推荐】异步派发任务给专业 Worker ACP 会话（不阻塞当前对话）。执行前自动做工作区/忙碌状态/依赖 queueToken 预检；发送后立即返回并由后台监听 Worker 结束（prompt-end）自动唤醒 Mir 助手验收，支持多 Worker 并发。',
+      '【推荐】异步派发任务给专业 Worker ACP 会话（不阻塞当前对话）。执行前自动做工作区/忙碌状态/依赖 queueToken 预检；发送后立即返回并由后台监听 Worker 结束（prompt-end）自动唤醒 Mir 助手验收，支持多 Worker 并发。同仓库多个可独立拆分的任务默认并行派发（各自绑定独立 git worktree 目录作为 cwd，并在 docs/parallel-coordination.md 锁定互不重叠的文件边界、各自 commit 且不改版本号/不打 tag/不 push main）；仅在存在强前后依赖或必须修改同一组强耦合文件时才用 dependsOn 串行。',
     inputSchema: {
       type: 'object',
       properties: {
         taskId: { type: 'string', description: '已有任务 ID；不传则自动创建新任务' },
         goal: { type: 'string', description: '未传 taskId 时的任务目标' },
         acceptance: { type: 'string', description: '未传 taskId 时的验收标准' },
-        dependsOn: { type: 'array', items: { type: 'string' }, description: '未传 taskId 时的前置依赖' },
+        dependsOn: { type: 'array', items: { type: 'string' }, description: '仅在存在强前后依赖或修改强耦合文件时填写前置依赖 taskId；独立任务请勿无故串行' },
         sessionId: { type: 'string', description: '目标 Worker 会话 ID（不传则按 agentId + cwd 自动新建会话）' },
         agentId: { type: 'string', description: 'Agent ID，如 pi / mir-harness / deepseek-harness' },
         cwd: { type: 'string', description: '新建 Worker 会话时的工作目录绝对路径' },
