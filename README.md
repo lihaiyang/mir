@@ -1,93 +1,147 @@
-# MIR
+# mir 工作台（MIR Workbench）
 
-**Multi-pane IDE for developer-agent collaboration.**
+**面向个人与工程团队的 AI 原生桌面工作台。**
 
-MIR 是一个本地桌面 IDE，专为人类开发者和 AI 代理协同工作设计。它把终端、代码编辑、Git、文件浏览和网页内嵌在同一个窗口里，通过自由拆分的多窗格布局，让你同时看清编译、调试、文档和搜索结果。
+MIR 已从早期的多窗格代码 IDE 演进为统一的 **mir 工作台（MIR Workbench）** —— 将 **智能体协同调度、多项目开发环境、内置浏览器与自动化、定时与外部回调、远程多端控制、统一插件与扩展生态、全局网络代理** 融为一体，在一个原生桌面窗口中完成从想法拆解、并行开发、自动化巡检到远程交付的全链路工程协同。
 
 ---
 
-## 产品特性
+## 产品定位与架构全景
 
-### 可拆分多窗口布局
+```
+┌────────────────────────────────────────────────────────────────────────────┐
+│ TitleBar（原生窗口控制 + 多窗格标签栏 + 全局命令/状态 + 中英切换）               │
+├──────────┬─────────────────────────────────────────────┬───────────────────┤
+│ 左栏     │ 中央工作区（可无限拆分多窗格 + KeepAlive 标签）│ 右栏              │
+│          │                                             │                   │
+│ • Mir    │  • Mir 主会话（分支会话 / 任务 / 定时面板）   │ • 文件树          │
+│   工作台 │  • Monaco 代码编辑器 & Git Diff 对比         │ • Git 集成面板     │
+│ • 多项目 │  • node-pty 真实伪终端 (xterm.js)            │ • 全局正则搜索/替换│
+│ • 独立   │  • 内置 Chromium 浏览器（支持垂直标签/油猴）  │ • ACP 智能体与历史 │
+│   网页   │  • 统一扩展管理 / 插件全局独立视图（如邮箱）  │                   │
+│ • 浏览器 │                                             │                   │
+└──────────┴─────────────────────────────────────────────┴───────────────────┘
+         ▲                        ▲                              ▲
+         │ 本地回环 MCP & IPC 控制桥 │ 后台静默 CDP & HTTP Webhook    │ 多端同步网关
+         ▼                        ▼                              ▼
+  MIR Harness / 外部 ACP     127.0.0.1:19840              Web 隧道 / QQ / 飞书 / 微信 Claw
+```
 
-窗口可沿任意方向拆分为上下左右多个窗格，每个窗格内都有独立的标签页系统。拖动分割线即可调整比例，双击分割线恢复均分。窗格可以关闭、可以合并，布局会自动持久化——下次打开还是你上次的样子。
+---
 
-### 标签页系统
+## 核心能力全景
 
-每个窗格可以同时打开多个标签页，支持 5 种标签类型：
+### 1. AI 主会话与多 Worker 并行协同
 
-- **终端**：基于 node-pty 的真实伪终端，支持 shell 配置文件，CJK 字符宽度自动换算，自适应窗口尺寸。进程退出后可一键重启。
-- **代码编辑器**：内嵌 Monaco Editor，语法高亮覆盖 20+ 主流语言，支持多文件切换、自动保存、快捷键保存（Cmd+S）。
-- **文件查看**：轻量文件浏览，支持搜索结果跳转到指定行，不会意外修改。
-- **Diff 对比**：并排/内联两种模式查看 Git 变更，区分暂存区和未暂存修改。
-- **浏览器**：使用 Electron `<webview>` 嵌入完整 Chromium 浏览器实例，支持书签栏，导航状态同步到地址栏。
+MIR 以左栏顶部的 **Mir** 作为全局协同大脑，将内置执行内核、外部专业编码智能体与持久化任务调度打通：
 
-标签页支持拖拽排序、跨窗格移动、右键菜单（重命名、复制、关闭其他、关闭右侧）。
+- **双引擎智能体体系**：
+  - **内置 `MIR Harness`**：基于 Pi Coding Agent 内核（`@earendil-works/pi-coding-agent`）与 Electron `ELECTRON_RUN_AS_NODE=1` 打包内嵌，开箱即用，支持任意 OpenAI 兼容接口（Base URL + API Key）、Ask / Code 双模式、模型与推理强度切换、流式工具调用与会话恢复。
+  - **多 ACP Agent 接入**：通过 [Agent Client Protocol](https://agentclientprotocol.com/) 统一接入 `pi`（Pi Coding Agent）、`deepseek-harness`、Claude Code、Gemini CLI、Codex 及官方 ACP Registry 与自定义 CLI 智能体。
+- **主会话调度与持久化任务账本**：
+  - 提供 `mir_task`（任务账本：`open` / `working` / `blocked` / `done` / `failed` / `cancelled`、Checklist 步骤门禁、DAG `dependsOn` 依赖与 `queueToken`）与 `mir_task_dispatch`（异步非阻塞派发）。
+  - 后台 `TaskCoordinator` 监听 Worker `prompt-end`、权限请求与异常中断事件，自动唤醒主会话进行成果验收或卡点决策；任务状态与历史在侧栏 **「分支会话 / 任务 / 定时」** 三合一 Tab 中可视化追踪。
+- **同仓库 Git Worktree 默认并行开发**：
+  - 当同一个本地仓库存在多个可独立拆分的任务时，主会话默认采用 **Git Worktree 隔离 + 协调文档锁定文件边界** 的并行模式：为各 Worker 分配独立 worktree 目录与 `feat/*` 分支并行编码、各自提交验证，最终由主会话按序合流与统一发版，彻底避免 `.git/index.lock` 冲突与代码覆盖。
+- **主动长期记忆与 65% 上下文自动压缩**：
+  - 跨会话主动记忆系统：`mir_remember` / `mir_recall` / `mir_forget` 维护核心长期记忆（`~/.mir/assistant-memory.md`，受字数与条数预算保护），`mir_memory_archive` 读写按主题归档的规范与长流程知识库（`~/.mir/assistant-memory-archive/`）。
+  - 会话头部实时显示上下文真实 Token 占用率，并在达到 **65% 上下文阈值** 时自动静默触发压缩，长程协同不失焦、不爆窗。
+- **输入框 `@` 本机文件与目录感知补全**：
+  - 在对话框输入 `@` 即可实时模糊检索当前项目文件与目录（相对路径），或直接补全本机任意绝对路径 / `~/` 路径，快速向智能体注入精准上下文。
 
-### 用户脚本（油猴脚本）
+---
 
-内嵌浏览器内置了轻量用户脚本运行器，可以直接使用 `// ==UserScript==` 格式的油猴脚本，无需安装扩展。
-支持 `@match` / `@include` / `@exclude` / `@run-at` / `@require` / `@resource`，以及
-`GM_getValue`、`GM_setValue`、`GM_addStyle`、`GM_addElement`、`GM_xmlhttpRequest`（主进程代理，绕 CORS 并共享
-浏览器 Cookie）、`GM_registerMenuCommand`（工具栏闪电图标里执行）等 GM API。脚本以 `.user.js` 文件保存在
-用户数据目录，可在「设置 → 用户脚本」里导入、启停、编辑与重新下载依赖。实现细节见
-[docs/userscripts.md](docs/userscripts.md)。
+### 2. 开发与文件工作区
 
-### 内置终端
+- **可自由拆分的多窗格与 KeepAlive 标签**：
+  - 中央区域支持任意方向的水平 / 垂直递归二叉树拆分，拖动分割线调整比例，双击恢复均分；标签支持拖拽排序、跨窗格移动、`KeepAlive` + `Teleport` 状态保活，切换项目不中断终端进程与编辑器状态。
+- **多项目工作区**：
+  - 左栏管理多个本地项目（支持置顶、重命名、快速切换与独立会话/终端上下文），通过命令面板（`Cmd/Ctrl + Shift + P`）与快速文件跳转高效穿梭。
+- **Monaco 编辑器 & Git Diff**：
+  - 内嵌 Monaco Editor 0.55，覆盖 20+ 主流语言语法高亮与自动保存；支持并排 / 内联模式查看暂存区与工作区 Git Diff。
+- **内置 Git 面板**：
+  - 基于 `simple-git`，展示分支与上游跟踪状态（`↑ahead` / `↓behind`）、一键 Stage / Unstage、多行 Commit、分支切换/新建、Fetch / Pull / Push 与提交历史展开，状态定时自动刷新。
+- **内置 xterm 终端**：
+  - 基于 `node-pty` + `@xterm/xterm` 创建真实伪终端，自动注入 `LC_ALL=en_US.UTF-8` 保证 CJK 字符宽度准确；支持进程退出一键重启、`Ctrl+Shift+F` 终端内容搜索与 Web Links 识别，且 Mir 可通过 `mir_terminal_exec` 在用户可见终端中执行命令。
+- **全局文件树与项目级搜索替换**：
+  - 懒加载文件树与扩展名图标；项目级文本搜索支持正则表达式、区分大小写、全词匹配、扩展名过滤、`.gitignore` 自动忽略、搜索历史持久化及带确认弹窗的**批量正则替换**。
 
-终端使用 PTY 创建真实的 shell 进程 `/bin/zsh`，自动继承系统环境变量并注入 `LC_ALL=en_US.UTF-8` 保证 CJK 字符显示正确。支持选中复制、粘贴、清屏、重启，xterm 搜索插件按 `Ctrl+Shift+F` 即可搜索终端内容。主题跟随全局深色/浅色模式。
+---
 
-### 文件树
+### 3. 内置浏览器与独立网页（WebApp）
 
-左侧和右侧各有一套独立文件树。展开节点自动懒加载子目录，按目录优先、字母序排列。支持右键菜单：新建文件/文件夹、重命名、删除、复制路径、在系统文件管理器中显示。
+- **多标签内置浏览器**：
+  - 基于 Electron `<webview>` 与独立持久化分区（`persist:browser`），共享登录态与 Cookie；支持水平/垂直标签页布局、固定标签（Pin）、书签栏、前进/后退/刷新、DevTools，以及将 MIR 设为系统默认浏览器（`http` / `https`）。
+- **左侧独立网页常驻（Standalone WebApp）**：
+  - 可将高频 Web 应用（如Slack、Notion、Google Docs、内部研发平台等）固定在左侧栏独立常驻，支持网页标题变更通知徽标，也可将窗格中的浏览器标签拖拽到侧栏收藏。
+- **后台静默 CDP 自动化与逆向调试**：
+  - Mir 内置一整套无感浏览器探针工具（`mir_browser_open` / `attach` / `read` / `eval` / `network_list` / `network_detail` / `ws_frames` / `cookies` / `set_headers` / `screenshot` / `show`）：
+    - 在后台静默打开受控页面或附着到已有 `<webview>`，**绝不抢占桌面焦点**；
+    - 通过 Chrome DevTools Protocol（CDP）实时捕获 HTTP/HTTPS 请求头、Payload、Response Body、JS 调用栈与 WebSocket 收发帧，读取含 `HttpOnly` 在内的 Cookie，或注入自定义请求头与执行页面 JS 脚本；
+    - 需要人工介入（如扫码登录）时再通过 `mir_browser_show` 呼出窗口，无缝衔接自动化流程。
 
-文件图标根据扩展名自动匹配 emoji 图标（如 `ts → 🔷`、`py → 🐍`、`go → 🔵`）。
+---
 
-### Git 面板
+### 4. 定时任务与外部回调（Scheduler & Webhook）
 
-右侧面板内置 Git 集成，基于 simple-git：
+工作台内置纯 Node 驱动的定时任务引擎与轻量本地 HTTP 回调服务，让 AI 工作台具备“无人值守主动运转”与“外部事件驱动唤醒”能力：
 
-- 当前分支名 + 上游跟踪状态（↑ahead / ↓behind）
-- 暂存区 / 变更区文件列表，点击文件名直接打开 Diff 视图
-- 一键 Stage / Unstage 单个文件或全部
-- 提交框支持多行 commit message
-- 分支切换面板 + 新建分支
-- 远程操作：Fetch / Pull / Push
-- 提交历史列表，点击展开查看完整 commit body
-- 每 3 秒自动刷新状态
+- **四种触发模式**：
+  - **Cron 定时（`cron`）**：标准 5 段 Cron 表达式（分 时 日 月 周，支持别名与步进），自动计算下次执行时间；
+  - **固定间隔（`interval`）**：按指定毫秒/分钟周期轮询执行；
+  - **一次性定时（`once`）**：在指定未来时间点触发执行；
+  - **纯外部回调（`webhook`）**：常驻等待外部 HTTP 请求按需触发。
+- **内置本地 HTTP 回调服务**：
+  - 默认监听 `127.0.0.1:19840`（端口占用时自动顺延），提供健康检查 `GET /hooks/health` 与任务触发端点 `POST /hooks/schedule/:id`（支持独立安全 `webhookToken` 校验与 JSON Payload 透传）。
+  - 外部 CI/CD、监控告警、Git Webhook 或本地脚本均可主动唤醒指定定时任务，将外部 Payload 摘要直接投递给 Mir 主会话或指定 Worker 会话处理。
+- **AI 自主调度 + 可视化管理**：
+  - Mir 可直接通过 `mir_schedule` MCP 工具自主创建、更新、启停、删除与触发定时任务；
+  - 侧栏 **「定时」Tab** 提供可视化新建/编辑界面、任务启用开关、Webhook URL/Token 一键复制与最近 20 次运行历史（`recentRuns`）状态追踪。
 
-### 搜索面板
+---
 
-项目级文本搜索，支持：
+### 5. 远程多端控制（Web 隧道 + 多平台机器人）
 
-- 正则表达式 / 区分大小写 / 全词匹配
-- 指定扩展名过滤（逗号分隔，如 `.ts,.tsx`）
-- 自动加载 `.gitignore`，跳过 `node_modules` 等排除目录
-- 搜索结果按文件分组，点击跳转到代码或创建新查看标签
-- 搜索历史（最近 10 条持久化）
-- **批量替换**：支持正则替换，替换前弹出确认对话框
+无论身处何地，都可以通过移动端与即时通讯工具实时联动桌面端的同一个 **Mir 主会话**：
 
-### 网页标签页
+- **手机 Web 控制台（Cloudflare Quick Tunnel）**：
+  - 无需自建公网服务器或域名：一键在本地拉起带一次性 20 字节随机安全 Token 的 HTTP/WS 移动端控制台，并通过内置托管或系统 `cloudflared` 生成临时 `https://*.trycloudflare.com` 公网地址与二维码（无公网环境亦可走局域网直连）。
+- **多 IM 机器人矩阵**：
+  - **QQ 机器人**：集成 QQ 开放平台 Lite Bind 扫码绑定与 `@tencent-connect/qqbot-nodejs` WebSocket 长连接，支持 `ownerOnly` 主人白名单校验与 C2C 输入状态提示；
+  - **飞书机器人 / 微信 Claw**：扩展统一远程网关接入飞书与微信生态通道，覆盖日常办公与团队协同场景。
+- **双端消息与审批同步**：
+  - 来自 `[QQ]` / `[Web]` 等远程通道的指令与桌面端 Mir 聊天区实时双向同步；Worker 执行中的高风险操作权限卡片、任务阻塞卡点提问与完成摘要都会实时推送到手机端，随时随地一键审批或继续追问。
 
-侧边栏可以添加网页书签（Google Docs、Notion、内部文档等），点击后以无干扰模式全屏显示。网页标题变更会触发通知徽标。浏览器标签页可从窗格拖拽到侧边栏保存为收藏。
+---
 
-浏览器支持书签栏、前进后退、刷新、开发者工具打开。
+### 6. 统一插件与扩展生态
 
-### 内置智能体（ACP / MIR Harness）
+MIR 提供覆盖 UI、主进程能力、浏览器脚本与智能体能力的统一扩展底座：
 
-通过 [Agent Client Protocol](https://agentclientprotocol.com/) 连接编码智能体：右栏「智能体」面板提供会话管理、运行日志与会话历史，聊天以标签页形式打开，和编辑器、终端并排使用。
+- **统一管理中心**：
+  - 将 **插件管理**（已安装 / 插件市场 / 本地多版本保留与一键回滚）与 **油猴脚本（Userscripts）** 收拢于统一设置与扩展管理入口。
+  - 油猴脚本内置轻量注入运行器（兼容 `// ==UserScript==`、`@match` / `@include` / `@exclude` / `@run-at` / `@require` / `@resource` 及 `GM_xmlhttpRequest`、`GM_getValue`/`GM_setValue`、`GM_registerMenuCommand` 等 API），并支持保存/删除前**自动备份与手动历史版本列表一键恢复**。
+- **插件市场与 Git 一键安装**：
+  - 内置官方默认市场源，并支持配置自定义市场源 URL（适配团队内网私有市场）；
+  - 支持从本地目录安装或直接从公网 / 内网 Git HTTP 仓库（含子目录 `subPath`）一键克隆安装，安装过程中自动执行依赖安装与构建；同时保留本地历史版本，升级异常时可一键回滚。
+- **强力底座协议（Plugin Platform）**：
+  - **主进程与渲染进程联动**：支持主进程入口（`mainMain`）注册独立 IPC Handler、向渲染层主动推送事件（IPC Push）、打开独立 OAuth/SSO `authWindow` 授权窗口，以及安全的 `store` / `shell` / `dialog` 上下文；
+  - **工作区扩展 API**：支持在左栏注册全局独立视图、打开/操纵项目标签页、终端与工作区资源；
+  - **声明式 AI 能力注入**：插件可在 `plugin.json` 中声明 `mcpServers`（支持 `${pluginDir}` 占位符）、`skills` 与 `rules`（如 `AGENTS.md`），启用插件时自动注入全局 ACP MCP 配置与活跃会话，无需用户手动复制配置。
+- **生态插件示例**：
+  - **`mir-mail`（独立邮箱工作台插件）**：提供左栏全局独立邮件视图、IMAP 收信与 SMTP 发信客户端、内置 MCP Server（让 Mir 直接检索/总结/起草邮件）及配套 Skills/Rules；
+  - **`my-plugin`（云开发工作台插件）**：集成 Remote Workspace / Remote Workspace SSO 登录、远程开发机管理、SSH 连接、端口转发与配套 MCP 工具链。
 
-- **MIR Harness**：MIR 内置的 Agent，接任意 OpenAI 兼容接口（填接口地址 + API Key 即可用），支持流式输出、思考过程、工具调用（读/写文件、列目录、搜索、执行命令）、Ask/Code 双模式、模型与推理强度切换、会话持久化与恢复；配置在「设置 → ACP 智能体 → MIR Harness」，写在 `~/.mir-harness/config.json`。
-- **外部 Agent**：内置 Pi Coding Agent（`pi-acp`）与 DeepSeek Harness（`dsh --profile acp`），也可在设置里自定义命令或从 ACP 注册表添加 Claude Code、Gemini CLI、Codex 等。
-- 统一能力：权限卡片（允许一次/本会话总是允许/拒绝）、停止本轮、`/clear` `/status` 命令、按 Agent 记住上次选的模型与推理强度。
+---
 
-详见 [MIR Harness 上手](./docs/mir-harness-guide.md) 与 [MIR Harness 设计文档](./docs/mir-harness.md)、[ACP 客户端设计](./docs/acp-client.md)。
+### 7. 全局网络代理
 
-### 命令面板
+- 内置全局网络代理设置，支持 **系统代理 / 直连 / 自定义 HTTP·HTTPS·SOCKS5 代理**（支持绕过列表配置）；
+- 代理规则统一作用于 **内置 Chromium 浏览器、应用自动更新器（GitHub Releases 增量下载）、ACP Agent 子进程、内置终端环境变量与插件市场拉取**，在复杂企业内网或受限网络环境中保持一致体验。
 
-按 `Ctrl+Shift+P` 打开命令面板，支持模糊搜索。当前内置命令包括打开设置面板，后续可扩展。
+---
 
-### 全局快捷键
+## 全局快捷键
 
 | 快捷键 | 功能 |
 |---|---|
@@ -99,367 +153,133 @@ MIR 是一个本地桌面 IDE，专为人类开发者和 AI 代理协同工作�
 | `Cmd/Ctrl + Shift + \` | 垂直拆分窗格 |
 | `Cmd/Ctrl + ,` | 打开设置 |
 | `Cmd/Ctrl + Shift + P` | 命令面板 |
-
-### 国际化
-
-支持中英文切换，点击标题栏右侧的 `EN | 中` 按钮即时切换。
-
-### 持久化与恢复
-
-所有状态通过 electron-store 自动持久化：
-
-- 窗格布局、分割比例、折叠状态
-- 标签页列表、当前活跃标签
-- 项目列表和顺序
-- 网页收藏和通知状态
-- 搜索历史
-- 用户设置（主题、字体大小、shell 路径等）
-
-关闭窗口时触发最终持久化写入，确保不丢失数据。
-
-### 自动更新（macOS）
-
-应用内置自动更新，无需手动下载新版安装包：
-
-- 启动 10 秒后检查 GitHub Releases 最新版本，之后每小时轮询一次
-- 通过语义化版本比较判断是否有新版（`tag_name` 与 `app.getVersion()` 对比）
-- 发现新版本后自动在后台下载 `.zip` 包并解压，菜单栏「检查更新…」实时显示检查/下载/解压状态与进度
-- 用户退出应用时，一个独立的脚本在进程退出后原子替换 `/Applications/MIR.app`，下次打开即为新版（也可在就绪提示里点「立即重启」立即生效）
-
-该方案不依赖代码签名，也不走 Squirrel 签名校验链路：下载经由 Node.js 原生 `https`/`fs` 完成，产物不带 `com.apple.quarantine` 隔离属性，因此 Gatekeeper 不触发，未签名的构建也能正常自动更新。更新器仅在打包后的 macOS 应用中生效（开发模式下不运行）；首次安装仍需从 `.dmg` 拖入「应用程序」一次。
+| `Ctrl + Shift + F` | 终端内文本搜索 |
 
 ---
 
-## 架构设计
-
-### 整体分层
-
-```
-┌─────────────────────────────────────────────┐
-│  TitleBar (原生拖拽区域 + 标签栏 + 浏览器导航)    │
-├──────┬──────────────────────────┬───────────┤
-│ Left │      Center Pane         │   Right   │
-│ Pane │  ┌─────────┬──────────┐  │   Pane    │
-│ 项目  │  │ PaneGroup│ PaneGroup │  │ 文件树/Git │
-│ 收藏  │  │ TabBar  │ TabBar   │  │ /搜索     │
-│      │  │ Terminal│ Editor   │  │           │
-├──────┤  │ Browser │ Diff     │  ├───────────┤
-│ Split│  └─────────┴──────────┘  │           │
-└──────┴──────────────────────────┴───────────┘
-```
-
-应用遵循 Electron 经典三层模型：
-
-```
-main (Node.js)  ←→  preload (桥接)  ←→  renderer (Vue 3)
-```
-
-### 进程架构
-
-```
-main/                    # Electron 主进程
-├── index.ts             # 窗口创建、浏览器会话配置
-├── ipc.ts               # IPC 通道注册中心
-├── pty.ts               # PTY 伪终端进程管理
-├── git.ts               # Git 命令封装 (simple-git)
-├── search.ts            # 文件搜索引擎 (ignore + RegExp)
-└── updater.ts           # macOS 自动更新（GitHub Releases 轮询 + 下载 dmg）
-
-preload/                 # contextBridge 桥接层
-└── index.ts             # 暴露 electronAPI 给渲染进程
-
-renderer/                # Vue 3 渲染进程
-├── src/
-│   ├── main.ts          # Vue 入口
-│   ├── App.vue          # 根组件（三栏布局 + 全局模态框）
-│   ├── components/
-│   │   ├── center/      # 核心区域组件
-│   │   │   ├── CenterPane.vue    # 窗格树渲染器
-│   │   │   ├── PaneGroup.vue     # 单窗格容器
-│   │   │   ├── TabBar.vue        # 标签栏
-│   │   │   ├── TerminalTab.vue   # xterm 终端组件
-│   │   │   ├── EditorTab.vue     # Monaco 编辑器
-│   │   │   ├── FileTab.vue       # 文件查看器
-│   │   │   ├── DiffTab.vue       # Git Diff 查看器
-│   │   │   └── BrowserTab.vue    # Webview 浏览器
-│   │   ├── left/         # 左侧面板
-│   │   ├── right/        # 右侧面板
-│   │   └── TitleBar.vue  # 标题栏
-│   ├── stores/          # Pinia 状态管理
-│   │   ├── tabs.ts      # 标签页 + 窗格树核心逻辑
-│   │   ├── projects.ts  # 项目管理
-│   │   ├── webPages.ts  # 网页收藏管理
-│   │   ├── settings.ts  # 用户设置
-│   │   └── layout.ts    # 面板布局状态
-│   ├── composables/     # 复用逻辑
-│   └── i18n/            # 国际化
-```
-
-### 窗格树数据结构
-
-窗格管理是整个应用最核心的数据模型。它使用递归树结构表示任意拆分关系：
-
-```typescript
-// 叶子节点：一个实际的标签页容器
-interface PaneNode {
-  id: string
-  type: 'leaf'
-  groupId: string          // 指向 TabGroup
-}
-
-// 分割节点：将空间一分为二
-interface SplitNode {
-  id: string
-  type: 'horizontal' | 'vertical'
-  children: [TreeNode, TreeNode]
-  sizes: [number, number]  // 各占比例，如 [0.5, 0.5]
-}
-
-type TreeNode = PaneNode | SplitNode
-```
-
-每一次拆分都是在上次的叶节点位置插入一个新的 SplitNode。因此窗口可以被无限嵌套拆分（水平/垂直交错），形成类似于 Vim/VS Code 的灵活布局。
-
-### 标签页状态管理
-
-标签页 Store (`stores/tabs.ts`) 是全局状态的核心模块，约 500 行代码，负责：
-
-1. **窗格树操作**：拆分、关闭、聚焦、拖动调整大小
-2. **标签 CRUD**：添加、删除、重命名、复制、排序
-3. **跨窗格移动**：从当前窗格拖拽标签到另一个窗格
-4. **多窗格第一行布局**：扁平化窗格树，计算标题栏中每个 TabBar 的宽度比例
-5. **持久化**：序列化整棵窗格树、标签组和焦点状态到 electron-store
-6. **从旧版单向迁移**：自动检测旧格式数据并转换
-
-### 终端实现
-
-主进程通过 `node-pty` 创建真正的 shell 进程，输出通过 IPC 事件推送到渲染进程：
-
-```
-──────── TerminalTab.vue ─────────           ──── main/pty.ts ────
-xterm.write(data)  ←── IPC ───  proc.onData(data)
-xterm.onData(d)    ── IPC ──→   proc.write(d)
-xterm.onResize     ── IPC ──→   proc.resize(cols, rows)
-onBeforeUnmount    ── IPC ──→   proc.kill()
-```
-
-每个终端标签拥有唯一 ID（UUID），PTY 进程在 `onMounted` 时创建，在 `onBeforeUnmount` 时销毁。终端容器使用 `ResizeObserver` 监听尺寸变化，通过 `FitAddon` 自适应后同步行列数给 PTY。
-
-### 浏览器实现
-
-使用 Electron 的 `<webview>` 标签嵌入完整 Chromium 浏览器上下文，指定 `partition="persist:browser"` 持久化 cookie/storage。主进程通过 `session.fromPartition` 配置权限处理：
-
-- 放行所有权限请求（通知、Service Worker 等）
-- 移除 `X-Frame-Options` 响应头，避免跨域框架加载被阻止
-- 禁用 Service Worker 无害错误日志输出
-
-浏览器标签的独立模式采用 `v-show` 控制可见性，保证 `<webview>` 实例切换时不重建——这是 Electron webview 的最佳实践。
-
-### 跨进程通信
-
-渲染进程与主进程之间通过 Electron IPC 通信，preload 脚本用 `contextBridge.exposeInMainWorld` 暴露类型安全的 API：
-
-```typescript
-// 双向调用（渲染 → 主，返回 Promise）
-ipcRenderer.invoke('git:status', cwd)
-
-// 单向推送（渲染 → 主，不等待）
-ipcRenderer.send('pty:write', id, data)
-
-// 事件监听（主 → 渲染，长期订阅）
-ipcRenderer.on(`pty:data:${id}`, listener)
-```
-
-所有文件系统操作（读/写/遍历/状态）、Git 操作、搜索都在主进程执行，渲染进程只负责 UI 展示和用户交互。
-
-### 技术选型表
-
-| 层级 | 技术 | 用途 |
-|---|---|---|
-| 桌面框架 | Electron 44 (Chromium 152 / Node 24) | 窗口管理、系统集成 |
-| 构建工具 | electron-vite | 开发/构建/热更新 |
-| 前端框架 | Vue 3 + Composition API | UI 组件、响应式状态 |
-| 状态管理 | Pinia | 全局 Store（tabs / projects / settings / webPages / layout） |
-| 终端 | @xterm/xterm v6 + node-pty | 伪终端渲染 |
-| 编辑器 | Monaco Editor 0.55 | 代码编辑器 / Diff 查看器 |
-| Git | simple-git | Git 状态/提交/分支管理 |
-| 持久化 | electron-store v8 | JSON 文件存储配置和状态 |
-| 国际化 | vue-i18n v9 | 中英文切换 |
-| 语言 | TypeScript | 全栈类型安全 |
-
-### 项目目录结构
-
-```
-mir/
-├── package.json               # 项目配置、依赖、构建脚本
-├── electron.vite.config.ts    # Vite 构建配置
-├── tsconfig.json              # TypeScript 配置
-├── scripts/                   # 构建辅助脚本
-│   └── linux-after-pack.js    # Linux 打包后钩子
-├── src/
-│   ├── main/                  # Electron 主进程
-│   │   ├── index.ts           # 入口：窗口创建、浏览器会话
-│   │   ├── ipc.ts             # IPC 处理器注册
-│   │   ├── pty.ts             # PTY 伪终端管理
-│   │   ├── git.ts             # Git 操作封装
-│   │   ├── search.ts          # 全文搜索
-│   │   └── updater.ts         # macOS 自动更新
-│   ├── preload/               # 预加载脚本
-│   │   └── index.ts           # contextBridge API
-│   └── renderer/              # 渲染进程
-│       ├── index.html         # HTML 入口
-│       └── src/
-│           ├── main.ts        # Vue 应用入口
-│           ├── App.vue        # 根组件
-│           ├── components/    # 组件
-│           ├── stores/        # Pinia 状态管理
-│           ├── composables/   # 组合式函数
-│           ├── i18n/          # 国际化
-│           └── assets/        # 静态资源
-└── data/                      # 运行时数据 (git clone 生产存储)
-```
-
----
-
-## 构建与运行
+## 快速开始与开发构建
 
 ### 环境要求
 
-- Node.js ≥ 22.12（Electron 44 的二进制下载依赖 `@electron/get` 5.x，其要求 ≥ 22.12）
-- macOS 13+ (Apple Silicon) / Windows 10+ / Linux x64/arm64
-- git
+- **Node.js ≥ 22.12**（Electron 44 的二进制下载依赖 `@electron/get` 5.x）
+- **macOS 13+** (Apple Silicon) / **Windows 10+** / **Linux** (x64 / arm64)
+- **Git**
 
-### 开发
+### 本地开发
 
 ```bash
-# electron-vite@2.3.0 声明的 peer 仍是 vite ^4||^5，而实际装的是 vite 6，
-# 因此必须带 --legacy-peer-deps（CI 同样如此）。升 electron-vite 后可去掉。
+# electron-vite@2.3.0 声明的 peer 仍是 vite ^4||^5，而项目使用 vite 6，
+# 因此安装依赖需附带 --legacy-peer-deps
 npm install --legacy-peer-deps
+
+# 启动桌面开发环境（含 predev 自动拉取 Electron 与修复 node-pty helper）
 npm run dev
+
+# 后台静默启动开发模式
+npm run dev:quiet
 ```
 
-`npm run dev` 会先经 predev 钩子执行 `install-electron`。Electron 42 起不再通过
-postinstall 下载二进制，改为首次运行时按需下载，而 electron-vite 是直接读
-`node_modules/electron/path.txt` 的、不会触发下载——少了这一步会报
-"Electron uninstall"。装好后该钩子 0.5s 幂等返回。
+> `predev` 钩子会自动执行 `install-electron` 并修复 `node-pty` spawn-helper 权限，首次运行约需拉取 Electron 二进制，之后幂等秒级返回。
 
-### 构建 macOS DMG
+### 构建与跨平台打包
 
 ```bash
-npm run pack:dmg
-```
-
-产物在 `release/` 目录。
-
-### 构建 Windows portable
-
-```bash
-npm run pack:win
-```
-
-### 构建 Linux AppImage / deb / tar.gz
-
-```bash
-npm run pack:linux
-```
-
-Linux 构建会自动添加 `--no-sandbox` 参数并执行 `after-pack` 脚本处理 node-pty 二进制。
-
-### 发布新版本
-
-发布由 GitHub Actions 自动完成（`.github/workflows/release.yml`），推送 tag 后自动构建并上传到 GitHub Releases。
-
-#### 版本号规则
-
-项目有两个隔离的更新通道，互不干扰：
-
-| | 正式版（Stable） | Dev 版 |
-|---|---|---|
-| **用途** | 日常使用 | 开发测试 |
-| **package.json version** | `X.Y.Z`（标准 semver） | `X.Y.Z-dev.N`（semver prerelease） |
-| **Git tag** | `vX.Y.Z` | `dev-X.Y.Z` |
-| **资产名前缀** | `MIR-` | `MIR-Dev-` |
-| **App 名** | MIR | MIR Dev |
-| **appId** | com.mir.ide | com.mir.ide.dev |
-| **图标** | `build/icon.icns` / `icon.png`（白底黑图标） | `build/icon-dev.icns` / `icon-dev.png`（彩色） |
-| **版本检查** | releases.atom 中 `v*` tag | releases.atom 中 `dev-*` tag |
-
-**关键规则**：dev 版的 tag `dev-X.Y.Z` 中的 `X.Y.Z` 必须与 package.json version 的 `X.Y.Z` 一致。例如 tag `dev-0.2.1` 对应 version `0.2.1-dev.0`。否则 updater 构造的资产名与实际文件不匹配会导致 404。
-
-两个 app（MIR + MIR Dev）可以同时安装在 /Applications，各自独立更新，不会互相干扰。
-
-#### 发布 Dev 版
-
-在 `dev` 分支上开发：
-
-```bash
-# 1. 修改 package.json 和 package-lock.json 的 version
-#    例如 0.2.1-dev.0
-# 2. 提交并推送
-git commit -am "feat: xxx"
-git push origin dev
-# 3. 打 tag（tag 的 X.Y.Z 必须与 version 一致）
-git tag dev-0.2.1
-git push origin dev-0.2.1
-# 4. CI 自动构建，创建 GitHub Release 并上传 MIR-Dev-*.zip/.dmg/.blockmap
-```
-
-已安装 MIR Dev 的用户会自动检测到新 dev 版并下载更新。
-
-> **⚠️ 分支合并的方向性陷阱**
->
-> `package.json` 的 `build` 配置里有四处是**通道专属**的，两条分支的取值必须不同：
->
-> | 字段 | dev 分支 | main 分支 |
-> |---|---|---|
-> | `appId` | `com.mir.ide.dev` | `com.mir.ide` |
-> | `productName` | `MIR Dev` | `MIR` |
-> | `artifactName` | `MIR-Dev-${version}-${arch}-mac.${ext}` | 不设置（默认 `MIR-…`） |
-> | `mac`/`win`/`linux`.icon | `build/icon-dev.{icns,png}` | `build/icon.{icns,png}` |
->
-> `dev → main`（转正）时要把它们改成正式版；反过来 **`main → dev`（把正式版修复
-> 回合到 dev）时必须改回 dev 值**。忘了改的后果是 dev 包被打成 `MIR.app` +
-> `com.mir.ide`，安装时会**直接覆盖用户的正式版**，双通道隔离失效。
-> 打包前用 `npm run pack:dmg` 扫一眼产物名是不是 `MIR-Dev-*` 即可确认。
->
-> 图标只影响观感，忘了切不会破坏通道隔离，但两个通道的 Dock 图标会长得一样。
-> 两个图标资源都在仓库里（`build/icon*.{png,icns}`，`icon*` 归正式版、`icon-dev*`
-> 归 dev 版），不需要重新生成；本地 `npm run dev` 的 Dock 图标由
-> `src/main/index.ts` 按 `app.isPackaged` 选择，未打包的实例一律算 dev 实例，
-> 所以跑起来是彩色图标。
-
-#### Dev 转正（发布 Stable 版）
-
-dev 版测试 OK 后，将 dev 分支合并到 main，发布正式版：
-
-```bash
-# 1. 在 main 分支合并 dev
-git checkout main
-git merge dev
-# 2. 修改 version 为正式版格式（去掉 -dev.N 后缀）
-#    例如 0.2.1-dev.0 → 0.2.1
-# 3. 提交并推送
-git commit -am "release: v0.2.1"
-git push origin main
-# 4. 打 tag
-git tag v0.2.1
-git push origin v0.2.1
-# 5. CI 自动构建，创建 GitHub Release 并上传 MIR-*.zip/.dmg/.blockmap
-```
-
-已安装 MIR（正式版）的用户会自动检测到新版本并下载更新。正式版不会更新到 dev 版，dev 版也不会更新到正式版。
-
-#### 增量更新
-
-从 v0.2.0 起支持 blockmap 增量下载。每次全量下载后，zip 和 blockmap 会被缓存到 `~/Library/Application Support/mir/update-cache/`（dev 版在 `~/Library/Application Support/mir-dev/update-cache/`）。后续更新时只下载变化的块（通过 HTTP Range 请求），而非完整 zip。
-
-首次更新（无缓存）为全量下载（~120MB），后续更新为增量下载（通常 ~25-36MB）。
-
-### TypeScript 类型检查
-
-```bash
+# 仅执行 TypeScript 类型检查（Node 主进程 + Web 渲染进程）
 npm run typecheck
+
+# 构建主进程、Preload、渲染进程与内置 MIR Harness (out/main/agent/index.js)
+npm run build
+
+# 构建内置插件示例资源
+npm run build:plugins
+
+# 打包为各平台安装包（产物输出至 release/）
+npm run pack:dmg     # macOS DMG / ZIP (arm64)
+npm run pack:win     # Windows Portable (x64)
+npm run pack:linux   # Linux AppImage / deb / tar.gz
 ```
+
+### 常用自测与校验脚本
+
+项目内置了一套不依赖真实联网账号的离线自测脚本，用于验证核心引擎、协议与国际化完整性：
+
+```bash
+npm run typecheck               # 全量 TS 类型检查 (tsconfig.node.json + tsconfig.web.json)
+npm run harness:selftest        # MIR Harness ACP 协议离线端到端自测（Mock OpenAI 服务）
+npm run harness:config-selftest # MIR Harness 配置热切换自测
+npm run harness:models-test     # MIR Harness 模型注册与参数校验测试
+npm run harness:steer-selftest  # MIR Harness 执行中插话（Steer）与中断自测
+npm run assistant:selftest      # Mir 助理持久化任务账本、DAG 依赖与调度自测
+npm run acp:selftest            # ACP Client 协议客户端自测
+npm run userscripts:selftest    # 油猴脚本解析、@match 匹配与备份/恢复自测
+npm run i18n:check              # 中英文语言包 key 一致性校验
+```
+
+> 运行 `harness:*` 或 `acp:selftest` 前，如修改了主进程或 Agent 代码，请先执行一次 `npm run build` 更新 `out/` 产物。
+
+---
+
+## 工程架构与目录索引
+
+### 进程通信与核心模块
+
+```
+mir/
+├── src/
+│   ├── main/                       # Electron 主进程
+│   │   ├── index.ts                # 窗口生命周期、通道隔离、浏览器会话配置
+│   │   ├── ipc.ts                  # 主 IPC 注册中心
+│   │   ├── pty.ts                  # node-pty 伪终端管理
+│   │   ├── git.ts                  # Git 命令封装 (simple-git)
+│   │   ├── search.ts               # 项目级全文正则搜索与替换
+│   │   ├── pathMention.ts          # @ 本机文件与目录感知补全引擎
+│   │   ├── plugins.ts              # 插件安装/市场/启停/IPC/声明式能力注入
+│   │   ├── userscripts.ts          # 油猴脚本解析、缓存与版本备份恢复
+│   │   ├── updater.ts              # macOS 双通道自动更新与 Blockmap 增量下载
+│   │   ├── acp/                    # ACP Client（会话管理、文件系统/终端/权限处理器、Registry）
+│   │   ├── assistant/              # Mir 控制桥 (bridge.ts)、任务账本/协调器、记忆、定时与 Webhook、静默 CDP
+│   │   └── remote/                 # 远程网关（Web 控制台、Cloudflare Tunnel、QQ/IM 通道）
+│   ├── agent/                      # 独立 MIR Harness 子进程（基于 Pi Coding Agent 内核）
+│   ├── assistant-mcp/              # Mir 助理 stdio MCP 垫片（回环 Token 转发至主进程 Bridge）
+│   ├── preload/                    # contextBridge 安全桥接与 webview 油猴注入脚本
+│   ├── shared/                     # 主进程 / 渲染进程 / Agent 共享类型契约
+│   └── renderer/                   # Vue 3 + Pinia + Monaco + xterm.js + vue-i18n 渲染进程
+├── scripts/                        # 打包钩子与离线自测脚本
+└── docs/                           # 架构设计与指南文档
+```
+
+### 技术栈
+
+| 层级 | 核心技术 |
+|---|---|
+| 桌面框架 | Electron 44（Chromium 152 / Node 24） |
+| 构建工具 | electron-vite + Vite 6 + TypeScript 5.7 |
+| 前端界面 | Vue 3 + Pinia + vue-i18n |
+| 编辑器与终端 | Monaco Editor 0.55 + `@xterm/xterm` v6 + `node-pty` |
+| 智能体内核 | `@agentclientprotocol/sdk` + `@earendil-works/pi-coding-agent` |
+| 本地存储与 Git | `electron-store` + `simple-git` + 原子 JSON 账本 |
+
+### 文档索引
+
+- [MIR Harness 快速上手](docs/mir-harness-guide.md)
+- [MIR Harness 架构设计](docs/mir-harness.md)
+- [ACP 客户端设计方案](docs/acp-client.md)
+- [油猴脚本（Userscripts）运行原理](docs/userscripts.md)
+- [多 Worker 并行协作与 Git Worktree 规范](docs/parallel-coordination.md)
+- [MIR Harness 自测指南](scripts/README-harness-selftest.md)
+
+---
+
+## 双通道发布与增量更新
+
+项目支持 **正式版（Stable）** 与 **开发版（Dev）** 双通道并存安装（用户数据分别存储在 `mir` 与 `mir-dev`），互不覆盖；内置 macOS 自动更新器基于 GitHub Releases 与 `.blockmap` 增量块下载，无需代码签名或触发 Gatekeeper 隔离属性，支持应用内静默更新与一键重启替换。
+
+| 通道 | `package.json` 版本号 | Git Tag | App 名 & Bundle ID |
+|---|---|---|---|
+| **正式版（Stable）** | `X.Y.Z` | `vX.Y.Z` | `MIR` / `com.mir.ide` |
+| **开发版（Dev）** | `X.Y.Z-dev.N` | `dev-X.Y.Z` | `MIR Dev` / `com.mir.ide.dev` |
+
+> **分支合流注意**：`package.json` 的 `build` 配置中 `appId`、`productName`、`artifactName` 与图标字段为通道专属。由 `main` 合回 `dev` 时务必保持 Dev 通道配置，避免误覆盖正式版安装；dev 版 tag `dev-X.Y.Z` 中的 `X.Y.Z` 需与 `package.json` 主版本号一致。
 
 ---
 
