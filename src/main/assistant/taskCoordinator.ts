@@ -13,7 +13,7 @@ import { app, BrowserWindow } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { accessSync, constants as fsConstants, existsSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import type { AcpEvent } from '../../shared/acp'
+import type { AcpEvent, AcpPromptMeta } from '../../shared/acp'
 import type {
   AssistantAttention,
   AssistantTasksSnapshot,
@@ -574,8 +574,29 @@ async function deliverEntry(entry: OutboxEntry, s: TaskStore): Promise<'ok' | 'd
   if (isSessionPrompting(assistantSessionId)) return 'defer'
 
   let text = ''
+  let wakeMeta: AcpPromptMeta = {
+    source: 'assistant-wake',
+    wakeKind: String(entry.payload.kind ?? entry.kind)
+  }
   if (entry.kind === 'assistant_wake') {
     text = String(entry.payload.text ?? '').trim()
+    const kind = String(entry.payload.kind ?? '')
+    const taskId = typeof entry.payload.taskId === 'string' ? entry.payload.taskId : undefined
+    const task = taskId ? s.getTask(taskId) : undefined
+    const goalSnippet = task?.goal ? `：${task.goal.slice(0, 60)}${task.goal.length > 60 ? '…' : ''}` : ''
+    let wakeLabel = '后台任务通知 · 已唤醒主会话'
+    if (kind === 'worker_idle') wakeLabel = `子任务已完成${goalSnippet}`
+    else if (kind === 'worker_cancelled') wakeLabel = `子任务已取消${goalSnippet}`
+    else if (kind === 'worker_closed') wakeLabel = `子任务会话已关闭${goalSnippet}`
+    else if (kind === 'dispatch_failed') wakeLabel = `子任务派发失败${goalSnippet}`
+    else if (kind === 'dispatch_unconfirmed') wakeLabel = `子任务派发超时${goalSnippet}`
+    else if (kind === 'startup_recovery') wakeLabel = '重启恢复 · 待核查未完成任务'
+    wakeMeta = {
+      source: 'assistant-wake',
+      wakeKind: kind || 'assistant_wake',
+      taskId,
+      wakeLabel
+    }
   } else if (entry.kind === 'queue_wake') {
     const taskId = String(entry.payload.taskId ?? '')
     const task = s.getTask(taskId)
@@ -587,15 +608,27 @@ async function deliverEntry(entry: OutboxEntry, s: TaskStore): Promise<'ok' | 'd
       `- taskId=${task.taskId} | goal=${task.goal} | executor=${task.executorSessionId ?? task.executorAgentId} | queueToken=${token}`,
       '请调用 mir_task_dispatch 派发该任务并传入 queueToken。'
     ].join('\n')
+    wakeMeta = {
+      source: 'assistant-wake',
+      wakeKind: 'queue_wake',
+      taskId: task.taskId,
+      wakeLabel: `前置依赖就绪：${task.goal.slice(0, 60)}${task.goal.length > 60 ? '…' : ''}`
+    }
   } else if (entry.kind === 'queue_blocked') {
     const taskId = String(entry.payload.taskId ?? '')
     const task = s.getTask(taskId)
     if (!task || task.status !== 'open') return 'ok'
     text = `[依赖阻塞通知] 任务 ${task.taskId}（${task.goal}）的上游依赖失败或取消，请向用户汇报并确认处理方式。`
+    wakeMeta = {
+      source: 'assistant-wake',
+      wakeKind: 'queue_blocked',
+      taskId: task.taskId,
+      wakeLabel: `前置依赖异常：${task.goal.slice(0, 60)}${task.goal.length > 60 ? '…' : ''}`
+    }
   }
 
   if (!text) return 'ok'
-  await sendAcpPrompt(assistantSessionId, [{ type: 'text', text }])
+  await sendAcpPrompt(assistantSessionId, [{ type: 'text', text }], wakeMeta)
   return 'ok'
 }
 
@@ -750,7 +783,11 @@ export async function dispatchAssistantTask(params: DispatchTaskParams): Promise
   })
 
   // 异步执行，不 await prompt 结果；失败由 ACP 事件和 catch 兜底回写状态
-  void sendAcpPrompt(targetSessionId, [{ type: 'text', text: promptText }]).catch((err) => {
+  void sendAcpPrompt(targetSessionId, [{ type: 'text', text: promptText }], {
+    source: 'worker-dispatch',
+    taskId,
+    wakeLabel: `已派发任务：${updated.goal.slice(0, 60)}${updated.goal.length > 60 ? '…' : ''}`
+  }).catch((err) => {
     const msg = err instanceof Error ? err.message : String(err)
     const { store: currentStore, outbox: currentOutbox } = ensureTaskCoordinator()
     const current = currentStore.getTask(taskId)

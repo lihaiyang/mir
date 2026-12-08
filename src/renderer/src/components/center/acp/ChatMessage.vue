@@ -54,6 +54,28 @@
       <pre v-if="expanded" class="thought-body">{{ item.text }}</pre>
     </div>
 
+    <!-- Wake notice: minimal hairline separator + optional expandable detail -->
+    <div v-else-if="item.kind === 'notice' && item.wakeMeta" class="wake-row">
+      <div class="wake-head">
+        <span class="wake-line" aria-hidden="true" />
+        <button
+          v-if="item.wakeMeta.detail"
+          type="button"
+          class="wake-trigger"
+          @click="wakeDetailExpanded = !wakeDetailExpanded"
+        >
+          <span class="wake-chevron" :class="{ 'is-open': wakeDetailExpanded }">
+            <Icon name="chevron-right" :size="10" />
+          </span>
+          <span class="wake-summary">{{ item.wakeMeta.summary || item.text }}</span>
+        </button>
+        <span v-else class="wake-summary">{{ item.wakeMeta.summary || item.text }}</span>
+        <span v-if="wakeDurationText" class="wake-duration">· {{ wakeDurationText }}</span>
+        <span class="wake-line" aria-hidden="true" />
+      </div>
+      <pre v-if="wakeDetailExpanded && item.wakeMeta.detail" class="wake-detail">{{ item.wakeMeta.detail }}</pre>
+    </div>
+
     <!-- Notice: info / warn / error -->
     <div v-else-if="item.kind === 'notice'" class="notice-row" :class="`notice-row--${item.level}`">
       <Icon :name="noticeIcon" :size="13" class="notice-icon" />
@@ -123,6 +145,14 @@ const MAX_MESSAGE_CHARS = 200_000
 
 const showFull = ref(false)
 const expanded = ref(false)
+const wakeDetailExpanded = ref(false)
+
+const wakeDurationText = computed(() => {
+  if (props.item.kind !== 'notice' || !props.item.wakeMeta) return ''
+  const ms = props.item.turnDurationMs
+  if (typeof ms !== 'number' || ms <= 0) return ''
+  return ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`
+})
 
 /** Auto-expand while the thought is streaming, collapse once it is finished. */
 watch(
@@ -437,4 +467,68 @@ function onMarkdownClick(event: MouseEvent): void {
 }
 .notice-icon { margin-top: 1px; flex-shrink: 0; }
 .notice-text { min-width: 0; white-space: pre-wrap; word-break: break-word; }
+
+/* ── wake divider (minimalist hairline + plain text) ── */
+.wake-row {
+  padding: 6px 0 2px;
+}
+.wake-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-xs);
+  color: var(--text-faint);
+}
+.wake-line {
+  flex: 1;
+  min-width: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+.wake-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+  cursor: pointer;
+}
+.wake-trigger:hover {
+  color: var(--text-secondary);
+}
+.wake-chevron {
+  display: inline-flex;
+  transition: transform var(--transition-fast) ease;
+}
+.wake-chevron.is-open {
+  transform: rotate(90deg);
+}
+.wake-summary {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 520px;
+}
+.wake-duration {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.8;
+  flex-shrink: 0;
+}
+.wake-detail {
+  margin: var(--space-1) 0 var(--space-1) 0;
+  padding-left: var(--space-3);
+  border-left: 1px solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  color: var(--text-faint);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 180px;
+  overflow: auto;
+}
 </style>

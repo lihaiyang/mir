@@ -30,6 +30,7 @@ import type {
   AcpInputDisposition,
   AcpInputMode,
   AcpPromptBlock,
+  AcpPromptMeta,
   AcpRemoteSession,
   AcpSessionDetail,
   AcpSessionRole,
@@ -86,14 +87,20 @@ interface AgentRuntime {
 
 type AcpConnection = ClientSideConnection
 
+interface QueuedPromptEntry {
+  inputId: string
+  blocks: AcpPromptBlock[]
+  meta?: AcpPromptMeta
+}
+
 interface SessionRuntime {
   detail: AcpSessionDetail
   agentId: string
   prompting: boolean
   /** Agent 不支持插话时，由主进程代排队的用户消息（本轮结束后按序补发） */
-  queuedInputs: { inputId: string; blocks: AcpPromptBlock[] }[]
+  queuedInputs: QueuedPromptEntry[]
   /** Agent 硬打断后，等本轮收尾完成就要立刻重开的一轮 */
-  pendingRestart: { inputId: string; blocks: AcpPromptBlock[] } | null
+  pendingRestart: QueuedPromptEntry | null
   /** 该 Agent 是否已经确认不支持 mir/session/submit_input 扩展（避免每次都试一次） */
   steeringUnsupported?: boolean
 }
@@ -915,13 +922,21 @@ function ensureTitleFromPrompt(session: SessionRuntime, blocks: AcpPromptBlock[]
 async function startRun(
   session: SessionRuntime,
   connection: AcpConnection,
-  blocks: AcpPromptBlock[]
+  blocks: AcpPromptBlock[],
+  meta?: AcpPromptMeta
 ): Promise<{ stopReason: StopReason }> {
   const sessionId = session.detail.sessionId
   ensureTitleFromPrompt(session, blocks)
   session.prompting = true
   const startedAt = Date.now()
-  emitAcpEvent({ type: 'prompt-start', sessionId })
+  emitAcpEvent({
+    type: 'prompt-start',
+    sessionId,
+    ...(meta?.source ? { source: meta.source } : {}),
+    ...(meta?.wakeLabel ? { wakeLabel: meta.wakeLabel } : {}),
+    ...(meta?.taskId ? { taskId: meta.taskId } : {}),
+    ...(meta?.wakeKind ? { wakeKind: meta.wakeKind } : {})
+  })
 
   try {
     const response = await connection.prompt({
@@ -983,7 +998,7 @@ function drainAfterRun(session: SessionRuntime, connection: AcpConnection): void
   session.pendingRestart = null
   session.queuedInputs = []
 
-  const next = restart ?? { inputId: queued[0].inputId, blocks: queued[0].blocks }
+  const next = restart ?? queued[0]
   const rest = restart ? queued : queued.slice(1)
   session.queuedInputs = rest
 
@@ -993,7 +1008,7 @@ function drainAfterRun(session: SessionRuntime, connection: AcpConnection): void
     inputId: next.inputId,
     disposition: 'started'
   })
-  void startRun(session, connection, next.blocks).catch((error) => {
+  void startRun(session, connection, next.blocks, next.meta).catch((error) => {
     console.warn('[acp] 续跑失败:', error)
   })
 }
@@ -1003,7 +1018,8 @@ function drainAfterRun(session: SessionRuntime, connection: AcpConnection): void
  */
 export async function sendPrompt(
   sessionId: string,
-  blocks: AcpPromptBlock[]
+  blocks: AcpPromptBlock[],
+  meta?: AcpPromptMeta
 ): Promise<{ stopReason: StopReason }> {
   const session = sessions.get(sessionId)
   if (!session) throw new Error(`会话不存在: ${sessionId}`)
@@ -1015,11 +1031,11 @@ export async function sendPrompt(
   if (session.prompting) {
     // 忙时不拒绝：转成插话，由 Agent 自己决定打断 / 插话 / 排队。
     // 这一轮的所有权仍在先前那次调用上，这里立刻返回，不阻塞调用方。
-    await submitInput(sessionId, blocks, 'auto')
+    await submitInput(sessionId, blocks, 'auto', undefined, meta)
     return { stopReason: 'end_turn' as StopReason }
   }
 
-  return await startRun(session, connection, blocks)
+  return await startRun(session, connection, blocks, meta)
 }
 
 /**
@@ -1032,7 +1048,8 @@ export async function submitInput(
   sessionId: string,
   blocks: AcpPromptBlock[],
   mode: AcpInputMode = 'auto',
-  inputId: string = newInputId()
+  inputId: string = newInputId(),
+  meta?: AcpPromptMeta
 ): Promise<AcpSubmitInputResult> {
   const session = sessions.get(sessionId)
   if (!session) throw new Error(`会话不存在: ${sessionId}`)
@@ -1045,7 +1062,7 @@ export async function submitInput(
     session.queuedInputs = []
     session.pendingRestart = null
     emitAcpEvent({ type: 'input-ack', sessionId, inputId, disposition: 'started' })
-    void startRun(session, connection, blocks).catch((error) => {
+    void startRun(session, connection, blocks, meta).catch((error) => {
       console.warn('[acp] 发起对话失败:', error)
     })
     return { inputId, disposition: 'started' }
@@ -1056,7 +1073,7 @@ export async function submitInput(
   // 显式要求打断但 Agent 不支持扩展：主进程代为 cancel + 重开
   if (session.steeringUnsupported) {
     if (mode === 'preempt') {
-      session.pendingRestart = { inputId, blocks }
+      session.pendingRestart = { inputId, blocks, meta }
       session.queuedInputs = []
       try {
         await connection.cancel({ sessionId })
@@ -1065,7 +1082,7 @@ export async function submitInput(
       }
       return { inputId, disposition: 'preempted', note: '已打断，做完这一步就按新消息重来。' }
     }
-    session.queuedInputs.push({ inputId, blocks })
+    session.queuedInputs.push({ inputId, blocks, meta })
     emitAcpEvent({ type: 'input-queue', sessionId, pending: session.queuedInputs.length })
     return { inputId, disposition: 'queued', note: '已收到，做完手头这一轮就接着看。' }
   }
@@ -1082,10 +1099,18 @@ export async function submitInput(
     const note = typeof raw?.note === 'string' ? raw.note : undefined
 
     if (disposition === 'preempted') {
-      session.pendingRestart = { inputId, blocks }
+      session.pendingRestart = { inputId, blocks, meta }
       session.queuedInputs = []
     } else if (disposition === 'started') {
-      session.pendingRestart = { inputId, blocks }
+      session.pendingRestart = { inputId, blocks, meta }
+    } else if (meta?.source === 'assistant-wake') {
+      // 忙时被 steered/deferred 插入本轮时，仍发一个轻量 notice，让前端在当前/后续可见明确唤醒分隔，不致漏掉
+      emitAcpEvent({
+        type: 'notice',
+        level: 'info',
+        sessionId,
+        message: meta.wakeLabel || '后台任务通知已插入会话'
+      })
     }
 
     emitAcpEvent({ type: 'input-ack', sessionId, inputId, disposition, note })
@@ -1093,7 +1118,7 @@ export async function submitInput(
   } catch (error) {
     // Agent 不认识这个扩展方法（或中途出错）：降级为主进程排队，绝不丢消息
     session.steeringUnsupported = true
-    session.queuedInputs.push({ inputId, blocks })
+    session.queuedInputs.push({ inputId, blocks, meta })
     emitAcpEvent({ type: 'input-queue', sessionId, pending: session.queuedInputs.length })
     const note = '已收到，做完手头这一轮就接着看。'
     emitAcpEvent({ type: 'input-ack', sessionId, inputId, disposition: 'queued', note })

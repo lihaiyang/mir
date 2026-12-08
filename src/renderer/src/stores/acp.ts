@@ -97,6 +97,19 @@ export interface NoticeChatItem {
   at: number
   level: 'info' | 'warn' | 'error'
   text: string
+  /** 轻量唤醒/系统轮次标记（用于切分独立轮次、独立计时与极简展示） */
+  wakeMeta?: {
+    kind?: string
+    taskId?: string
+    summary: string
+    detail?: string
+  }
+  /** 本轮提示词开始执行的时间戳 */
+  turnStartedAt?: number
+  /** 本轮提示词执行结束的时间戳 */
+  turnEndedAt?: number
+  /** 本轮提示词从开始等待到结束的总耗时（ms） */
+  turnDurationMs?: number
 }
 export type ChatItem =
   | UserChatItem
@@ -420,11 +433,41 @@ export const useAcpStore = defineStore('acp', () => {
           state.promptInFlight = true
           const startedAt = now()
           state.currentTurnStartedAt = startedAt
-          for (let i = state.items.length - 1; i >= 0; i -= 1) {
-            const item = state.items[i]
-            if (item.kind === 'user') {
-              if (!item.turnStartedAt) item.turnStartedAt = startedAt
-              break
+          if (event.source === 'assistant-wake' || event.source === 'worker-dispatch') {
+            const summary = event.wakeLabel || '后台任务通知 · 已唤醒'
+            const last = state.items[state.items.length - 1]
+            // 若刚刚已经因 steer/notice 插入过同任务/同文本的系统唤醒分隔，避免重复追加
+            const duplicateTail =
+              last &&
+              last.kind === 'notice' &&
+              last.wakeMeta &&
+              startedAt - last.at < 2000 &&
+              last.wakeMeta.summary === summary
+            if (duplicateTail) {
+              if (!last.turnStartedAt) last.turnStartedAt = startedAt
+            } else {
+              state.items.push({
+                kind: 'notice',
+                id: itemId(),
+                at: startedAt,
+                level: 'info',
+                text: summary,
+                wakeMeta: {
+                  kind: event.wakeKind,
+                  taskId: event.taskId,
+                  summary
+                },
+                turnStartedAt: startedAt
+              })
+            }
+            scheduleSaveChat(event.sessionId)
+          } else {
+            for (let i = state.items.length - 1; i >= 0; i -= 1) {
+              const item = state.items[i]
+              if (item.kind === 'user' || (item.kind === 'notice' && item.wakeMeta)) {
+                if (!item.turnStartedAt) item.turnStartedAt = startedAt
+                break
+              }
             }
           }
         }
@@ -441,7 +484,7 @@ export const useAcpStore = defineStore('acp', () => {
           const durationMs = event.durationMs ?? Math.max(0, endedAt - startedAt)
           for (let i = state.items.length - 1; i >= 0; i -= 1) {
             const item = state.items[i]
-            if (item.kind === 'user') {
+            if (item.kind === 'user' || (item.kind === 'notice' && item.wakeMeta)) {
               if (!item.turnStartedAt) item.turnStartedAt = startedAt
               item.turnEndedAt = endedAt
               item.turnDurationMs = durationMs
@@ -546,7 +589,18 @@ export const useAcpStore = defineStore('acp', () => {
       }
       case 'notice': {
         const state = event.sessionId ? sessions.value[event.sessionId] : null
-        if (state) pushNotice(state, event.level, event.message)
+        if (state) {
+          const ts = now()
+          state.items.push({
+            kind: 'notice',
+            id: itemId(),
+            at: ts,
+            level: event.level,
+            text: event.message,
+            wakeMeta: { summary: event.message }
+          })
+          scheduleSaveChat(event.sessionId!)
+        }
         break
       }
     }
@@ -686,6 +740,58 @@ export const useAcpStore = defineStore('acp', () => {
     }
   }
 
+  function parseSystemWakeReplay(rawText: string): NoticeChatItem['wakeMeta'] | null {
+    const trimmed = rawText.trim()
+    if (!trimmed) return null
+    const prefixes: Array<{ prefix: string; kind: string; fallback: string }> = [
+      { prefix: '[Worker 空闲通知]', kind: 'worker_idle', fallback: '子任务已完成' },
+      { prefix: '[Worker 已取消]', kind: 'worker_cancelled', fallback: '子任务已取消' },
+      { prefix: '[Worker 已关闭]', kind: 'worker_closed', fallback: '子任务会话已关闭' },
+      { prefix: '[依赖就绪通知]', kind: 'queue_wake', fallback: '前置依赖已就绪' },
+      { prefix: '[依赖阻塞通知]', kind: 'queue_blocked', fallback: '前置依赖异常' },
+      { prefix: '[派发超时告警]', kind: 'dispatch_unconfirmed', fallback: '子任务派发超时' },
+      { prefix: '[派发失败]', kind: 'dispatch_failed', fallback: '子任务派发失败' },
+      { prefix: '[系统重启恢复]', kind: 'startup_recovery', fallback: '系统重启恢复' }
+    ]
+    const matched = prefixes.find((p) => trimmed.startsWith(p.prefix))
+    if (!matched) return null
+
+    const goalMatch = trimmed.match(/任务目标：([^\n]+)/) || trimmed.match(/\|\s*goal=([^\n|]+)/)
+    const taskIdMatch = trimmed.match(/taskId=([a-zA-Z0-9_-]+)/)
+    const goalText = goalMatch?.[1]?.trim()
+    const summary = goalText
+      ? `${matched.fallback}：${goalText.slice(0, 60)}${goalText.length > 60 ? '…' : ''}`
+      : matched.fallback
+    return {
+      kind: matched.kind,
+      ...(taskIdMatch?.[1] ? { taskId: taskIdMatch[1] } : {}),
+      summary,
+      detail: trimmed
+    }
+  }
+
+  function normalizeReplayedItems(list: ChatItem[]): ChatItem[] {
+    return list.map((item) => {
+      if (item.kind === 'user' && item.text) {
+        const wakeMeta = parseSystemWakeReplay(item.text)
+        if (wakeMeta) {
+          return {
+            kind: 'notice',
+            id: item.id,
+            at: item.at,
+            level: 'info',
+            text: wakeMeta.summary,
+            wakeMeta,
+            turnStartedAt: item.turnStartedAt,
+            turnEndedAt: item.turnEndedAt,
+            turnDurationMs: item.turnDurationMs
+          } satisfies NoticeChatItem
+        }
+      }
+      return item
+    })
+  }
+
   /** 正在做 session/load 回放的会话；回放产生的消息会打上 replay 标记 */
   const replayingSessions = new Set<string>()
 
@@ -751,8 +857,30 @@ export const useAcpStore = defineStore('acp', () => {
         const text = textOfUpdate(update)
         if (!text) return
         const last = state.items[state.items.length - 1]
-        if (last && last.kind === 'user') last.text += text
-        else state.items.push({ kind: 'user', id: itemId(), at: now(), text })
+        if (last && last.kind === 'user') {
+          last.text += text
+        } else if (last && last.kind === 'notice' && last.wakeMeta?.detail !== undefined) {
+          last.wakeMeta.detail += text
+          const parsed = parseSystemWakeReplay(last.wakeMeta.detail)
+          if (parsed) {
+            last.text = parsed.summary
+            last.wakeMeta = parsed
+          }
+        } else {
+          const wakeMeta = parseSystemWakeReplay(text)
+          if (wakeMeta) {
+            state.items.push({
+              kind: 'notice',
+              id: itemId(),
+              at: now(),
+              level: 'info',
+              text: wakeMeta.summary,
+              wakeMeta
+            })
+          } else {
+            state.items.push({ kind: 'user', id: itemId(), at: now(), text })
+          }
+        }
         break
       }
       case 'tool_call': {
@@ -942,10 +1070,12 @@ export const useAcpStore = defineStore('acp', () => {
     try {
       const saved = await window.electronAPI.acpLoadChatItems(sessionId)
       if (saved && Array.isArray(saved.items) && saved.items.length > 0) {
-        localSnapshot = saved.items.map((item) => ({
-          ...(item as unknown as ChatItem),
-          replay: true
-        }))
+        localSnapshot = normalizeReplayedItems(
+          saved.items.map((item) => ({
+            ...(item as unknown as ChatItem),
+            replay: true
+          }))
+        )
       }
     } catch {
       // 读不到就按 Agent 回放为准
@@ -1124,10 +1254,12 @@ export const useAcpStore = defineStore('acp', () => {
       supportsResume: Boolean(runtimeFor(entry.agentId)?.capabilities?.resumeSession)
     }
     const state = ensureSessionState(detail)
-    state.items = saved.items.map((item) => ({
-      ...(item as unknown as ChatItem),
-      replay: true
-    }))
+    state.items = normalizeReplayedItems(
+      saved.items.map((item) => ({
+        ...(item as unknown as ChatItem),
+        replay: true
+      }))
+    )
     await openChatTab(entry.sessionId)
     return true
   }

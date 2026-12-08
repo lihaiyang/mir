@@ -11,9 +11,9 @@
 
 | Task ID | Worktree / CWD | 分支 | 负责范围（互不重叠） | 当前状态 |
 | :--- | :--- | :--- | :--- | :--- |
-| `task_mxek5cch_0a04e0` | `~/Documents/GitHub/mir` | `main` | 步骤展开耗时细节展示（`AcpChatTab.vue` / `stores/acp.ts`）+ 发布 `v0.3.28` | 进行中 |
-| `task_mxek92f8_805079` | `/tmp/mir-wt-task-ui` | `feat/task-tab-ui` | 侧栏「任务」Tab + 中间任务详情页（`RemotePanel.vue` / `CenterPane.vue` 等 UI 组件） | 并行中 |
-| `task_mxek993h_acfe28` | `/tmp/mir-wt-memory-review` | `feat/memory-review-loop` | 主动记忆与任务后复盘总结机制（`src/agent/agent.ts` / `piEngine.ts`） | 并行中 |
+| `task_mxel4b3f_99b1e8` | `~/Documents/GitHub/mir` | `main` | 后台唤醒轮次独立分隔修复（`sessionManager.ts` / `taskCoordinator.ts` / `stores/acp.ts` / `AcpChatTab.vue`）+ 发布 `v0.3.31` | 进行中 |
+| `task_mxele9ag_fe37ee` | `/tmp/mir-wt-at-mention` | `feat/at-file-mention` | 输入框 `@` 符号本地文件/目录感知与候选列表（`ChatComposer.vue` + 主进程文件列举/检索 IPC） | 并行中 |
+| `task_mxela0ym_80e8ad` | `~/a/code` | (只读调研) | `my-plugin` & `my-remote-ide` 调研与 MIR 插件底座缺口评估 | 并行中 |
 
 ## 3. 合并与清理流程
 1. 并行 Worker 完成后，在各自 worktree 提交 commit，向主会话汇报改动文件与 `typecheck`/`build` 验证结果。

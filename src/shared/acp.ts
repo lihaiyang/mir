@@ -245,6 +245,18 @@ export interface AcpSubmitInputResult {
   note?: string
 }
 
+export type AcpPromptSource = 'user' | 'assistant-wake' | 'worker-dispatch' | 'remote' | 'system'
+
+export interface AcpPromptMeta {
+  source?: AcpPromptSource
+  /** 后台唤醒/系统触发时给前端展示的极简摘要（如 "子任务已完成，已唤醒主会话验收"） */
+  wakeLabel?: string
+  /** 关联任务 ID（可选） */
+  taskId?: string
+  /** 唤醒类型（如 worker_idle / queue_wake / startup_recovery 等） */
+  wakeKind?: string
+}
+
 export interface AcpPersistedChatItem {
   kind: 'user' | 'agent' | 'thought' | 'tool' | 'plan' | 'notice'
   id: string
@@ -262,6 +274,13 @@ export interface AcpPersistedChatItem {
   toolCall?: ToolCall
   entries?: PlanEntry[]
   level?: 'info' | 'warn' | 'error'
+  /** 轻量唤醒/系统轮次标记（用于历史持久化与紧凑渲染） */
+  wakeMeta?: {
+    kind?: string
+    taskId?: string
+    summary: string
+    detail?: string
+  }
   /** 用户气泡对应的投递 id（用于回执） */
   inputId?: string
   /** 回执状态：pending 发送中 → acked 已收到 → delivered 已送达模型 */
@@ -364,7 +383,7 @@ export type AcpEvent =
   | { type: 'session-update'; sessionId: string; update: SessionUpdate }
   | { type: 'permission-request'; request: AcpPermissionRequest }
   | { type: 'permission-resolved'; requestId: string; optionId: string | null }
-  | { type: 'prompt-start'; sessionId: string }
+  | { type: 'prompt-start'; sessionId: string; source?: AcpPromptSource; wakeLabel?: string; taskId?: string; wakeKind?: string }
   | {
       type: 'prompt-end'
       sessionId: string

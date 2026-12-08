@@ -417,7 +417,7 @@ const displayBlocks = computed<DisplayBlock[]>(() => {
 
   // 按用户消息（或 notice）切分轮次：同一轮次内的所有思考、工具、计划以及中间过程文本统一收进一个折叠组
   let turnStart = 0
-  let turnTriggerUser: Extract<ChatItem, { kind: 'user' }> | undefined
+  let turnTriggerItem: Extract<ChatItem, { kind: 'user' | 'notice' }> | undefined
   const flushTurn = (end: number, isLatestTurn: boolean) => {
     if (turnStart >= end) return
     const slice = list.slice(turnStart, end)
@@ -451,7 +451,9 @@ const displayBlocks = computed<DisplayBlock[]>(() => {
     }
     const turnActive = isLatestTurn && isTurnInFlight && trailingReplyAt === undefined
 
-    const triggerAt = turnTriggerUser?.turnStartedAt || (turnTriggerUser && turnTriggerUser.at > 0 ? turnTriggerUser.at : undefined)
+    const triggerAt =
+      turnTriggerItem?.turnStartedAt ||
+      (turnTriggerItem && turnTriggerItem.at > 0 ? turnTriggerItem.at : undefined)
     const turnStartTime =
       isLatestTurn && activeTurnStart && activeTurnStart > 0
         ? triggerAt && triggerAt > 0
@@ -461,13 +463,13 @@ const displayBlocks = computed<DisplayBlock[]>(() => {
 
     // 终点优先级：
     // 1. 紧随步骤组之后的最终回复起点 `trailingReplyAt`
-    // 2. 该轮次用户消息上持久化的 `turnEndedAt`（历史加载时也有效）
+    // 2. 该轮次用户/唤醒消息上持久化的 `turnEndedAt`（历史加载时也有效）
     // 3. 最新一轮刚完成且尚无最终回复时，用 `lastTurnMetrics.endedAt` 兜底，避免结束瞬间时间倒跳
     const persistedTurnEnd =
-      turnTriggerUser?.turnEndedAt && turnTriggerUser.turnEndedAt > 0
-        ? turnTriggerUser.turnEndedAt
-        : turnTriggerUser?.turnDurationMs && turnTriggerUser.turnDurationMs > 0 && turnStartTime
-          ? turnStartTime + turnTriggerUser.turnDurationMs
+      turnTriggerItem?.turnEndedAt && turnTriggerItem.turnEndedAt > 0
+        ? turnTriggerItem.turnEndedAt
+        : turnTriggerItem?.turnDurationMs && turnTriggerItem.turnDurationMs > 0 && turnStartTime
+          ? turnStartTime + turnTriggerItem.turnDurationMs
           : undefined
     const validLastTurnEnd =
       isLatestTurn &&
@@ -498,7 +500,8 @@ const displayBlocks = computed<DisplayBlock[]>(() => {
       flushTurn(i, false)
       result.push({ kind: 'item', key: item.id, item })
       turnStart = i + 1
-      turnTriggerUser = item.kind === 'user' ? item : undefined
+      turnTriggerItem =
+        item.kind === 'user' || (item.kind === 'notice' && item.wakeMeta) ? item : undefined
     }
   }
   flushTurn(list.length, true)
