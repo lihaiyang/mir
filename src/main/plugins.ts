@@ -6,6 +6,8 @@ import { existsSync, readdirSync, readFileSync, statSync, mkdirSync, cpSync, rmS
 import { execFile } from 'child_process'
 import { promisify } from 'util'
 import { getStore } from './store'
+import { dispatchAssistantTask } from './assistant/taskCoordinator'
+import { getRemoteState } from './remote/gateway'
 import type { AcpMcpServerConfig } from '../shared/acp'
 import type { PluginManifest, PluginMcpServerDeclaration } from '../shared/plugins'
 
@@ -31,7 +33,23 @@ export interface PluginAuthWindowOptions {
   onNavigate?: (url: string) => boolean | string | void
 }
 
-interface MainPluginContext {
+export interface PluginBackgroundDispatchParams {
+  goal: string
+  prompt: string
+  acceptance?: string
+  cwd?: string
+  agentId?: string
+  note?: string
+}
+
+export interface PluginBackgroundDispatchResult {
+  ok: boolean
+  taskId?: string
+  sessionId?: string
+  error?: string
+}
+
+export interface MainPluginContext {
   ipc: {
     registerHandler: (channel: string, fn: (...args: any[]) => any) => void
     registerOn: (channel: string, fn: (...args: any[]) => void) => void
@@ -61,6 +79,10 @@ interface MainPluginContext {
   authWindow: {
     open: (options: PluginAuthWindowOptions) => Promise<{ url: string | null; cancelled: boolean }>
   }
+  assistant: {
+    dispatchBackground: (params: PluginBackgroundDispatchParams) => Promise<PluginBackgroundDispatchResult>
+  }
+  notify: (text: string, type?: 'info' | 'success' | 'error') => void
   require: NodeRequire
   app: Electron.App
   getWindow: () => BrowserWindow | null
@@ -227,6 +249,35 @@ function openPluginAuthWindow(options: PluginAuthWindowOptions): Promise<{ url: 
   })
 }
 
+function getDefaultAssistantWorkspace(): string {
+  const dir = join(app.getPath('home'), '.mir', 'assistant-workspace')
+  if (!existsSync(dir)) {
+    mkdirSync(dir, { recursive: true })
+  }
+  return dir
+}
+
+function getDefaultAssistantAgentId(): string {
+  try {
+    const agentId = getRemoteState().config?.defaultAgentId?.trim()
+    if (agentId) return agentId
+  } catch {
+    // ignore and fallback to mir-harness
+  }
+  return 'mir-harness'
+}
+
+function broadcastPluginToast(text: string, type: 'info' | 'success' | 'error' = 'info'): void {
+  const clean = typeof text === 'string' ? text.trim() : ''
+  if (!clean) return
+  const level = type === 'success' || type === 'error' ? type : 'info'
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+      win.webContents.send('assistant:toast', { text: clean, level })
+    }
+  }
+}
+
 function createMainContext(pluginId: string, pluginDir: string): { ctx: MainPluginContext; channels: string[] } {
   const store = getStore()
   const log = (...args: unknown[]) => console.log(`[plugin:${pluginId}]`, ...args)
@@ -286,6 +337,51 @@ function createMainContext(pluginId: string, pluginDir: string): { ctx: MainPlug
       },
       authWindow: {
         open: openPluginAuthWindow
+      },
+      assistant: {
+        async dispatchBackground(params: PluginBackgroundDispatchParams): Promise<PluginBackgroundDispatchResult> {
+          try {
+            const goal = typeof params?.goal === 'string' ? params.goal.trim() : ''
+            const prompt = typeof params?.prompt === 'string' ? params.prompt.trim() : ''
+            if (!goal) {
+              return { ok: false, error: 'goal 不能为空' }
+            }
+            if (!prompt) {
+              return { ok: false, error: 'prompt 不能为空' }
+            }
+            const cwd = params.cwd?.trim() || getDefaultAssistantWorkspace()
+            const agentId = params.agentId?.trim() || getDefaultAssistantAgentId()
+            const res = await dispatchAssistantTask({
+              goal,
+              prompt,
+              acceptance: params.acceptance?.trim() || undefined,
+              cwd,
+              agentId,
+              note: params.note?.trim() || `[插件 ${pluginId}] 已派发后台任务：${goal}`
+            })
+            if (!res.ok) {
+              return {
+                ok: false,
+                taskId: res.task?.taskId,
+                sessionId: res.sessionId,
+                error: res.message
+              }
+            }
+            return {
+              ok: true,
+              taskId: res.task?.taskId,
+              sessionId: res.sessionId
+            }
+          } catch (err) {
+            return {
+              ok: false,
+              error: err instanceof Error ? err.message : String(err)
+            }
+          }
+        }
+      },
+      notify: (text: string, type: 'info' | 'success' | 'error' = 'info') => {
+        broadcastPluginToast(text, type)
       },
       require: pluginRequire,
       app,
