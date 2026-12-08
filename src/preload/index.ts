@@ -39,6 +39,13 @@ import type {
 } from '@shared/remote'
 import type { AssistantCommandRequest, AssistantCommandResult } from '@shared/assistant'
 import type { AssistantTasksSnapshot } from '@shared/assistantTasks'
+import type {
+  ScheduleCreateInput,
+  ScheduleJob,
+  ScheduleRunRecord,
+  ScheduleUpdateInput,
+  ScheduleWebhookInfo
+} from '@shared/schedules'
 import type { ListPathMentionsParams, PathMentionEntry } from '../main/pathMention'
 
 
@@ -362,5 +369,25 @@ contextBridge.exposeInMainWorld('electronAPI', {
     const listener = (_e: Electron.IpcRendererEvent, payload: { text: string; level: string }) => cb(payload)
     ipcRenderer.on('assistant:toast', listener)
     return () => ipcRenderer.removeListener('assistant:toast', listener)
+  },
+
+  // -------------------------------------------------------------------------
+  // Assistant Schedules & Webhooks — see src/shared/schedules.ts
+  // -------------------------------------------------------------------------
+  scheduleList: (): Promise<ScheduleJob[]> => ipcRenderer.invoke('schedules:list'),
+  scheduleCreate: (input: ScheduleCreateInput): Promise<ScheduleJob> =>
+    ipcRenderer.invoke('schedules:create', input),
+  scheduleUpdate: (id: string, patch: ScheduleUpdateInput): Promise<ScheduleJob> =>
+    ipcRenderer.invoke('schedules:update', id, patch),
+  scheduleDelete: (id: string): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('schedules:delete', id),
+  scheduleTrigger: (id: string, payload?: unknown): Promise<{ ok: boolean; run?: ScheduleRunRecord }> =>
+    ipcRenderer.invoke('schedules:trigger', id, payload),
+  scheduleWebhookInfo: (): Promise<ScheduleWebhookInfo> =>
+    ipcRenderer.invoke('schedules:webhookInfo'),
+  onSchedulesUpdated: (cb: () => void) => {
+    const listener = () => cb()
+    ipcRenderer.on('schedules:updated', listener)
+    return () => ipcRenderer.removeListener('schedules:updated', listener)
   }
 })

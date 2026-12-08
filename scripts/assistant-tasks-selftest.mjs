@@ -136,6 +136,120 @@ async function run() {
   const sliced = memoryPromptSlice(`${bigLine}\n- 简短偏好：中文回复\n`)
   assert(!sliced.text.includes('测试测试测试') && sliced.text.includes('简短偏好') && Boolean(sliced.notice), 'memoryPromptSlice should omit over-limit entry and emit notice')
 
+  // 7. 定时任务（cron / interval / once / webhook）与本地 HTTP Webhook 自测
+  const schedMod = await import(pathToFileURL(bundle('src/main/assistant/schedulerCore.ts', 'schedulerCore.mjs')).href)
+  const { computeNextCronRun, ScheduleStore, ScheduleWebhookServer } = schedMod
+
+  // 7.1 标准 5 段 cron 下次触发计算
+  const baseFri = new Date('2025-05-02T08:55:00').getTime() // 周五 08:55
+  const nextWeekday9 = computeNextCronRun('0 9 * * 1-5', baseFri)
+  assert(nextWeekday9 === new Date('2025-05-02T09:00:00').getTime(), 'cron 0 9 * * 1-5 should hit 09:00 same Friday')
+  const afterFri9 = computeNextCronRun('0 9 * * 1-5', new Date('2025-05-02T09:00:00').getTime())
+  assert(afterFri9 === new Date('2025-05-05T09:00:00').getTime(), 'cron 0 9 * * 1-5 should skip weekend to Monday')
+  const every5m = computeNextCronRun('*/5 * * * *', new Date('2025-05-02T09:02:10').getTime())
+  assert(every5m === new Date('2025-05-02T09:05:00').getTime(), 'cron */5 * * * * should hit :05')
+  const monthly1st = computeNextCronRun('0 0 1 * *', new Date('2025-05-02T00:00:00').getTime())
+  assert(monthly1st === new Date('2025-06-01T00:00:00').getTime(), 'cron 0 0 1 * * should hit June 1')
+
+  // 7.2 ScheduleStore 持久化、once 自动禁用、recentRuns 上限 20
+  let fakeNow = 1_700_000_000_000
+  const schedDir = join(workDir, 'schedules-state')
+  const schedStore = new ScheduleStore(schedDir, () => fakeNow)
+  const cronJob = schedStore.create({
+    name: '每日早报',
+    kind: 'cron',
+    cronExpr: '0 9 * * 1-5',
+    prompt: '总结昨日提交',
+    createdBy: 'assistant'
+  })
+  assert(cronJob.enabled && typeof cronJob.nextRunAt === 'number', 'cron job should compute nextRunAt')
+
+  const onceJob = schedStore.create({
+    name: '一次性提醒',
+    kind: 'once',
+    runAt: fakeNow + 5000,
+    prompt: '检查发布状态'
+  })
+  fakeNow += 6000
+  const dueOnce = schedStore.dueJobs(fakeNow)
+  assert(dueOnce.some((j) => j.id === onceJob.id), 'once job should become due after runAt')
+  await schedStore.executeTrigger(onceJob.id, 'schedule', async () => ({ status: 'ok' }))
+  const afterOnce = schedStore.get(onceJob.id)
+  assert(afterOnce && afterOnce.enabled === false && afterOnce.runCount === 1 && afterOnce.lastStatus === 'ok', 'once job should disable after schedule run')
+
+  const webhookJob = schedStore.create({
+    name: 'GitHub Push Hook',
+    kind: 'webhook',
+    prompt: '处理 GitHub 推送事件'
+  })
+  assert(webhookJob.webhookEnabled === true && Boolean(webhookJob.webhookToken), 'webhook job should auto-generate webhookToken')
+
+  // 连续触发 25 次，验证 recentRuns 保留最近 20 条
+  for (let i = 0; i < 25; i += 1) {
+    fakeNow += 100
+    await schedStore.executeTrigger(webhookJob.id, 'manual', async () => ({ status: 'ok' }), { seq: i })
+  }
+  assert(schedStore.get(webhookJob.id).recentRuns.length === 20, 'recentRuns should cap at 20')
+
+  // 重加载验证
+  const reloadedSched = new ScheduleStore(schedDir, () => fakeNow)
+  assert(reloadedSched.get(webhookJob.id)?.runCount === 25, 'reloaded ScheduleStore should preserve runCount')
+
+  // 7.3 HTTP Webhook Server（/hooks/health, 401/403 鉴权, Bearer / X-Mir-Token / ?token 触发）
+  const triggeredPayloads = []
+  const whServer = new ScheduleWebhookServer({
+    store: reloadedSched,
+    preferredPort: 0,
+    onTriggerJob: async (jobId, payload) => {
+      const res = await reloadedSched.executeTrigger(jobId, 'webhook', async (_job, ctx) => {
+        triggeredPayloads.push({ jobId, payload, preview: ctx.payloadPreview })
+        return { status: 'ok' }
+      }, payload)
+      return { ok: res.ok, runId: res.run?.runId, error: res.error }
+    }
+  })
+  const whInfo = await whServer.start()
+  try {
+    assert(whInfo.enabled && whInfo.port > 0, 'webhook server should listen on localhost')
+    const healthRes = await fetch(`${whInfo.baseUrl}/hooks/health`)
+    assert(healthRes.status === 200, 'health endpoint should return 200')
+
+    // 错误 token 应返回 401
+    const badRes = await fetch(`${whInfo.baseUrl}/hooks/schedule/${webhookJob.id}`, {
+      method: 'POST',
+      headers: { authorization: 'Bearer wrong-token', 'content-type': 'application/json' },
+      body: JSON.stringify({ event: 'push' })
+    })
+    assert(badRes.status === 401, `expected 401 on wrong token, got ${badRes.status}`)
+
+    // 正确 Bearer token 应触发成功并返回 runId
+    const okRes = await fetch(`${whInfo.baseUrl}/hooks/schedule/${webhookJob.id}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${webhookJob.webhookToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ ref: 'refs/heads/main', commits: 2 })
+    })
+    assert(okRes.status === 200, `expected 200 on valid Bearer token, got ${okRes.status}`)
+    const okJson = await okRes.json()
+    assert(okJson.ok === true && okJson.jobId === webhookJob.id && Boolean(okJson.runId), 'webhook response should include ok/jobId/runId')
+    assert(triggeredPayloads.length === 1 && triggeredPayloads[0].payload?.ref === 'refs/heads/main', 'webhook payload should reach runner')
+
+    // X-Mir-Token 与 ?token= 也应支持；webhookEnabled=false 返回 403
+    const headerRes = await fetch(`${whInfo.baseUrl}/hooks/schedule/${webhookJob.id}?token=${encodeURIComponent(webhookJob.webhookToken)}`, {
+      method: 'POST',
+      body: 'plain text payload'
+    })
+    assert(headerRes.status === 200, 'query token with text payload should return 200')
+
+    reloadedSched.update(webhookJob.id, { webhookEnabled: false })
+    const disabledRes = await fetch(`${whInfo.baseUrl}/hooks/schedule/${webhookJob.id}`, {
+      method: 'POST',
+      headers: { 'x-mir-token': webhookJob.webhookToken }
+    })
+    assert(disabledRes.status === 403, `expected 403 when webhookEnabled=false, got ${disabledRes.status}`)
+  } finally {
+    whServer.stop()
+  }
+
   console.log('✓ assistant-tasks-selftest passed all assertions!')
 }
 
