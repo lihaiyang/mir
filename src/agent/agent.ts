@@ -108,6 +108,17 @@ const AUTH_METHODS = [
   }
 ]
 
+function extractMirSessionRole(mcpServers: NewSessionRequest['mcpServers'] | undefined): 'assistant-main' | 'assistant-branch' | 'worker' {
+  if (!Array.isArray(mcpServers)) return 'assistant-branch'
+  const mirIde = mcpServers.find((s) => s && s.name === 'mir-ide')
+  if (!mirIde || !('env' in mirIde) || !Array.isArray(mirIde.env)) return 'assistant-branch'
+  const roleEnv = mirIde.env.find((e) => e && e.name === 'MIR_SESSION_ROLE')
+  if (roleEnv?.value === 'assistant-main' || roleEnv?.value === 'assistant-branch' || roleEnv?.value === 'worker') {
+    return roleEnv.value
+  }
+  return 'assistant-branch'
+}
+
 const AVAILABLE_COMMANDS: AvailableCommand[] = [
   { name: 'clear', description: '清空当前会话上下文（保留会话 id 与标题）' },
   { name: 'compact', description: '压缩较早的对话上下文为摘要，释放上下文窗口' },
@@ -238,6 +249,8 @@ interface HarnessSession {
   usedToolCallIds: Set<string>
   /** 会话级 MCP client 与工具注册表 */
   mcp: SessionMcpRegistry
+  /** 会话角色：assistant-main（主会话）| assistant-branch（分支/支线）| worker */
+  sessionRole?: 'assistant-main' | 'assistant-branch' | 'worker'
   /** 会话启动时注入的 Mir 长期记忆上下文（保持同一会话内稳定） */
   assistantMemoryPrompt?: string
   /** Pi Coding Agent 内核实例 */
@@ -552,7 +565,8 @@ export class HarnessAgent implements Agent {
       toolHistory: [],
       openToolCalls: new Map<string, PersistedToolCall>(),
       lastToolPersistAt: 0,
-      mcp: new SessionMcpRegistry()
+      mcp: new SessionMcpRegistry(),
+      sessionRole: extractMirSessionRole(params.mcpServers)
     }
     await session.mcp.init(params.mcpServers, cwd)
     this.sessions.set(session.sessionId, session)
@@ -572,6 +586,7 @@ export class HarnessAgent implements Agent {
 
     const config = this.loadConfig('session/load')
     const session = this.restoreSession(persisted, config, params.cwd)
+    session.sessionRole = extractMirSessionRole(params.mcpServers)
     await session.mcp.init(params.mcpServers, session.cwd)
     log(`session/load ${session.sessionId} cwd=${session.cwd} messages=${session.messages.length}`)
 
@@ -591,6 +606,7 @@ export class HarnessAgent implements Agent {
 
     const config = this.loadConfig('session/resume')
     const session = this.restoreSession(persisted, config, params.cwd)
+    session.sessionRole = extractMirSessionRole(params.mcpServers)
     await session.mcp.init(params.mcpServers, session.cwd)
     log(`session/resume ${session.sessionId} cwd=${session.cwd} messages=${session.messages.length}`)
     this.register(session)
@@ -1611,17 +1627,26 @@ export class HarnessAgent implements Agent {
     const truncated =
       content.length > maxLen ? `${content.slice(0, maxLen)}\n…（已截断，完整内容可调用 mir_recall 读取）` : content
 
+    const isMainAssistant = session.sessionRole === 'assistant-main'
     const taskGuidance = session.mcp.findTool('mir_task_dispatch')
-      ? [
-          '',
-          '【Mir 助手异步任务编排与持续跟进规范】',
-          '你是用户的常驻工程主管（Manager），当需要指派其他 Agent 执行代码改动、长耗时分析或跨工作区任务时：',
-          '1. 优先使用 mir_task + mir_task_dispatch 异步派发，不要使用阻塞等待的 mir_ask_agent（除非极简秒级问答）。',
-          '2. 复杂/多步任务先用 mir_task(action="create") 写清 goal、acceptance 与 checklist（若有先后顺序用 dependsOn 串联，不要对忙碌中的 Worker 并发硬塞）。',
-          '3. 调用 mir_task_dispatch 成功返回后，用一两句话简明告诉用户「派给了谁、要做什么、接下来等待什么」，然后立即结束本轮——不要轮询或 sleep，系统会在 Worker 完成时自动唤醒你。',
-          '4. 收到 [Worker 空闲通知] / [Worker 已取消] / [依赖就绪通知] / [系统重启恢复] 时：先调用 mir_read_agent 查看真实输出与状态，再决定用 mir_task 标为 done（checklist 未完成需传 waiver 或先逐项 check）、继续派发或标为 blocked 请用户拍板。',
-          '5. 若收到 [Worker 已取消]，说明用户手动叫停了 Worker，必须先向用户汇报进度并等待指示，绝不擅自重启或改派。'
-        ].join('\n')
+      ? isMainAssistant
+        ? [
+            '',
+            '【Mir 助手异步任务编排与持续跟进规范】',
+            '你是用户的常驻工程主管（Manager），当需要指派其他 Agent 执行代码改动、长耗时分析或跨工作区任务时：',
+            '1. 优先使用 mir_task + mir_task_dispatch 异步派发，不要使用阻塞等待的 mir_ask_agent（除非极简秒级问答）。',
+            '2. 复杂/多步任务先用 mir_task(action="create") 写清 goal、acceptance 与 checklist（若有先后顺序用 dependsOn 串联，不要对忙碌中的 Worker 并发硬塞）。',
+            '3. 调用 mir_task_dispatch 成功返回后，用一两句话简明告诉用户「派给了谁、要做什么、接下来等待什么」，然后立即结束本轮——不要轮询或 sleep，系统会在 Worker 完成时自动唤醒你。',
+            '4. 收到 [Worker 空闲通知] / [Worker 已取消] / [依赖就绪通知] / [系统重启恢复] 时：先调用 mir_read_agent 查看真实输出与状态，再决定用 mir_task 标为 done（checklist 未完成需传 waiver 或先逐项 check）、继续派发或标为 blocked 请用户拍板。',
+            '5. 若收到 [Worker 已取消]，说明用户手动叫停了 Worker，必须先向用户汇报进度并等待指示，绝不擅自重启或改派。'
+          ].join('\n')
+        : [
+            '',
+            '【Mir 分支会话工作规范】',
+            '你是 Mir 助手在当前工作区的分支/支线会话（已继承长期记忆与 mir-ide 工具）：',
+            '1. 专注于当前工作目录的代码分析、开发与用户交付的直接任务，不要像工程主管那样动辄把本职工作转包给其他 Agent。',
+            '2. 若你是被 Mir 主会话派发来执行特定任务的，请直接完成任务并输出清晰结果；除非用户明确要求，否则不要再创建下游任务。'
+          ].join('\n')
       : ''
 
     const section = [

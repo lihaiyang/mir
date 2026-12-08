@@ -51,12 +51,18 @@ export const useRemoteStore = defineStore('remote', () => {
   let initialized = false
   let disposeListener: (() => void) | null = null
 
+  function isAssistantGlobalHistory(h: AcpHistoryEntry): boolean {
+    if (h.role === 'assistant-main') return true
+    const norm = (h.cwd || '').replace(/\\/g, '/')
+    return /\/\.mir\/(assistant-workspace|workspaces\/mir-[^/]+)\/?$/.test(norm)
+  }
+
   async function refreshHistory(): Promise<void> {
     try {
       const list = await window.electronAPI.acpListHistory()
       const agentId = config.value.defaultAgentId || 'mir-harness'
       history.value = list
-        .filter((h) => h.agentId === agentId)
+        .filter((h) => h.agentId === agentId && isAssistantGlobalHistory(h))
         .sort((a, b) => b.lastActiveAt - a.lastActiveAt)
     } catch {
       // ignore
@@ -153,6 +159,10 @@ export const useRemoteStore = defineStore('remote', () => {
 
   const activeHistory = computed(() => history.value.filter((h) => !h.archived))
   const archivedHistory = computed(() => history.value.filter((h) => Boolean(h.archived)))
+  const primarySessionId = computed(() => qqStatus.value.primarySessionId || '')
+  const isInBranch = computed(
+    () => Boolean(sessionId.value && primarySessionId.value && sessionId.value !== primarySessionId.value)
+  )
   const currentCwd = computed(() => {
     const acpStore = useAcpStore()
     const live = acpStore.sessions[sessionId.value]
@@ -160,6 +170,14 @@ export const useRemoteStore = defineStore('remote', () => {
     const cur = history.value.find((h) => h.sessionId === sessionId.value)
     return cur?.cwd || qqStatus.value.activeCwd || ''
   })
+
+  async function backToPrimary(): Promise<void> {
+    if (primarySessionId.value) {
+      await switchSession(primarySessionId.value)
+    } else {
+      await ensureSession()
+    }
+  }
 
   function activate(): void {
     init()
@@ -212,6 +230,8 @@ export const useRemoteStore = defineStore('remote', () => {
     history,
     activeHistory,
     archivedHistory,
+    primarySessionId,
+    isInBranch,
     currentCwd,
     qqStatus,
     webStatus,
@@ -222,6 +242,7 @@ export const useRemoteStore = defineStore('remote', () => {
     ensureSession,
     newSession,
     switchSession,
+    backToPrimary,
     archiveSession,
     deleteSession,
     setSessionStartPolicy,

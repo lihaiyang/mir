@@ -483,7 +483,7 @@ function needsAuth(info: AcpAgentRuntimeInfo | undefined): boolean {
 const rows = computed<AgentRow[]>(() => {
   return acpStore.config.agents.map((agent: AcpAgentConfig) => {
     const info = acpStore.runtimeFor(agent.id)
-    const sessions: SessionRow[] = acpStore.sessionsForAgent(agent.id).map((session) => ({
+    const sessions: SessionRow[] = acpStore.projectSessionsForAgent(agent.id).map((session) => ({
       sessionId: session.sessionId,
       title: truncate(session.title || session.firstPrompt || t('acp.sessionsSection.unnamed'), 80),
       updatedAt: session.updatedAt,
@@ -508,7 +508,7 @@ const rows = computed<AgentRow[]>(() => {
 
 const historyGroups = computed<HistoryGroup[]>(() => {
   const map = new Map<string, AcpHistoryEntry[]>()
-  for (const entry of acpStore.history) {
+  for (const entry of acpStore.projectHistory) {
     const list = map.get(entry.agentId)
     if (list) list.push(entry)
     else map.set(entry.agentId, [entry])

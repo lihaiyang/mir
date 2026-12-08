@@ -25,6 +25,8 @@ export interface QqBotStatusView {
   startedAt: string
   error: string
   activeSessionId: string
+  /** 全局唯一 Mir 主会话 ID（始终作为任务唤醒与远程消息锚点） */
+  primarySessionId?: string
   activeAgentId: string
   activeCwd: string
   login: RemoteLoginState

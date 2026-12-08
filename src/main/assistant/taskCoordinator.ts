@@ -31,7 +31,7 @@ import {
   isSessionPrompting,
   sendPrompt as sendAcpPrompt
 } from '../acp/sessionManager'
-import { getActiveAssistantSessionId, sendRemoteNotice } from '../remote/gateway'
+import { ensurePrimaryAssistantSession, getActiveAssistantSessionId, sendRemoteNotice } from '../remote/gateway'
 import { AssistantOutbox, OUTBOX_TICK_MS, type OutboxEntry } from './outbox'
 import { isTerminalStatus, MAX_RECOVERY_ATTEMPTS, TaskStore, TaskStoreError } from './taskStore'
 
@@ -541,11 +541,26 @@ async function deliverEntry(entry: OutboxEntry, s: TaskStore): Promise<'ok' | 'd
     return 'ok'
   }
 
-  // assistant_wake / queue_wake / queue_blocked：必须投递给当前活着的 Mir 助手会话，且不打断当前对话轮次
-  const assistantSessionId = getActiveAssistantSessionId()
+  // assistant_wake / queue_wake / queue_blocked：必须投递给当前活着的 Mir 主会话，且不打断当前对话轮次
+  let assistantSessionId = getActiveAssistantSessionId()
+  if (!assistantSessionId) {
+    try {
+      assistantSessionId = await ensurePrimaryAssistantSession()
+    } catch {
+      return 'defer'
+    }
+  }
   if (!assistantSessionId) return 'defer'
   const acpState = getAcpState()
-  const live = acpState.sessions.find((ses) => ses.sessionId === assistantSessionId && ses.status === 'active')
+  let live = acpState.sessions.find((ses) => ses.sessionId === assistantSessionId && ses.status === 'active')
+  if (!live) {
+    try {
+      assistantSessionId = await ensurePrimaryAssistantSession()
+      live = getAcpState().sessions.find((ses) => ses.sessionId === assistantSessionId && ses.status === 'active')
+    } catch {
+      return 'defer'
+    }
+  }
   if (!live) return 'defer'
   if (isSessionPrompting(assistantSessionId)) return 'defer'
 
@@ -677,11 +692,14 @@ export async function dispatchAssistantTask(params: DispatchTaskParams): Promise
 
   if (targetSessionId) {
     if (assistantId && targetSessionId === assistantId) {
-      return { ok: false, code: 'cannot_dispatch_self', message: '不能把任务派发给 Mir 助手自身会话' }
+      return { ok: false, code: 'cannot_dispatch_self', message: '不能把任务派发给 Mir 助手主会话自身' }
     }
     const detail = getSessionDetail(targetSessionId)
     if (!detail || detail.status === 'closed') {
       return { ok: false, code: 'session_missing', message: `目标 ACP 会话未打开或已关闭：${targetSessionId}` }
+    }
+    if (detail.role === 'assistant-main') {
+      return { ok: false, code: 'cannot_dispatch_self', message: '不能把任务派发给 Mir 助手主会话' }
     }
     if (isSessionPrompting(targetSessionId)) {
       return {
@@ -697,7 +715,8 @@ export async function dispatchAssistantTask(params: DispatchTaskParams): Promise
     if (cwdProblem) {
       return { ok: false, code: 'workspace_missing', message: `创建 Worker 会话失败：${cwdProblem}` }
     }
-    const createdSession = await createAcpSession(targetAgentId, targetCwd)
+    const role = targetAgentId === 'mir-harness' ? 'assistant-branch' : 'worker'
+    const createdSession = await createAcpSession(targetAgentId, targetCwd, { role })
     targetSessionId = createdSession.sessionId
     targetAgentId = createdSession.agentId
     targetCwd = createdSession.cwd

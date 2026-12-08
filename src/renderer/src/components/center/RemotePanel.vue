@@ -99,12 +99,25 @@
         </div>
 
         <button
+          v-if="remoteStore.isInBranch"
           type="button"
           class="mir-tool-btn mir-tool-btn--primary"
           :disabled="remoteStore.opening"
+          title="返回 Mir 全局唯一主会话"
+          @click="remoteStore.backToPrimary()"
+        >
+          ← 返回主会话
+        </button>
+
+        <button
+          type="button"
+          class="mir-tool-btn"
+          :class="{ 'mir-tool-btn--primary': !remoteStore.isInBranch }"
+          :disabled="remoteStore.opening"
+          title="开启一个临时支线会话（不影响主会话）"
           @click="remoteStore.newSession()"
         >
-          + 新会话
+          + 支线会话
         </button>
 
         <button
@@ -151,17 +164,12 @@
       </div>
 
       <div class="mir-toolbar-right">
-        <label class="policy-label" title="打开 Mir 时默认恢复最近会话或开启新会话">
-          <span>默认进入</span>
-          <select
-            class="policy-select"
-            :value="remoteStore.config.sessionStartPolicy"
-            @change="onPolicyChange"
-          >
-            <option value="latest">最近一个会话</option>
-            <option value="new">开启新会话</option>
-          </select>
-        </label>
+        <span
+          class="policy-label"
+          :title="remoteStore.isInBranch ? '当前处于临时支线会话中' : '当前处于 Mir 全局唯一主会话'"
+        >
+          <span>{{ remoteStore.isInBranch ? '支线会话' : '主会话 · 常驻' }}</span>
+        </span>
       </div>
     </div>
 
@@ -279,7 +287,6 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import type { AcpHistoryEntry } from '@shared/acp'
 import type { AssistantTasksSnapshot } from '@shared/assistantTasks'
-import type { RemoteSessionStartPolicy } from '@shared/remote'
 import { useRemoteStore } from '../../stores/remote'
 import AcpChatTab from './AcpChatTab.vue'
 import AssistantTaskBoard from './AssistantTaskBoard.vue'
@@ -355,11 +362,6 @@ async function toggleArchive(entry: AcpHistoryEntry): Promise<void> {
 
 async function removeSession(entry: AcpHistoryEntry): Promise<void> {
   await remoteStore.deleteSession(entry.sessionId)
-}
-
-function onPolicyChange(e: Event): void {
-  const value = (e.target as HTMLSelectElement).value as RemoteSessionStartPolicy
-  void remoteStore.setSessionStartPolicy(value)
 }
 
 function shortCwd(cwd: string): string {

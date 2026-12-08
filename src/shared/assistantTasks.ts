@@ -90,6 +90,8 @@ export interface AssistantTask {
   executorAgentId: string
   executorSessionId: string | null
   executorCwd: string | null
+  /** 派发该任务的源会话 ID（默认为主会话，唤醒汇报优先归口到此会话） */
+  originSessionId?: string | null
   dependsOn: string[]
   dependencyAlerts: AssistantDependencyAlert[]
   readyAt: number | null

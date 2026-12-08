@@ -184,9 +184,29 @@ export const useAcpStore = defineStore('acp', () => {
       .sort((a, b) => b.updatedAt - a.updatedAt)
   )
 
+  function isGlobalAssistantWorkspace(cwd: string | undefined): boolean {
+    if (!cwd) return false
+    const norm = cwd.replace(/\\/g, '/')
+    return /\/\.mir\/(assistant-workspace|workspaces\/mir-[^/]+)\/?$/.test(norm)
+  }
+
+  function isAssistantGlobalSession(s: { role?: string; cwd?: string }): boolean {
+    if (s.role === 'assistant-main') return true
+    if (s.role === 'assistant-branch' && isGlobalAssistantWorkspace(s.cwd)) return true
+    return isGlobalAssistantWorkspace(s.cwd)
+  }
+
   function sessionsForAgent(agentId: string): AcpSessionDetail[] {
     return allSessions.value.filter((s) => s.agentId === agentId)
   }
+
+  function projectSessionsForAgent(agentId: string): AcpSessionDetail[] {
+    return allSessions.value.filter((s) => s.agentId === agentId && !isAssistantGlobalSession(s))
+  }
+
+  const projectHistory = computed(() =>
+    history.value.filter((h) => !isAssistantGlobalSession(h))
+  )
 
   function runtimeFor(agentId: string): AcpAgentRuntimeInfo | undefined {
     return agents.value.find((a) => a.agentId === agentId)
@@ -1023,6 +1043,7 @@ export const useAcpStore = defineStore('acp', () => {
     agents,
     sessions,
     history,
+    projectHistory,
     registry,
     initialized,
     agentModifiedFiles,
@@ -1030,6 +1051,7 @@ export const useAcpStore = defineStore('acp', () => {
     agentList,
     allSessions,
     sessionsForAgent,
+    projectSessionsForAgent,
     runtimeFor,
     configuredAgent,
     getSession,

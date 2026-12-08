@@ -123,11 +123,20 @@ export interface AcpAuthMethod {
 
 export type AcpSessionStatus = 'active' | 'loading' | 'interrupted' | 'closed'
 
+/**
+ * 会话角色：
+ * - `assistant-main`: Mir 全局唯一常驻主会话（固定在 ~/.mir/assistant-workspace）
+ * - `assistant-branch`: Mir 分支/支线会话（项目目录中的 mir-harness 或 Mir 面板临时支线）
+ * - `worker`: 外部独立 Agent（如 pi、deepseek-harness 等）
+ */
+export type AcpSessionRole = 'assistant-main' | 'assistant-branch' | 'worker'
+
 export interface AcpSessionSummary {
   sessionId: string
   agentId: string
   agentName: string
   cwd: string
+  role?: AcpSessionRole
   title?: string
   firstPrompt?: string
   createdAt: number
@@ -156,6 +165,7 @@ export interface AcpHistoryEntry {
   agentId: string
   sessionId: string
   cwd: string
+  role?: AcpSessionRole
   title?: string
   firstPrompt?: string
   archived?: boolean

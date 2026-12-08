@@ -32,13 +32,14 @@ import type {
   AcpPromptBlock,
   AcpRemoteSession,
   AcpSessionDetail,
+  AcpSessionRole,
   AcpSessionSummary,
   AcpStateSnapshot,
   AcpSubmitInputResult
 } from '../../shared/acp'
 import { getAcpConfig, getAgentConfig } from './config'
 import { deleteChatItems } from './chatStore'
-import { listHistory, patchHistory, reconcile, removeHistory, upsertHistory } from './history'
+import { inferSessionRole, listHistory, patchHistory, reconcile, removeHistory, upsertHistory } from './history'
 import {
   getRememberedSessionConfig,
   isRememberedOption,
@@ -217,6 +218,7 @@ function historyEntryFromDetail(detail: AcpSessionDetail): AcpHistoryEntry {
     agentId: detail.agentId,
     sessionId: detail.sessionId,
     cwd: detail.cwd,
+    role: detail.role ?? inferSessionRole(detail.agentId, detail.cwd),
     createdAt: detail.createdAt,
     lastActiveAt: detail.updatedAt
   }
@@ -264,14 +266,17 @@ function buildDetail(
   sessionId: string,
   cwd: string,
   source: SessionConfigSource = {},
-  previous?: AcpHistoryEntry
+  previous?: AcpHistoryEntry,
+  explicitRole?: AcpSessionRole
 ): AcpSessionDetail {
   const now = Date.now()
+  const role = explicitRole ?? previous?.role ?? inferSessionRole(runtime.agentId, cwd)
   const detail: AcpSessionDetail = {
     sessionId,
     agentId: runtime.agentId,
     agentName: runtime.config.name,
     cwd,
+    role,
     createdAt: previous?.createdAt ?? now,
     updatedAt: now,
     status: 'active',
@@ -614,11 +619,15 @@ function configuredMcpServers(): McpServer[] {
     }))
 }
 
-async function resolveSessionMcpServers(agentId: string, extra?: McpServer[]): Promise<McpServer[]> {
+async function resolveSessionMcpServers(
+  agentId: string,
+  role: AcpSessionRole,
+  extra?: McpServer[]
+): Promise<McpServer[]> {
   const servers = [...configuredMcpServers(), ...(extra ?? [])]
   if (agentId === 'mir-harness' && !servers.some((s) => s.name === 'mir-ide')) {
     try {
-      servers.push(await getMirControlMcpServer())
+      servers.push(await getMirControlMcpServer(role))
     } catch (err) {
       console.warn('[acp] attach mir-ide MCP failed:', err)
     }
@@ -629,14 +638,15 @@ async function resolveSessionMcpServers(agentId: string, extra?: McpServer[]): P
 export async function createSession(
   agentId: string,
   cwd?: string,
-  options?: { extraMcpServers?: McpServer[] }
+  options?: { extraMcpServers?: McpServer[]; role?: AcpSessionRole }
 ): Promise<AcpSessionDetail> {
   const runtime = await ensureAgentConnected(agentId)
   const connection = requireConnection(runtime)
   const workingDirectory = resolveCwd(cwd)
+  const role: AcpSessionRole = options?.role ?? inferSessionRole(agentId, workingDirectory)
 
   try {
-    const mcpServers = await resolveSessionMcpServers(agentId, options?.extraMcpServers)
+    const mcpServers = await resolveSessionMcpServers(agentId, role, options?.extraMcpServers)
     const response = await connection.newSession({
       cwd: workingDirectory,
       mcpServers
@@ -644,7 +654,7 @@ export async function createSession(
     const detail = buildDetail(runtime, response.sessionId, workingDirectory, {
       models: response.models ?? undefined,
       configOptions: response.configOptions ?? undefined
-    })
+    }, undefined, role)
     if (response.modes) detail.modes = response.modes
 
     // 新会话沿用上一次选择的模型 / 模式 / 推理强度（Agent 仍然提供时）
@@ -676,7 +686,7 @@ export async function loadSession(
   agentId: string,
   sessionId: string,
   cwd?: string,
-  options?: { extraMcpServers?: McpServer[] }
+  options?: { extraMcpServers?: McpServer[]; role?: AcpSessionRole }
 ): Promise<AcpSessionDetail> {
   const runtime = await ensureAgentConnected(agentId)
   if (!runtime.capabilities.loadSession) {
@@ -688,7 +698,8 @@ export async function loadSession(
     (entry) => entry.agentId === agentId && entry.sessionId === sessionId
   )
   const workingDirectory = resolveCwd(previous?.cwd ?? cwd)
-  const detail = buildDetail(runtime, sessionId, workingDirectory, {}, previous)
+  const role: AcpSessionRole = options?.role ?? previous?.role ?? inferSessionRole(agentId, workingDirectory)
+  const detail = buildDetail(runtime, sessionId, workingDirectory, {}, previous, role)
   detail.status = 'loading'
 
   // 先登记占位会话：loadSession 期间 agent 会回放历史 session/update
@@ -699,7 +710,7 @@ export async function loadSession(
   emitStatus(runtime)
 
   try {
-    const mcpServers = await resolveSessionMcpServers(agentId, options?.extraMcpServers)
+    const mcpServers = await resolveSessionMcpServers(agentId, role, options?.extraMcpServers)
     const response = await connection.loadSession({
       sessionId,
       cwd: workingDirectory,
@@ -751,7 +762,8 @@ export async function resumeSession(
     (entry) => entry.agentId === agentId && entry.sessionId === sessionId
   )
   const workingDirectory = resolveCwd(previous?.cwd ?? cwd)
-  const detail = buildDetail(runtime, sessionId, workingDirectory, {}, previous)
+  const role: AcpSessionRole = previous?.role ?? inferSessionRole(agentId, workingDirectory)
+  const detail = buildDetail(runtime, sessionId, workingDirectory, {}, previous, role)
   detail.status = 'loading'
 
   sessions.set(sessionId, newSessionRuntime(detail, agentId))
@@ -759,7 +771,7 @@ export async function resumeSession(
   drainPendingUpdates(sessionId)
 
   try {
-    const mcpServers = await resolveSessionMcpServers(agentId)
+    const mcpServers = await resolveSessionMcpServers(agentId, role)
     const response = await connection.resumeSession({
       sessionId,
       cwd: workingDirectory,

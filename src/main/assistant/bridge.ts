@@ -1694,7 +1694,7 @@ export async function ensureAssistantBridge(): Promise<void> {
   })
 }
 
-export async function getMirControlMcpServer(): Promise<McpServer> {
+export async function getMirControlMcpServer(role: 'assistant-main' | 'assistant-branch' | 'worker' = 'assistant-branch'): Promise<McpServer> {
   await ensureAssistantBridge()
   const shimPath = join(app.getAppPath(), 'out/main/assistant-mcp/index.js')
   return {
@@ -1704,7 +1704,8 @@ export async function getMirControlMcpServer(): Promise<McpServer> {
     env: [
       { name: 'ELECTRON_RUN_AS_NODE', value: '1' },
       { name: 'MIR_CONTROL_URL', value: `http://127.0.0.1:${port}` },
-      { name: 'MIR_CONTROL_TOKEN', value: token }
+      { name: 'MIR_CONTROL_TOKEN', value: token },
+      { name: 'MIR_SESSION_ROLE', value: role }
     ]
   }
 }

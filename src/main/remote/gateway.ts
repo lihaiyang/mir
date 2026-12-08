@@ -4,7 +4,6 @@
  * 将手机端（QQ 机器人等）消息路由到 MIR 的 ACP 会话（默认使用 mir-harness），
  * 聚合流式输出并同步推送权限审批请求到手机。
  */
-import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, rmdirSync } from 'node:fs'
 import os from 'node:os'
 import { basename, join, resolve } from 'node:path'
@@ -21,7 +20,6 @@ import { getStore } from '../store'
 import { loadChatItems } from '../acp/chatStore'
 import { getAcpConfig } from '../acp/config'
 import { addAcpEventListener, emitAcpEvent } from '../acp/events'
-import { getMirControlMcpServer } from '../assistant'
 import {
   archiveSession,
   cancelPrompt,
@@ -46,6 +44,8 @@ type RemoteEventSink = (event: RemoteEvent) => void
 
 interface ActiveBinding {
   sessionId: string
+  /** 全局唯一 Mir 主会话 ID（始终作为默认入口、QQ/Web 锚点与任务唤醒归口） */
+  primarySessionId: string
   agentId: string
   cwd: string
 }
@@ -54,6 +54,7 @@ let eventSink: RemoteEventSink | null = null
 let disposeAcpListener: (() => void) | null = null
 let activeBinding: ActiveBinding = {
   sessionId: '',
+  primarySessionId: '',
   agentId: 'mir-harness',
   cwd: ''
 }
@@ -105,8 +106,14 @@ function saveConfig(patch: Partial<RemoteConfig>): RemoteConfig {
 function loadBinding(): ActiveBinding {
   const raw = getStore().get(STORE_BINDING_KEY) as Partial<ActiveBinding> | undefined
   const cfg = loadConfig()
+  const sessionId = typeof raw?.sessionId === 'string' ? raw.sessionId : ''
+  const primarySessionId =
+    typeof raw?.primarySessionId === 'string' && raw.primarySessionId
+      ? raw.primarySessionId
+      : sessionId
   return {
-    sessionId: typeof raw?.sessionId === 'string' ? raw.sessionId : '',
+    sessionId,
+    primarySessionId,
     agentId: typeof raw?.agentId === 'string' && raw.agentId ? raw.agentId : cfg.defaultAgentId,
     cwd: typeof raw?.cwd === 'string' ? raw.cwd : ''
   }
@@ -115,6 +122,27 @@ function loadBinding(): ActiveBinding {
 function saveBinding(binding: ActiveBinding): void {
   activeBinding = { ...binding }
   getStore().set(STORE_BINDING_KEY, activeBinding)
+}
+
+function getAssistantWorkspace(): string {
+  const dir = join(os.homedir(), '.mir', 'assistant-workspace')
+  if (!existsSync(dir)) {
+    mkdirSync(dir, { recursive: true })
+  }
+  return dir
+}
+
+function isAssistantGlobalWorkspace(dir: string): boolean {
+  if (!dir) return false
+  const resolved = resolve(dir)
+  if (resolved === resolve(getAssistantWorkspace())) return true
+  return isManagedMirWorkspace(resolved)
+}
+
+function isAssistantHistoryEntry(entry: { agentId: string; cwd: string; role?: string }): boolean {
+  if (entry.role === 'assistant-main') return true
+  if (entry.role === 'assistant-branch' && isAssistantGlobalWorkspace(entry.cwd)) return true
+  return entry.agentId === 'mir-harness' && isAssistantGlobalWorkspace(entry.cwd)
 }
 
 function emitRemoteEvent(event: RemoteEvent): void {
@@ -148,47 +176,6 @@ function tryRemoveIfEmptyDir(dir: string): void {
   }
 }
 
-function pruneEmptyMirWorkspaces(keepDirs: Set<string>): void {
-  const root = getMirWorkspacesRoot()
-  if (!existsSync(root)) return
-  try {
-    for (const name of readdirSync(root)) {
-      const full = resolve(join(root, name))
-      if (keepDirs.has(full)) continue
-      tryRemoveIfEmptyDir(full)
-    }
-  } catch {
-    // ignore
-  }
-}
-
-function createIsolatedMirWorkspace(): string {
-  const root = getMirWorkspacesRoot()
-  const referenced = new Set<string>(
-    getAcpHistory()
-      .map((h) => (h.cwd ? resolve(h.cwd) : ''))
-      .filter(Boolean)
-  )
-  if (activeBinding.cwd) referenced.add(resolve(activeBinding.cwd))
-  pruneEmptyMirWorkspaces(referenced)
-
-  const now = new Date()
-  const pad = (n: number) => String(n).padStart(2, '0')
-  const stamp = [
-    now.getFullYear(),
-    pad(now.getMonth() + 1),
-    pad(now.getDate()),
-    '-',
-    pad(now.getHours()),
-    pad(now.getMinutes()),
-    pad(now.getSeconds())
-  ].join('')
-  const suffix = randomBytes(2).toString('hex')
-  const dir = join(root, `mir-${stamp}-${suffix}`)
-  mkdirSync(dir, { recursive: true })
-  return dir
-}
-
 function isSessionEmpty(sessionId: string): boolean {
   if (!sessionId) return false
   const historyEntry = getAcpHistory().find((h) => h.sessionId === sessionId)
@@ -204,7 +191,12 @@ const qqBot = new QqBotService({
     else getStore().delete(STORE_QQ_CREDS_KEY)
   },
   isOwnerOnly: () => loadConfig().ownerOnly,
-  getSessionMeta: () => ({ ...activeBinding }),
+  getSessionMeta: () => ({
+    sessionId: activeBinding.sessionId,
+    primarySessionId: activeBinding.primarySessionId || activeBinding.sessionId,
+    agentId: activeBinding.agentId,
+    cwd: activeBinding.cwd
+  }),
   onStatusChange: (status) => {
     emitRemoteEvent({ type: 'qq-status', status })
   },
@@ -232,48 +224,133 @@ const webConsole = new WebConsoleService({
   }
 })
 
-async function ensureActiveSession(forceNew = false): Promise<string> {
+async function ensurePrimarySession(): Promise<string> {
   const cfg = loadConfig()
-  const targetAgent = activeBinding.agentId || cfg.defaultAgentId || 'mir-harness'
+  const targetAgent = cfg.defaultAgentId || activeBinding.agentId || 'mir-harness'
   const acpState = getAcpState()
-  const mirMcp = await getMirControlMcpServer()
+  const primaryId = activeBinding.primarySessionId || activeBinding.sessionId
 
-  if (activeBinding.sessionId) {
-    const existing = acpState.sessions.find((s) => s.sessionId === activeBinding.sessionId)
-    if (existing && existing.status !== 'closed') {
-      // 非强制新建时直接复用；强制新建但当前会话尚未有任何对话且已在独立空目录中，也直接复用避免产生大量空目录
-      if (!forceNew || (isManagedMirWorkspace(existing.cwd) && isSessionEmpty(existing.sessionId))) {
-        return existing.sessionId
-      }
-    }
-  }
-
-  // 若默认策略为「继续最近会话」，优先按 lastActiveAt 取真正最近的一条未归档历史会话并恢复
-  if (!forceNew && cfg.sessionStartPolicy === 'latest') {
-    const history = getAcpHistory()
-      .filter((h) => h.agentId === targetAgent && !h.archived)
-      .sort((a, b) => b.lastActiveAt - a.lastActiveAt)
-    const latest = history[0]
-    if (latest) {
-      try {
-        const loaded = await loadSession(targetAgent, latest.sessionId, latest.cwd, {
-          extraMcpServers: [mirMcp]
+  // 1. 内存里主会话已存活：直接复用并确保当前激活会话指向主会话（如从支线切回）
+  if (primaryId) {
+    const live = acpState.sessions.find((s) => s.sessionId === primaryId && s.status !== 'closed')
+    if (live) {
+      if (activeBinding.sessionId !== live.sessionId || activeBinding.primarySessionId !== live.sessionId) {
+        saveBinding({
+          sessionId: live.sessionId,
+          primarySessionId: live.sessionId,
+          agentId: live.agentId,
+          cwd: live.cwd
         })
-        saveBinding({ sessionId: loaded.sessionId, agentId: loaded.agentId, cwd: loaded.cwd })
+        emitRemoteEvent({ type: 'qq-status', status: qqBot.statusView() })
+      }
+      return live.sessionId
+    }
+
+    // 2. 应用重启后内存为空：优先从磁盘 loadSession 恢复原主会话，绝不乱建新会话
+    const hist = getAcpHistory().find((h) => h.sessionId === primaryId && !h.archived)
+    if (hist) {
+      try {
+        const loaded = await loadSession(hist.agentId || targetAgent, hist.sessionId, hist.cwd, {
+          role: 'assistant-main'
+        })
+        saveBinding({
+          sessionId: loaded.sessionId,
+          primarySessionId: loaded.sessionId,
+          agentId: loaded.agentId,
+          cwd: loaded.cwd
+        })
         emitRemoteEvent({ type: 'qq-status', status: qqBot.statusView() })
         return loaded.sessionId
       } catch {
-        // 历史文件若已不可用，回退创建新会话
+        // 磁盘文件不可用时继续兜底
       }
     }
   }
 
-  // Mir 助理独立会话：每次新建会话同步创建独立空工作目录，避免污染上下文
-  const cwd = createIsolatedMirWorkspace()
-  const created = await createSession(targetAgent, cwd, { extraMcpServers: [mirMcp] })
-  saveBinding({ sessionId: created.sessionId, agentId: created.agentId, cwd: created.cwd })
+  // 3. 历史兜底：仅从 assistant-main（或 ~/.mir 全局工作区）中查找最近一条未归档会话，绝不捞取项目支线
+  const candidates = getAcpHistory()
+    .filter((h) => h.agentId === targetAgent && !h.archived && isAssistantHistoryEntry(h))
+    .sort((a, b) => {
+      const aMain = a.role === 'assistant-main' ? 1 : 0
+      const bMain = b.role === 'assistant-main' ? 1 : 0
+      if (aMain !== bMain) return bMain - aMain
+      return b.lastActiveAt - a.lastActiveAt
+    })
+
+  for (const candidate of candidates) {
+    try {
+      const loaded = await loadSession(targetAgent, candidate.sessionId, candidate.cwd, {
+        role: 'assistant-main'
+      })
+      saveBinding({
+        sessionId: loaded.sessionId,
+        primarySessionId: loaded.sessionId,
+        agentId: loaded.agentId,
+        cwd: loaded.cwd
+      })
+      emitRemoteEvent({ type: 'qq-status', status: qqBot.statusView() })
+      return loaded.sessionId
+    } catch {
+      // skip invalid
+    }
+  }
+
+  // 4. 首次初始化：在固定工作区 ~/.mir/assistant-workspace 创建唯一主会话
+  const cwd = getAssistantWorkspace()
+  const created = await createSession(targetAgent, cwd, { role: 'assistant-main' })
+  saveBinding({
+    sessionId: created.sessionId,
+    primarySessionId: created.sessionId,
+    agentId: created.agentId,
+    cwd: created.cwd
+  })
   emitRemoteEvent({ type: 'qq-status', status: qqBot.statusView() })
   return created.sessionId
+}
+
+async function createBranchSession(): Promise<string> {
+  const cfg = loadConfig()
+  const targetAgent = cfg.defaultAgentId || activeBinding.agentId || 'mir-harness'
+  const acpState = getAcpState()
+
+  // 若当前正在一个未对话过的空支线中，直接复用，避免产生大量空支线
+  if (
+    activeBinding.sessionId &&
+    activeBinding.sessionId !== activeBinding.primarySessionId &&
+    isSessionEmpty(activeBinding.sessionId)
+  ) {
+    const existing = acpState.sessions.find((s) => s.sessionId === activeBinding.sessionId && s.status !== 'closed')
+    if (existing) return existing.sessionId
+  }
+
+  // 确保主会话 ID 已存在，支线不会覆盖 primarySessionId
+  if (!activeBinding.primarySessionId) {
+    await ensurePrimarySession()
+  }
+
+  const cwd = getAssistantWorkspace()
+  const created = await createSession(targetAgent, cwd, { role: 'assistant-branch' })
+  saveBinding({
+    sessionId: created.sessionId,
+    primarySessionId: activeBinding.primarySessionId || created.sessionId,
+    agentId: created.agentId,
+    cwd: created.cwd
+  })
+  emitRemoteEvent({ type: 'qq-status', status: qqBot.statusView() })
+  return created.sessionId
+}
+
+async function ensureActiveSession(forceNewBranch = false): Promise<string> {
+  if (forceNewBranch) {
+    return createBranchSession()
+  }
+  // 默认桌面切换或远程发消息：若当前绑定了活跃支线（桌面用户主动切到支线）可保留；若无则确保主会话
+  if (activeBinding.sessionId) {
+    const acpState = getAcpState()
+    const live = acpState.sessions.find((s) => s.sessionId === activeBinding.sessionId && s.status !== 'closed')
+    if (live) return live.sessionId
+  }
+  return ensurePrimarySession()
 }
 
 function formatPermissionPrompt(req: AcpPermissionRequest): string {
@@ -393,9 +470,9 @@ async function handleQqInbound(msg: QqInboundMessage): Promise<void> {
     return
   }
 
-  // 3. 普通对话：路由到默认 mir-harness 会话
+  // 3. 普通对话：路由到全局唯一 Mir 主会话
   try {
-    const sessionId = await ensureActiveSession(false)
+    const sessionId = await ensurePrimarySession()
     bufferedText.set(sessionId, '')
     emitAcpEvent({
       type: 'session-update',
@@ -486,7 +563,7 @@ async function handleWebInbound(text: string): Promise<void> {
     return
   }
 
-  const sessionId = await ensureActiveSession(false)
+  const sessionId = await ensurePrimarySession()
   bufferedText.set(sessionId, '')
   emitAcpEvent({
     type: 'session-update',
@@ -592,6 +669,10 @@ export function ensureRemoteSession(): Promise<string> {
   return ensureActiveSession(false)
 }
 
+export function ensurePrimaryAssistantSession(): Promise<string> {
+  return ensurePrimarySession()
+}
+
 export function createNewRemoteSession(): Promise<string> {
   return ensureActiveSession(true)
 }
@@ -600,7 +681,12 @@ export async function switchRemoteSession(sessionId: string): Promise<string> {
   const acpState = getAcpState()
   const live = acpState.sessions.find((s) => s.sessionId === sessionId && s.status !== 'closed')
   if (live) {
-    saveBinding({ sessionId: live.sessionId, agentId: live.agentId, cwd: live.cwd })
+    saveBinding({
+      sessionId: live.sessionId,
+      primarySessionId: activeBinding.primarySessionId || live.sessionId,
+      agentId: live.agentId,
+      cwd: live.cwd
+    })
     emitRemoteEvent({ type: 'qq-status', status: qqBot.statusView() })
     return live.sessionId
   }
@@ -609,9 +695,17 @@ export async function switchRemoteSession(sessionId: string): Promise<string> {
   const targetAgent = activeBinding.agentId || cfg.defaultAgentId || 'mir-harness'
   const history = getAcpHistory().find((h) => h.sessionId === sessionId)
   const agentId = history?.agentId || targetAgent
-  const mirMcp = await getMirControlMcpServer()
-  const loaded = await loadSession(agentId, sessionId, history?.cwd, { extraMcpServers: [mirMcp] })
-  saveBinding({ sessionId: loaded.sessionId, agentId: loaded.agentId, cwd: loaded.cwd })
+  const role =
+    sessionId === activeBinding.primarySessionId
+      ? 'assistant-main'
+      : history?.role ?? 'assistant-branch'
+  const loaded = await loadSession(agentId, sessionId, history?.cwd, { role })
+  saveBinding({
+    sessionId: loaded.sessionId,
+    primarySessionId: activeBinding.primarySessionId || loaded.sessionId,
+    agentId: loaded.agentId,
+    cwd: loaded.cwd
+  })
   emitRemoteEvent({ type: 'qq-status', status: qqBot.statusView() })
   return loaded.sessionId
 }
@@ -638,16 +732,15 @@ export async function archiveRemoteSession(sessionId: string, archived: boolean)
   const agentId = historyEntry?.agentId || activeBinding.agentId || cfg.defaultAgentId || 'mir-harness'
   archiveSession(agentId, sessionId, archived)
 
-  if (archived && activeBinding.sessionId === sessionId) {
-    saveBinding({ sessionId: '', agentId, cwd: '' })
-    const next = getAcpHistory()
-      .filter((h) => h.agentId === agentId && !h.archived && h.sessionId !== sessionId)
-      .sort((a, b) => b.lastActiveAt - a.lastActiveAt)[0]
-    if (next) {
-      return switchRemoteSession(next.sessionId)
+  const wasPrimary = activeBinding.primarySessionId === sessionId
+  const wasActive = activeBinding.sessionId === sessionId
+  if (archived && (wasActive || wasPrimary)) {
+    const nextPrimary = wasPrimary ? '' : activeBinding.primarySessionId
+    saveBinding({ sessionId: '', primarySessionId: nextPrimary, agentId, cwd: '' })
+    if (nextPrimary) {
+      return switchRemoteSession(nextPrimary)
     }
-    emitRemoteEvent({ type: 'qq-status', status: qqBot.statusView() })
-    return ''
+    return ensurePrimarySession()
   }
   return activeBinding.sessionId
 }
@@ -656,6 +749,7 @@ export async function deleteRemoteSession(sessionId: string): Promise<string> {
   const cfg = loadConfig()
   const historyEntry = getAcpHistory().find((h) => h.sessionId === sessionId)
   const agentId = historyEntry?.agentId || activeBinding.agentId || cfg.defaultAgentId || 'mir-harness'
+  const wasPrimary = activeBinding.primarySessionId === sessionId
   const wasActive = activeBinding.sessionId === sessionId
   const sessionCwd = historyEntry?.cwd || (wasActive ? activeBinding.cwd : '')
 
@@ -665,22 +759,19 @@ export async function deleteRemoteSession(sessionId: string): Promise<string> {
     tryRemoveIfEmptyDir(sessionCwd)
   }
 
-  if (wasActive) {
-    saveBinding({ sessionId: '', agentId, cwd: '' })
-    const next = getAcpHistory()
-      .filter((h) => h.agentId === agentId && !h.archived && h.sessionId !== sessionId)
-      .sort((a, b) => b.lastActiveAt - a.lastActiveAt)[0]
-    if (next) {
-      return switchRemoteSession(next.sessionId)
+  if (wasActive || wasPrimary) {
+    const nextPrimary = wasPrimary ? '' : activeBinding.primarySessionId
+    saveBinding({ sessionId: '', primarySessionId: nextPrimary, agentId, cwd: '' })
+    if (nextPrimary) {
+      return switchRemoteSession(nextPrimary)
     }
-    emitRemoteEvent({ type: 'qq-status', status: qqBot.statusView() })
-    return ''
+    return ensurePrimarySession()
   }
   return activeBinding.sessionId
 }
 
 export function getActiveAssistantSessionId(): string {
-  return activeBinding.sessionId
+  return activeBinding.primarySessionId || activeBinding.sessionId
 }
 
 export function sendRemoteNotice(text: string): void {

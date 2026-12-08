@@ -4,13 +4,35 @@
  * 存储在 electron-store 的 `acp-history` 键下，每个 Agent 最多保留 MAX_PER_AGENT 条。
  * 历史是本地权威：Agent 不支持 session/list 时也能恢复列表；支持时用 reconcile 补齐。
  */
+import { homedir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { getStore } from '../store'
-import type { AcpHistoryEntry, AcpRemoteSession } from '../../shared/acp'
+import type { AcpHistoryEntry, AcpRemoteSession, AcpSessionRole } from '../../shared/acp'
 
 const STORE_KEY = 'acp-history'
 const MAX_PER_AGENT = 50
 
 let cache: AcpHistoryEntry[] | null = null
+
+const VALID_ROLES: readonly AcpSessionRole[] = ['assistant-main', 'assistant-branch', 'worker']
+
+/** 兼容存量历史：根据 agentId 与 cwd 推断默认角色 */
+export function inferSessionRole(agentId: string, cwd: string): AcpSessionRole {
+  if (agentId !== 'mir-harness') return 'worker'
+  if (cwd) {
+    const resolved = resolve(cwd)
+    const assistantWs = resolve(join(homedir(), '.mir', 'assistant-workspace'))
+    if (resolved === assistantWs) return 'assistant-main'
+  }
+  return 'assistant-branch'
+}
+
+function normalizeRole(raw: unknown, agentId: string, cwd: string): AcpSessionRole {
+  if (typeof raw === 'string' && (VALID_ROLES as readonly string[]).includes(raw)) {
+    return raw as AcpSessionRole
+  }
+  return inferSessionRole(agentId, cwd)
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -27,10 +49,12 @@ function normalizeEntry(raw: unknown): AcpHistoryEntry | null {
   const lastActiveAt =
     typeof raw.lastActiveAt === 'number' && Number.isFinite(raw.lastActiveAt) ? raw.lastActiveAt : createdAt
 
+  const cwd = typeof raw.cwd === 'string' ? raw.cwd : ''
   const entry: AcpHistoryEntry = {
     agentId,
     sessionId,
-    cwd: typeof raw.cwd === 'string' ? raw.cwd : '',
+    cwd,
+    role: normalizeRole(raw.role, agentId, cwd),
     createdAt,
     lastActiveAt
   }
@@ -75,18 +99,22 @@ function trimPerAgent(entries: AcpHistoryEntry[]): AcpHistoryEntry[] {
 
 /** 插入或更新一条历史 */
 export function upsertHistory(entry: AcpHistoryEntry): AcpHistoryEntry {
-  const entries = load().filter(
+  const entries = load()
+  const previous = entries.find(
+    (item) => item.agentId === entry.agentId && item.sessionId === entry.sessionId
+  )
+  const filtered = entries.filter(
     (item) => !(item.agentId === entry.agentId && item.sessionId === entry.sessionId)
   )
   const next: AcpHistoryEntry = { ...entry }
-  if (!next.cwd) {
-    const previous = load().find(
-      (item) => item.agentId === entry.agentId && item.sessionId === entry.sessionId
-    )
-    if (previous) next.cwd = previous.cwd
+  if (!next.cwd && previous) {
+    next.cwd = previous.cwd
   }
-  entries.push(next)
-  save(trimPerAgent(entries))
+  if (!next.role) {
+    next.role = previous?.role ?? inferSessionRole(next.agentId, next.cwd)
+  }
+  filtered.push(next)
+  save(trimPerAgent(filtered))
   return next
 }
 
@@ -137,6 +165,7 @@ export function reconcile(agentId: string, remote: AcpRemoteSession[]): AcpHisto
         agentId,
         sessionId: session.sessionId,
         cwd: session.cwd ?? '',
+        role: inferSessionRole(agentId, session.cwd ?? ''),
         createdAt: remoteUpdatedAt,
         lastActiveAt: remoteUpdatedAt
       }
