@@ -10,7 +10,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
 const SKIP_DIRS = new Set(['node_modules', '.git', 'out', 'dist', 'release', '.next', '.cache', 'target', '__pycache__'])
-const RULE_FILES = ['.mir/rules.md', '.mir/rules.txt', '.cursorrules']
+const RULE_FILES = ['.mir/rules.md', '.mir/rules.txt', '.cursorrules', 'AGENTS.md', 'CLAUDE.md']
 const MAX_RULE_CHARS = 3000
 
 export function buildProjectContext(cwd: string): string {

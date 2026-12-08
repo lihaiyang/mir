@@ -585,14 +585,14 @@ const TOOLS: ToolDescriptor[] = [
   {
     name: 'mir_task_dispatch',
     description:
-      '【推荐】异步派发任务给专业 Worker ACP 会话（不阻塞当前对话）。执行前自动做工作区/忙碌状态/依赖 queueToken 预检；发送后立即返回并由后台监听 Worker 结束（prompt-end）自动唤醒 Mir 助手验收，支持多 Worker 并发。',
+      '【推荐】异步派发任务给专业 Worker ACP 会话（不阻塞当前对话）。执行前自动做工作区/忙碌状态/依赖 queueToken 预检；发送后立即返回并由后台监听 Worker 结束（prompt-end）自动唤醒 Mir 助手验收，支持多 Worker 并发。同仓库多个可独立拆分的任务默认并行派发（各自绑定独立 git worktree 目录作为 cwd，并在 docs/parallel-coordination.md 锁定互不重叠的文件边界、各自 commit 且不改版本号/不打 tag/不 push main）；仅在存在强前后依赖或必须修改同一组强耦合文件时才用 dependsOn 串行。',
     inputSchema: {
       type: 'object',
       properties: {
         taskId: { type: 'string', description: '已有任务 ID；不传则自动创建新任务' },
         goal: { type: 'string', description: '未传 taskId 时的任务目标' },
         acceptance: { type: 'string', description: '未传 taskId 时的验收标准' },
-        dependsOn: { type: 'array', items: { type: 'string' }, description: '未传 taskId 时的前置依赖' },
+        dependsOn: { type: 'array', items: { type: 'string' }, description: '仅在存在强前后依赖或修改强耦合文件时填写前置依赖 taskId；独立任务请勿无故串行' },
         sessionId: { type: 'string', description: '目标 Worker 会话 ID（不传则按 agentId + cwd 自动新建会话）' },
         agentId: { type: 'string', description: 'Agent ID，如 pi / mir-harness / deepseek-harness' },
         cwd: { type: 'string', description: '新建 Worker 会话时的工作目录绝对路径' },
@@ -621,12 +621,12 @@ const TOOLS: ToolDescriptor[] = [
   {
     name: 'mir_remember',
     description:
-      '将用户明确要求记住的信息，或助理主动发现的有价值长期偏好、项目约定、环境信息与重要事实写入 Mir 跨会话长期记忆（~/.mir/assistant-memory.md）。核心记忆受严格预算保护（3600字/25条），超限请使用 mir_memory_archive 归档。',
+      '将用户明确要求记住的信息，或对话中主动捕获的用户偏好、交互习惯、纠错反馈、反复强调的要求、项目约定、环境信息与复盘沉淀的关键结论，立即静默写入 Mir 跨会话长期记忆（~/.mir/assistant-memory.md）。无需等用户说“记住”。核心记忆受严格预算保护（3600字/25条，单条≤350字），仅写入确实有长期价值的精炼条目，超限或长流程请使用 mir_memory_archive 归档。',
     inputSchema: {
       type: 'object',
       properties: {
         note: { type: 'string', description: '要记住的精炼信息（或 replaceAll=true 时的完整 Markdown）' },
-        category: { type: 'string', description: '可选分类标题，如：用户偏好 / 项目约定 / 重要事实 / 常用路径' },
+        category: { type: 'string', description: '可选分类标题，如：用户偏好 / 项目约定 / 重要事实 / 常用路径 / 避坑经验' },
         replaceAll: { type: 'boolean', description: '是否整体覆盖记忆文件（默认 false，追加一条并自动去重）' }
       },
       required: ['note']
@@ -650,7 +650,8 @@ const TOOLS: ToolDescriptor[] = [
   },
   {
     name: 'mir_memory_archive',
-    description: '读写不注入系统提示词的按主题归档记忆（~/.mir/assistant-memory-archive/<slug>.md），适合长流程、项目规范与案例集：list/read/write。',
+    description:
+      '读写不注入系统提示词的按主题归档记忆（~/.mir/assistant-memory-archive/<slug>.md），适合长流程、任务复盘详录、项目规范与避坑案例集：list/read/write。配合 mir_remember 在核心记忆中保留一行指针。',
     inputSchema: {
       type: 'object',
       properties: {
