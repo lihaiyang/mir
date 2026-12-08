@@ -67,14 +67,28 @@
                   </span>
                 </button>
                 <div v-if="isStepGroupExpanded(block.key)" class="steps-items">
-                  <template v-for="step in block.items" :key="step.id">
-                    <PlanCard v-if="step.kind === 'plan'" :entries="step.entries" />
+                  <template v-for="row in stepRenderRows(block)" :key="row.key">
+                    <div
+                      v-if="row.kind === 'gap'"
+                      class="step-gap"
+                      :class="{ 'is-live': row.live }"
+                    >
+                      <span class="step-gap-line" aria-hidden="true" />
+                      <Icon
+                        :name="row.live ? 'rotate' : 'timer'"
+                        :size="11"
+                        :class-name="row.live ? 'step-gap-icon spin' : 'step-gap-icon'"
+                      />
+                      <span class="step-gap-label">{{ row.label }}</span>
+                      <span class="step-gap-duration">{{ formatDuration(row.durationMs) }}</span>
+                    </div>
+                    <PlanCard v-else-if="row.item.kind === 'plan'" :entries="row.item.entries" />
                     <ToolCallCard
-                      v-else-if="step.kind === 'tool'"
-                      :tool-call="step.toolCall"
-                      :duration-ms="step.durationMs"
+                      v-else-if="row.item.kind === 'tool'"
+                      :tool-call="row.item.toolCall"
+                      :duration-ms="row.item.durationMs"
                     />
-                    <ChatMessage v-else :item="step" />
+                    <ChatMessage v-else :item="row.item" show-agent-duration />
                   </template>
                 </div>
               </div>
@@ -211,12 +225,30 @@ const sessionMetrics = computed<AcpSessionMetrics | undefined>(() => {
 })
 
 /** 将连续的思考/工具/计划步骤聚合成可折叠的过程组（类似 ChatGPT 的折叠设计） */
+const STEP_GAP_MIN_MS = 200
+
+type StepGapKind = 'initial-wait' | 'between-steps' | 'final-wait' | 'live-wait'
+
+type StepTimelineGap = {
+  id: string
+  kind: StepGapKind
+  afterIndex: number
+  durationMs: number
+  live?: boolean
+  startedAt?: number
+}
+
+type StepRenderRow =
+  | { kind: 'item'; key: string; item: ChatItem }
+  | { kind: 'gap'; key: string; label: string; durationMs: number; live?: boolean }
+
 type DisplayBlock =
   | { kind: 'item'; key: string; item: ChatItem }
   | {
       kind: 'steps'
       key: string
       items: ChatItem[]
+      gaps: StepTimelineGap[]
       thoughtCount: number
       toolCount: number
       planCount: number
@@ -249,7 +281,8 @@ function buildStepsBlock(
   stepItems: ChatItem[],
   turnStartedAt?: number,
   turnEndedAt?: number,
-  turnActive?: boolean
+  turnActive?: boolean,
+  hasTrailingReply?: boolean
 ): Extract<DisplayBlock, { kind: 'steps' }> {
   let thoughtCount = 0
   let toolCount = 0
@@ -295,10 +328,76 @@ function buildStepsBlock(
     effectiveStart > 0 && effectiveEnd >= effectiveStart ? effectiveEnd - effectiveStart : 0
   const durationMs = Math.max(wallDurationMs, sumDurationMs)
 
+  // 计算每一步之间的隐形等待/响应间隙（不计入思考/工具数量统计）
+  const gaps: StepTimelineGap[] = []
+  const firstAt = stepItems[0]?.at ?? 0
+  if (effectiveStart > 0 && firstAt > effectiveStart) {
+    const initialGapMs = firstAt - effectiveStart
+    if (initialGapMs >= STEP_GAP_MIN_MS) {
+      gaps.push({
+        id: `gap:init:${stepItems[0].id}`,
+        kind: 'initial-wait',
+        afterIndex: -1,
+        durationMs: initialGapMs
+      })
+    }
+  }
+
+  let runningEndAt = itemEndTimestamp(stepItems[0])
+  for (let i = 1; i < stepItems.length; i += 1) {
+    const prev = stepItems[i - 1]
+    const curr = stepItems[i]
+    const currAt = curr.at || 0
+    if (runningEndAt > 0 && currAt > runningEndAt) {
+      const gapMs = currAt - runningEndAt
+      if (gapMs >= STEP_GAP_MIN_MS) {
+        gaps.push({
+          id: `gap:mid:${prev.id}:${curr.id}`,
+          kind: 'between-steps',
+          afterIndex: i - 1,
+          durationMs: gapMs
+        })
+      }
+    }
+    const currEnd = itemEndTimestamp(curr)
+    if (currEnd > runningEndAt) runningEndAt = currEnd
+  }
+
+  // 最后一个步骤之后的时间去向：要么正在等待下一轮模型响应（live），要么已经进入最终回复/轮次结束
+  const tailItem = stepItems[stepItems.length - 1]
+  const tailStillStreaming = Boolean(
+    tailItem &&
+      ((tailItem.kind === 'thought' && tailItem.streaming) ||
+        (tailItem.kind === 'agent' && tailItem.streaming) ||
+        (tailItem.kind === 'tool' &&
+          (tailItem.toolCall.status === 'pending' || tailItem.toolCall.status === 'in_progress')))
+  )
+  if (turnActive && !hasTrailingReply && !tailStillStreaming && lastStepEndAt > 0) {
+    gaps.push({
+      id: `gap:live:${tailItem?.id ?? 'end'}`,
+      kind: 'live-wait',
+      afterIndex: stepItems.length - 1,
+      durationMs: 0,
+      live: true,
+      startedAt: lastStepEndAt
+    })
+  } else if (lastStepEndAt > 0 && effectiveEnd > lastStepEndAt) {
+    const tailGapMs = effectiveEnd - lastStepEndAt
+    if (tailGapMs >= STEP_GAP_MIN_MS) {
+      gaps.push({
+        id: `gap:tail:${tailItem?.id ?? 'end'}`,
+        kind: 'final-wait',
+        afterIndex: stepItems.length - 1,
+        durationMs: tailGapMs
+      })
+    }
+  }
+
   return {
     kind: 'steps',
     key: `steps:${stepItems[0].id}`,
     items: stepItems,
+    gaps,
     thoughtCount,
     toolCount,
     planCount,
@@ -381,7 +480,9 @@ const displayBlocks = computed<DisplayBlock[]>(() => {
     const turnEndedAt = trailingReplyAt ?? persistedTurnEnd ?? validLastTurnEnd
 
     if (groupItems.length > 0) {
-      result.push(buildStepsBlock(groupItems, turnStartTime, turnEndedAt, turnActive))
+      result.push(
+        buildStepsBlock(groupItems, turnStartTime, turnEndedAt, turnActive, trailingReplyAt !== undefined)
+      )
     }
     for (let i = lastStepIdx + 1; i < slice.length; i += 1) {
       const item = slice[i]
@@ -420,8 +521,59 @@ function stepBlockDurationMs(block: Extract<DisplayBlock, { kind: 'steps' }>): n
 }
 
 function formatDuration(ms: number): string {
-  if (ms < 1000) return `${ms}ms`
+  if (ms < 1000) return `${Math.round(ms)}ms`
   return `${(ms / 1000).toFixed(1)}s`
+}
+
+function stepGapLabel(gap: StepTimelineGap): string {
+  if (gap.kind === 'live-wait') {
+    return t('acp.chat.waitingModelResponse', '正在等待模型响应…')
+  }
+  if (gap.kind === 'final-wait') {
+    return t('acp.chat.waitFinalReply', '等待生成回复')
+  }
+  return t('acp.chat.waitModelResponse', '等待模型响应')
+}
+
+function stepGapDurationMs(gap: StepTimelineGap): number {
+  if (gap.live && gap.startedAt && gap.startedAt > 0) {
+    return Math.max(0, liveNow.value - gap.startedAt)
+  }
+  return gap.durationMs
+}
+
+function stepRenderRows(block: Extract<DisplayBlock, { kind: 'steps' }>): StepRenderRow[] {
+  const rows: StepRenderRow[] = []
+  const byAfter = new Map<number, StepTimelineGap[]>()
+  for (const gap of block.gaps) {
+    const list = byAfter.get(gap.afterIndex)
+    if (list) list.push(gap)
+    else byAfter.set(gap.afterIndex, [gap])
+  }
+
+  const appendGaps = (afterIndex: number) => {
+    const list = byAfter.get(afterIndex)
+    if (!list) return
+    for (const gap of list) {
+      const durationMs = stepGapDurationMs(gap)
+      if (!gap.live && durationMs < STEP_GAP_MIN_MS) continue
+      rows.push({
+        kind: 'gap',
+        key: gap.id,
+        label: stepGapLabel(gap),
+        durationMs,
+        live: gap.live
+      })
+    }
+  }
+
+  appendGaps(-1)
+  for (let i = 0; i < block.items.length; i += 1) {
+    const item = block.items[i]
+    rows.push({ kind: 'item', key: item.id, item })
+    appendGaps(i)
+  }
+  return rows
 }
 
 function stepsSummary(block: Extract<DisplayBlock, { kind: 'steps' }>): string {
@@ -803,6 +955,43 @@ function openAgentsPanel(): void {
 .steps-items :deep(.chat-message) {
   padding-left: 0;
   padding-right: 0;
+}
+.step-gap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px var(--space-1);
+  margin: 1px 0;
+  font-size: var(--text-xs);
+  color: var(--text-faint);
+  opacity: 0.72;
+}
+.step-gap.is-live {
+  color: var(--text-secondary);
+  opacity: 0.92;
+}
+.step-gap-line {
+  width: 10px;
+  border-top: 1px dashed var(--border-strong);
+  flex-shrink: 0;
+}
+.step-gap-icon {
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+.step-gap.is-live .step-gap-icon {
+  color: var(--text-accent);
+}
+.step-gap-label {
+  white-space: nowrap;
+}
+.step-gap-duration {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.step-gap.is-live .step-gap-duration {
+  color: var(--text-accent);
 }
 
 .chat-jump {

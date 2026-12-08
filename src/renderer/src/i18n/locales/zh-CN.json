@@ -563,6 +563,10 @@
       "stepsTools": "调用 {count} 个工具",
       "stepsPlans": "计划 {count} 项",
       "stepsDefault": "执行过程",
+      "waitModelResponse": "等待模型响应",
+      "waitingModelResponse": "正在等待模型响应…",
+      "waitFinalReply": "等待生成回复",
+      "generatingReply": "生成回复",
       "truncated": "消息过长，已截断显示"
     },
     "composer": {

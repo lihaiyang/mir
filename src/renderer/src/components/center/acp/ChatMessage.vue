@@ -26,6 +26,10 @@
     <div v-else-if="item.kind === 'agent'" class="agent-row">
       <div class="agent-body">
         <div class="markdown" v-html="agentHtml" @click="onMarkdownClick" />
+        <div v-if="agentStepDurationText" class="agent-step-meta">
+          {{ t('acp.chat.generatingReply', 'Generating reply') }} ·
+          <span class="agent-step-duration">{{ agentStepDurationText }}</span>
+        </div>
         <div v-if="truncated" class="truncated-row">
           <span class="truncated-text">{{ t('acp.chat.truncated', 'Message truncated for display') }}</span>
           <button class="link-btn" @click="showFull = true">
@@ -69,7 +73,7 @@ import { useAcpStore } from '../../../stores/acp'
 import type { ChatItem } from '../../../stores/acp'
 import { useSmoothReveal } from './useSmoothReveal'
 
-const props = defineProps<{ item: ChatItem }>()
+const props = defineProps<{ item: ChatItem; showAgentDuration?: boolean }>()
 
 /** 回执：让人看得到「他听见了，以及他打算怎么接」 */
 const receiptTicks = computed(() => {
@@ -172,6 +176,13 @@ const agentText = computed(() => {
   const text = revealedText.value
   if (showFull.value || text.length <= MAX_MESSAGE_CHARS) return text
   return text.slice(0, MAX_MESSAGE_CHARS)
+})
+
+const agentStepDurationText = computed(() => {
+  if (!props.showAgentDuration || props.item.kind !== 'agent' || props.item.streaming) return ''
+  const ms = props.item.durationMs
+  if (typeof ms !== 'number' || ms < 200) return ''
+  return ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`
 })
 
 const truncated = computed(() => props.item.kind === 'agent' && !showFull.value && props.item.text.length > MAX_MESSAGE_CHARS)
@@ -342,6 +353,17 @@ function onMarkdownClick(event: MouseEvent): void {
   margin-top: var(--space-2);
   font-size: var(--text-xs);
   color: var(--text-faint);
+}
+.agent-step-meta {
+  margin-top: 2px;
+  font-size: var(--text-xs);
+  color: var(--text-faint);
+  opacity: 0.78;
+}
+.agent-step-duration {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 .link-btn {
   font-size: var(--text-xs);

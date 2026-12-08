@@ -737,6 +737,7 @@ export const useAcpStore = defineStore('acp', () => {
         }
         const text = textOfUpdate(update)
         if (!text) return
+        finishStreamingAgents(state)
         const last = state.items[state.items.length - 1]
         if (last && last.kind === 'thought' && last.streaming) {
           last.text += text
@@ -797,6 +798,11 @@ export const useAcpStore = defineStore('acp', () => {
             existing.durationMs = Math.max(0, existing.endedAt - existing.at)
           }
         } else {
+          if (!replayingSessions.has(sessionId) && !state.currentTurnStartedAt) {
+            state.currentTurnStartedAt = now()
+          }
+          finishStreamingThoughts(state)
+          finishStreamingAgents(state)
           const toolCall = { ...update } as ToolCall & { sessionUpdate?: string }
           delete (toolCall as { sessionUpdate?: string }).sessionUpdate
           const ts = now()
@@ -813,6 +819,11 @@ export const useAcpStore = defineStore('acp', () => {
         break
       }
       case 'plan': {
+        if (!replayingSessions.has(sessionId) && !state.currentTurnStartedAt) {
+          state.currentTurnStartedAt = now()
+        }
+        finishStreamingThoughts(state)
+        finishStreamingAgents(state)
         state.items.push({ kind: 'plan', id: itemId(), at: now(), entries: update.entries })
         break
       }

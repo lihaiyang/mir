@@ -563,6 +563,10 @@
       "stepsTools": "{count} tools",
       "stepsPlans": "{count} plans",
       "stepsDefault": "Steps",
+      "waitModelResponse": "Waiting for model response",
+      "waitingModelResponse": "Waiting for model response…",
+      "waitFinalReply": "Waiting for reply",
+      "generatingReply": "Generating reply",
       "truncated": "Message truncated for display"
     },
     "composer": {
