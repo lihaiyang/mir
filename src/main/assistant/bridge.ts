@@ -951,7 +951,7 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
           harnessEngine: {
             name: 'pi-coding-agent',
             package: '@earendil-works/pi-coding-agent',
-            codemodeEnabled: true,
+            codemodeEnabled: false,
             adapter: 'src/agent/piEngine.ts'
           },
           platform: process.platform,
@@ -1223,9 +1223,9 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
           harnessEngine: {
             name: 'pi-coding-agent',
             package: '@earendil-works/pi-coding-agent',
-            codemodeEnabled: true,
+            codemodeEnabled: false,
             adapter: 'src/agent/piEngine.ts',
-            tools: ['read', 'edit', 'write', 'bash', 'grep', 'find', 'ls', 'codemode', 'mcp-custom-tools']
+            tools: ['read', 'edit', 'write', 'bash', 'grep', 'find', 'ls', 'mcp-custom-tools']
           },
           acp: getAcpConfig(),
           harness: readHarnessConfig()

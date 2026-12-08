@@ -1,7 +1,7 @@
 /**
  * Pi Coding Agent 内核适配器（@earendil-works/pi-coding-agent）：
  *
- * 将 `AgentSession` 封装为 MIR Harness 的底层执行引擎，默认开启 Pi 原生 `codemode` 扩展，
+ * 将 `AgentSession` 封装为 MIR Harness 的底层执行引擎，采用 Pi SDK 默认工具与扩展配置，
  * 同时无缝桥接：
  * - `~/.mir-harness/config.json`（以及 `~/.pi/agent/` 原生认证与模型）
  * - `src/agent/mcp.ts` 注入的 MCP 工具（含 `mir-ide` 控制桥）
@@ -268,7 +268,6 @@ export class PiSessionEngine {
       agentDir,
       settingsManager,
       extensionFactories: [
-        pi.createCodemodeExtension(),
         // 每轮开始时把最新的 system prompt 写回内核：模式切换无需 reload / 重建会话，
         // 且只替换自定义前文，Pi 自己的工具清单与规则原样保留。
         (api: ExtensionAPI) => {
@@ -375,12 +374,6 @@ export class PiSessionEngine {
       settingsManager
     })
     this.pendingHistory = []
-
-    // 默认开启 Pi 的 codemode 工具，便于模型通过脚本编排工具调用
-    const activeNames = session.getActiveToolNames()
-    if (!activeNames.includes('codemode')) {
-      session.setActiveToolsByName([...activeNames, 'codemode'])
-    }
 
     this.session = session
     this.activeModelId = resolved.id
