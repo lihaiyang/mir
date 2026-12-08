@@ -577,6 +577,8 @@ export class HarnessAgent implements Agent {
 
     // 先登记再回放：MIR 收到回放 chunk 时就能按 sessionId 归位
     this.register(session)
+    // 恢复出来的历史要真正交给内核，否则 load 之后的第一轮模型看不到任何上下文
+    this.seedEngineHistory(session)
     await this.replayHistory(session)
     this.announceCommands(session)
 
@@ -592,6 +594,7 @@ export class HarnessAgent implements Agent {
     await session.mcp.init(params.mcpServers, session.cwd)
     log(`session/resume ${session.sessionId} cwd=${session.cwd} messages=${session.messages.length}`)
     this.register(session)
+    this.seedEngineHistory(session)
     this.announceCommands(session)
 
     return { modes: this.modesFor(session), configOptions: this.configOptionsFor(session, config) }
@@ -1681,6 +1684,18 @@ export class HarnessAgent implements Agent {
         '[系统提示] 用户刚刚打断了你正在执行的任务。现场可能不完整（命令被中止、文件可能只写了一半）。' +
         '请先用只读方式核查当前状态，再按用户的新要求继续。'
     })
+  }
+
+  /**
+   * 把恢复出来的历史交给内核。
+   *
+   * Pi 只从 SessionManager 里读已有对话，而引擎是按需懒建的，
+   * 所以必须在建引擎时就把历史预置进去；否则 load / resume 之后的第一轮，
+   * 模型只能看到用户新发的那一条（等于重启即失忆）。
+   */
+  private seedEngineHistory(session: HarnessSession): void {
+    if (session.messages.length === 0) return
+    this.ensurePiEngine(session).seedHistory(session.messages)
   }
 
   /** 懒加载并复用会话级 PiSessionEngine，同步转发流式事件与权限请求 */

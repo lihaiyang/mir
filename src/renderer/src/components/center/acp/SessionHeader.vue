@@ -118,7 +118,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '../../ui/Icon.vue'
 import { useAcpStore } from '../../../stores/acp'
@@ -251,6 +251,31 @@ const hasControls = computed(
   () => modeChoices.value.length > 0 || configOptions.value.length > 0
 )
 
+/**
+ * 自愈：会话已连上但控件数据还没到（占位快照 / 事件乱序 / tab 恢复）时，
+ * 主动回主进程取一次最新详情，而不是让 header 一直空着。
+ */
+const resynced = new Set<string>()
+watch(
+  () => [props.session.sessionId, props.session.status, hasControls.value] as const,
+  ([sessionId, status, has]) => {
+    // 只对已连上的会话重试；每次会话最多试一轮，避免无意义拉取
+    if (has || status === 'closed' || resynced.has(sessionId)) return
+    resynced.add(sessionId)
+    void acpStore.refreshSession(sessionId)
+  },
+  { immediate: true }
+)
+
+/**
+ * 切换失败时把下拉恢复成实际生效的值（否则会一直显示用户刚选的、但没生效的那个）。
+ */
+function revertSelect(event: Event, value: string | boolean | undefined): void {
+  const target = event.target as HTMLSelectElement | HTMLInputElement
+  if (target instanceof HTMLSelectElement) target.value = typeof value === 'string' ? value : ''
+  else target.checked = Boolean(value)
+}
+
 function basename(path: string | null | undefined): string {
   if (!path) return ''
   const normalized = path.replace(/\\/g, '/').replace(/\/+$/, '')
@@ -274,22 +299,27 @@ function choicesOf(option: SelectOption): SelectChoice[] {
 
 function onModeChange(event: Event): void {
   const value = (event.target as HTMLSelectElement).value
-  if (!value) return
-  acpStore.setMode(props.session.sessionId, value).catch(() => undefined)
+  if (!value || value === currentModeId.value) return
+  acpStore
+    .setMode(props.session.sessionId, value)
+    .catch(() => revertSelect(event, currentModeId.value))
 }
 
 function onConfigSelect(configId: string, event: Event): void {
   const value = (event.target as HTMLSelectElement).value
+  const current = selectOptions.value.find((option) => option.id === configId)?.currentValue
+  if (value === current) return
   acpStore
     .setConfigOption(props.session.sessionId, configId, value)
-    .catch(() => undefined)
+    .catch(() => revertSelect(event, current))
 }
 
 function onConfigBoolean(configId: string, event: Event): void {
   const value = (event.target as HTMLInputElement).checked
+  const current = configOptions.value.find((option) => option.id === configId)?.currentValue
   acpStore
     .setConfigOption(props.session.sessionId, configId, value)
-    .catch(() => undefined)
+    .catch(() => revertSelect(event, current))
 }
 
 function fork(): void {

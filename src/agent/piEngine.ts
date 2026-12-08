@@ -10,15 +10,23 @@
 import type {
   AgentSession,
   AgentSessionEvent,
+  ExtensionAPI,
   ToolDefinition
 } from '@earendil-works/pi-coding-agent'
 import type { ImageContent } from '@earendil-works/pi-ai/compat'
 import type { HarnessConfig } from '../shared/harness'
 import { resolveHarnessModel } from '../shared/harness'
 import type { SessionMcpRegistry } from './mcp'
-import type { ChatImage } from './types'
+import type { ChatImage, ChatMessage } from './types'
 
 type PiModule = typeof import('@earendil-works/pi-coding-agent')
+
+/** ModelRuntime 实例类型：构造函数是私有的，只能从工厂函数推 */
+type PiModelRuntime = Awaited<ReturnType<PiModule['ModelRuntime']['create']>>
+/** 内核里的模型对象（AgentSession.model 的非空形态） */
+type PiModel = NonNullable<AgentSession['model']>
+/** SessionManager.inMemory 接受的预置 entry（含 session header） */
+type PiFileEntry = NonNullable<Parameters<PiModule['SessionManager']['inMemory']>[2]>[number]
 
 let cachedPi: PiModule | null = null
 
@@ -128,8 +136,25 @@ export class PiSessionEngine {
   private readonly mcp: SessionMcpRegistry
   private readonly callbacks: PiEngineCallbacks
   private session: AgentSession | null = null
-  private activeModelKey = ''
+  /** 复用的 ModelRuntime：重新注册 provider 时不能新建，否则会话会看不到新模型 */
+  private runtime: PiModelRuntime | null = null
+  /** 当前注册的 provider 凭证（同一个 provider 只能有一个 apiKey，变了就得重新注册） */
+  private activeProviderKey = ''
+  /** 当前内核里选中的模型 id（harness 侧的模型 id） */
+  private activeModelId = ''
+  /** 已注册的模型清单指纹：新增 / 删除 / 改接口地址都要重新注册 provider */
+  private registeredModelsKey = ''
+  /**
+   * 最新一轮要用的 system prompt（模式切换会改它）。
+   * 每轮开始时由 before_agent_start 钩子写回内核，因此改模式无需重建会话。
+   */
   private systemPromptText = ''
+  /**
+   * session/load、session/resume 恢复出来的历史（还没交给内核）。
+   * 内核只从 SessionManager 里读历史，而每个引擎自己新建 manager，
+   * 所以必须在这里把历史一次性塞进去，否则恢复后的第一轮模型看不到任何上下文。
+   */
+  private pendingHistory: ChatMessage[] = []
 
   constructor(params: {
     cwd: string
@@ -141,6 +166,27 @@ export class PiSessionEngine {
     this.callbacks = params.callbacks
   }
 
+  /**
+   * 注入要从磁盘恢复的历史，在下一次建会话时一次性交给内核。
+   * 只对 user / assistant 文本生效：harness 落盘的 tool 消息是旧格式，
+   * 工具卡片由 toolHistory 单独回放，不进模型上下文。
+   */
+  seedHistory(messages: ChatMessage[]): void {
+    this.pendingHistory = messages.filter(
+      (message) =>
+        (message.role === 'user' || message.role === 'assistant') &&
+        typeof message.content === 'string' &&
+        message.content.trim().length > 0
+    )
+  }
+
+  /**
+   * 拿到可用的内核会话。
+   *
+   * 关键约定：**会话只创建一次**，模型 / 推理强度 / 模式（system prompt）都就地切换。
+   * 旧实现在「模型或模式变了」时整个重建 session，连 Pi 的 transcript 一起丢掉，
+   * 用户会看到「换个模型 / 换个模式就失忆」。
+   */
   private async ensureSession(
     config: HarnessConfig,
     sessionModelId: string,
@@ -149,57 +195,41 @@ export class PiSessionEngine {
   ): Promise<AgentSession> {
     const pi = await loadPi()
     const resolved = resolveHarnessModel(config, sessionModelId)
-    const modelKey = `${resolved.apiBase}|${resolved.apiKey}|${resolved.id}`
+    const thinkingLevel = thoughtLevel === 'max' ? 'high' : 'medium'
+    // 模式切换立刻生效：下一轮就把新 prompt 交给内核（权限检查读会话配置，本来就是实时的）
+    this.systemPromptText = systemPrompt
 
-    if (this.session && this.activeModelKey === modelKey && this.systemPromptText === systemPrompt) {
-      const thinkingLevel = thoughtLevel === 'max' ? 'high' : 'medium'
-      if (this.session.thinkingLevel !== thinkingLevel) {
-        this.session.setThinkingLevel(thinkingLevel)
+    if (this.session) {
+      const session = this.session
+      // 内核正在跑（插话 / 多 turn 续跑）时不动模型，留到下一轮开头
+      const idle = !session.isStreaming && !session.isCompacting
+
+      // 1) 模型：先保证 provider 里的模型清单与凭证是最新的，再就地切
+      const providerKey = `${resolved.apiBase}|${resolved.apiKey}`
+      if (idle && (providerKey !== this.activeProviderKey || this.modelsChanged(config))) {
+        await this.registerProvider(pi, config, resolved)
+        this.activeProviderKey = providerKey
       }
-      return this.session
+      if (idle && this.activeModelId !== resolved.id) {
+        const model = await this.resolveModel(pi, resolved)
+        if (model) {
+          await session.setModel(model)
+          this.activeModelId = resolved.id
+        }
+      }
+
+      // 2) 推理强度：必须在 setModel 之后——setModel 会按模型能力重置 thinking level
+      if (idle && session.thinkingLevel !== thinkingLevel) {
+        session.setThinkingLevel(thinkingLevel)
+      }
+      return session
     }
+
+    const modelRuntime = await this.registerProvider(pi, config, resolved)
+    this.activeProviderKey = `${resolved.apiBase}|${resolved.apiKey}`
+    const model = await this.resolveModel(pi, resolved, modelRuntime)
 
     const agentDir = pi.getAgentDir()
-    const modelRuntime = await pi.ModelRuntime.create()
-
-    if (resolved.apiBase) {
-      const configuredModels =
-        config.models.length > 0 ? config.models : [{ id: resolved.id, name: resolved.id }]
-      const models = configuredModels.map((m) => {
-        const rm = resolveHarnessModel(config, m.id)
-        return {
-          id: rm.id,
-          name: m.name || rm.id,
-          reasoning: true,
-          input: (rm.supportsImages ? ['text', 'image'] : ['text']) as ('text' | 'image')[],
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-          contextWindow: rm.contextWindow,
-          maxTokens: rm.maxTokens
-        }
-      })
-      modelRuntime.registerProvider('mir-harness', {
-        baseUrl: resolved.apiBase,
-        apiKey: resolved.apiKey || 'missing-key',
-        api: 'openai-completions',
-        models
-      })
-      if (resolved.apiKey) {
-        await modelRuntime.setRuntimeApiKey('mir-harness', resolved.apiKey)
-      }
-    }
-
-    const available = await modelRuntime.getAvailable()
-    const model =
-      available.find((m) => m.provider === 'mir-harness' && m.id === resolved.id) ??
-      (resolved.id.includes('/')
-        ? available.find(
-            (m) =>
-              m.provider === resolved.id.split('/')[0] &&
-              m.id === resolved.id.split('/').slice(1).join('/')
-          )
-        : undefined) ??
-      available[0]
-
     const settingsManager = pi.SettingsManager.inMemory({
       compaction: { enabled: true },
       retry: { enabled: true, maxRetries: 2 }
@@ -209,8 +239,20 @@ export class PiSessionEngine {
       cwd: this.cwd,
       agentDir,
       settingsManager,
-      extensionFactories: [pi.createCodemodeExtension()],
-      systemPromptOverride: () => systemPrompt
+      extensionFactories: [
+        pi.createCodemodeExtension(),
+        // 每轮开始时把最新的 system prompt 写回内核：模式切换无需 reload / 重建会话，
+        // 且只替换自定义前文，Pi 自己的工具清单与规则原样保留。
+        (api: ExtensionAPI) => {
+          api.on('before_agent_start', (event) => {
+            if (this.systemPromptText) {
+              event.systemPromptOptions.customPrompt = this.systemPromptText
+            }
+            return undefined
+          })
+        }
+      ],
+      systemPromptOverride: () => this.systemPromptText
     })
     await loader.reload()
 
@@ -230,13 +272,15 @@ export class PiSessionEngine {
       agentDir,
       modelRuntime,
       model,
-      thinkingLevel: thoughtLevel === 'max' ? 'high' : 'medium',
+      thinkingLevel,
       noTools: 'builtin',
       customTools,
       resourceLoader: loader,
-      sessionManager: pi.SessionManager.create(this.cwd),
+      // 恢复出来的历史：预置成内存里的 session entries，内核启动时就会把它们当作已有对话
+      sessionManager: pi.SessionManager.inMemory(this.cwd, undefined, this.buildSeedEntries(pi)),
       settingsManager
     })
+    this.pendingHistory = []
 
     // 默认开启 Pi 的 codemode 工具，便于模型通过脚本编排工具调用
     const activeNames = session.getActiveToolNames()
@@ -244,11 +288,133 @@ export class PiSessionEngine {
       session.setActiveToolsByName([...activeNames, 'codemode'])
     }
 
-    this.session?.dispose()
     this.session = session
-    this.activeModelKey = modelKey
-    this.systemPromptText = systemPrompt
+    this.activeModelId = resolved.id
     return session
+  }
+
+  /** 把 harness 侧的文本历史转成内核的 session entries（首尾相连成一条链） */
+  private buildSeedEntries(pi: PiModule): PiFileEntry[] | undefined {
+    const history = this.pendingHistory
+    if (history.length === 0) return undefined
+
+    const timestamp = Date.now()
+    let parentId: string | null = null
+    return history.map((message, index): PiFileEntry => {
+      const id = `mir-seed-${index}`
+      const entry = {
+        type: 'message',
+        id,
+        parentId,
+        timestamp: new Date(timestamp + index).toISOString(),
+        message:
+          message.role === 'user'
+            ? { role: 'user', content: message.content, timestamp: timestamp + index }
+            : {
+                role: 'assistant',
+                content: [{ type: 'text', text: message.content }],
+                api: 'openai-completions',
+                provider: 'mir-harness',
+                model: this.activeModelId || 'mir-harness',
+                usage: {
+                  input: 0,
+                  output: 0,
+                  cacheRead: 0,
+                  cacheWrite: 0,
+                  totalTokens: 0,
+                  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+                },
+                stopReason: 'stop',
+                timestamp: timestamp + index
+              }
+      } as PiFileEntry
+      parentId = id
+      return entry
+    })
+  }
+
+  /** 模型清单本身（新增 / 删除 / 改地址 / 改能力）是否变了——变了需要重新注册 provider */
+  private modelsChanged(config: HarnessConfig): boolean {
+    const key = config.models
+      .map((m) => {
+        const rm = resolveHarnessModel(config, m.id)
+        return `${rm.id}@${rm.apiBase}#${rm.contextWindow}/${rm.maxTokens}/${rm.supportsImages ? 1 : 0}`
+      })
+      .join('|')
+    if (key === this.registeredModelsKey) return false
+    this.registeredModelsKey = key
+    return true
+  }
+
+  /**
+   * 把配置里的模型注册成一个 Pi provider（复用同一个 ModelRuntime）。
+   *
+   * 每个模型都带上自己的 baseUrl（配置里允许逐模型覆盖接口地址）；
+   * apiKey 是 provider 级的，所以凭证变了必须重新注册。
+   */
+  private async registerProvider(
+    pi: PiModule,
+    config: HarnessConfig,
+    resolved: ReturnType<typeof resolveHarnessModel>
+  ): Promise<PiModelRuntime> {
+    const modelRuntime = this.runtime ?? (await pi.ModelRuntime.create())
+    this.runtime = modelRuntime
+    this.modelsChanged(config)
+
+    if (!resolved.apiBase) {
+      // 没有配置接口地址：直接用 ~/.pi/agent 原生 provider（models.json / auth.json）
+      return modelRuntime
+    }
+
+    const configuredModels =
+      config.models.length > 0 ? config.models : [{ id: resolved.id, name: resolved.id }]
+    const models = configuredModels.map((m) => {
+      const rm = resolveHarnessModel(config, m.id)
+      return {
+        id: rm.id,
+        name: m.name || rm.id,
+        reasoning: true,
+        input: (rm.supportsImages ? ['text', 'image'] : ['text']) as ('text' | 'image')[],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: rm.contextWindow,
+        maxTokens: rm.maxTokens,
+        // 逐模型接口地址：没有就回落到 provider 的 baseUrl
+        ...(rm.apiBase ? { baseUrl: rm.apiBase } : {})
+      }
+    })
+
+    modelRuntime.registerProvider('mir-harness', {
+      baseUrl: resolved.apiBase,
+      apiKey: resolved.apiKey || 'missing-key',
+      api: 'openai-completions',
+      models
+    })
+    if (resolved.apiKey) {
+      await modelRuntime.setRuntimeApiKey('mir-harness', resolved.apiKey)
+    }
+    return modelRuntime
+  }
+
+  /** 在内核里找到目标模型对象（先按注册名，再按 `provider/model` 拆分的原生 provider） */
+  private async resolveModel(
+    pi: PiModule,
+    resolved: ReturnType<typeof resolveHarnessModel>,
+    runtime?: PiModelRuntime
+  ): Promise<PiModel | undefined> {
+    const modelRuntime = runtime ?? this.runtime ?? (await pi.ModelRuntime.create())
+    const available = await modelRuntime.getAvailable()
+    const bySlash = resolved.id.includes('/')
+      ? available.find(
+          (m) =>
+            m.provider === resolved.id.split('/')[0] &&
+            m.id === resolved.id.split('/').slice(1).join('/')
+        )
+      : undefined
+    return (
+      available.find((m) => m.provider === 'mir-harness' && m.id === resolved.id) ??
+      bySlash ??
+      available[0]
+    )
   }
 
   async runTurn(params: {
@@ -415,11 +581,16 @@ export class PiSessionEngine {
   async reset(): Promise<void> {
     this.session?.dispose()
     this.session = null
-    this.activeModelKey = ''
+    // /clear：只清上下文。provider 注册与模型清单可以留着复用，下一轮继续用同一个 runtime
+    this.activeModelId = ''
   }
 
   dispose(): void {
     this.session?.dispose()
     this.session = null
+    this.runtime = null
+    this.activeProviderKey = ''
+    this.activeModelId = ''
+    this.registeredModelsKey = ''
   }
 }

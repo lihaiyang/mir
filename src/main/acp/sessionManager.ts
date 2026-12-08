@@ -717,11 +717,15 @@ export async function loadSession(
     })
     if (configOptions) target.configOptions = configOptions
 
-    emitAcpEvent({
-      type: 'session-updated',
-      sessionId,
-      patch: { status: 'active', updatedAt: target.updatedAt }
-    })
+    // 关键：模式 / 模型 / 推理强度必须随这次事件一起下发给渲染进程。
+    // loadSession 之前登记的占位会话（detail.status === 'loading'）是空壳——它没有
+    // modes / configOptions（Agent 要等 session/load 返回才给），所以 header 上的
+    // 三个下拉在回放期间一直是空的；只发 status/updatedAt 的话，渲染进程永远补不上。
+    const patch: Partial<AcpSessionDetail> = { status: 'active', updatedAt: target.updatedAt }
+    if (target.modes) patch.modes = target.modes
+    if (target.configOptions) patch.configOptions = target.configOptions
+    if (target.availableCommands) patch.availableCommands = target.availableCommands
+    emitAcpEvent({ type: 'session-updated', sessionId, patch })
     upsertHistory(historyEntryFromDetail(target))
     return target
   } catch (error) {
@@ -771,11 +775,12 @@ export async function resumeSession(
     })
     if (configOptions) detail.configOptions = configOptions
 
-    emitAcpEvent({
-      type: 'session-updated',
-      sessionId,
-      patch: { status: 'active', updatedAt: detail.updatedAt }
-    })
+    // 同 loadSession：把模式 / 模型 / 推理强度一起下发，否则 header 控件一直是空的
+    const patch: Partial<AcpSessionDetail> = { status: 'active', updatedAt: detail.updatedAt }
+    if (detail.modes) patch.modes = detail.modes
+    if (detail.configOptions) patch.configOptions = detail.configOptions
+    if (detail.availableCommands) patch.availableCommands = detail.availableCommands
+    emitAcpEvent({ type: 'session-updated', sessionId, patch })
     upsertHistory(historyEntryFromDetail(detail))
     emitStatus(runtime)
     return detail

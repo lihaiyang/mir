@@ -956,6 +956,25 @@ export const useAcpStore = defineStore('acp', () => {
     }
   }
 
+  /**
+   * 从主进程重新同步单个会话的详情（模式 / 模型 / 推理强度）。
+   *
+   * 某些路径下渲染进程手里的会话是占位或旧快照（例如 tab 恢复、事件乱序），
+   * header 就会因为缺 modes / configOptions 而不显示任何控件；这里直接回主进程取最新的一份。
+   */
+  async function refreshSession(sessionId: string): Promise<void> {
+    const state = sessions.value[sessionId]
+    if (!state) return
+    try {
+      const snapshot = await window.electronAPI.acpGetState()
+      const detail = snapshot.sessions.find((s) => s.sessionId === sessionId)
+      if (!detail) return
+      state.session = { ...state.session, ...detail }
+    } catch {
+      // 同步失败就保持现状：控件不显示比显示错值好
+    }
+  }
+
   async function setModel(sessionId: string, modelId: string): Promise<void> {
     await window.electronAPI.acpSetModel(sessionId, modelId)
   }
@@ -1048,6 +1067,7 @@ export const useAcpStore = defineStore('acp', () => {
     setConfigOption,
     setMode,
     setModel,
+    refreshSession,
     // tabs
     openChatTab,
     hasChatTab,

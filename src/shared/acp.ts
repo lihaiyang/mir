@@ -272,7 +272,7 @@ export interface AcpTrafficEntry {
 export type AcpEvent =
   | { type: 'agent-status'; info: AcpAgentRuntimeInfo }
   | { type: 'session-created'; session: AcpSessionDetail }
-  | { type: 'session-updated'; sessionId: string; patch: Partial<AcpSessionSummary> }
+  | { type: 'session-updated'; sessionId: string; patch: Partial<AcpSessionDetail> }
   | { type: 'session-removed'; sessionId: string }
   | { type: 'session-update'; sessionId: string; update: SessionUpdate }
   | { type: 'permission-request'; request: AcpPermissionRequest }
