@@ -1,4 +1,4 @@
-import { reactive, markRaw, type Component } from 'vue'
+import { reactive, ref, markRaw, type Component } from 'vue'
 
 export interface TabTypeRegistration {
   type: string
@@ -15,8 +15,25 @@ export interface RightPanelRegistration {
   component: Component
 }
 
+export interface GlobalViewRegistration {
+  id: string
+  label: string | (() => string)
+  subtitle?: string | (() => string)
+  icon: string
+  component: Component
+  /** 可选徽标/状态文本（如已连接容器数） */
+  badge?: string | (() => string)
+  /** 在左栏全局入口区中的排序权重（越小越靠前，默认 100） */
+  order?: number
+  /** 右侧快捷齿轮/设置按钮回调（可选） */
+  onSettings?: () => void
+}
+
 const _tabTypes = reactive(new Map<string, TabTypeRegistration>())
 const _rightPanels = reactive(new Map<string, RightPanelRegistration>())
+const _globalViews = reactive(new Map<string, GlobalViewRegistration>())
+const _activeGlobalViewId = ref<string | null>(null)
+const _mountedGlobalViewIds = reactive(new Set<string>())
 
 export function registerTabType(reg: TabTypeRegistration): void {
   _tabTypes.set(reg.type, { ...reg, component: reg.component ? markRaw(reg.component) : null })
@@ -58,4 +75,41 @@ export function getRightPanel(id: string): RightPanelRegistration | undefined {
 
 export function getAllRightPanels(): RightPanelRegistration[] {
   return Array.from(_rightPanels.values())
+}
+
+export function registerGlobalView(reg: GlobalViewRegistration): void {
+  _globalViews.set(reg.id, { ...reg, component: markRaw(reg.component) })
+}
+
+export function unregisterGlobalView(id: string): void {
+  _globalViews.delete(id)
+  _mountedGlobalViewIds.delete(id)
+  if (_activeGlobalViewId.value === id) {
+    _activeGlobalViewId.value = null
+  }
+}
+
+export function getGlobalView(id: string): GlobalViewRegistration | undefined {
+  return _globalViews.get(id)
+}
+
+export function getAllGlobalViews(): GlobalViewRegistration[] {
+  return Array.from(_globalViews.values()).sort((a, b) => (a.order ?? 100) - (b.order ?? 100))
+}
+
+export function getActiveGlobalViewId(): string | null {
+  return _activeGlobalViewId.value
+}
+
+export function setActiveGlobalViewId(id: string | null): void {
+  if (id && _globalViews.has(id)) {
+    _mountedGlobalViewIds.add(id)
+    _activeGlobalViewId.value = id
+  } else {
+    _activeGlobalViewId.value = null
+  }
+}
+
+export function getMountedGlobalViews(): GlobalViewRegistration[] {
+  return getAllGlobalViews().filter((v) => _mountedGlobalViewIds.has(v.id))
 }

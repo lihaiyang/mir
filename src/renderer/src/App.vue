@@ -76,7 +76,8 @@ import WorkspaceModal from './components/WorkspaceModal.vue'
 import SettingsOverlay from './components/SettingsOverlay.vue'
 import { registerCommand } from './composables/useCommandPalette'
 import { openSettings, openPluginManager } from './composables/useGlobalActions'
-import { initRendererPlugins } from './plugins/loader'
+import { initRendererPlugins, reloadRendererPlugin, unloadRendererPlugin } from './plugins/loader'
+import { setActiveGlobalViewId } from './plugins/registries'
 import { initAssistantBridge, disposeAssistantBridge } from './utils/assistantBridge'
 
 const { locale, t } = useI18n()
@@ -195,6 +196,8 @@ onMounted(async () => {
   })
 
   window.addEventListener('mir-notification', onMirNotification)
+  window.addEventListener('mir-plugin-enable', onPluginEnable)
+  window.addEventListener('mir-plugin-disable', onPluginDisable)
   window.addEventListener('focus', onWindowFocus)
 
   // Load git status immediately if a project is already active on startup
@@ -287,6 +290,7 @@ function pruneTerminalSessions() {
 function handleOpenExternalUrl(url: string) {
   if (!url || (!url.startsWith('http://') && !url.startsWith('https://'))) return
   const targetPid = browserStore.activeProjectId ?? PINNED_BROWSER_PROJECT_ID
+  setActiveGlobalViewId(null)
   remoteStore.deactivate()
   browserStore.openTab(url, targetPid)
   void browserStore.activateProject(targetPid)
@@ -598,6 +602,16 @@ function onMirNotification(e: Event) {
   }
 }
 
+function onPluginEnable(e: Event) {
+  const pluginId = (e as CustomEvent<string>).detail
+  if (pluginId) void reloadRendererPlugin(pluginId)
+}
+
+function onPluginDisable(e: Event) {
+  const pluginId = (e as CustomEvent<string>).detail
+  if (pluginId) unloadRendererPlugin(pluginId)
+}
+
 async function loadGitStatusForStatusBar(projectPath: string) {
   try {
     const s = await window.electronAPI.gitStatus(projectPath)
@@ -634,6 +648,8 @@ onUnmounted(() => {
   endDragShield()
   window.removeEventListener('open-command-palette', onOpenCommandPalette)
   window.removeEventListener('mir-notification', onMirNotification)
+  window.removeEventListener('mir-plugin-enable', onPluginEnable)
+  window.removeEventListener('mir-plugin-disable', onPluginDisable)
   window.removeEventListener('focus', onWindowFocus)
   window.removeEventListener('beforeunload', onBeforeUnload)
 })

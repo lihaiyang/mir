@@ -62,13 +62,23 @@
     <div
       v-if="remoteStore.mounted"
       class="browser-panel-host"
-      :class="{ 'browser-panel-hidden': !remoteStore.active }"
+      :class="{ 'browser-panel-hidden': !remoteStore.active || !!activeGlobalViewId }"
     >
       <RemotePanel />
     </div>
 
-    <!-- Project view: shown when no web page / browser / remote panel is selected -->
-    <template v-if="!browserStore.active && !selectedWebPage && !remoteStore.active">
+    <!-- Global plugin views (mounted lazily on first open and kept alive via visibility) -->
+    <template v-for="gv in mountedGlobalViews" :key="gv.id">
+      <div
+        class="browser-panel-host"
+        :class="{ 'browser-panel-hidden': activeGlobalViewId !== gv.id }"
+      >
+        <component :is="gv.component" />
+      </div>
+    </template>
+
+    <!-- Project view: shown when no web page / browser / remote / global plugin view is selected -->
+    <template v-if="!browserStore.active && !selectedWebPage && !remoteStore.active && !activeGlobalViewId">
       <div v-if="!activeProject" class="welcome-screen">
         <div class="welcome-logo"><Icon name="layout" :size="44" /></div>
         <h2 class="welcome-title">{{ $t('centerPane.welcome') }}</h2>
@@ -127,7 +137,7 @@ import { useSettingsStore } from '../../stores/settings'
 import { useTabStore, type TabType, type TreeNode } from '../../stores/tabs'
 import { matchesShortcut } from '../../utils'
 import { startDragShield, endDragShield } from '../../utils/dragShield'
-import { getTabType } from '../../plugins/registries'
+import { getTabType, getActiveGlobalViewId, getMountedGlobalViews, setActiveGlobalViewId } from '../../plugins/registries'
 import PaneGroup from './PaneGroup.vue'
 import BrowserTab from './BrowserTab.vue'
 import BrowserPanel from './BrowserPanel.vue'
@@ -142,7 +152,11 @@ const remoteStore = useRemoteStore()
 const settingsStore = useSettingsStore()
 const tabStore = useTabStore()
 
+const activeGlobalViewId = computed(() => getActiveGlobalViewId())
+const mountedGlobalViews = computed(() => getMountedGlobalViews())
+
 function openMirAssistant(): void {
+  setActiveGlobalViewId(null)
   browserStore.deactivate()
   webPageStore.selectWebPage(null)
   projectStore.setActiveProject(null)

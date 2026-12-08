@@ -98,6 +98,13 @@ export function resolveUnixShell(): { shell: string, login: boolean } {
 
 function buildEnv(agent: AcpAgentConfig): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env }
+  if (!env.MIR_USER_DATA_DIR) {
+    try {
+      env.MIR_USER_DATA_DIR = app.getPath('userData')
+    } catch {
+      // ignore if app path unavailable
+    }
+  }
   for (const [key, value] of Object.entries(agent.env ?? {})) {
     env[key] = expandPlaceholders(value)
   }

@@ -135,6 +135,9 @@ async function installFromDir() {
   if (result.success) {
     installMsg.value = { success: true, text: t('plugins.installed', { id: result.pluginId }) }
     needsRestart.value = true
+    if (result.pluginId) {
+      window.dispatchEvent(new CustomEvent('mir-plugin-enable', { detail: result.pluginId }))
+    }
   } else {
     installMsg.value = { success: false, text: result.error || 'Installation failed' }
   }
@@ -147,6 +150,7 @@ async function uninstall(p: PluginEntry) {
   const result = await window.electronAPI.pluginUninstall(p.manifest.id) as { success: boolean; error?: string }
   if (result.success) {
     needsRestart.value = true
+    window.dispatchEvent(new CustomEvent('mir-plugin-disable', { detail: p.manifest.id }))
   } else {
     installMsg.value = { success: false, text: result.error || 'Uninstall failed' }
   }
@@ -156,8 +160,10 @@ async function uninstall(p: PluginEntry) {
 async function toggleEnabled(p: PluginEntry) {
   if (p.enabled) {
     await window.electronAPI.pluginDisable(p.manifest.id)
+    window.dispatchEvent(new CustomEvent('mir-plugin-disable', { detail: p.manifest.id }))
   } else {
     await window.electronAPI.pluginEnable(p.manifest.id)
+    window.dispatchEvent(new CustomEvent('mir-plugin-enable', { detail: p.manifest.id }))
   }
   needsRestart.value = true
   await load()
@@ -177,6 +183,9 @@ async function installFromGit() {
   if (result.success) {
     installMsg.value = { success: true, text: t('plugins.installed', { id: result.pluginId }) }
     needsRestart.value = true
+    if (result.pluginId) {
+      window.dispatchEvent(new CustomEvent('mir-plugin-enable', { detail: result.pluginId }))
+    }
     showGitModal.value = false
     gitUrl.value = ''
     gitSubPath.value = ''
@@ -191,7 +200,9 @@ async function reload() {
   for (const p of plugins.value) {
     if (p.enabled) {
       await window.electronAPI.pluginDisable(p.manifest.id)
+      window.dispatchEvent(new CustomEvent('mir-plugin-disable', { detail: p.manifest.id }))
       await window.electronAPI.pluginEnable(p.manifest.id)
+      window.dispatchEvent(new CustomEvent('mir-plugin-enable', { detail: p.manifest.id }))
     }
   }
   await load()

@@ -29,6 +29,7 @@ import type {
   AcpHistoryEntry,
   AcpInputDisposition,
   AcpInputMode,
+  AcpMcpServerConfig,
   AcpPromptBlock,
   AcpPromptMeta,
   AcpRemoteSession,
@@ -39,6 +40,7 @@ import type {
   AcpSubmitInputResult
 } from '../../shared/acp'
 import { getAcpConfig, getAgentConfig } from './config'
+import { getEnabledPluginMcpServers } from '../plugins'
 import { recordTokenUsage } from './tokenStats'
 import { deleteChatItems } from './chatStore'
 import { inferSessionRole, listHistory, patchHistory, reconcile, removeHistory, upsertHistory } from './history'
@@ -617,7 +619,19 @@ export async function ensureAgentConnected(agentId: string): Promise<AgentRuntim
 
 function configuredMcpServers(): McpServer[] {
   const servers = getAcpConfig().mcpServers ?? []
-  return servers
+  const pluginServers = getEnabledPluginMcpServers()
+  const byId = new Map<string, AcpMcpServerConfig>()
+  for (const s of servers) {
+    byId.set(s.id, s)
+  }
+  // Ensure plugin-declared MCP servers are present in runtime even if global acp config
+  // hasn't been opened/saved yet, while respecting explicit user disable in acp config.
+  for (const ps of pluginServers) {
+    if (!byId.has(ps.id)) {
+      byId.set(ps.id, ps)
+    }
+  }
+  return [...byId.values()]
     .filter((s) => s.enabled !== false && s.command.trim())
     .map((s) => ({
       name: s.name || s.id,

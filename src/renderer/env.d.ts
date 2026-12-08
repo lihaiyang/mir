@@ -226,6 +226,9 @@ interface PluginManifest {
   main?: string
   mainMain?: string
   engines?: { mir?: string }
+  mcpServers?: Record<string, { command: string; args?: string[]; env?: Record<string, string>; enabled?: boolean }>
+  skills?: string[]
+  rules?: string[]
 }
 
 interface PluginInstallResult {

@@ -17,6 +17,7 @@ import type { ImageContent } from '@earendil-works/pi-ai/compat'
 import type { HarnessConfig } from '../shared/harness'
 import { resolveHarnessModel } from '../shared/harness'
 import type { SessionMcpRegistry } from './mcp'
+import { loadPluginSkillPaths } from './pluginContext'
 import type { ChatImage, ChatMessage } from './types'
 
 type PiModule = typeof import('@earendil-works/pi-coding-agent')
@@ -263,10 +264,12 @@ export class PiSessionEngine {
       retry: { enabled: true, maxRetries: 2 }
     })
 
+    const pluginSkillPaths = loadPluginSkillPaths()
     const loader = new pi.DefaultResourceLoader({
       cwd: this.cwd,
       agentDir,
       settingsManager,
+      additionalSkillPaths: pluginSkillPaths.length > 0 ? pluginSkillPaths : undefined,
       extensionFactories: [
         // 每轮开始时把最新的 system prompt 写回内核：模式切换无需 reload / 重建会话，
         // 且只替换自定义前文，Pi 自己的工具清单与规则原样保留。

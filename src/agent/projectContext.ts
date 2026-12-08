@@ -8,6 +8,7 @@
  */
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
+import { loadPluginRules } from './pluginContext'
 
 const SKIP_DIRS = new Set(['node_modules', '.git', 'out', 'dist', 'release', '.next', '.cache', 'target', '__pycache__'])
 const RULE_FILES = ['.mir/rules.md', '.mir/rules.txt', '.cursorrules', 'AGENTS.md', 'CLAUDE.md']
@@ -72,6 +73,11 @@ export function buildProjectContext(cwd: string): string {
     } catch {
       // ignore
     }
+  }
+
+  // 4. 已启用插件声明的 Rules
+  for (const pr of loadPluginRules()) {
+    sections.push(`插件规则 (${pr.pluginName} · ${pr.relPath})：\n${pr.content}`)
   }
 
   return sections.join('\n\n')
