@@ -34,6 +34,11 @@ interface ElectronAPI {
   rename: (oldPath: string, newPath: string) => Promise<void>
   deleteFile: (p: string) => Promise<void>
   stat: (p: string) => Promise<{ mtime: number; size: number; isDirectory: boolean } | null>
+  listPathMentions: (params: {
+    cwd?: string
+    query?: string
+    limit?: number
+  }) => Promise<PathMentionEntry[]>
   showItemInFolder: (p: string) => void
   openPath: (p: string) => Promise<void>
   ptyCreate: (id: string, cwd: string, shell?: string) => Promise<void>
@@ -215,6 +220,13 @@ interface ElectronAPI {
     cb: (snap: import('@shared/assistantTasks').AssistantTasksSnapshot) => void
   ) => () => void
   onAssistantToast: (cb: (payload: { text: string; level: string }) => void) => () => void
+}
+
+interface PathMentionEntry {
+  name: string
+  insertPath: string
+  hint: string
+  kind: 'directory' | 'file'
 }
 
 interface PluginManifest {

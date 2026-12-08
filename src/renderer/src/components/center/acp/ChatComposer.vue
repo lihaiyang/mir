@@ -1,7 +1,7 @@
 <template>
   <div class="composer" :class="{ 'is-disabled': disabled }">
     <!-- Slash command picker -->
-    <div v-if="popupOpen" class="slash-popup" role="listbox">
+    <div v-if="slashPopupOpen" class="slash-popup" role="listbox">
       <button
         v-for="(command, index) in filteredCommands"
         :key="command.name"
@@ -16,6 +16,47 @@
         <span class="slash-name">/{{ command.name }}</span>
         <span class="slash-desc">{{ command.description }}</span>
       </button>
+    </div>
+
+    <!-- @ file/folder mention picker -->
+    <div v-else-if="mentionPopupOpen" class="slash-popup mention-popup" role="listbox">
+      <div class="mention-header">
+        <span class="mention-header-title">
+          {{ t('acp.composer.atMentionHint', '{\'@\'} mention files or folders') }}
+        </span>
+        <span class="mention-header-nav">
+          {{ t('acp.composer.atMentionNavHint', '↑↓ Navigate · Enter / Tab Insert · Esc Close') }}
+        </span>
+      </div>
+      <div v-if="mentionLoading && !mentionItems.length" class="mention-status">
+        {{ t('acp.composer.atMentionLoading', 'Searching paths…') }}
+      </div>
+      <div v-else-if="!mentionLoading && !mentionItems.length" class="mention-status">
+        {{ t('acp.composer.atMentionEmpty', 'No matching files or folders') }}
+      </div>
+      <div v-else ref="mentionListEl" class="mention-list">
+        <button
+          v-for="(entry, index) in mentionItems"
+          :key="`${entry.kind}:${entry.insertPath}`"
+          class="slash-item mention-item"
+          :class="{ 'is-active': index === mentionActiveIndex }"
+          type="button"
+          role="option"
+          :aria-selected="index === mentionActiveIndex"
+          @mousedown.prevent="pickMention(entry)"
+          @mouseenter="mentionActiveIndex = index"
+        >
+          <Icon
+            :name="entry.kind === 'directory' ? 'folder' : 'file'"
+            :size="14"
+            :class-name="entry.kind === 'directory' ? 'mention-icon is-dir' : 'mention-icon'"
+          />
+          <span class="mention-name">
+            {{ entry.name }}<template v-if="entry.kind === 'directory'">/</template>
+          </span>
+          <span class="mention-path">{{ entry.insertPath }}<template v-if="entry.kind === 'directory'">/</template></span>
+        </button>
+      </div>
     </div>
 
     <div v-if="queued > 0" class="composer-queue">
@@ -57,7 +98,12 @@
         :placeholder="placeholderText"
         :disabled="disabled"
         @keydown="onKeydown"
-        @input="resize"
+        @input="onInput"
+        @click="syncCursor"
+        @keyup="onKeyup"
+        @compositionstart="onCompositionStart"
+        @compositionend="onCompositionEnd"
+        @blur="onBlur"
         @paste="onPaste"
       />
       <div class="composer-bar">
@@ -105,7 +151,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '../../ui/Icon.vue'
 import type { AvailableCommand } from '@shared/acp'
@@ -113,6 +159,7 @@ import type { AvailableCommand } from '@shared/acp'
 const props = withDefaults(
   defineProps<{
     sessionId?: string
+    cwd?: string
     disabled?: boolean
     busy?: boolean
     /** 已交给 Agent 但还没送达的插话条数（可撤回） */
@@ -124,6 +171,7 @@ const props = withDefaults(
   }>(),
   {
     sessionId: '',
+    cwd: '',
     disabled: false,
     busy: false,
     queued: 0,
@@ -139,6 +187,12 @@ export interface ComposerImage {
   name?: string
 }
 
+interface MentionTrigger {
+  start: number
+  end: number
+  query: string
+}
+
 const emit = defineEmits<{
   send: [payload: { text: string; images: ComposerImage[]; mode: InputMode }]
   cancel: []
@@ -152,14 +206,26 @@ const { t } = useI18n()
 
 const MAX_TEXTAREA_HEIGHT = 160
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024
+const MENTION_LIMIT = 30
+const MENTION_DEBOUNCE_MS = 90
 
 const inputEl = ref<HTMLTextAreaElement | null>(null)
 const fileInputEl = ref<HTMLInputElement | null>(null)
+const mentionListEl = ref<HTMLElement | null>(null)
 const text = ref('')
+const cursorPos = ref(0)
+const isComposing = ref(false)
 const images = ref<ComposerImage[]>([])
 const dragOver = ref(false)
 const activeIndex = ref(0)
 const dismissed = ref(false)
+
+const mentionDismissed = ref(false)
+const mentionItems = ref<PathMentionEntry[]>([])
+const mentionActiveIndex = ref(0)
+const mentionLoading = ref(false)
+let mentionTimer: ReturnType<typeof setTimeout> | null = null
+let mentionReqSeq = 0
 
 const placeholderText = computed(
   () => props.placeholder || t('acp.composer.placeholder', 'Ask the agent…')
@@ -199,7 +265,30 @@ const filteredCommands = computed<AvailableCommand[]>(() => {
     .slice(0, 8)
 })
 
-const popupOpen = computed(() => !dismissed.value && filteredCommands.value.length > 0)
+const slashPopupOpen = computed(() => !dismissed.value && filteredCommands.value.length > 0)
+
+/**
+ * 解析当前光标前的 `@<query>` 触发态：
+ * - `@` 必须在行首，或前一个字符是空白字符（空格 / Tab / 换行）
+ * - `@` 到光标之间不能出现空白字符或换行
+ */
+const mentionTrigger = computed<MentionTrigger | null>(() => {
+  if (props.disabled) return null
+  if (slashPopupOpen.value) return null
+  const value = text.value
+  const pos = Math.max(0, Math.min(cursorPos.value, value.length))
+  const before = value.slice(0, pos)
+  const atIdx = before.lastIndexOf('@')
+  if (atIdx < 0) return null
+  if (atIdx > 0 && !/\s/.test(before[atIdx - 1])) return null
+  const query = before.slice(atIdx + 1)
+  if (/[\s\r\n]/.test(query)) return null
+  return { start: atIdx, end: pos, query }
+})
+
+const mentionPopupOpen = computed(
+  () => !slashPopupOpen.value && !mentionDismissed.value && mentionTrigger.value !== null
+)
 
 watch(text, () => {
   dismissed.value = false
@@ -210,13 +299,46 @@ watch(commandQuery, () => {
 })
 
 watch(
+  () => [mentionTrigger.value?.start, mentionTrigger.value?.query, props.cwd] as const,
+  ([start, query], prev) => {
+    const prevStart = prev?.[0]
+    const prevQuery = prev?.[1]
+    if (start === undefined || query === undefined) {
+      cancelMentionFetch()
+      mentionItems.value = []
+      mentionLoading.value = false
+      mentionDismissed.value = false
+      return
+    }
+    if (start !== prevStart || query !== prevQuery) {
+      mentionDismissed.value = false
+    }
+    scheduleMentionFetch(query)
+  }
+)
+
+watch(mentionPopupOpen, (open) => {
+  if (!open) return
+  const trigger = mentionTrigger.value
+  if (trigger && mentionItems.value.length === 0 && !mentionLoading.value) {
+    scheduleMentionFetch(trigger.query, true)
+  }
+})
+
+watch(mentionActiveIndex, () => {
+  void nextTick(() => scrollActiveMentionIntoView())
+})
+
+watch(
   () => props.seed,
   (seed) => {
     if (!seed) return
     text.value = seed.text
+    cursorPos.value = seed.text.length
     void nextTick(() => {
       resize()
       focusInput()
+      syncCursor()
     })
   },
   { deep: false }
@@ -225,10 +347,102 @@ watch(
 onMounted(() => {
   resize()
   focusInput()
+  syncCursor()
 })
+
+onUnmounted(() => {
+  cancelMentionFetch()
+})
+
+function cancelMentionFetch(): void {
+  if (mentionTimer) {
+    clearTimeout(mentionTimer)
+    mentionTimer = null
+  }
+  mentionReqSeq++
+}
+
+function scheduleMentionFetch(query: string, immediate = false): void {
+  if (mentionTimer) {
+    clearTimeout(mentionTimer)
+    mentionTimer = null
+  }
+  if (isComposing.value) return
+  const seq = ++mentionReqSeq
+  mentionLoading.value = true
+
+  const run = async () => {
+    try {
+      const result = await window.electronAPI.listPathMentions({
+        cwd: props.cwd || undefined,
+        query,
+        limit: MENTION_LIMIT
+      })
+      if (seq !== mentionReqSeq) return
+      mentionItems.value = Array.isArray(result) ? result : []
+      mentionActiveIndex.value = 0
+    } catch {
+      if (seq !== mentionReqSeq) return
+      mentionItems.value = []
+    } finally {
+      if (seq === mentionReqSeq) mentionLoading.value = false
+    }
+  }
+
+  if (immediate || query === '' || query.endsWith('/')) {
+    void run()
+  } else {
+    mentionTimer = setTimeout(() => {
+      mentionTimer = null
+      void run()
+    }, MENTION_DEBOUNCE_MS)
+  }
+}
+
+function scrollActiveMentionIntoView(): void {
+  const container = mentionListEl.value
+  if (!container) return
+  const active = container.querySelector('.mention-item.is-active') as HTMLElement | null
+  active?.scrollIntoView({ block: 'nearest' })
+}
 
 function focusInput(): void {
   inputEl.value?.focus()
+}
+
+function syncCursor(): void {
+  const el = inputEl.value
+  if (!el) return
+  cursorPos.value = el.selectionStart ?? text.value.length
+}
+
+function onInput(): void {
+  resize()
+  syncCursor()
+}
+
+function onKeyup(event: KeyboardEvent): void {
+  if (['ArrowUp', 'ArrowDown', 'Enter', 'Tab', 'Escape'].includes(event.key)) return
+  syncCursor()
+}
+
+function onCompositionStart(): void {
+  isComposing.value = true
+}
+
+function onCompositionEnd(): void {
+  isComposing.value = false
+  syncCursor()
+  const trigger = mentionTrigger.value
+  if (trigger && !mentionDismissed.value && !slashPopupOpen.value) {
+    scheduleMentionFetch(trigger.query, true)
+  }
+}
+
+function onBlur(): void {
+  // 点击候选按钮时使用了 @mousedown.prevent，不会触发 blur 抢焦点；
+  // 真正失焦时关闭候选浮层。
+  mentionDismissed.value = true
 }
 
 function resize(): void {
@@ -310,8 +524,10 @@ function submit(mode: InputMode = 'auto'): void {
   if (!value && attachedImages.length === 0) return
   emit('send', { text: value, images: attachedImages, mode })
   text.value = ''
+  cursorPos.value = 0
   images.value = []
   dismissed.value = true
+  mentionDismissed.value = true
   void nextTick(() => {
     resize()
     focusInput()
@@ -319,16 +535,68 @@ function submit(mode: InputMode = 'auto'): void {
 }
 
 function pickCommand(command: AvailableCommand): void {
-  text.value = `/${command.name} `
+  const nextText = `/${command.name} `
+  text.value = nextText
+  cursorPos.value = nextText.length
   dismissed.value = true
   void nextTick(() => {
     resize()
     focusInput()
+    inputEl.value?.setSelectionRange(nextText.length, nextText.length)
+  })
+}
+
+function formatMentionFileToken(insertPath: string): string {
+  // 若文件路径包含空白字符，自动加上双引号避免按空格截断
+  if (/\s/.test(insertPath)) {
+    return `@"${insertPath}" `
+  }
+  return `@${insertPath} `
+}
+
+function pickMention(entry: PathMentionEntry): void {
+  const trigger = mentionTrigger.value
+  if (!trigger) return
+
+  const before = text.value.slice(0, trigger.start)
+  const after = text.value.slice(trigger.end)
+
+  if (entry.kind === 'directory') {
+    const cleanDir = entry.insertPath.replace(/\/+$/, '')
+    const replacement = `@${cleanDir}/`
+    const nextValue = `${before}${replacement}${after}`
+    const nextCursor = before.length + replacement.length
+    text.value = nextValue
+    cursorPos.value = nextCursor
+    mentionDismissed.value = false
+    void nextTick(() => {
+      resize()
+      focusInput()
+      inputEl.value?.setSelectionRange(nextCursor, nextCursor)
+    })
+    return
+  }
+
+  // File selected: insert `@<path> ` (with trailing space unless already followed by whitespace)
+  const rawToken = formatMentionFileToken(entry.insertPath)
+  const replacement = /^\s/.test(after) ? rawToken.trimEnd() : rawToken
+  const nextValue = `${before}${replacement}${after}`
+  const nextCursor = before.length + replacement.length
+  text.value = nextValue
+  cursorPos.value = nextCursor
+  mentionDismissed.value = true
+  void nextTick(() => {
+    resize()
+    focusInput()
+    inputEl.value?.setSelectionRange(nextCursor, nextCursor)
   })
 }
 
 function onKeydown(event: KeyboardEvent): void {
-  if (popupOpen.value) {
+  // Never intercept or submit while an IME composition session is active.
+  if (event.isComposing || isComposing.value) return
+
+  if (slashPopupOpen.value) {
     if (event.key === 'ArrowDown') {
       event.preventDefault()
       activeIndex.value = (activeIndex.value + 1) % filteredCommands.value.length
@@ -345,7 +613,7 @@ function onKeydown(event: KeyboardEvent): void {
       dismissed.value = true
       return
     }
-    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+    if ((event.key === 'Enter' && !event.shiftKey) || event.key === 'Tab') {
       event.preventDefault()
       const command = filteredCommands.value[activeIndex.value]
       if (command) pickCommand(command)
@@ -353,8 +621,40 @@ function onKeydown(event: KeyboardEvent): void {
     }
   }
 
-  // Never submit while an IME composition session is committing.
-  if (event.isComposing) return
+  if (mentionPopupOpen.value) {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      if (mentionItems.value.length > 0) {
+        mentionActiveIndex.value = (mentionActiveIndex.value + 1) % mentionItems.value.length
+      }
+      return
+    }
+    if (event.key === 'ArrowUp') {
+      event.preventDefault()
+      const len = mentionItems.value.length
+      if (len > 0) {
+        mentionActiveIndex.value = (mentionActiveIndex.value - 1 + len) % len
+      }
+      return
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      mentionDismissed.value = true
+      return
+    }
+    if ((event.key === 'Enter' && !event.shiftKey) || event.key === 'Tab') {
+      const entry = mentionItems.value[mentionActiveIndex.value]
+      if (entry) {
+        event.preventDefault()
+        pickMention(entry)
+        return
+      }
+      if (event.key === 'Tab') {
+        event.preventDefault()
+        return
+      }
+    }
+  }
 
   if (event.key === 'Enter' && !event.shiftKey) {
     event.preventDefault()
@@ -522,7 +822,7 @@ function onKeydown(event: KeyboardEvent): void {
 }
 .composer-stop:hover { background: var(--bg-hover); }
 
-/* slash command popup */
+/* slash command & @ mention popup */
 .slash-popup {
   position: absolute;
   left: max(var(--space-6), calc((100% - 920px) / 2));
@@ -561,5 +861,72 @@ function onKeydown(event: KeyboardEvent): void {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.mention-popup {
+  display: flex;
+  flex-direction: column;
+  max-height: 296px;
+  overflow: hidden;
+  padding: 0;
+}
+.mention-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: var(--text-2xs);
+  color: var(--text-faint);
+}
+.mention-header-title {
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+.mention-header-nav {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mention-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px;
+}
+.mention-status {
+  padding: 12px 12px;
+  font-size: var(--text-xs);
+  color: var(--text-faint);
+  text-align: center;
+}
+.mention-item {
+  align-items: center;
+  padding: 6px 10px;
+}
+.mention-icon {
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+.mention-icon.is-dir {
+  color: var(--accent-strong);
+}
+.mention-name {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  color: var(--text-primary);
+}
+.mention-path {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
 }
 </style>
