@@ -149,28 +149,10 @@ function openMirAssistant(): void {
   remoteStore.activate()
 }
 
-// Mount each browser project's panel lazily on first activation, then keep it
-// alive across switches. If a panel were unmounted (v-if) its <webview> guests
-// would be destroyed, forcing a fresh reload on return — which lets SSO/redirects
-// jump to a different page.
-const browserPanelMounted = ref<Record<string, boolean>>({})
-watch(() => browserStore.activeProjectId, (v) => {
-  if (v) browserPanelMounted.value = { ...browserPanelMounted.value, [v]: true }
-})
-const mountedBrowserProjects = computed(() =>
-  browserStore.projects.filter(p => browserPanelMounted.value[p.id])
-)
-// Drop stale mount flags for removed browser projects (the computed filter
-// already unmounts their panels; this just keeps the record clean).
-watch(() => browserStore.projects.map(p => p.id), (ids) => {
-  const alive = new Set(ids)
-  const stale = Object.keys(browserPanelMounted.value).filter(k => !alive.has(k))
-  if (stale.length) {
-    const next = { ...browserPanelMounted.value }
-    for (const k of stale) delete next[k]
-    browserPanelMounted.value = next
-  }
-})
+// Pre-mount all browser panels and standalone web pages on startup so their
+// <webview> guests load immediately (enabling background notifications / badges
+// and instant switching), and keep them alive across switches via visibility.
+const mountedBrowserProjects = computed(() => browserStore.projects)
 
 // Collect all non-browser tabs across ALL projects, so KeepAlive never evicts them
 // when switching between projects
@@ -212,42 +194,43 @@ const selectedWebPage = computed(() => {
   return webPageStore.webPages.find(w => w.id === webPageStore.selectedWebPageId) ?? null
 })
 
-// Keep a BrowserTab per web page so switching doesn't reload the webview
+// Keep a BrowserTab per web page so switching doesn't reload the webview, and
+// pre-populate for all configured web pages on startup so they load right away.
 const standaloneTabCache = ref<Record<string, {
   id: string; projectId: string; type: 'browser'; title: string; browserUrl: string
 }>>({})
 
-watch(selectedWebPage, (wp) => {
-  if (wp && !standaloneTabCache.value[wp.id]) {
-    standaloneTabCache.value = {
-      ...standaloneTabCache.value,
-      [wp.id]: {
+watch(() => webPageStore.webPages, (pages) => {
+  let changed = false
+  const next = { ...standaloneTabCache.value }
+  const alive = new Set<string>()
+  for (const wp of pages) {
+    alive.add(wp.id)
+    if (!next[wp.id]) {
+      next[wp.id] = {
         id: `standalone-browser-${wp.id}`,
         projectId: '',
         type: 'browser',
         title: wp.title,
         browserUrl: wp.url
       }
+      changed = true
     }
   }
+  for (const k of Object.keys(next)) {
+    if (!alive.has(k)) {
+      delete next[k]
+      changed = true
+    }
+  }
+  if (changed) standaloneTabCache.value = next
+}, { immediate: true, deep: true })
+
+watch(selectedWebPage, (wp) => {
   // Sync navBus when switching to an already-cached page so TitleBar updates
   if (wp) {
     standaloneNavBus.url = wp.url
     standaloneNavBus.isLoading = false
-  }
-})
-
-// Prune cached standalone BrowserTabs whose web page was removed from the
-// sidebar. Without this, every removed web page keeps its <webview> guest
-// process mounted forever (a full Chromium renderer per leaked page).
-// (Selection reset is handled by webPageStore.removeWebPage itself.)
-watch(() => webPageStore.webPages.map(w => w.id), (ids) => {
-  const alive = new Set(ids)
-  const stale = Object.keys(standaloneTabCache.value).filter(k => !alive.has(k))
-  if (stale.length) {
-    const next = { ...standaloneTabCache.value }
-    for (const k of stale) delete next[k]
-    standaloneTabCache.value = next
   }
 })
 
