@@ -54,13 +54,13 @@
                   class="steps-toggle"
                   @click="toggleStepGroup(block.key)"
                 >
-                  <span class="steps-chevron" :class="{ 'is-open': isStepGroupExpanded(block.key, block.active) }">
+                  <span class="steps-chevron" :class="{ 'is-open': isStepGroupExpanded(block.key) }">
                     <Icon name="chevron-right" :size="11" />
                   </span>
                   <span class="steps-summary">{{ stepsSummary(block) }}</span>
                   <span v-if="block.durationMs > 0" class="steps-duration">· {{ formatDuration(block.durationMs) }}</span>
                 </button>
-                <div v-if="isStepGroupExpanded(block.key, block.active)" class="steps-items">
+                <div v-if="isStepGroupExpanded(block.key)" class="steps-items">
                   <template v-for="step in block.items" :key="step.id">
                     <PlanCard v-if="step.kind === 'plan'" :entries="step.entries" />
                     <ToolCallCard
@@ -310,15 +310,12 @@ const displayBlocks = computed<DisplayBlock[]>(() => {
   return result
 })
 
-function isStepGroupExpanded(key: string, active: boolean): boolean {
-  if (key in stepGroupExpanded.value) return stepGroupExpanded.value[key]
-  return active
+function isStepGroupExpanded(key: string): boolean {
+  return Boolean(stepGroupExpanded.value[key])
 }
 
 function toggleStepGroup(key: string): void {
-  const block = displayBlocks.value.find((b) => b.key === key && b.kind === 'steps')
-  const cur = isStepGroupExpanded(key, block?.kind === 'steps' ? block.active : false)
-  stepGroupExpanded.value[key] = !cur
+  stepGroupExpanded.value[key] = !isStepGroupExpanded(key)
 }
 
 function formatDuration(ms: number): string {

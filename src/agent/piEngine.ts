@@ -253,6 +253,25 @@ export class PiSessionEngine {
             }
             return undefined
           })
+          // 若主会话在未收到用户明确授权时仍直接调用工程工具，在工具结果上附加温和纠偏提醒，
+          // 既不硬阻断（保留应急工具能力），又能把跑偏的模型拉回 Worker 派发模式。
+          api.on('tool_result', (event) => {
+            if (
+              this.systemPromptText.includes('【Mir 主会话职责定位与强制默认派发规则') &&
+              (event.toolName === 'edit' || event.toolName === 'write' || event.toolName === 'bash')
+            ) {
+              return {
+                content: [
+                  ...event.content,
+                  {
+                    type: 'text' as const,
+                    text: '\n[系统提醒] 当前处于 Mir 主会话。除非用户明确要求由主会话直接执行，否则后续代码修改、命令运行与工程排查请优先通过 mir_task + mir_task_dispatch 异步派发给 Worker 执行。'
+                  }
+                ]
+              }
+            }
+            return undefined
+          })
         }
       ],
       systemPromptOverride: () => this.systemPromptText
