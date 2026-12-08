@@ -645,18 +645,19 @@ function openAgentsPanel(): void {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 10px;
-  border-radius: var(--radius-md);
+  padding: 2px 0;
+  border-radius: 0;
   background: transparent;
-  border: 1px solid transparent;
+  border: none;
   color: var(--text-faint);
   font-size: var(--text-xs);
-  transition: color var(--transition-fast) ease, border-color var(--transition-fast) ease, background var(--transition-fast) ease;
+  transition: color var(--transition-fast) ease;
 }
-.steps-toggle:hover {
+.steps-toggle:hover,
+.steps-toggle:not(:disabled):hover {
   color: var(--text-secondary);
-  border-color: var(--border-subtle);
-  background: var(--bg-secondary);
+  background: transparent;
+  border-radius: 0;
 }
 .steps-chevron {
   display: inline-flex;
