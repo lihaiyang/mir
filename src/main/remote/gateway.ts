@@ -1,8 +1,12 @@
 /**
  * 远程控制网关（Remote Gateway）：
  *
- * 将手机端（QQ 机器人等）消息路由到 MIR 的 ACP 会话（默认使用 mir-harness），
- * 聚合流式输出并同步推送权限审批请求到手机。
+ * 将手机端 / IM 通道（QQ 机器人、飞书机器人、微信 Claw、Web 控制台）消息统一路由到 MIR 的 ACP 主会话
+ * （默认使用 mir-harness），共用：
+ * - primarySessionId 主会话锚点与生命周期管理
+ * - 斜杠命令（/help /status /stop /new /clear /cd /agent）
+ * - 权限审批转发与文本快速回复（1/2/3/y/n）
+ * - 任务唤醒通知与后台调度推送（sendRemoteNotice）
  */
 import { existsSync, mkdirSync, readdirSync, rmdirSync } from 'node:fs'
 import os from 'node:os'
@@ -10,11 +14,15 @@ import { basename, join, resolve } from 'node:path'
 import type { AcpEvent, AcpPermissionRequest } from '../../shared/acp'
 import {
   DEFAULT_REMOTE_CONFIG,
+  type FeishuBotConfigInput,
+  type FeishuBotStatusView,
   type QqBotStatusView,
   type RemoteConfig,
   type RemoteEvent,
   type RemoteStateSnapshot,
-  type WebTunnelStatusView
+  type WebTunnelStatusView,
+  type WechatClawCredsInput,
+  type WechatClawStatusView
 } from '../../shared/remote'
 import { getStore } from '../store'
 import { loadChatItems } from '../acp/chatStore'
@@ -32,19 +40,32 @@ import {
   respondPermission,
   submitInput
 } from '../acp/sessionManager'
+import { FeishuBotService, type FeishuBotCreds, type FeishuInboundMessage } from './feishuBot'
 import { QqBotService, type QqBotCreds, type QqInboundMessage } from './qqBot'
 import { WebConsoleService } from './webConsole'
+import { WechatClawService, type WechatClawCreds, type WechatInboundMessage } from './wechatClaw'
 
 const STORE_CONFIG_KEY = 'remote.config'
 const STORE_QQ_CREDS_KEY = 'remote.qqCreds'
+const STORE_FEISHU_CREDS_KEY = 'remote.feishuCreds'
+const STORE_WECHAT_CREDS_KEY = 'remote.wechatCreds'
 const STORE_BINDING_KEY = 'remote.binding'
 const STORE_WEB_TOKEN_KEY = 'remote.webToken'
 
 type RemoteEventSink = (event: RemoteEvent) => void
 
+type RemoteChannelTag = 'QQ' | '飞书' | '微信' | 'Web'
+
+interface RemoteChannelAdapter {
+  tag: RemoteChannelTag
+  reply: (text: string) => Promise<void>
+  beginTyping?: () => void
+  stopTyping?: () => void
+}
+
 interface ActiveBinding {
   sessionId: string
-  /** 全局唯一 Mir 主会话 ID（始终作为默认入口、QQ/Web 锚点与任务唤醒归口） */
+  /** 全局唯一 Mir 主会话 ID（始终作为默认入口、远程消息锚点与任务唤醒归口） */
   primarySessionId: string
   agentId: string
   cwd: string
@@ -205,6 +226,35 @@ const qqBot = new QqBotService({
   }
 })
 
+const feishuBot = new FeishuBotService({
+  loadCreds: () => (getStore().get(STORE_FEISHU_CREDS_KEY) as FeishuBotCreds | undefined) ?? null,
+  saveCreds: (creds) => {
+    if (creds) getStore().set(STORE_FEISHU_CREDS_KEY, creds)
+    else getStore().delete(STORE_FEISHU_CREDS_KEY)
+  },
+  onStatusChange: (status) => {
+    emitRemoteEvent({ type: 'feishu-status', status })
+  },
+  onInboundMessage: async (msg) => {
+    await handleFeishuInbound(msg)
+  }
+})
+
+const wechatClaw = new WechatClawService({
+  loadCreds: () => (getStore().get(STORE_WECHAT_CREDS_KEY) as WechatClawCreds | undefined) ?? null,
+  saveCreds: (creds) => {
+    if (creds) getStore().set(STORE_WECHAT_CREDS_KEY, creds)
+    else getStore().delete(STORE_WECHAT_CREDS_KEY)
+  },
+  isOwnerOnly: () => loadConfig().ownerOnly,
+  onStatusChange: (status) => {
+    emitRemoteEvent({ type: 'wechat-status', status })
+  },
+  onInboundMessage: async (msg) => {
+    await handleWechatInbound(msg)
+  }
+})
+
 const webConsole = new WebConsoleService({
   loadToken: () => String(getStore().get(STORE_WEB_TOKEN_KEY) || ''),
   saveToken: (token) => {
@@ -353,6 +403,15 @@ async function ensureActiveSession(forceNewBranch = false): Promise<string> {
   return ensurePrimarySession()
 }
 
+function broadcastToAllChannels(text: string): void {
+  const clean = text.trim()
+  if (!clean) return
+  void qqBot.sendText(clean).catch(() => {})
+  void feishuBot.sendText(clean).catch(() => {})
+  void wechatClaw.sendText(clean).catch(() => {})
+  webConsole.broadcast({ type: 'notice', text: clean })
+}
+
 function formatPermissionPrompt(req: AcpPermissionRequest): string {
   const title = req.toolCall.title || '工具调用'
   const lines = [`🔐 权限请求：${title}`]
@@ -363,7 +422,7 @@ function formatPermissionPrompt(req: AcpPermissionRequest): string {
   return lines.join('\n')
 }
 
-function tryResolvePermissionFromText(text: string): boolean {
+function tryResolvePermissionFromText(text: string, channel?: RemoteChannelAdapter): boolean {
   const current = pendingRemotePermissions[0]
   if (!current) return false
   const lower = text.trim().toLowerCase()
@@ -383,29 +442,37 @@ function tryResolvePermissionFromText(text: string): boolean {
   const chosen = current.options[optionIndex]
   pendingRemotePermissions.shift()
   respondPermission(current.requestId, chosen.optionId)
-  void qqBot.sendText(`✅ 已选择：${chosen.name}`)
+  if (channel) {
+    void channel.reply(`✅ 已选择：${chosen.name}`).catch(() => {})
+  } else {
+    broadcastToAllChannels(`✅ 已选择：${chosen.name}`)
+  }
   return true
 }
 
-async function handleQqInbound(msg: QqInboundMessage): Promise<void> {
-  const text = msg.text.trim()
+/**
+ * 所有远程通道共用的入站消息路由与斜杠命令处理器。
+ */
+async function handleRemoteInbound(rawText: string, channel: RemoteChannelAdapter): Promise<void> {
+  const text = rawText.trim()
+  if (!text) return
 
   // 1. 优先检查是否有挂起的权限请求等待确认
-  if (tryResolvePermissionFromText(text)) return
+  if (tryResolvePermissionFromText(text, channel)) return
 
-  // 2. 内置远程控制指令
+  // 2. 统一斜杠指令
   if (text === '/help' || text === '/?') {
-    await qqBot.sendText(
+    await channel.reply(
       [
         '🤖 MIR 远程控制指令：',
-        '/status - 查看当前会话与工作区',
-        '/new - 新建会话',
+        '/status - 查看当前会话、工作区与在线通道',
+        '/new - 新建支线会话',
+        '/clear - 重置并新建主会话',
         '/stop - 中止当前执行',
         '/cd <路径> - 切换工作区目录并新建会话',
         '/agent <id> - 切换 Agent（默认 mir-harness）',
         '直接发送文字即可与 mir-harness 对话。'
-      ].join('\n'),
-      msg.peer
+      ].join('\n')
     )
     return
   }
@@ -414,14 +481,19 @@ async function handleQqInbound(msg: QqInboundMessage): Promise<void> {
     const cfg = loadConfig()
     const cwd = activeBinding.cwd || '(待新建)'
     const primaryId = activeBinding.primarySessionId || activeBinding.sessionId
-    await qqBot.sendText(
+    const channels: string[] = []
+    if (qqBot.statusView().ready) channels.push('QQ')
+    if (feishuBot.statusView().ready) channels.push('飞书')
+    if (wechatClaw.statusView().ready) channels.push('微信Claw')
+    if (webConsole.statusView().running) channels.push('Web')
+    await channel.reply(
       [
         `📡 Agent：${activeBinding.agentId || cfg.defaultAgentId}`,
         `📁 工作区：${cwd}`,
         `💬 主会话：${primaryId || '未创建（发消息自动创建）'}`,
+        `🔗 在线通道：${channels.length ? channels.join(' / ') : '无'}`,
         `⏳ 待确认权限：${pendingRemotePermissions.length}`
-      ].join('\n'),
-      msg.peer
+      ].join('\n')
     )
     return
   }
@@ -429,33 +501,48 @@ async function handleQqInbound(msg: QqInboundMessage): Promise<void> {
   if (text === '/stop') {
     const targetSessionId = activeBinding.primarySessionId || activeBinding.sessionId
     if (!targetSessionId) {
-      await qqBot.sendText('当前没有运行中的主会话。', msg.peer)
+      await channel.reply('当前没有运行中的主会话。')
       return
     }
     await cancelPrompt(targetSessionId)
-    qqBot.stopAllTyping()
-    await qqBot.sendText('⏹ 已发送中止指令。', msg.peer)
+    channel.stopTyping?.()
+    await channel.reply('⏹ 已发送中止指令。')
     return
   }
 
   if (text === '/new') {
     const sessionId = await ensureActiveSession(true)
-    await qqBot.sendText(
-      `✨ 已新建会话（${activeBinding.agentId} @ ${basename(activeBinding.cwd)}）\nID: ${sessionId.slice(0, 12)}`,
-      msg.peer
+    await channel.reply(
+      `✨ 已新建会话（${activeBinding.agentId} @ ${basename(activeBinding.cwd)}）\nID: ${sessionId.slice(0, 12)}`
     )
+    return
+  }
+
+  if (text === '/clear') {
+    const cfg = loadConfig()
+    const targetAgent = activeBinding.agentId || cfg.defaultAgentId || 'mir-harness'
+    const cwd = activeBinding.cwd || getAssistantWorkspace()
+    const created = await createSession(targetAgent, cwd, { role: 'assistant-main' })
+    saveBinding({
+      sessionId: created.sessionId,
+      primarySessionId: created.sessionId,
+      agentId: created.agentId,
+      cwd: created.cwd
+    })
+    emitRemoteEvent({ type: 'qq-status', status: qqBot.statusView() })
+    await channel.reply(`🧹 已清空上下文并开启新主会话：${created.sessionId.slice(0, 12)}`)
     return
   }
 
   if (text.startsWith('/cd ')) {
     const targetDir = text.slice(4).trim()
     if (!targetDir || !existsSync(targetDir)) {
-      await qqBot.sendText(`❌ 目录不存在：${targetDir || '(空)'}`, msg.peer)
+      await channel.reply(`❌ 目录不存在：${targetDir || '(空)'}`)
       return
     }
     saveBinding({ ...activeBinding, cwd: targetDir, sessionId: '' })
     await ensureActiveSession(true)
-    await qqBot.sendText(`📁 已切换工作区到：${targetDir}，并创建新会话。`, msg.peer)
+    await channel.reply(`📁 已切换工作区到：${targetDir}，并创建新会话。`)
     return
   }
 
@@ -463,12 +550,12 @@ async function handleQqInbound(msg: QqInboundMessage): Promise<void> {
     const nextAgent = text.slice(7).trim()
     const available = getAcpConfig().agents.map((a) => a.id)
     if (!available.includes(nextAgent)) {
-      await qqBot.sendText(`❌ 未找到 Agent「${nextAgent}」，可用：${available.join(', ')}`, msg.peer)
+      await channel.reply(`❌ 未找到 Agent「${nextAgent}」，可用：${available.join(', ')}`)
       return
     }
     saveBinding({ ...activeBinding, agentId: nextAgent, sessionId: '' })
     await ensureActiveSession(true)
-    await qqBot.sendText(`🤖 已切换到 Agent：${nextAgent}`, msg.peer)
+    await channel.reply(`🤖 已切换到 Agent：${nextAgent}`)
     return
   }
 
@@ -476,110 +563,64 @@ async function handleQqInbound(msg: QqInboundMessage): Promise<void> {
   try {
     const sessionId = await ensurePrimarySession()
     bufferedText.set(sessionId, '')
+    const displayTag = `[${channel.tag}] ${text}`
     emitAcpEvent({
       type: 'session-update',
       sessionId,
       update: {
         sessionUpdate: 'user_message_chunk',
-        content: { type: 'text', text: `[QQ] ${text}` }
+        content: { type: 'text', text: displayTag }
       }
     })
-    webConsole.broadcast({ type: 'user', text: `[QQ] ${text}` })
-    qqBot.beginTyping(msg.peer)
+    webConsole.broadcast({ type: 'user', text: channel.tag === 'Web' ? text : displayTag })
+    channel.beginTyping?.()
+
     // 手机端同样可以随时插话：Agent 忙时不会拒绝，而是自己决定打断 / 插话 / 排队
     const result = await submitInput(sessionId, [{ type: 'text', text }], 'auto')
     if (result.disposition !== 'started') {
       const note = result.note ?? '已收到'
-      void qqBot.sendText(`↩️ ${note}`, msg.peer)
-      webConsole.broadcast({ type: 'notice', text: `↩️ ${note}` })
+      void channel.reply(`↩️ ${note}`).catch(() => {})
+      if (channel.tag !== 'Web') {
+        webConsole.broadcast({ type: 'notice', text: `↩️ ${note}` })
+      }
     }
   } catch (error) {
-    qqBot.stopAllTyping()
+    channel.stopTyping?.()
     const errMsg = error instanceof Error ? error.message : String(error)
-    await qqBot.sendText(`❌ 执行失败：${errMsg}`, msg.peer)
+    await channel.reply(`❌ 执行失败：${errMsg}`)
   }
 }
 
+async function handleQqInbound(msg: QqInboundMessage): Promise<void> {
+  await handleRemoteInbound(msg.text, {
+    tag: 'QQ',
+    reply: (text) => qqBot.sendText(text, msg.peer),
+    beginTyping: () => qqBot.beginTyping(msg.peer),
+    stopTyping: () => qqBot.stopAllTyping()
+  })
+}
+
+async function handleFeishuInbound(msg: FeishuInboundMessage): Promise<void> {
+  await handleRemoteInbound(msg.text, {
+    tag: '飞书',
+    reply: (text) => feishuBot.sendText(text, msg.peer)
+  })
+}
+
+async function handleWechatInbound(msg: WechatInboundMessage): Promise<void> {
+  await handleRemoteInbound(msg.text, {
+    tag: '微信',
+    reply: (text) => wechatClaw.sendText(text, msg.peer)
+  })
+}
+
 async function handleWebInbound(text: string): Promise<void> {
-  if (tryResolvePermissionFromText(text)) return
-
-  if (text === '/help' || text === '/?') {
-    webConsole.broadcast({
-      type: 'notice',
-      text: '指令：/status | /new | /stop | /cd <路径> | /agent <id>，直接发文字即可与 mir-harness 对话。'
-    })
-    return
-  }
-
-  if (text === '/status') {
-    const cfg = loadConfig()
-    const cwd = activeBinding.cwd || '(待新建)'
-    webConsole.broadcast({
-      type: 'notice',
-      text: `Agent：${activeBinding.agentId || cfg.defaultAgentId} | 工作区：${cwd} | 待确认权限：${pendingRemotePermissions.length}`
-    })
-    return
-  }
-
-  if (text === '/stop') {
-    if (!activeBinding.sessionId) {
-      webConsole.broadcast({ type: 'notice', text: '当前没有运行中的会话。' })
-      return
-    }
-    await cancelPrompt(activeBinding.sessionId)
-    webConsole.broadcast({ type: 'notice', text: '⏹ 已发送中止指令。' })
-    return
-  }
-
-  if (text === '/new') {
-    const sessionId = await ensureActiveSession(true)
-    webConsole.broadcast({
-      type: 'notice',
-      text: `✨ 已新建会话（${activeBinding.agentId} @ ${basename(activeBinding.cwd)}）[${sessionId.slice(0, 12)}]`
-    })
-    return
-  }
-
-  if (text.startsWith('/cd ')) {
-    const targetDir = text.slice(4).trim()
-    if (!targetDir || !existsSync(targetDir)) {
-      webConsole.broadcast({ type: 'notice', text: `❌ 目录不存在：${targetDir || '(空)'}` })
-      return
-    }
-    saveBinding({ ...activeBinding, cwd: targetDir, sessionId: '' })
-    await ensureActiveSession(true)
-    webConsole.broadcast({ type: 'notice', text: `📁 已切换工作区到：${targetDir}` })
-    return
-  }
-
-  if (text.startsWith('/agent ')) {
-    const nextAgent = text.slice(7).trim()
-    const available = getAcpConfig().agents.map((a) => a.id)
-    if (!available.includes(nextAgent)) {
-      webConsole.broadcast({ type: 'notice', text: `❌ 未找到 Agent「${nextAgent}」` })
-      return
-    }
-    saveBinding({ ...activeBinding, agentId: nextAgent, sessionId: '' })
-    await ensureActiveSession(true)
-    webConsole.broadcast({ type: 'notice', text: `🤖 已切换到 Agent：${nextAgent}` })
-    return
-  }
-
-  const sessionId = await ensurePrimarySession()
-  bufferedText.set(sessionId, '')
-  emitAcpEvent({
-    type: 'session-update',
-    sessionId,
-    update: {
-      sessionUpdate: 'user_message_chunk',
-      content: { type: 'text', text: `[Web] ${text}` }
+  await handleRemoteInbound(text, {
+    tag: 'Web',
+    reply: async (replyText) => {
+      webConsole.broadcast({ type: 'notice', text: replyText })
     }
   })
-  webConsole.broadcast({ type: 'user', text })
-  const result = await submitInput(sessionId, [{ type: 'text', text }], 'auto')
-  if (result.disposition !== 'started') {
-    webConsole.broadcast({ type: 'notice', text: `↩️ ${result.note ?? '已收到'}` })
-  }
 }
 
 function onAcpEvent(event: AcpEvent): void {
@@ -602,16 +643,24 @@ function onAcpEvent(event: AcpEvent): void {
     const reply = bufferedText.get(event.sessionId) ?? ''
     bufferedText.delete(event.sessionId)
     if (event.error) {
-      void qqBot.sendText(`❌ 本轮出错：${event.error}`)
+      const errText = `❌ 本轮出错：${event.error}`
+      void qqBot.sendText(errText).catch(() => {})
+      void feishuBot.sendText(errText).catch(() => {})
+      void wechatClaw.sendText(errText).catch(() => {})
     } else if (reply.trim()) {
-      void qqBot.sendText(reply)
+      void qqBot.sendText(reply).catch(() => {})
+      void feishuBot.sendText(reply).catch(() => {})
+      void wechatClaw.sendText(reply).catch(() => {})
     }
     return
   }
 
   if (event.type === 'permission-request' && event.request.sessionId === primarySessionId) {
     pendingRemotePermissions.push(event.request)
-    void qqBot.sendText(formatPermissionPrompt(event.request))
+    const promptText = formatPermissionPrompt(event.request)
+    void qqBot.sendText(promptText).catch(() => {})
+    void feishuBot.sendText(promptText).catch(() => {})
+    void wechatClaw.sendText(promptText).catch(() => {})
     return
   }
 
@@ -634,6 +683,8 @@ export function initRemoteGateway(): void {
   if (cfg.autoConnect) {
     setTimeout(() => {
       void qqBot.autoStart()
+      void feishuBot.autoStart()
+      void wechatClaw.autoStart()
     }, 1500).unref?.()
   }
 }
@@ -643,12 +694,16 @@ export function shutdownRemoteGateway(): void {
   disposeAcpListener = null
   webConsole.stop()
   qqBot.shutdown()
+  feishuBot.shutdown()
+  wechatClaw.shutdown()
 }
 
 export function getRemoteState(): RemoteStateSnapshot {
   return {
     config: loadConfig(),
     qq: qqBot.statusView(),
+    feishu: feishuBot.statusView(),
+    wechat: wechatClaw.statusView(),
     web: webConsole.statusView()
   }
 }
@@ -658,7 +713,7 @@ export function setRemoteConfig(patch: Partial<RemoteConfig>): RemoteStateSnapsh
   if (patch.defaultAgentId && !activeBinding.sessionId) {
     saveBinding({ ...activeBinding, agentId: config.defaultAgentId })
   }
-  return { config, qq: qqBot.statusView(), web: webConsole.statusView() }
+  return getRemoteState()
 }
 
 export function startQqBotLogin(): Promise<QqBotStatusView> {
@@ -667,6 +722,45 @@ export function startQqBotLogin(): Promise<QqBotStatusView> {
 
 export function logoutQqBot(): Promise<QqBotStatusView> {
   return qqBot.logout()
+}
+
+export function saveFeishuBotConfig(input: FeishuBotConfigInput): Promise<FeishuBotStatusView> {
+  return feishuBot.saveConfig(input)
+}
+
+export function startFeishuBot(): Promise<FeishuBotStatusView> {
+  return feishuBot.start()
+}
+
+export function stopFeishuBot(): FeishuBotStatusView {
+  return feishuBot.stop()
+}
+
+export function clearFeishuBotConfig(): Promise<FeishuBotStatusView> {
+  return feishuBot.clearConfig()
+}
+
+export function startWechatClawQrLogin(options?: {
+  baseUrl?: string
+  botType?: string
+}): Promise<WechatClawStatusView> {
+  return wechatClaw.startQrLogin(options)
+}
+
+export function saveWechatClawConfig(input: WechatClawCredsInput): Promise<WechatClawStatusView> {
+  return wechatClaw.saveManualConfig(input)
+}
+
+export function startWechatClaw(): Promise<WechatClawStatusView> {
+  return wechatClaw.start()
+}
+
+export function stopWechatClaw(): WechatClawStatusView {
+  return wechatClaw.stop()
+}
+
+export function logoutWechatClaw(): Promise<WechatClawStatusView> {
+  return wechatClaw.logout()
 }
 
 export function ensureRemoteSession(): Promise<string> {
@@ -779,8 +873,5 @@ export function getActiveAssistantSessionId(): string {
 }
 
 export function sendRemoteNotice(text: string): void {
-  const clean = text.trim()
-  if (!clean) return
-  void qqBot.sendText(clean).catch(() => {})
-  webConsole.broadcast({ type: 'notice', text: clean })
+  broadcastToAllChannels(text)
 }

@@ -39,7 +39,15 @@ import {
   setPluginEnabled,
   uninstallPlugin
 } from '../plugins'
-import { getRemoteState, startWebTunnel, stopWebTunnel } from '../remote/gateway'
+import {
+  getRemoteState,
+  startFeishuBot,
+  startWebTunnel,
+  startWechatClaw,
+  stopFeishuBot,
+  stopWebTunnel,
+  stopWechatClaw
+} from '../remote/gateway'
 import {
   applyUpdate,
   checkForUpdateNow,
@@ -879,11 +887,15 @@ const TOOLS: ToolDescriptor[] = [
   },
   {
     name: 'mir_remote_control',
-    description: '查看远程控制（QQ 机器人与 Web 隧道）当前状态，或启停手机 Web 控制台隧道。',
+    description:
+      '查看远程控制（QQ 机器人 / 飞书机器人 / 微信 Claw / Web 隧道）当前状态，或启停手机 Web 控制台隧道、飞书机器人、微信 Claw。',
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['status', 'start_web', 'stop_web'] }
+        action: {
+          type: 'string',
+          enum: ['status', 'start_web', 'stop_web', 'start_feishu', 'stop_feishu', 'start_wechat', 'stop_wechat']
+        }
       },
       required: ['action']
     }
@@ -1620,6 +1632,10 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
         if (action === 'status') return okText(getRemoteState())
         if (action === 'start_web') return okText(await startWebTunnel())
         if (action === 'stop_web') return okText(stopWebTunnel())
+        if (action === 'start_feishu') return okText(await startFeishuBot())
+        if (action === 'stop_feishu') return okText(stopFeishuBot())
+        if (action === 'start_wechat') return okText(await startWechatClaw())
+        if (action === 'stop_wechat') return okText(stopWechatClaw())
         return errText(`未知远程控制操作：${action}`)
       }
       case 'mir_schedule': {

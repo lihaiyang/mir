@@ -3,14 +3,19 @@
  */
 import { BrowserWindow, ipcMain } from 'electron'
 import type {
+  FeishuBotConfigInput,
+  FeishuBotStatusView,
   QqBotStatusView,
   RemoteConfig,
   RemoteEvent,
   RemoteStateSnapshot,
-  WebTunnelStatusView
+  WebTunnelStatusView,
+  WechatClawCredsInput,
+  WechatClawStatusView
 } from '../../shared/remote'
 import {
   archiveRemoteSession,
+  clearFeishuBotConfig,
   createNewRemoteSession,
   deleteRemoteSession,
   ensureRemoteSession,
@@ -18,13 +23,21 @@ import {
   initRemoteGateway,
   installCloudflaredBin,
   logoutQqBot,
+  logoutWechatClaw,
   rotateWebTunnelToken,
+  saveFeishuBotConfig,
+  saveWechatClawConfig,
   setRemoteConfig,
   setRemoteEventSink,
   shutdownRemoteGateway,
+  startFeishuBot,
   startQqBotLogin,
   startWebTunnel,
+  startWechatClaw,
+  startWechatClawQrLogin,
+  stopFeishuBot,
   stopWebTunnel,
+  stopWechatClaw,
   switchRemoteSession
 } from './gateway'
 
@@ -51,6 +64,23 @@ export function registerRemoteIpc(): void {
   )
   ipcMain.handle('remote:qq-login', (): Promise<QqBotStatusView> => startQqBotLogin())
   ipcMain.handle('remote:qq-logout', (): Promise<QqBotStatusView> => logoutQqBot())
+  ipcMain.handle('remote:feishu-save', (_e, input: FeishuBotConfigInput): Promise<FeishuBotStatusView> =>
+    saveFeishuBotConfig(input)
+  )
+  ipcMain.handle('remote:feishu-start', (): Promise<FeishuBotStatusView> => startFeishuBot())
+  ipcMain.handle('remote:feishu-stop', (): FeishuBotStatusView => stopFeishuBot())
+  ipcMain.handle('remote:feishu-clear', (): Promise<FeishuBotStatusView> => clearFeishuBotConfig())
+  ipcMain.handle(
+    'remote:wechat-qr-login',
+    (_e, opts?: { baseUrl?: string; botType?: string }): Promise<WechatClawStatusView> =>
+      startWechatClawQrLogin(opts)
+  )
+  ipcMain.handle('remote:wechat-save', (_e, input: WechatClawCredsInput): Promise<WechatClawStatusView> =>
+    saveWechatClawConfig(input)
+  )
+  ipcMain.handle('remote:wechat-start', (): Promise<WechatClawStatusView> => startWechatClaw())
+  ipcMain.handle('remote:wechat-stop', (): WechatClawStatusView => stopWechatClaw())
+  ipcMain.handle('remote:wechat-logout', (): Promise<WechatClawStatusView> => logoutWechatClaw())
   ipcMain.handle('remote:ensure-session', (): Promise<string> => ensureRemoteSession())
   ipcMain.handle('remote:new-session', (): Promise<string> => createNewRemoteSession())
   ipcMain.handle('remote:switch-session', (_e, sessionId: string): Promise<string> =>
