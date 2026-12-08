@@ -23,6 +23,7 @@ import type {
   AcpSessionDetail,
   AcpStateSnapshot,
   AcpSubmitInputResult,
+  AcpTokenStatsSummary,
   AcpTrafficEntry,
   SessionConfigOption
 } from '../../shared/acp'
@@ -30,6 +31,7 @@ import type { HarnessConfigSnapshot } from '../../shared/harness'
 import type { HarnessModelDiscoveryResult } from '../../shared/harnessModels'
 import { discoverHarnessModels } from '../../shared/harnessModels'
 import { deleteChatItems, loadChatItems, saveChatItems, searchChatItems } from './chatStore'
+import { clearTokenStats, getTokenStatsSummary } from './tokenStats'
 import { getAcpConfig, setAcpConfig } from './config'
 import { readHarnessConfig, saveHarnessConfig } from './harnessConfig'
 import { getTraffic } from './connection'
@@ -308,6 +310,9 @@ export function registerAcpIpc(): void {
   ipcMain.handle('acp:search-chats', (_event, query: string): AcpChatSearchResult[] =>
     typeof query === 'string' ? searchChatItems(query) : []
   )
+
+  ipcMain.handle('acp:get-token-stats', (): AcpTokenStatsSummary => getTokenStatsSummary())
+  ipcMain.handle('acp:clear-token-stats', (): void => clearTokenStats())
 
   /* ----------------------- 项目级 .mir/agents.json ----------------------- */
 

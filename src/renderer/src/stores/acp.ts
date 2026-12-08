@@ -15,7 +15,9 @@ import type {
   AcpRegistryAgent,
   AcpRemoteSession,
   AcpSessionDetail,
+  AcpSessionMetrics,
   AcpSessionSummary,
+  AcpTurnMetrics,
   PlanEntry,
   SessionConfigOption,
   SessionModeState,
@@ -53,6 +55,8 @@ export interface AgentChatItem {
   kind: 'agent'
   id: string
   at: number
+  endedAt?: number
+  durationMs?: number
   text: string
   messageId?: string
   streaming: boolean
@@ -63,6 +67,8 @@ export interface ThoughtChatItem {
   kind: 'thought'
   id: string
   at: number
+  endedAt?: number
+  durationMs?: number
   text: string
   streaming: boolean
 }
@@ -70,6 +76,8 @@ export interface ToolChatItem {
   kind: 'tool'
   id: string
   at: number
+  endedAt?: number
+  durationMs?: number
   toolCall: ToolCall
 }
 export interface PlanChatItem {
@@ -103,6 +111,10 @@ export interface AcpSessionState {
   queuedInputs: number
   /** 该会话是否正在被 session/load 回放 */
   loading: boolean
+  /** 当前正在进行的轮次起始时间 */
+  currentTurnStartedAt?: number
+  /** 会话级运行统计：轮次、模型/工具时长、TPS、Token 累计 */
+  metrics: AcpSessionMetrics
 }
 
 function now(): number {
@@ -226,6 +238,18 @@ export const useAcpStore = defineStore('acp', () => {
 
   /* --------------------------- session state -------------------------- */
 
+  function emptyMetrics(): AcpSessionMetrics {
+    return {
+      turns: 0,
+      totalDurationMs: 0,
+      totalModelDurationMs: 0,
+      totalToolDurationMs: 0,
+      totalToolCount: 0,
+      totalInputTokens: 0,
+      totalOutputTokens: 0
+    }
+  }
+
   function ensureSessionState(detail: AcpSessionDetail): AcpSessionState {
     const existing = sessions.value[detail.sessionId]
     if (existing) {
@@ -238,7 +262,8 @@ export const useAcpStore = defineStore('acp', () => {
       pendingPermissions: [],
       promptInFlight: false,
       queuedInputs: 0,
-      loading: false
+      loading: false,
+      metrics: emptyMetrics()
     }
     sessions.value[detail.sessionId] = state
     return state
@@ -263,7 +288,8 @@ export const useAcpStore = defineStore('acp', () => {
       pendingPermissions: [],
       promptInFlight: false,
       queuedInputs: 0,
-      loading: true
+      loading: true,
+      metrics: emptyMetrics()
     }
     sessions.value[sessionId] = state
     return state
@@ -385,7 +411,10 @@ export const useAcpStore = defineStore('acp', () => {
       }
       case 'prompt-start': {
         const state = sessions.value[event.sessionId]
-        if (state) state.promptInFlight = true
+        if (state) {
+          state.promptInFlight = true
+          state.currentTurnStartedAt = now()
+        }
         break
       }
       case 'prompt-end': {
@@ -393,6 +422,47 @@ export const useAcpStore = defineStore('acp', () => {
         if (state) {
           state.promptInFlight = false
           finishStreaming(state)
+          const endedAt = now()
+          const startedAt = state.currentTurnStartedAt ?? endedAt
+          state.currentTurnStartedAt = undefined
+          const durationMs = event.durationMs ?? Math.max(0, endedAt - startedAt)
+          // 统计本轮内的工具调用耗时与数量
+          let turnToolDurationMs = 0
+          let turnToolCount = 0
+          for (const item of state.items) {
+            if (item.kind === 'tool' && item.at >= startedAt) {
+              turnToolCount += 1
+              if (item.durationMs) turnToolDurationMs += item.durationMs
+            }
+          }
+          const modelDurationMs = Math.max(0, durationMs - turnToolDurationMs)
+          const inputTokens = event.usage?.inputTokens ?? 0
+          const outputTokens = event.usage?.outputTokens ?? 0
+          const effectiveModelSec = Math.max(0.05, modelDurationMs / 1000)
+          const tps = outputTokens > 0 ? Number((outputTokens / effectiveModelSec).toFixed(1)) : 0
+          const turnIndex = state.metrics.turns + 1
+          const turnMetrics: AcpTurnMetrics = {
+            turnIndex,
+            startedAt,
+            endedAt,
+            durationMs,
+            modelDurationMs,
+            toolDurationMs: turnToolDurationMs,
+            toolCount: turnToolCount,
+            inputTokens,
+            outputTokens,
+            tps
+          }
+          state.metrics = {
+            turns: turnIndex,
+            totalDurationMs: state.metrics.totalDurationMs + durationMs,
+            totalModelDurationMs: state.metrics.totalModelDurationMs + modelDurationMs,
+            totalToolDurationMs: state.metrics.totalToolDurationMs + turnToolDurationMs,
+            totalToolCount: state.metrics.totalToolCount + turnToolCount,
+            totalInputTokens: state.metrics.totalInputTokens + inputTokens,
+            totalOutputTokens: state.metrics.totalOutputTokens + outputTokens,
+            lastTurn: turnMetrics
+          }
           if (event.error) pushNotice(state, 'error', event.error)
           else if (event.stopReason && event.stopReason !== 'end_turn') {
             pushNotice(
@@ -556,8 +626,41 @@ export const useAcpStore = defineStore('acp', () => {
   }
 
   function finishStreaming(state: AcpSessionState): void {
+    const ts = now()
     for (const item of state.items) {
-      if ((item.kind === 'agent' || item.kind === 'thought') && item.streaming) item.streaming = false
+      if ((item.kind === 'agent' || item.kind === 'thought') && item.streaming) {
+        item.streaming = false
+        if (!item.endedAt) {
+          item.endedAt = ts
+          item.durationMs = Math.max(0, ts - item.at)
+        }
+      }
+    }
+  }
+
+  function finishStreamingThoughts(state: AcpSessionState): void {
+    const ts = now()
+    for (const item of state.items) {
+      if (item.kind === 'thought' && item.streaming) {
+        item.streaming = false
+        if (!item.endedAt) {
+          item.endedAt = ts
+          item.durationMs = Math.max(0, ts - item.at)
+        }
+      }
+    }
+  }
+
+  function finishStreamingAgents(state: AcpSessionState): void {
+    const ts = now()
+    for (const item of state.items) {
+      if (item.kind === 'agent' && item.streaming) {
+        item.streaming = false
+        if (!item.endedAt) {
+          item.endedAt = ts
+          item.durationMs = Math.max(0, ts - item.at)
+        }
+      }
     }
   }
 
@@ -577,12 +680,20 @@ export const useAcpStore = defineStore('acp', () => {
       case 'agent_message_chunk': {
         const text = textOfUpdate(update)
         if (!text) return
+        // 正文开始输出说明之前的思考阶段已经结束
+        finishStreamingThoughts(state)
         const last = state.items[state.items.length - 1]
         const messageId = (update as { messageId?: string | null }).messageId ?? undefined
         if (last && last.kind === 'agent' && last.streaming && (last.messageId ?? undefined) === messageId) {
           last.text += text
         } else {
-          if (last && last.kind === 'agent') last.streaming = false
+          if (last && last.kind === 'agent') {
+            last.streaming = false
+            if (!last.endedAt) {
+              last.endedAt = now()
+              last.durationMs = Math.max(0, last.endedAt - last.at)
+            }
+          }
           state.items.push({
             kind: 'agent',
             id: itemId(),
@@ -616,14 +727,31 @@ export const useAcpStore = defineStore('acp', () => {
         break
       }
       case 'tool_call': {
+        // 工具开始调用时，先结束之前的思考和流式文本
+        finishStreamingThoughts(state)
+        finishStreamingAgents(state)
         const existing = state.items.find(
           (i): i is ToolChatItem => i.kind === 'tool' && i.toolCall.toolCallId === update.toolCallId
         )
-        if (existing) existing.toolCall = mergeToolCall(existing.toolCall, update)
-        else {
+        if (existing) {
+          existing.toolCall = mergeToolCall(existing.toolCall, update)
+          if ((existing.toolCall.status === 'completed' || existing.toolCall.status === 'failed') && !existing.endedAt) {
+            existing.endedAt = now()
+            existing.durationMs = Math.max(0, existing.endedAt - existing.at)
+          }
+        } else {
           const toolCall = { ...update } as ToolCall & { sessionUpdate?: string }
           delete (toolCall as { sessionUpdate?: string }).sessionUpdate
-          state.items.push({ kind: 'tool', id: itemId(), at: now(), toolCall })
+          const ts = now()
+          const endedAt = (toolCall.status === 'completed' || toolCall.status === 'failed') ? ts : undefined
+          state.items.push({
+            kind: 'tool',
+            id: itemId(),
+            at: ts,
+            endedAt,
+            durationMs: endedAt ? 0 : undefined,
+            toolCall
+          })
         }
         break
       }
@@ -631,11 +759,25 @@ export const useAcpStore = defineStore('acp', () => {
         const existing = state.items.find(
           (i): i is ToolChatItem => i.kind === 'tool' && i.toolCall.toolCallId === update.toolCallId
         )
-        if (existing) existing.toolCall = mergeToolCall(existing.toolCall, update)
-        else {
+        if (existing) {
+          existing.toolCall = mergeToolCall(existing.toolCall, update)
+          if ((existing.toolCall.status === 'completed' || existing.toolCall.status === 'failed') && !existing.endedAt) {
+            existing.endedAt = now()
+            existing.durationMs = Math.max(0, existing.endedAt - existing.at)
+          }
+        } else {
           const toolCall = { ...update } as ToolCall & { sessionUpdate?: string }
           delete (toolCall as { sessionUpdate?: string }).sessionUpdate
-          state.items.push({ kind: 'tool', id: itemId(), at: now(), toolCall })
+          const ts = now()
+          const endedAt = (toolCall.status === 'completed' || toolCall.status === 'failed') ? ts : undefined
+          state.items.push({
+            kind: 'tool',
+            id: itemId(),
+            at: ts,
+            endedAt,
+            durationMs: endedAt ? 0 : undefined,
+            toolCall
+          })
         }
         break
       }

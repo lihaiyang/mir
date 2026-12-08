@@ -380,6 +380,11 @@
             <AcpSettingsSection />
           </template>
 
+          <!-- Token stats -->
+          <template v-if="activeSection === 'token-stats'">
+            <TokenStatsSection />
+          </template>
+
           <!-- Remote control (QQ Bot) -->
           <template v-if="activeSection === 'remote'">
             <RemoteSettingsSection />
@@ -402,6 +407,7 @@ import { useSettingsStore, type Settings } from '../stores/settings'
 import AcpSettingsSection from './AcpSettingsSection.vue'
 import PluginManager from './PluginManager.vue'
 import RemoteSettingsSection from './RemoteSettingsSection.vue'
+import TokenStatsSection from './TokenStatsSection.vue'
 import UserscriptsSettingsSection from './UserscriptsSettingsSection.vue'
 import Icon from './ui/Icon.vue'
 
@@ -462,6 +468,7 @@ const navGroups = computed<Array<{ title: string; items: NavItem[] }>>(() => [
     title: t('settings.groupExtensions', 'AI & Extensions'),
     items: [
       { id: 'acp', label: t('settings.acp'), icon: 'robot' },
+      { id: 'token-stats', label: t('settings.tokenStats', 'Token 统计'), icon: 'activity' },
       { id: 'remote', label: t('settings.remote', 'Remote Control (QQ)'), icon: 'activity' },
       { id: 'userscripts', label: t('userscripts.title'), icon: 'code' },
       { id: 'plugins', label: t('plugins.title'), icon: 'plugin' }

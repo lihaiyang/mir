@@ -67,7 +67,7 @@ export interface QqBotServiceOptions {
   loadCreds: () => QqBotCreds | null
   saveCreds: (creds: QqBotCreds | null) => void
   isOwnerOnly: () => boolean
-  getSessionMeta: () => { sessionId: string; agentId: string; cwd: string }
+  getSessionMeta: () => { sessionId: string; primarySessionId: string; agentId: string; cwd: string }
   onStatusChange: (status: QqBotStatusView) => void
   onInboundMessage: (msg: QqInboundMessage) => Promise<void>
 }
@@ -204,6 +204,7 @@ export class QqBotService {
       startedAt: s?.startedAt ?? '',
       error: this.lastError,
       activeSessionId: meta.sessionId,
+      primarySessionId: meta.primarySessionId,
       activeAgentId: meta.agentId,
       activeCwd: meta.cwd,
       login: { ...this.login }

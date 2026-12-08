@@ -233,6 +233,11 @@ export interface AcpPersistedChatItem {
   kind: 'user' | 'agent' | 'thought' | 'tool' | 'plan' | 'notice'
   id: string
   at: number
+  /** 结束时间戳（thought / tool / agent 可用于展示耗时与 TPS） */
+  endedAt?: number
+  /** 模型输出字符数或 token 估算/实际数，用于单条统计 */
+  durationMs?: number
+  outputChars?: number
   text?: string
   images?: Array<{ data: string; mimeType: string; name?: string }>
   messageId?: string
@@ -249,6 +254,56 @@ export interface AcpPersistedChatItem {
   disposition?: AcpInputDisposition
   /** Agent 的即时回应（不进入主上下文） */
   ackNote?: string
+}
+
+export interface AcpTurnMetrics {
+  turnIndex: number
+  startedAt: number
+  endedAt?: number
+  durationMs: number
+  modelDurationMs: number
+  toolDurationMs: number
+  toolCount: number
+  inputTokens: number
+  outputTokens: number
+  tps: number
+  modelId?: string
+}
+
+export interface AcpSessionMetrics {
+  turns: number
+  totalDurationMs: number
+  totalModelDurationMs: number
+  totalToolDurationMs: number
+  totalToolCount: number
+  totalInputTokens: number
+  totalOutputTokens: number
+  lastTurn?: AcpTurnMetrics
+}
+
+export interface AcpTokenStatsRecord {
+  date: string
+  agentId: string
+  agentName: string
+  modelId: string
+  sessionId: string
+  sessionTitle?: string
+  turns: number
+  inputTokens: number
+  outputTokens: number
+  durationMs: number
+  updatedAt: number
+}
+
+export interface AcpTokenStatsSummary {
+  totalInputTokens: number
+  totalOutputTokens: number
+  totalTurns: number
+  totalDurationMs: number
+  byDay: Array<{ date: string; inputTokens: number; outputTokens: number; turns: number }>
+  byModel: Array<{ modelId: string; inputTokens: number; outputTokens: number; turns: number; durationMs: number }>
+  byAgent: Array<{ agentId: string; agentName: string; inputTokens: number; outputTokens: number; turns: number }>
+  records: AcpTokenStatsRecord[]
 }
 
 export interface AcpChatSearchResult {
@@ -288,7 +343,14 @@ export type AcpEvent =
   | { type: 'permission-request'; request: AcpPermissionRequest }
   | { type: 'permission-resolved'; requestId: string; optionId: string | null }
   | { type: 'prompt-start'; sessionId: string }
-  | { type: 'prompt-end'; sessionId: string; stopReason?: StopReason; error?: string }
+  | {
+      type: 'prompt-end'
+      sessionId: string
+      stopReason?: StopReason
+      error?: string
+      durationMs?: number
+      usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number }
+    }
   /** Agent 收到一条「对话中插话」并决定了怎么接 */
   | {
       type: 'input-ack'

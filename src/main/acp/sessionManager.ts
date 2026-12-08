@@ -38,6 +38,7 @@ import type {
   AcpSubmitInputResult
 } from '../../shared/acp'
 import { getAcpConfig, getAgentConfig } from './config'
+import { recordTokenUsage } from './tokenStats'
 import { deleteChatItems } from './chatStore'
 import { inferSessionRole, listHistory, patchHistory, reconcile, removeHistory, upsertHistory } from './history'
 import {
@@ -919,6 +920,7 @@ async function startRun(
   const sessionId = session.detail.sessionId
   ensureTitleFromPrompt(session, blocks)
   session.prompting = true
+  const startedAt = Date.now()
   emitAcpEvent({ type: 'prompt-start', sessionId })
 
   try {
@@ -927,12 +929,38 @@ async function startRun(
       prompt: blocks.map(toContentBlock)
     })
 
+    const durationMs = Math.max(0, Date.now() - startedAt)
+    const rawUsage = (response as { usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number } }).usage
+    const modelOption = session.detail.configOptions?.find(
+      (o): o is Extract<SessionConfigOption, { type: 'select' }> => o.type === 'select' && o.category === 'model'
+    )
+    const modelId = modelOption?.currentValue ?? ''
+    if (rawUsage && (rawUsage.inputTokens || rawUsage.outputTokens)) {
+      recordTokenUsage({
+        agentId: session.agentId,
+        agentName: session.detail.agentName,
+        modelId,
+        sessionId,
+        sessionTitle: session.detail.title,
+        inputTokens: rawUsage.inputTokens ?? 0,
+        outputTokens: rawUsage.outputTokens ?? 0,
+        durationMs
+      })
+    }
+
     session.detail.updatedAt = Date.now()
     patchHistory(session.agentId, sessionId, { lastActiveAt: session.detail.updatedAt })
-    emitAcpEvent({ type: 'prompt-end', sessionId, stopReason: response.stopReason })
+    emitAcpEvent({
+      type: 'prompt-end',
+      sessionId,
+      stopReason: response.stopReason,
+      durationMs,
+      usage: rawUsage
+    })
     return { stopReason: response.stopReason }
   } catch (error) {
-    emitAcpEvent({ type: 'prompt-end', sessionId, error: errorMessage(error) })
+    const durationMs = Math.max(0, Date.now() - startedAt)
+    emitAcpEvent({ type: 'prompt-end', sessionId, error: errorMessage(error), durationMs })
     throw error
   } finally {
     session.prompting = false

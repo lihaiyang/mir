@@ -4,12 +4,31 @@
       <span class="status-dot" :class="`status-dot--${statusTone}`" :title="statusLabel" />
       <span class="agent-name" :title="agentName">{{ agentName }}</span>
       <span v-if="cwdName" class="cwd" :title="session.cwd">{{ cwdName }}</span>
-      <span class="spacer" />
+      <div v-if="metricsChips.length || usagePercent !== null" class="header-metrics">
+        <div v-if="usageText" class="context-pill" :title="usageTitle">
+          <span class="context-label">{{ t('acp.header.context', 'Context') }}</span>
+          <span v-if="usagePercent !== null" class="context-bar">
+            <span
+              class="context-bar-fill"
+              :class="{ 'is-warn': usagePercent >= 75, 'is-high': usagePercent >= 90 }"
+              :style="{ width: `${Math.min(100, usagePercent)}%` }"
+            />
+          </span>
+          <span class="metric-mono">{{ usageText }}<template v-if="usagePercent !== null"> ({{ usagePercent }}%)</template></span>
+        </div>
 
-      <span v-if="usageText" class="usage" :title="usageTitle">
-        <Icon name="activity" :size="11" />
-        <span class="usage-value">{{ usageText }}</span>
-      </span>
+        <span
+          v-for="chip in metricsChips"
+          :key="chip.key"
+          class="metric-chip"
+          :title="chip.title"
+        >
+          <span class="metric-label">{{ chip.label }}</span>
+          <span class="metric-mono">{{ chip.value }}</span>
+        </span>
+      </div>
+
+      <span class="spacer" />
 
       <button
         v-if="busy"
@@ -123,7 +142,7 @@ import { useI18n } from 'vue-i18n'
 import Icon from '../../ui/Icon.vue'
 import { useAcpStore } from '../../../stores/acp'
 import { useLayoutStore } from '../../../stores/layout'
-import type { AcpSessionDetail, SessionConfigOption } from '@shared/acp'
+import type { AcpSessionDetail, AcpSessionMetrics, SessionConfigOption } from '@shared/acp'
 
 type SelectOption = Extract<SessionConfigOption, { type: 'select' }>
 type StatusTone = 'ready' | 'active' | 'error' | 'idle' | 'closed'
@@ -134,7 +153,13 @@ type OtherControl =
   | { id: string; name: string; description: string | null; type: 'select'; currentValue: string; choices: SelectChoice[] }
   | { id: string; name: string; description: string | null; type: 'boolean'; currentValue: boolean }
 
-const props = defineProps<{ session: AcpSessionDetail; agentName: string; busy: boolean; hideActions?: boolean }>()
+const props = defineProps<{
+  session: AcpSessionDetail
+  agentName: string
+  busy: boolean
+  metrics?: AcpSessionMetrics
+  hideActions?: boolean
+}>()
 
 const emit = defineEmits<{ cancel: [] }>()
 
@@ -187,7 +212,13 @@ const cwdName = computed(() => basename(props.session.cwd))
 const usageText = computed(() => {
   const usage = props.session.usage
   if (!usage || (!usage.used && !usage.size)) return ''
-  return `${numberFormat.format(usage.used)}/${numberFormat.format(usage.size)}`
+  return `${formatCompactTokens(usage.used)}/${formatCompactTokens(usage.size)}`
+})
+
+const usagePercent = computed<number | null>(() => {
+  const usage = props.session.usage
+  if (!usage || !usage.size || usage.size <= 0) return null
+  return Math.min(100, Math.round((usage.used / usage.size) * 100))
 })
 
 const usageTitle = computed(() => {
@@ -198,6 +229,56 @@ const usageTitle = computed(() => {
   })
   if (!usage.cost) return base
   return `${base} · ${usage.cost.amount.toFixed(2)} ${usage.cost.currency}`
+})
+
+function formatCompactTokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`
+  return String(n)
+}
+
+function formatMs(ms: number): string {
+  if (ms < 1000) return `${Math.round(ms)}ms`
+  return `${(ms / 1000).toFixed(1)}s`
+}
+
+const metricsChips = computed(() => {
+  const m = props.metrics
+  if (!m || m.turns <= 0) return []
+  const last = m.lastTurn
+  const chips: Array<{ key: string; label: string; value: string; title: string }> = [
+    {
+      key: 'turns',
+      label: t('acp.header.turns', '轮次'),
+      value: String(m.turns),
+      title: `累计 ${m.turns} 轮，总耗时 ${formatMs(m.totalDurationMs)}`
+    }
+  ]
+  if (last && last.tps > 0) {
+    chips.push({
+      key: 'tps',
+      label: 'TPS',
+      value: `${last.tps}/s`,
+      title: `最近一轮输出 ${numberFormat.format(last.outputTokens)} tokens · ${last.tps} tok/s`
+    })
+  }
+  if (last && last.modelDurationMs > 0) {
+    chips.push({
+      key: 'model',
+      label: t('acp.header.modelTime', '模型'),
+      value: formatMs(last.modelDurationMs),
+      title: `最近一轮模型耗时 ${formatMs(last.modelDurationMs)} · 累计 ${formatMs(m.totalModelDurationMs)}`
+    })
+  }
+  if (m.totalToolCount > 0) {
+    chips.push({
+      key: 'tool',
+      label: t('acp.header.toolTime', '工具'),
+      value: `${m.totalToolCount}次/${formatMs(m.totalToolDurationMs)}`,
+      title: `累计工具调用 ${m.totalToolCount} 次，耗时 ${formatMs(m.totalToolDurationMs)}`
+    })
+  }
+  return chips
 })
 
 const modeChoices = computed(() => props.session.modes?.availableModes ?? [])
@@ -393,14 +474,50 @@ function openAgentsPanel(): void {
 
 .spacer { flex: 1; }
 
-.usage {
+.header-metrics {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.context-pill,
+.metric-chip {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-subtle);
+  font-size: 11px;
   color: var(--text-faint);
+  white-space: nowrap;
 }
+.context-label,
+.metric-label {
+  opacity: 0.85;
+}
+.metric-mono {
+  font-family: var(--font-mono);
+  color: var(--text-secondary);
+}
+.context-bar {
+  width: 36px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--bg-tertiary);
+  overflow: hidden;
+}
+.context-bar-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent-strong);
+  transition: width 0.2s ease;
+}
+.context-bar-fill.is-warn { background: var(--text-warning); }
+.context-bar-fill.is-high { background: var(--text-danger); }
 
 .header-controls {
   display: flex;

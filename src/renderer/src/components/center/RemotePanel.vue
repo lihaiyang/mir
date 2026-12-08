@@ -1,102 +1,21 @@
 <template>
   <div class="remote-panel">
-    <!-- Mir 助理顶部会话控制栏：历史会话 / 新建会话 / 默认启动策略 -->
+    <!-- Mir 助理顶部会话控制栏 -->
     <div class="mir-toolbar">
       <div class="mir-toolbar-left">
-        <div class="history-wrap" ref="historyWrapEl">
-          <button
-            type="button"
-            class="mir-tool-btn"
-            @click="toggleHistory"
-            :title="'查看 ' + (remoteStore.config.defaultAgentId || 'mir-harness') + ' 历史会话'"
-          >
-            <span>历史会话 ({{ remoteStore.activeHistory.length }})</span>
-            <span class="caret">▾</span>
-          </button>
-
-          <div v-if="historyOpen" class="history-popover">
-            <div class="history-pop-head">
-              <div class="history-tabs">
-                <button
-                  type="button"
-                  class="history-tab"
-                  :class="{ active: historyTab === 'active' }"
-                  @click="historyTab = 'active'"
-                >
-                  进行中 ({{ remoteStore.activeHistory.length }})
-                </button>
-                <button
-                  type="button"
-                  class="history-tab"
-                  :class="{ active: historyTab === 'archived' }"
-                  @click="historyTab = 'archived'"
-                >
-                  已归档 ({{ remoteStore.archivedHistory.length }})
-                </button>
-              </div>
-              <button type="button" class="pop-refresh" @click="remoteStore.refreshHistory()">刷新</button>
-            </div>
-            <div v-if="displayedHistory.length === 0" class="history-empty">
-              {{ historyTab === 'archived' ? '暂无已归档会话' : '暂无历史会话记录' }}
-            </div>
-            <div v-else class="history-list">
-              <div
-                v-for="entry in displayedHistory"
-                :key="entry.sessionId"
-                role="button"
-                tabindex="0"
-                class="history-item"
-                :class="{ active: entry.sessionId === remoteStore.sessionId }"
-                @click="pickHistory(entry.sessionId)"
-                @keydown.enter="pickHistory(entry.sessionId)"
-              >
-                <div class="history-item-main">
-                  <div class="history-title">
-                    {{ entry.title || entry.firstPrompt || entry.sessionId.slice(0, 12) }}
-                  </div>
-                  <div class="history-meta">
-                    <span class="history-cwd" :title="entry.cwd">{{ shortCwd(entry.cwd) }}</span>
-                    <span>{{ formatTime(entry.lastActiveAt) }}</span>
-                  </div>
-                </div>
-                <div class="history-actions">
-                  <button
-                    v-if="entry.cwd"
-                    type="button"
-                    class="history-icon-btn"
-                    title="打开会话目录"
-                    @click.stop="openSessionDir(entry.cwd)"
-                  >
-                    <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3">
-                      <path d="M1.8 3.5h4.3l1.3 1.5h6.8v7.5H1.8z" stroke-linejoin="round" />
-                    </svg>
-                  </button>
-                  <button
-                    type="button"
-                    class="history-icon-btn"
-                    :title="entry.archived ? '取消归档' : '归档会话'"
-                    @click.stop="toggleArchive(entry)"
-                  >
-                    <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3">
-                      <rect x="2" y="2.5" width="12" height="3" rx="0.8" />
-                      <path d="M3 5.5v7.5h10V5.5M6.2 8.5h3.6" stroke-linecap="round" stroke-linejoin="round" />
-                    </svg>
-                  </button>
-                  <button
-                    type="button"
-                    class="history-icon-btn history-icon-btn--danger"
-                    title="删除会话"
-                    @click.stop="removeSession(entry)"
-                  >
-                    <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3">
-                      <path d="M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" stroke-linecap="round" stroke-linejoin="round" />
-                    </svg>
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
+        <button
+          type="button"
+          class="mir-tool-btn"
+          :class="{ 'mir-tool-btn--primary': sidebarOpen }"
+          :title="sidebarOpen ? '收起会话侧边栏' : '展开主会话与分支会话侧边栏'"
+          @click="toggleSidebar"
+        >
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3">
+            <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
+            <path d="M6 2.5v11" />
+          </svg>
+          <span>会话 ({{ remoteStore.activeHistory.length }})</span>
+        </button>
 
         <button
           v-if="remoteStore.isInBranch"
@@ -206,18 +125,167 @@
       </div>
     </div>
 
-    <AcpChatTab v-if="remoteStore.sessionId" :tab="remoteStore.remoteTab" hide-header-actions />
+    <!-- 主体区域：左侧主/分支会话侧边栏 + 右侧聊天区 -->
+    <div class="remote-body">
+      <aside v-if="sidebarOpen" class="session-sidebar" aria-label="Mir 会话侧边栏">
+        <div class="sidebar-head">
+          <div class="sidebar-tabs">
+            <button
+              type="button"
+              class="history-tab"
+              :class="{ active: historyTab === 'active' }"
+              @click="historyTab = 'active'"
+            >
+              进行中 ({{ remoteStore.activeHistory.length }})
+            </button>
+            <button
+              type="button"
+              class="history-tab"
+              :class="{ active: historyTab === 'archived' }"
+              @click="historyTab = 'archived'"
+            >
+              已归档 ({{ remoteStore.archivedHistory.length }})
+            </button>
+          </div>
+          <button type="button" class="pop-refresh" title="刷新会话列表" @click="remoteStore.refreshHistory()">刷新</button>
+        </div>
 
-    <div v-else class="remote-empty">
-      <div class="remote-empty-card">
-        <div class="remote-empty-title">Mir 助理 · {{ remoteStore.config.defaultAgentId || 'mir-harness' }}</div>
-        <p class="remote-empty-desc">
-          {{
-            remoteStore.opening
-              ? '正在准备会话…'
-              : '点击「+ 新会话」或从上方「历史会话」选择一条记录继续对话。'
-          }}
-        </p>
+        <div class="sidebar-scroll">
+          <!-- 主会话分区 -->
+          <div v-if="historyTab === 'active'" class="sidebar-section">
+            <div class="sidebar-section-head">
+              <span class="sidebar-section-title">主会话</span>
+              <span class="sidebar-section-badge">常驻</span>
+            </div>
+            <div
+              v-if="remoteStore.primaryEntry"
+              role="button"
+              tabindex="0"
+              class="session-item session-item--main"
+              :class="{ active: remoteStore.primaryEntry.sessionId === remoteStore.sessionId }"
+              @click="pickHistory(remoteStore.primaryEntry.sessionId)"
+              @keydown.enter="pickHistory(remoteStore.primaryEntry.sessionId)"
+            >
+              <div class="session-item-top">
+                <span class="session-dot" :class="{ live: isSessionLive(remoteStore.primaryEntry.sessionId), busy: isSessionBusy(remoteStore.primaryEntry.sessionId) }" />
+                <span class="session-title">
+                  {{ remoteStore.primaryEntry.title || remoteStore.primaryEntry.firstPrompt || 'Mir 全局主会话' }}
+                </span>
+              </div>
+              <div class="session-meta">
+                <span class="history-cwd" :title="remoteStore.primaryEntry.cwd">{{ shortCwd(remoteStore.primaryEntry.cwd) }}</span>
+                <span>{{ formatTime(remoteStore.primaryEntry.lastActiveAt) }}</span>
+              </div>
+            </div>
+            <div v-else class="sidebar-empty-inline">
+              <button
+                type="button"
+                class="mir-tool-btn mir-tool-btn--primary"
+                :disabled="remoteStore.opening"
+                @click="remoteStore.backToPrimary()"
+              >
+                启动主会话
+              </button>
+            </div>
+          </div>
+
+          <!-- 分支会话分区 -->
+          <div class="sidebar-section">
+            <div class="sidebar-section-head">
+              <span class="sidebar-section-title">{{ historyTab === 'archived' ? '已归档会话' : '分支会话' }} ({{ displayedBranches.length }})</span>
+              <button
+                v-if="historyTab === 'active'"
+                type="button"
+                class="sidebar-new-btn"
+                :disabled="remoteStore.opening"
+                title="新建支线会话"
+                @click="remoteStore.newSession()"
+              >
+                + 新建
+              </button>
+            </div>
+
+            <div v-if="displayedBranches.length === 0" class="history-empty">
+              {{ historyTab === 'archived' ? '暂无已归档会话' : '暂无分支会话' }}
+            </div>
+            <div v-else class="history-list">
+              <div
+                v-for="entry in displayedBranches"
+                :key="entry.sessionId"
+                role="button"
+                tabindex="0"
+                class="session-item"
+                :class="{ active: entry.sessionId === remoteStore.sessionId }"
+                @click="pickHistory(entry.sessionId)"
+                @keydown.enter="pickHistory(entry.sessionId)"
+              >
+                <div class="session-item-main">
+                  <div class="session-item-top">
+                    <span class="session-dot" :class="{ live: isSessionLive(entry.sessionId), busy: isSessionBusy(entry.sessionId) }" />
+                    <span class="session-title">
+                      {{ entry.title || entry.firstPrompt || entry.sessionId.slice(0, 12) }}
+                    </span>
+                  </div>
+                  <div class="session-meta">
+                    <span class="history-cwd" :title="entry.cwd">{{ shortCwd(entry.cwd) }}</span>
+                    <span>{{ formatTime(entry.lastActiveAt) }}</span>
+                  </div>
+                </div>
+                <div class="history-actions">
+                  <button
+                    v-if="entry.cwd"
+                    type="button"
+                    class="history-icon-btn"
+                    title="打开会话目录"
+                    @click.stop="openSessionDir(entry.cwd)"
+                  >
+                    <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.3">
+                      <path d="M1.8 3.5h4.3l1.3 1.5h6.8v7.5H1.8z" stroke-linejoin="round" />
+                    </svg>
+                  </button>
+                  <button
+                    type="button"
+                    class="history-icon-btn"
+                    :title="entry.archived ? '取消归档' : '归档会话'"
+                    @click.stop="toggleArchive(entry)"
+                  >
+                    <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.3">
+                      <rect x="2" y="2.5" width="12" height="3" rx="0.8" />
+                      <path d="M3 5.5v7.5h10V5.5M6.2 8.5h3.6" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                  </button>
+                  <button
+                    type="button"
+                    class="history-icon-btn history-icon-btn--danger"
+                    title="删除会话"
+                    @click.stop="removeSession(entry)"
+                  >
+                    <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.3">
+                      <path d="M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      <div class="remote-main">
+        <AcpChatTab v-if="remoteStore.sessionId" :tab="remoteStore.remoteTab" hide-header-actions />
+
+        <div v-else class="remote-empty">
+          <div class="remote-empty-card">
+            <div class="remote-empty-title">Mir 助理 · {{ remoteStore.config.defaultAgentId || 'mir-harness' }}</div>
+            <p class="remote-empty-desc">
+              {{
+                remoteStore.opening
+                  ? '正在准备会话…'
+                  : '点击「+ 支线会话」或从左侧会话栏选择主会话 / 分支会话继续对话。'
+              }}
+            </p>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -287,6 +355,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import type { AcpHistoryEntry } from '@shared/acp'
 import type { AssistantTasksSnapshot } from '@shared/assistantTasks'
+import { useAcpStore } from '../../stores/acp'
 import { useRemoteStore } from '../../stores/remote'
 import AcpChatTab from './AcpChatTab.vue'
 import AssistantTaskBoard from './AssistantTaskBoard.vue'
@@ -302,11 +371,13 @@ interface BrowserTargetInfo {
   capturedRequests: number
 }
 
+const SIDEBAR_STORAGE_KEY = 'mir:assistant-sidebar-open'
+
+const acpStore = useAcpStore()
 const remoteStore = useRemoteStore()
 const targets = ref<BrowserTargetInfo[]>([])
-const historyOpen = ref(false)
+const sidebarOpen = ref(localStorage.getItem(SIDEBAR_STORAGE_KEY) !== 'false')
 const historyTab = ref<'active' | 'archived'>('active')
-const historyWrapEl = ref<HTMLElement | null>(null)
 const memoryOpen = ref(false)
 const memoryCount = ref(0)
 const memoryPath = ref('')
@@ -335,19 +406,30 @@ const blockedTaskCount = computed(
 )
 
 const bgTargets = computed(() => targets.value.filter((t) => t.kind === 'background'))
-const displayedHistory = computed(() =>
-  historyTab.value === 'archived' ? remoteStore.archivedHistory : remoteStore.activeHistory
+const displayedBranches = computed(() =>
+  historyTab.value === 'archived'
+    ? remoteStore.archivedHistory
+    : remoteStore.activeBranchHistory
 )
 
-function toggleHistory(): void {
-  historyOpen.value = !historyOpen.value
-  if (historyOpen.value) {
+function toggleSidebar(): void {
+  sidebarOpen.value = !sidebarOpen.value
+  localStorage.setItem(SIDEBAR_STORAGE_KEY, String(sidebarOpen.value))
+  if (sidebarOpen.value) {
     void remoteStore.refreshHistory()
   }
 }
 
+function isSessionLive(sid: string): boolean {
+  const s = acpStore.sessions[sid]?.session
+  return Boolean(s && s.status !== 'closed')
+}
+
+function isSessionBusy(sid: string): boolean {
+  return Boolean(acpStore.sessions[sid]?.promptInFlight)
+}
+
 async function pickHistory(sessionId: string): Promise<void> {
-  historyOpen.value = false
   await remoteStore.switchSession(sessionId)
 }
 
@@ -375,13 +457,6 @@ function formatTime(ts: number): string {
   if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`
   if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`
   return new Date(ts).toLocaleDateString()
-}
-
-function onDocClick(e: MouseEvent): void {
-  if (!historyOpen.value) return
-  if (historyWrapEl.value && !historyWrapEl.value.contains(e.target as Node)) {
-    historyOpen.value = false
-  }
 }
 
 async function refreshTargets(): Promise<void> {
@@ -479,7 +554,6 @@ onMounted(() => {
   disposeTasksListener = window.electronAPI.onAssistantTasksUpdated((snap) => {
     tasksSnapshot.value = snap
   })
-  document.addEventListener('click', onDocClick)
   pollTimer = setInterval(() => {
     void refreshTargets()
     void refreshMemory()
@@ -487,7 +561,6 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
-  document.removeEventListener('click', onDocClick)
   disposeTasksListener?.()
   disposeTasksListener = null
   if (pollTimer) clearInterval(pollTimer)
@@ -521,10 +594,6 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 8px;
-}
-
-.history-wrap {
-  position: relative;
 }
 
 .mir-tool-btn {
@@ -568,42 +637,186 @@ onUnmounted(() => {
   background: #f59e0b;
 }
 
-.caret {
-  font-size: 10px;
-  opacity: 0.75;
+.remote-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
 }
 
-.history-popover {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 0;
-  width: 340px;
-  max-height: 360px;
+.session-sidebar {
+  width: 248px;
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  border-radius: 10px;
-  background: var(--bg-elevated, var(--bg-primary));
-  border: 1px solid var(--border-color, rgba(255, 255, 255, 0.14));
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
-  z-index: 40;
-  overflow: hidden;
+  min-height: 0;
+  border-right: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+  background: var(--bg-secondary, rgba(255, 255, 255, 0.02));
 }
 
-.history-pop-head {
+.sidebar-head {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 6px 10px;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text-secondary);
+  padding: 8px 10px;
   border-bottom: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
 }
 
-.history-tabs {
+.sidebar-tabs {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+}
+
+.sidebar-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sidebar-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sidebar-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 6px 2px;
+}
+
+.sidebar-section-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.sidebar-section-badge {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft, rgba(11, 109, 169, 0.16));
+  color: var(--accent-strong, #38bdf8);
+}
+
+.sidebar-new-btn {
+  border: none;
+  background: transparent;
+  color: var(--accent-strong, #38bdf8);
+  font-size: 11px;
+  padding: 2px 5px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.sidebar-new-btn:hover {
+  background: var(--bg-hover, rgba(255, 255, 255, 0.06));
+}
+
+.sidebar-new-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.sidebar-empty-inline {
+  padding: 6px;
+}
+
+.session-item {
+  width: 100%;
+  text-align: left;
+  padding: 7px 8px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.session-item--main {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  border-color: var(--border-subtle, rgba(255, 255, 255, 0.08));
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.session-item:hover {
+  background: var(--bg-hover, rgba(255, 255, 255, 0.06));
+}
+
+.session-item.active {
+  background: var(--accent-soft, rgba(11, 109, 169, 0.16));
+  border-color: var(--accent, rgba(11, 109, 169, 0.45));
+}
+
+.session-item-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.session-item-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.session-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--text-faint, rgba(255, 255, 255, 0.25));
+}
+
+.session-dot.live {
+  background: #10b981;
+}
+
+.session-dot.busy {
+  background: #f59e0b;
+}
+
+.session-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.session-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-left: 12px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.remote-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .history-tab {
@@ -636,52 +849,28 @@ onUnmounted(() => {
 }
 
 .history-empty {
-  padding: 20px;
+  padding: 16px 8px;
   text-align: center;
   font-size: 12px;
   color: var(--text-secondary);
 }
 
 .history-list {
-  overflow-y: auto;
-  padding: 4px;
   display: flex;
   flex-direction: column;
   gap: 2px;
-}
-
-.history-item {
-  width: 100%;
-  text-align: left;
-  padding: 7px 8px;
-  border-radius: 6px;
-  border: none;
-  background: transparent;
-  color: var(--text-primary);
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.history-item-main {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
 }
 
 .history-actions {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 1px;
   flex-shrink: 0;
-  opacity: 0.72;
+  opacity: 0;
+  transition: opacity 0.12s ease;
 }
 
-.history-item:hover .history-actions {
+.session-item:hover .history-actions {
   opacity: 1;
 }
 
@@ -689,8 +878,8 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   border: none;
   border-radius: 5px;
   background: transparent;
@@ -706,31 +895,6 @@ onUnmounted(() => {
 .history-icon-btn--danger:hover {
   color: #f87171;
   background: rgba(248, 113, 113, 0.14);
-}
-
-.history-item:hover {
-  background: var(--bg-hover, rgba(255, 255, 255, 0.06));
-}
-
-.history-item.active {
-  background: var(--accent-soft, rgba(11, 109, 169, 0.16));
-}
-
-.history-title {
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.history-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 11px;
-  color: var(--text-secondary);
 }
 
 .history-cwd {

@@ -13,6 +13,7 @@
           :class-name="status === 'in_progress' ? 'spin' : undefined"
         />
         <span v-if="status !== 'completed'" class="tool-status-label">{{ statusLabel }}</span>
+        <span v-if="durationText" class="tool-duration">{{ durationText }}</span>
       </span>
     </button>
 
@@ -143,7 +144,13 @@ type RenderBlock =
   | { type: 'terminal'; terminalId: string; output: string }
   | { type: 'unsupported'; contentType: string }
 
-const props = defineProps<{ toolCall: ToolCall }>()
+const props = defineProps<{ toolCall: ToolCall; durationMs?: number }>()
+
+const durationText = computed(() => {
+  const ms = props.durationMs
+  if (typeof ms !== 'number' || ms <= 0) return ''
+  return ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`
+})
 
 const { t } = useI18n()
 const tabStore = useTabStore()
@@ -399,6 +406,12 @@ function openTerminalTab(): void {
   flex-shrink: 0;
   font-size: var(--text-xs);
   opacity: 0.85;
+}
+.tool-duration {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-faint);
+  opacity: 0.8;
 }
 .tool-status--pending { color: var(--text-faint); }
 .tool-status--in_progress { color: var(--accent-strong); opacity: 1; }

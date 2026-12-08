@@ -16,6 +16,7 @@ import type {
   AcpSessionSummary,
   AcpStateSnapshot,
   AcpSubmitInputResult,
+  AcpTokenStatsSummary,
   AcpTrafficEntry,
   AcpAgentRuntimeInfo,
   AcpAuthMethod,
@@ -247,6 +248,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('acp:delete-chat-items', sessionId),
   acpSearchChats: (query: string): Promise<AcpChatSearchResult[]> =>
     ipcRenderer.invoke('acp:search-chats', query),
+  acpGetTokenStats: (): Promise<AcpTokenStatsSummary> =>
+    ipcRenderer.invoke('acp:get-token-stats'),
+  acpClearTokenStats: (): Promise<void> =>
+    ipcRenderer.invoke('acp:clear-token-stats'),
   acpReadProjectAgents: (projectPath: string): Promise<{ agents?: unknown[]; mcpServers?: unknown[] } | null> =>
     ipcRenderer.invoke('acp:read-project-agents', projectPath),
   onAcpEvent: (cb: (event: AcpEvent) => void) => {

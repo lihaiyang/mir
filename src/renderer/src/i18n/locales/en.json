@@ -145,6 +145,7 @@
     "showPanelIcons": "Show Panel Icons",
     "markdownPreview": "Markdown Preview",
     "acp": "ACP Agents",
+    "tokenStats": "Token Stats",
     "browserHomeUrl": "Custom Browser Homepage",
     "browserHomeUrlPlaceholder": "Leave empty for built-in Start Page (mir://newtab), or enter https://...",
     "builtinStartPage": "Built-in Start Page",
@@ -555,7 +556,13 @@
       "showFull": "Show full message",
       "startSession": "Start session",
       "thinking": "Thinking",
+      "thought": "Thought",
       "thinkingChars": "{count} chars",
+      "stepsThinking": "Thinking",
+      "stepsThought": "{count} thoughts",
+      "stepsTools": "{count} tools",
+      "stepsPlans": "{count} plans",
+      "stepsDefault": "Steps",
       "truncated": "Message truncated for display"
     },
     "composer": {
@@ -576,6 +583,10 @@
       "model": "Model",
       "more": "More options",
       "openPanel": "Open agent panel",
+      "context": "Context",
+      "turns": "Turns",
+      "modelTime": "Model",
+      "toolTime": "Tools",
       "status": {
         "closed": "Disconnected",
         "error": "Error",
@@ -616,6 +627,25 @@
       "preempted": "Interrupted",
       "deferred": "Will look after finishing",
       "queued": "Queued"
+    },
+    "tokenStats": {
+      "subtitle": "Cumulative token usage and latency across all ACP sessions (recorded per turn locally)",
+      "clear": "Clear",
+      "totalTokens": "Total Tokens",
+      "inOut": "In {in} · Out {out}",
+      "totalTurns": "Total Turns",
+      "sessionsCount": "{count} entries",
+      "avgTps": "Avg Speed",
+      "totalDuration": "Total time {dur}",
+      "empty": "No token usage recorded yet. Start a conversation with an agent to collect stats.",
+      "byDay": "Daily Usage (Last 30 Days)",
+      "byModel": "By Model",
+      "byAgent": "By Agent",
+      "model": "Model",
+      "turns": "Turns",
+      "input": "Input",
+      "output": "Output",
+      "total": "Total"
     }
   },
   "harness": {

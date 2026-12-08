@@ -5,6 +5,7 @@
         :session="session"
         :agent-name="agentName"
         :busy="busy"
+        :metrics="sessionMetrics"
         :hide-actions="hideHeaderActions"
         @cancel="onCancel"
       />
@@ -46,10 +47,38 @@
           </div>
 
           <template v-else>
-            <template v-for="item in items" :key="item.id">
-              <PlanCard v-if="item.kind === 'plan'" :entries="item.entries" />
-              <ToolCallCard v-else-if="item.kind === 'tool'" :tool-call="item.toolCall" />
-              <ChatMessage v-else :item="item" />
+            <template v-for="block in displayBlocks" :key="block.key">
+              <div v-if="block.kind === 'steps'" class="steps-group">
+                <button
+                  type="button"
+                  class="steps-toggle"
+                  @click="toggleStepGroup(block.key)"
+                >
+                  <span class="steps-chevron" :class="{ 'is-open': isStepGroupExpanded(block.key, block.active) }">
+                    <Icon name="chevron-right" :size="11" />
+                  </span>
+                  <span class="steps-summary">{{ stepsSummary(block) }}</span>
+                  <span v-if="block.durationMs > 0" class="steps-duration">· {{ formatDuration(block.durationMs) }}</span>
+                </button>
+                <div v-if="isStepGroupExpanded(block.key, block.active)" class="steps-items">
+                  <template v-for="step in block.items" :key="step.id">
+                    <PlanCard v-if="step.kind === 'plan'" :entries="step.entries" />
+                    <ToolCallCard
+                      v-else-if="step.kind === 'tool'"
+                      :tool-call="step.toolCall"
+                      :duration-ms="step.durationMs"
+                    />
+                    <ChatMessage v-else :item="step" />
+                  </template>
+                </div>
+              </div>
+              <PlanCard v-else-if="block.item.kind === 'plan'" :entries="block.item.entries" />
+              <ToolCallCard
+                v-else-if="block.item.kind === 'tool'"
+                :tool-call="block.item.toolCall"
+                :duration-ms="block.item.durationMs"
+              />
+              <ChatMessage v-else :item="block.item" />
             </template>
           </template>
         </div>
@@ -128,12 +157,12 @@ import PlanCard from './acp/PlanCard.vue'
 import PermissionCard from './acp/PermissionCard.vue'
 import ChatComposer from './acp/ChatComposer.vue'
 import SessionHeader from './acp/SessionHeader.vue'
-import { useAcpStore } from '../../stores/acp'
+import { useAcpStore, type ChatItem } from '../../stores/acp'
 import { useProjectStore } from '../../stores/projects'
 import { useLayoutStore } from '../../stores/layout'
 import { useTabStore } from '../../stores/tabs'
 import type { Tab } from '../../stores/tabs'
-import type { AcpAgentConfig, AcpPermissionRequest } from '@shared/acp'
+import type { AcpAgentConfig, AcpPermissionRequest, AcpSessionMetrics } from '@shared/acp'
 
 const props = defineProps<{ tab: Tab; hideHeaderActions?: boolean }>()
 
@@ -168,6 +197,116 @@ const items = computed(() => {
   if (!id) return []
   return acpStore.sessions[id]?.items ?? []
 })
+
+const sessionMetrics = computed<AcpSessionMetrics | undefined>(() => {
+  const id = sessionId.value
+  if (!id) return undefined
+  return acpStore.sessions[id]?.metrics
+})
+
+/** 将连续的思考/工具/计划步骤聚合成可折叠的过程组（类似 ChatGPT 的折叠设计） */
+type DisplayBlock =
+  | { kind: 'item'; key: string; item: ChatItem }
+  | {
+      kind: 'steps'
+      key: string
+      items: ChatItem[]
+      thoughtCount: number
+      toolCount: number
+      planCount: number
+      durationMs: number
+      active: boolean
+    }
+
+const stepGroupExpanded = ref<Record<string, boolean>>({})
+
+function isStepItem(item: ChatItem): boolean {
+  return item.kind === 'thought' || item.kind === 'tool' || item.kind === 'plan'
+}
+
+const displayBlocks = computed<DisplayBlock[]>(() => {
+  const list = items.value
+  const result: DisplayBlock[] = []
+  let buffer: ChatItem[] = []
+
+  const flush = () => {
+    if (buffer.length === 0) return
+    let thoughtCount = 0
+    let toolCount = 0
+    let planCount = 0
+    let durationMs = 0
+    let active = false
+    for (const entry of buffer) {
+      if (entry.kind === 'thought') {
+        thoughtCount += 1
+        if (entry.streaming) active = true
+        if (entry.durationMs) durationMs += entry.durationMs
+      } else if (entry.kind === 'tool') {
+        toolCount += 1
+        if (entry.toolCall.status === 'pending' || entry.toolCall.status === 'in_progress') active = true
+        if (entry.durationMs) durationMs += entry.durationMs
+      } else if (entry.kind === 'plan') {
+        planCount += 1
+      }
+    }
+    result.push({
+      kind: 'steps',
+      key: `steps:${buffer[0].id}`,
+      items: buffer,
+      thoughtCount,
+      toolCount,
+      planCount,
+      durationMs,
+      active
+    })
+    buffer = []
+  }
+
+  for (const item of list) {
+    if (isStepItem(item)) {
+      buffer.push(item)
+    } else {
+      flush()
+      result.push({ kind: 'item', key: item.id, item })
+    }
+  }
+  flush()
+  return result
+})
+
+function isStepGroupExpanded(key: string, active: boolean): boolean {
+  if (key in stepGroupExpanded.value) return stepGroupExpanded.value[key]
+  return active
+}
+
+function toggleStepGroup(key: string): void {
+  const block = displayBlocks.value.find((b) => b.key === key && b.kind === 'steps')
+  const cur = isStepGroupExpanded(key, block?.kind === 'steps' ? block.active : false)
+  stepGroupExpanded.value[key] = !cur
+}
+
+function formatDuration(ms: number): string {
+  if (ms < 1000) return `${ms}ms`
+  return `${(ms / 1000).toFixed(1)}s`
+}
+
+function stepsSummary(block: Extract<DisplayBlock, { kind: 'steps' }>): string {
+  const parts: string[] = []
+  if (block.thoughtCount > 0) {
+    parts.push(
+      block.active
+        ? t('acp.chat.stepsThinking', '思考中')
+        : t('acp.chat.stepsThought', { count: block.thoughtCount }, `思考 ${block.thoughtCount} 次`)
+    )
+  }
+  if (block.toolCount > 0) {
+    parts.push(t('acp.chat.stepsTools', { count: block.toolCount }, `调用 ${block.toolCount} 个工具`))
+  }
+  if (block.planCount > 0) {
+    parts.push(t('acp.chat.stepsPlans', { count: block.planCount }, `计划 ${block.planCount} 项`))
+  }
+  return parts.join(' · ') || t('acp.chat.stepsDefault', '执行过程')
+}
 
 const loading = computed(() => {
   const id = sessionId.value
@@ -420,6 +559,44 @@ function openAgentsPanel(): void {
   min-height: 0;
   overflow-y: auto;
   padding: var(--space-4) max(var(--space-5), calc((100% - 820px) / 2)) var(--space-5);
+}
+
+.steps-group {
+  margin: 4px var(--space-5);
+}
+.steps-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-faint);
+  font-size: var(--text-xs);
+  transition: color var(--transition-fast) ease, border-color var(--transition-fast) ease, background var(--transition-fast) ease;
+}
+.steps-toggle:hover {
+  color: var(--text-secondary);
+  border-color: var(--border-color);
+  background: var(--bg-tertiary);
+}
+.steps-chevron {
+  display: inline-flex;
+  transition: transform var(--transition-fast) ease;
+}
+.steps-chevron.is-open { transform: rotate(90deg); }
+.steps-summary { font-weight: 500; }
+.steps-duration { font-family: var(--font-mono); opacity: 0.8; }
+.steps-items {
+  margin-top: 4px;
+  padding-left: var(--space-2);
+  border-left: 1px solid var(--border-subtle);
+}
+.steps-items :deep(.tool-card),
+.steps-items :deep(.chat-message) {
+  padding-left: var(--space-2);
+  padding-right: var(--space-2);
 }
 
 .chat-jump {

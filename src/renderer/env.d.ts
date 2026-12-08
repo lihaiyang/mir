@@ -150,6 +150,8 @@ interface ElectronAPI {
   } | null>
   acpDeleteChatItems: (sessionId: string) => Promise<void>
   acpSearchChats: (query: string) => Promise<import('@shared/acp').AcpChatSearchResult[]>
+  acpGetTokenStats: () => Promise<import('@shared/acp').AcpTokenStatsSummary>
+  acpClearTokenStats: () => Promise<void>
   acpReadProjectAgents: (projectPath: string) => Promise<{ agents?: unknown[]; mcpServers?: unknown[] } | null>
   onAcpEvent: (cb: (event: import('@shared/acp').AcpEvent) => void) => () => void
 

@@ -406,9 +406,12 @@ function createWindow(): void {
   })
 
   // Inject the webview-specific preload so navigator.serviceWorker.register
-  // is patched before any page script in the embedded browser runs.
+  // is patched before any page script in the embedded browser runs, and disable
+  // backgroundThrottling so hidden/background webview tabs (e.g. IM/mail/music)
+  // keep running timers, WebSockets, and title updates without sleeping.
   win.webContents.on('will-attach-webview', (_event, webPreferences) => {
     webPreferences.preload = join(__dirname, '../preload/webview.js')
+    webPreferences.backgroundThrottling = false
   })
 
   if (process.env.ELECTRON_RENDERER_URL) {
@@ -524,6 +527,7 @@ function configurePopupWindow(childWindow: BrowserWindow, hostWebContents: Elect
 // Configure webview sessions when they are created
 app.on('web-contents-created', (_event, webContents) => {
   if (webContents.getType() === 'webview') {
+    webContents.setBackgroundThrottling(false)
     configureWebviewSession(webContents)
     // Intercept browser shortcuts inside embedded webview pages and forward to
     // the host renderer so Cmd/Ctrl+W, Cmd/Ctrl+T, Cmd/Ctrl+L, Cmd/Ctrl+F, etc.

@@ -145,6 +145,7 @@
     "showPanelIcons": "显示面板图标",
     "markdownPreview": "Markdown 预览",
     "acp": "ACP 智能体",
+    "tokenStats": "Token 统计",
     "browserHomeUrl": "浏览器自定义首页",
     "browserHomeUrlPlaceholder": "留空使用内置起始页（mir://newtab），或输入 https://...",
     "builtinStartPage": "内置起始页",
@@ -555,7 +556,13 @@
       "showFull": "显示完整消息",
       "startSession": "开始会话",
       "thinking": "思考中",
+      "thought": "已思考",
       "thinkingChars": "{count} 字符",
+      "stepsThinking": "思考中",
+      "stepsThought": "思考 {count} 次",
+      "stepsTools": "调用 {count} 个工具",
+      "stepsPlans": "计划 {count} 项",
+      "stepsDefault": "执行过程",
       "truncated": "消息过长，已截断显示"
     },
     "composer": {
@@ -576,6 +583,10 @@
       "model": "模型",
       "more": "更多选项",
       "openPanel": "打开 Agent 面板",
+      "context": "上下文",
+      "turns": "轮次",
+      "modelTime": "模型",
+      "toolTime": "工具",
       "status": {
         "closed": "已断开",
         "error": "错误",
@@ -616,6 +627,25 @@
       "preempted": "已打断",
       "deferred": "做完再看",
       "queued": "已排队"
+    },
+    "tokenStats": {
+      "subtitle": "统计所有 ACP 会话累计消耗的 Token 与耗时（按本地对话轮次记录）",
+      "clear": "清空统计",
+      "totalTokens": "总 Token",
+      "inOut": "输入 {in} · 输出 {out}",
+      "totalTurns": "总轮次",
+      "sessionsCount": "记录条目 {count}",
+      "avgTps": "平均输出速度",
+      "totalDuration": "累计耗时 {dur}",
+      "empty": "暂无 Token 统计数据，开始与 Agent 对话后会自动记录。",
+      "byDay": "按天统计（近 30 天）",
+      "byModel": "按模型统计",
+      "byAgent": "按 Agent 统计",
+      "model": "模型",
+      "turns": "轮次",
+      "input": "输入",
+      "output": "输出",
+      "total": "合计"
     }
   },
   "harness": {

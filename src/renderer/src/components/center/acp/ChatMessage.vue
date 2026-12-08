@@ -24,7 +24,6 @@
 
     <!-- Agent message: markdown, streamed -->
     <div v-else-if="item.kind === 'agent'" class="agent-row">
-      <Icon name="robot" :size="14" class="agent-avatar" />
       <div class="agent-body">
         <div class="markdown" v-html="agentHtml" @click="onMarkdownClick" />
         <div v-if="truncated" class="truncated-row">
@@ -33,20 +32,20 @@
             {{ t('acp.chat.showFull', 'Show full message') }}
           </button>
         </div>
-        <span v-if="item.streaming" class="stream-caret" aria-hidden="true" />
       </div>
     </div>
 
     <!-- Thought block: collapsible, muted, collapsed once finished -->
     <div v-else-if="item.kind === 'thought'" class="thought-row">
-      <button class="thought-head" type="button" @click="expanded = !expanded" :aria-label="t('acp.chat.thinking', 'Thinking')">
+      <button class="thought-head" type="button" @click="expanded = !expanded" :aria-label="thoughtLabel">
         <span class="thought-chevron" :class="{ 'is-open': expanded }">
           <Icon name="chevron-right" :size="11" />
         </span>
-        <span class="thought-label">{{ t('acp.chat.thinking', 'Thinking') }}</span>
+        <span class="thought-label">{{ thoughtLabel }}</span>
         <span class="thought-meta">
           {{ t('acp.chat.thinkingChars', '{count} chars', { named: { count: item.text.length } }) }}
         </span>
+        <span v-if="thoughtDurationText" class="thought-meta">· {{ thoughtDurationText }}</span>
       </button>
       <pre v-if="expanded" class="thought-body">{{ item.text }}</pre>
     </div>
@@ -129,6 +128,20 @@ watch(
   },
   { immediate: true }
 )
+
+const thoughtLabel = computed(() => {
+  if (props.item.kind !== 'thought') return ''
+  return props.item.streaming
+    ? t('acp.chat.thinking', 'Thinking')
+    : t('acp.chat.thought', 'Thought')
+})
+
+const thoughtDurationText = computed(() => {
+  if (props.item.kind !== 'thought' || props.item.streaming) return ''
+  const ms = props.item.durationMs
+  if (typeof ms !== 'number' || ms <= 0) return ''
+  return ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`
+})
 
 /** 全文（未展开），供渐进显示使用 */
 const fullAgentText = computed(() => (props.item.kind === 'agent' ? props.item.text : ''))
@@ -262,13 +275,7 @@ function onMarkdownClick(event: MouseEvent): void {
 /* ── agent ── */
 .agent-row {
   display: flex;
-  gap: var(--space-3);
   align-items: flex-start;
-}
-.agent-avatar {
-  margin-top: 6px;
-  color: var(--accent-strong);
-  opacity: 0.9;
 }
 .agent-body {
   flex: 1;
@@ -326,20 +333,6 @@ function onMarkdownClick(event: MouseEvent): void {
 .markdown :deep(th) { background: var(--bg-secondary); font-weight: 600; }
 .markdown :deep(hr) { border: none; border-top: 1px solid var(--border-subtle); margin: 0.8em 0; }
 .markdown :deep(img) { max-width: 100%; border-radius: var(--radius-md); }
-
-.stream-caret {
-  display: inline-block;
-  width: 6px;
-  height: 14px;
-  margin-left: 2px;
-  vertical-align: text-bottom;
-  border-radius: 1px;
-  background: var(--accent-strong);
-  animation: caret-blink 1s steps(2, start) infinite;
-}
-@keyframes caret-blink {
-  to { visibility: hidden; }
-}
 
 .truncated-row {
   display: flex;

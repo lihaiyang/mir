@@ -159,7 +159,26 @@ export const useRemoteStore = defineStore('remote', () => {
 
   const activeHistory = computed(() => history.value.filter((h) => !h.archived))
   const archivedHistory = computed(() => history.value.filter((h) => Boolean(h.archived)))
-  const primarySessionId = computed(() => qqStatus.value.primarySessionId || '')
+  const primarySessionId = computed(() => {
+    if (qqStatus.value.primarySessionId) return qqStatus.value.primarySessionId
+    return history.value.find((h) => h.role === 'assistant-main' && !h.archived)?.sessionId || ''
+  })
+  const primaryEntry = computed<AcpHistoryEntry | null>(() => {
+    const pid = primarySessionId.value
+    if (pid) {
+      const found = history.value.find((h) => h.sessionId === pid)
+      if (found) return found
+    }
+    return history.value.find((h) => h.role === 'assistant-main' && !h.archived) ?? null
+  })
+  const activeBranchHistory = computed(() => {
+    const pid = primarySessionId.value
+    return activeHistory.value.filter((h) => h.sessionId !== pid)
+  })
+  const archivedBranchHistory = computed(() => {
+    const pid = primarySessionId.value
+    return archivedHistory.value.filter((h) => h.sessionId !== pid)
+  })
   const isInBranch = computed(
     () => Boolean(sessionId.value && primarySessionId.value && sessionId.value !== primarySessionId.value)
   )
@@ -231,6 +250,9 @@ export const useRemoteStore = defineStore('remote', () => {
     activeHistory,
     archivedHistory,
     primarySessionId,
+    primaryEntry,
+    activeBranchHistory,
+    archivedBranchHistory,
     isInBranch,
     currentCwd,
     qqStatus,
