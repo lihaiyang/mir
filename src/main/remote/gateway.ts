@@ -36,6 +36,7 @@ import {
   forgetSession,
   getHistory as getAcpHistory,
   getState as getAcpState,
+  isSessionPrompting,
   loadSession,
   respondPermission,
   submitInput
@@ -481,6 +482,12 @@ async function handleRemoteInbound(rawText: string, channel: RemoteChannelAdapte
     const cfg = loadConfig()
     const cwd = activeBinding.cwd || '(待新建)'
     const primaryId = activeBinding.primarySessionId || activeBinding.sessionId
+    const acpSessions = getAcpState().sessions
+    const primaryBusy = primaryId && isSessionPrompting(primaryId) ? '忙碌中（外部消息将排队等待本轮结束）' : '空闲'
+    const activeBranches = acpSessions.filter(
+      (s) => s.status === 'active' && s.sessionId !== primaryId && (s.role === 'assistant-branch' || s.role === 'worker')
+    )
+    const busyBranches = activeBranches.filter((s) => isSessionPrompting(s.sessionId))
     const channels: string[] = []
     if (qqBot.statusView().ready) channels.push('QQ')
     if (feishuBot.statusView().ready) channels.push('飞书')
@@ -490,7 +497,8 @@ async function handleRemoteInbound(rawText: string, channel: RemoteChannelAdapte
       [
         `📡 Agent：${activeBinding.agentId || cfg.defaultAgentId}`,
         `📁 工作区：${cwd}`,
-        `💬 主会话：${primaryId || '未创建（发消息自动创建）'}`,
+        `💬 本体主会话：${primaryId ? `${primaryId.slice(0, 12)}（${primaryBusy}）` : '未创建（发消息自动创建）'}`,
+        `🔀 分身会话：${activeBranches.length} 个活跃（${busyBranches.length} 个执行中）`,
         `🔗 在线通道：${channels.length ? channels.join(' / ') : '无'}`,
         `⏳ 待确认权限：${pendingRemotePermissions.length}`
       ].join('\n')
@@ -575,13 +583,13 @@ async function handleRemoteInbound(rawText: string, channel: RemoteChannelAdapte
     webConsole.broadcast({ type: 'user', text: channel.tag === 'Web' ? text : displayTag })
     channel.beginTyping?.()
 
-    // 手机端同样可以随时插话：Agent 忙时不会拒绝，而是自己决定打断 / 插话 / 排队
-    const result = await submitInput(sessionId, [{ type: 'text', text }], 'auto')
+    // 远程通道默认严格 FIFO 排队，绝不在半路强行插话/打断 Mir 本体当前轮次
+    const result = await submitInput(sessionId, [{ type: 'text', text }], 'defer')
     if (result.disposition !== 'started') {
-      const note = result.note ?? '已收到'
-      void channel.reply(`↩️ ${note}`).catch(() => {})
+      const note = result.note ?? '已收到，Mir 正在处理手头任务，完成后按顺序处理你的消息。'
+      void channel.reply(`⏳ ${note}`).catch(() => {})
       if (channel.tag !== 'Web') {
-        webConsole.broadcast({ type: 'notice', text: `↩️ ${note}` })
+        webConsole.broadcast({ type: 'notice', text: `⏳ ${note}` })
       }
     }
   } catch (error) {

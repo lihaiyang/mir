@@ -1043,9 +1043,9 @@ export async function sendPrompt(
   if (blocks.length === 0) throw new Error('提示词内容为空')
 
   if (session.prompting) {
-    // 忙时不拒绝：转成插话，由 Agent 自己决定打断 / 插话 / 排队。
+    // 忙时不拒绝、且默认不打断当前轮次（严格 FIFO 排队）。
     // 这一轮的所有权仍在先前那次调用上，这里立刻返回，不阻塞调用方。
-    await submitInput(sessionId, blocks, 'auto', undefined, meta)
+    await submitInput(sessionId, blocks, 'defer', undefined, meta)
     return { stopReason: 'end_turn' as StopReason }
   }
 
@@ -1123,7 +1123,7 @@ export async function submitInput(
         type: 'notice',
         level: 'info',
         sessionId,
-        message: meta.wakeLabel || '后台任务通知已插入会话'
+        message: meta.wakeLabel || '后台任务通知已排队等待本轮结束'
       })
     }
 
