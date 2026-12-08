@@ -66,6 +66,7 @@ import { findTool, getToolSpecs } from './tools'
 import { SessionMcpRegistry } from './mcp'
 import { PiSessionEngine } from './piEngine'
 import { buildProjectContext } from './projectContext'
+import { memoryPromptSlice } from '../main/assistant/memory'
 import {
   REPLAY_MESSAGE_LIMIT,
   describeError,
@@ -251,8 +252,6 @@ interface HarnessSession {
   mcp: SessionMcpRegistry
   /** 会话角色：assistant-main（主会话）| assistant-branch（分支/支线）| worker */
   sessionRole?: 'assistant-main' | 'assistant-branch' | 'worker'
-  /** 会话启动时注入的 Mir 长期记忆上下文（保持同一会话内稳定） */
-  assistantMemoryPrompt?: string
   /** Pi Coding Agent 内核实例 */
   pi?: PiSessionEngine
   /** 当前活跃轮次的上下文（供 PiSessionEngine 回调读取最新 messageId / turnUsage / signal） */
@@ -991,40 +990,71 @@ export class HarnessAgent implements Agent {
     return { stopReason: 'end_turn' }
   }
 
-  /** 斜杠命令 /compact：将较早的消息压缩为摘要，保留最近 4 条 */
+  /** 把外层会话消息与工具卡片同步收口为「摘要 + 最近 N 条」 */
+  private applyCompactedSummaryToSession(session: HarnessSession, summaryText: string, keepCount = 6): void {
+    const cleanSummary = summaryText.trim()
+    if (!cleanSummary || session.messages.length === 0) return
+
+    const kept = session.messages.slice(-Math.min(keepCount, session.messages.length))
+    const droppedCount = session.messages.length - kept.length
+    const summaryEntry: ChatMessage = {
+      role: 'user',
+      content: `【早期对话摘要（已压缩早期上下文）】\n${cleanSummary}`
+    }
+    session.messages = [summaryEntry, ...kept]
+    session.toolHistory = session.toolHistory
+      .filter((call) => call.anchor >= droppedCount)
+      .map((call) => ({ ...call, anchor: call.anchor - droppedCount + 1 }))
+    session.updatedAt = Date.now()
+  }
+
+  /** 斜杠命令 /compact：优先调用 Pi 内核真压缩，并同步外层持久化与工具卡片 */
   private async compactContext(session: HarnessSession): Promise<PromptResponse> {
-    if (session.messages.length <= 4) {
+    if (session.messages.length <= 4 && !session.pi?.hasActiveSession()) {
       await this.emitQuiet(session, {
         sessionUpdate: 'agent_message_chunk',
         content: { type: 'text', text: `当前上下文仅 ${session.messages.length} 条消息，无需压缩。` }
       })
       return { stopReason: 'end_turn' }
     }
-    const keepCount = 4
-    const oldMessages = session.messages.slice(0, session.messages.length - keepCount)
-    const recentMessages = session.messages.slice(-keepCount)
-    const summaryLines = oldMessages
-      .filter((m) => m.role === 'user' || m.role === 'assistant')
-      .map((m) => {
-        const text = typeof m.content === 'string' ? m.content : ''
-        const snippet = text.replace(/\s+/g, ' ').trim().slice(0, 160)
-        return `- [${m.role}]: ${snippet}`
-      })
-      .slice(-20)
-    const summaryText = `【早期对话摘要（已压缩 ${oldMessages.length} 条消息）】\n${summaryLines.join('\n')}`
-    session.messages = [{ role: 'user', content: summaryText }, ...recentMessages]
-    // 被压缩掉的那段对话里的工具卡片跟着一起丢，并把剩下的 anchor 重新对齐到新的 messages 长度
-    const keptFrom = oldMessages.length
-    session.toolHistory = session.toolHistory
-      .filter((call) => call.anchor >= keptFrom)
-      .map((call) => ({ ...call, anchor: call.anchor - keptFrom + 1 }))
-    session.updatedAt = Date.now()
+
+    let summary = ''
+    if (session.pi?.hasActiveSession()) {
+      try {
+        summary = await session.pi.compact()
+      } catch (error) {
+        log(`session ${session.sessionId} 内核压缩失败，降级本地摘要: ${describeError(error)}`)
+      }
+    }
+
+    if (!summary) {
+      const keepCount = 6
+      if (session.messages.length <= keepCount) {
+        await this.emitQuiet(session, {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: `当前上下文仅 ${session.messages.length} 条消息，无需压缩。` }
+        })
+        return { stopReason: 'end_turn' }
+      }
+      const oldMessages = session.messages.slice(0, session.messages.length - keepCount)
+      const summaryLines = oldMessages
+        .filter((m) => m.role === 'user' || m.role === 'assistant')
+        .map((m) => {
+          const text = typeof m.content === 'string' ? m.content : ''
+          const snippet = text.replace(/\s+/g, ' ').trim().slice(0, 160)
+          return `- [${m.role}]: ${snippet}`
+        })
+        .slice(-20)
+      summary = summaryLines.join('\n')
+      this.applyCompactedSummaryToSession(session, summary, keepCount)
+    }
+
     await this.persist(session)
     await this.emitQuiet(session, {
       sessionUpdate: 'agent_message_chunk',
       content: {
         type: 'text',
-        text: `已将早期 ${oldMessages.length} 条消息压缩为摘要，保留最近 ${recentMessages.length} 条消息。`
+        text: `上下文已压缩（当前保留最近 ${session.messages.length} 条记录）。`
       }
     })
     return { stopReason: 'end_turn' }
@@ -1608,37 +1638,34 @@ export class HarnessAgent implements Agent {
   }
 
   private buildMirMemoryPrompt(session: HarnessSession): string {
-    if (session.assistantMemoryPrompt !== undefined) return session.assistantMemoryPrompt
     if (!session.mcp.findTool('mir_remember')) {
-      session.assistantMemoryPrompt = ''
       return ''
     }
 
     const memoryPath = join(homedir(), '.mir', 'assistant-memory.md')
-    let content = ''
+    let rawContent = ''
     try {
       if (existsSync(memoryPath)) {
-        content = readFileSync(memoryPath, 'utf8').trim()
+        rawContent = readFileSync(memoryPath, 'utf8')
       }
     } catch {
-      content = ''
+      rawContent = ''
     }
-    const maxLen = 3600
-    const truncated =
-      content.length > maxLen ? `${content.slice(0, maxLen)}\n…（已截断，完整内容可调用 mir_recall 读取）` : content
+    const { text: slicedMemory, notice: memoryNotice } = memoryPromptSlice(rawContent)
 
     const isMainAssistant = session.sessionRole === 'assistant-main'
     const taskGuidance = session.mcp.findTool('mir_task_dispatch')
       ? isMainAssistant
         ? [
             '',
-            '【Mir 助手异步任务编排与持续跟进规范】',
-            '你是用户的常驻工程主管（Manager），当需要指派其他 Agent 执行代码改动、长耗时分析或跨工作区任务时：',
-            '1. 优先使用 mir_task + mir_task_dispatch 异步派发，不要使用阻塞等待的 mir_ask_agent（除非极简秒级问答）。',
-            '2. 复杂/多步任务先用 mir_task(action="create") 写清 goal、acceptance 与 checklist（若有先后顺序用 dependsOn 串联，不要对忙碌中的 Worker 并发硬塞）。',
-            '3. 调用 mir_task_dispatch 成功返回后，用一两句话简明告诉用户「派给了谁、要做什么、接下来等待什么」，然后立即结束本轮——不要轮询或 sleep，系统会在 Worker 完成时自动唤醒你。',
-            '4. 收到 [Worker 空闲通知] / [Worker 已取消] / [依赖就绪通知] / [系统重启恢复] 时：先调用 mir_read_agent 查看真实输出与状态，再决定用 mir_task 标为 done（checklist 未完成需传 waiver 或先逐项 check）、继续派发或标为 blocked 请用户拍板。',
-            '5. 若收到 [Worker 已取消]，说明用户手动叫停了 Worker，必须先向用户汇报进度并等待指示，绝不擅自重启或改派。'
+            '【Mir 主会话职责定位与默认派发原则（重要）】',
+            '你是用户的常驻工程主管（Manager），负责统筹全局、理解需求、拆分任务、异步派发给专业 Worker 并跟进验收。',
+            '请严格遵守以下「默认派发」工作原则：',
+            '1. **什么自己直接做**：轻量问答、记忆读写（mir_remember/mir_recall/mir_forget/mir_memory_archive）、IDE 状态查看与窗口/标签页/浏览器控制（mir_get_state / mir_open_file / mir_browser_* 等）、以及极其微小的秒级只读检查。',
+            '2. **什么必须默认派发**：凡涉及**代码仓库深度阅读/检索、修改代码/写文件、执行编译/测试/脚本命令、长耗时分析、或在具体项目目录下工作**的任务，**默认必须创建任务并异步派发给 Worker**（使用 mir_task + mir_task_dispatch），不要在主会话自己下场读写大段代码或跑命令把主会话上下文塞满！',
+            '3. **派发前先定位项目目录**：调用 mir_get_state 查看当前激活/已添加的项目列表及绝对路径（或结合长期记忆里的常用项目路径），再传入 mir_task_dispatch(cwd=..., agentId="mir-harness" 或用户指定 Agent)。',
+            '4. **编排与异步等待**：复杂/多步任务先用 mir_task(action="create") 写清 goal、acceptance 与 checklist（有先后顺序用 dependsOn 串联）。调用 mir_task_dispatch 成功返回后，用一两句话告诉用户「派给了谁、要做什么、接下来等待什么」，然后立即结束本轮——不要轮询或 sleep，系统会在 Worker 完成时自动唤醒你。',
+            '5. **唤醒验收与闭环**：收到 [Worker 空闲通知] / [Worker 已取消] / [依赖就绪通知] / [系统重启恢复] 时，先调用 mir_read_agent 查看真实输出与状态，再决定用 mir_task 标为 done（checklist 未完成需传 waiver 或先逐项 check）、继续派发或标为 blocked 请用户拍板。若收到 [Worker 已取消]，先向用户汇报进度并等待指示，绝不擅自重启或改派。'
           ].join('\n')
         : [
             '',
@@ -1649,23 +1676,21 @@ export class HarnessAgent implements Agent {
           ].join('\n')
       : ''
 
-    const section = [
+    return [
       '【Mir 长期记忆与主动记忆规范】',
       '你拥有跨会话长期记忆能力（工具：mir_remember / mir_recall / mir_forget / mir_memory_archive，核心存储于 ~/.mir/assistant-memory.md）：',
       '1. 用户明确要求记住（如“记住…”、“以后都…”、“存下来…”）时，立即调用 mir_remember 精炼记录并简要确认。',
       '2. 对话中出现跨会话有价值的长期信息（用户偏好、称呼习惯、常用项目路径、技术栈约定、常用环境/接口信息、重要结论）时，主动调用 mir_remember 记下（跳过一次性闲聊与密码/密钥明文）。',
       '3. 核心记忆严格控制预算（3600 字 / 25 条），长规范与案例请用 mir_memory_archive 存入归档，核心记忆仅留一行指针。',
       '4. 若发现已有记忆过时、错误或用户要求忘记，主动调用 mir_forget 删除或 mir_remember 更新。',
-      truncated
-        ? `\n以下是当前已记住的长期记忆内容：\n\`\`\`markdown\n${truncated}\n\`\`\``
+      slicedMemory
+        ? `\n以下是当前已记住的长期记忆内容：\n\`\`\`markdown\n${slicedMemory}\n\`\`\``
         : '\n当前长期记忆为空。',
+      memoryNotice,
       taskGuidance
     ]
       .filter(Boolean)
       .join('\n')
-
-    session.assistantMemoryPrompt = section
-    return section
   }
 
   private systemMessage(session: HarnessSession, config: HarnessConfig): ChatMessage {
@@ -1717,10 +1742,44 @@ export class HarnessAgent implements Agent {
    * Pi 只从 SessionManager 里读已有对话，而引擎是按需懒建的，
    * 所以必须在建引擎时就把历史预置进去；否则 load / resume 之后的第一轮，
    * 模型只能看到用户新发的那一条（等于重启即失忆）。
+   * 若磁盘历史过长（主会话跨天/跨重启长期复用），按预算自动保留摘要与最近消息，避免撑爆上下文。
    */
   private seedEngineHistory(session: HarnessSession): void {
     if (session.messages.length === 0) return
-    this.ensurePiEngine(session).seedHistory(session.messages)
+    const bounded = this.boundSeedHistory(session.messages)
+    this.ensurePiEngine(session).seedHistory(bounded)
+  }
+
+  private boundSeedHistory(messages: ChatMessage[], maxMessages = 40, maxChars = 60_000): ChatMessage[] {
+    const textMessages = messages.filter(
+      (m) => (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content.trim().length > 0
+    )
+    if (textMessages.length <= maxMessages) {
+      const totalChars = textMessages.reduce((sum, m) => sum + m.content.length, 0)
+      if (totalChars <= maxChars) return textMessages
+    }
+
+    const kept: ChatMessage[] = []
+    let usedChars = 0
+    for (let i = textMessages.length - 1; i >= 0; i -= 1) {
+      const msg = textMessages[i]
+      if (kept.length >= maxMessages) break
+      if (kept.length >= 6 && usedChars + msg.content.length > maxChars) break
+      kept.unshift(msg)
+      usedChars += msg.content.length
+    }
+
+    const droppedCount = textMessages.length - kept.length
+    if (droppedCount <= 0) return kept
+    const dropped = textMessages.slice(0, droppedCount)
+    const snippetLines = dropped
+      .slice(-16)
+      .map((m) => `- [${m.role}]: ${m.content.replace(/\s+/g, ' ').trim().slice(0, 140)}`)
+    const summaryMsg: ChatMessage = {
+      role: 'user',
+      content: `【跨重启早期历史摘要（已自动折叠最早 ${droppedCount} 条对话）】\n${snippetLines.join('\n')}`
+    }
+    return [summaryMsg, ...kept]
   }
 
   /** 懒加载并复用会话级 PiSessionEngine，同步转发流式事件与权限请求 */
@@ -1797,6 +1856,11 @@ export class HarnessAgent implements Agent {
             }
             session.usage.inputTokens += input
             session.usage.outputTokens += output
+          },
+          onCompacted: (summary) => {
+            this.applyCompactedSummaryToSession(session, summary)
+            void this.persist(session)
+            log(`session ${session.sessionId} 内核已自动压缩上下文，同步落盘（保留 ${session.messages.length} 条记录）`)
           },
           checkPermission: async (toolName, args) => {
             if (session.config.mode === 'readonly') {

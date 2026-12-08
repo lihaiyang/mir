@@ -48,6 +48,8 @@ export interface PiEngineCallbacks {
   checkPermission: (toolName: string, args: Record<string, unknown>) => Promise<void>
   /** 排队中的插话队列变化（用于在 UI 上显示「待投递 N 条」） */
   onQueueChange?: (pending: number) => void
+  /** 内核触发上下文压缩完成时通知外层同步摘要与持久化 */
+  onCompacted?: (summary: string) => void
 }
 
 export interface PiTurnResult {
@@ -155,6 +157,7 @@ export class PiSessionEngine {
    * 所以必须在这里把历史一次性塞进去，否则恢复后的第一轮模型看不到任何上下文。
    */
   private pendingHistory: ChatMessage[] = []
+  private unsubscribeSessionEvents: (() => void) | null = null
 
   constructor(params: {
     cwd: string
@@ -290,6 +293,12 @@ export class PiSessionEngine {
 
     this.session = session
     this.activeModelId = resolved.id
+    this.unsubscribeSessionEvents?.()
+    this.unsubscribeSessionEvents = session.subscribe((event: AgentSessionEvent) => {
+      if (event.type === 'compaction_end' && !event.aborted && event.result?.summary) {
+        this.callbacks.onCompacted?.(event.result.summary)
+      }
+    })
     return session
   }
 
@@ -572,13 +581,25 @@ export class PiSessionEngine {
     }
   }
 
+  hasActiveSession(): boolean {
+    return this.session !== null
+  }
+
+  getContextUsageTokens(): number {
+    const usage = this.session?.getContextUsage()
+    if (!usage) return 0
+    return Math.max(0, Math.round(usage.tokens ?? 0))
+  }
+
   async compact(instructions?: string): Promise<string> {
-    if (!this.session) return '当前会话尚未开始，无需压缩。'
+    if (!this.session) return ''
     const result = await this.session.compact(instructions)
-    return result.summary || '上下文已压缩。'
+    return result.summary || ''
   }
 
   async reset(): Promise<void> {
+    this.unsubscribeSessionEvents?.()
+    this.unsubscribeSessionEvents = null
     this.session?.dispose()
     this.session = null
     // /clear：只清上下文。provider 注册与模型清单可以留着复用，下一轮继续用同一个 runtime
@@ -586,6 +607,8 @@ export class PiSessionEngine {
   }
 
   dispose(): void {
+    this.unsubscribeSessionEvents?.()
+    this.unsubscribeSessionEvents = null
     this.session?.dispose()
     this.session = null
     this.runtime = null
