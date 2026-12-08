@@ -220,6 +220,23 @@ interface ElectronAPI {
     cb: (snap: import('@shared/assistantTasks').AssistantTasksSnapshot) => void
   ) => () => void
   onAssistantToast: (cb: (payload: { text: string; level: string }) => void) => () => void
+
+  // Schedules & Webhooks
+  scheduleList: () => Promise<import('./src/stores/schedules').ScheduleJob[]>
+  scheduleCreate: (
+    input: import('./src/stores/schedules').ScheduleCreateInput
+  ) => Promise<import('./src/stores/schedules').ScheduleJob>
+  scheduleUpdate: (
+    id: string,
+    patch: import('./src/stores/schedules').ScheduleUpdateInput
+  ) => Promise<import('./src/stores/schedules').ScheduleJob>
+  scheduleDelete: (id: string) => Promise<{ ok: boolean }>
+  scheduleTrigger: (
+    id: string,
+    payload?: unknown
+  ) => Promise<{ ok: boolean; run?: import('./src/stores/schedules').ScheduleRunRecord }>
+  scheduleWebhookInfo: () => Promise<import('./src/stores/schedules').ScheduleWebhookInfo>
+  onSchedulesUpdated: (cb: () => void) => () => void
 }
 
 interface PathMentionEntry {
