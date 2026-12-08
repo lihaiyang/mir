@@ -50,6 +50,12 @@ export interface UserChatItem {
   disposition?: AcpInputDisposition
   /** Agent 的即时回应（不进入主上下文） */
   ackNote?: string
+  /** 本轮提示词开始执行的时间戳（收到 prompt-start 时写入） */
+  turnStartedAt?: number
+  /** 本轮提示词执行结束的时间戳（收到 prompt-end 时写入） */
+  turnEndedAt?: number
+  /** 本轮提示词从开始等待到结束的总耗时（ms） */
+  turnDurationMs?: number
 }
 export interface AgentChatItem {
   kind: 'agent'
@@ -413,7 +419,15 @@ export const useAcpStore = defineStore('acp', () => {
         const state = sessions.value[event.sessionId]
         if (state) {
           state.promptInFlight = true
-          state.currentTurnStartedAt = now()
+          const startedAt = now()
+          state.currentTurnStartedAt = startedAt
+          for (let i = state.items.length - 1; i >= 0; i -= 1) {
+            const item = state.items[i]
+            if (item.kind === 'user') {
+              if (!item.turnStartedAt) item.turnStartedAt = startedAt
+              break
+            }
+          }
         }
         break
       }
@@ -426,6 +440,15 @@ export const useAcpStore = defineStore('acp', () => {
           const startedAt = state.currentTurnStartedAt ?? endedAt
           state.currentTurnStartedAt = undefined
           const durationMs = event.durationMs ?? Math.max(0, endedAt - startedAt)
+          for (let i = state.items.length - 1; i >= 0; i -= 1) {
+            const item = state.items[i]
+            if (item.kind === 'user') {
+              if (!item.turnStartedAt) item.turnStartedAt = startedAt
+              item.turnEndedAt = endedAt
+              item.turnDurationMs = durationMs
+              break
+            }
+          }
           // 统计本轮内的工具调用耗时与数量
           let turnToolDurationMs = 0
           let turnToolCount = 0
@@ -678,6 +701,9 @@ export const useAcpStore = defineStore('acp', () => {
 
     switch (update.sessionUpdate) {
       case 'agent_message_chunk': {
+        if (!replayingSessions.has(sessionId) && !state.currentTurnStartedAt) {
+          state.currentTurnStartedAt = now()
+        }
         const text = textOfUpdate(update)
         if (!text) return
         // 正文开始输出说明之前的思考阶段已经结束
@@ -707,6 +733,9 @@ export const useAcpStore = defineStore('acp', () => {
         break
       }
       case 'agent_thought_chunk': {
+        if (!replayingSessions.has(sessionId) && !state.currentTurnStartedAt) {
+          state.currentTurnStartedAt = now()
+        }
         const text = textOfUpdate(update)
         if (!text) return
         const last = state.items[state.items.length - 1]
@@ -727,6 +756,9 @@ export const useAcpStore = defineStore('acp', () => {
         break
       }
       case 'tool_call': {
+        if (!replayingSessions.has(sessionId) && !state.currentTurnStartedAt) {
+          state.currentTurnStartedAt = now()
+        }
         // 工具开始调用时，先结束之前的思考和流式文本
         finishStreamingThoughts(state)
         finishStreamingAgents(state)

@@ -254,6 +254,12 @@ export interface AcpPersistedChatItem {
   disposition?: AcpInputDisposition
   /** Agent 的即时回应（不进入主上下文） */
   ackNote?: string
+  /** 本轮提示词开始执行的时间戳 */
+  turnStartedAt?: number
+  /** 本轮提示词执行结束的时间戳 */
+  turnEndedAt?: number
+  /** 本轮提示词从开始等待到结束的总耗时（ms） */
+  turnDurationMs?: number
 }
 
 export interface AcpTurnMetrics {

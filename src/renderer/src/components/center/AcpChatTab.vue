@@ -235,27 +235,66 @@ function isEmptyAgentItem(item: ChatItem): boolean {
   return item.kind === 'agent' && !item.text.trim()
 }
 
-function buildStepsBlock(stepItems: ChatItem[]): Extract<DisplayBlock, { kind: 'steps' }> {
+function itemEndTimestamp(entry: ChatItem): number {
+  if (entry.kind === 'thought' || entry.kind === 'tool' || entry.kind === 'agent') {
+    if (entry.endedAt && entry.endedAt > 0) return entry.endedAt
+    if (typeof entry.durationMs === 'number' && entry.durationMs > 0 && entry.at > 0) {
+      return entry.at + entry.durationMs
+    }
+  }
+  return entry.at || 0
+}
+
+function buildStepsBlock(
+  stepItems: ChatItem[],
+  turnStartedAt?: number,
+  turnEndedAt?: number,
+  turnActive?: boolean
+): Extract<DisplayBlock, { kind: 'steps' }> {
   let thoughtCount = 0
   let toolCount = 0
   let planCount = 0
-  let durationMs = 0
-  let active = false
-  let startedAt = Number.POSITIVE_INFINITY
+  let sumDurationMs = 0
+  let active = Boolean(turnActive)
+  let firstStepAt = Number.POSITIVE_INFINITY
+  let lastStepEndAt = 0
+
   for (const entry of stepItems) {
-    if (entry.at && entry.at < startedAt) startedAt = entry.at
+    if (entry.at && entry.at < firstStepAt) firstStepAt = entry.at
+    const endAt = itemEndTimestamp(entry)
+    if (endAt > lastStepEndAt) lastStepEndAt = endAt
     if (entry.kind === 'thought') {
       thoughtCount += 1
       if (entry.streaming) active = true
-      if (entry.durationMs) durationMs += entry.durationMs
+      if (entry.durationMs) sumDurationMs += entry.durationMs
     } else if (entry.kind === 'tool') {
       toolCount += 1
       if (entry.toolCall.status === 'pending' || entry.toolCall.status === 'in_progress') active = true
-      if (entry.durationMs) durationMs += entry.durationMs
+      if (entry.durationMs) sumDurationMs += entry.durationMs
     } else if (entry.kind === 'plan') {
       planCount += 1
+    } else if (entry.kind === 'agent') {
+      if (entry.streaming) active = true
+      if (entry.durationMs) sumDurationMs += entry.durationMs
     }
   }
+
+  // 起点优先取本轮发起时间（用户消息发出 / prompt-start），保证模型首包前的等待也计入耗时
+  const effectiveStart =
+    turnStartedAt && turnStartedAt > 0
+      ? Number.isFinite(firstStepAt)
+        ? Math.min(turnStartedAt, firstStepAt)
+        : turnStartedAt
+      : Number.isFinite(firstStepAt)
+        ? firstStepAt
+        : 0
+
+  // 终点：若步骤之后已经开始输出最终回复或本轮已结束，延续到最终回复起点 / 最后一个步骤结束，避免漏算最后一段推理与工具间隙
+  const effectiveEnd = Math.max(lastStepEndAt, turnEndedAt && turnEndedAt > 0 ? turnEndedAt : 0)
+  const wallDurationMs =
+    effectiveStart > 0 && effectiveEnd >= effectiveStart ? effectiveEnd - effectiveStart : 0
+  const durationMs = Math.max(wallDurationMs, sumDurationMs)
+
   return {
     kind: 'steps',
     key: `steps:${stepItems[0].id}`,
@@ -264,7 +303,7 @@ function buildStepsBlock(stepItems: ChatItem[]): Extract<DisplayBlock, { kind: '
     toolCount,
     planCount,
     durationMs,
-    startedAt: Number.isFinite(startedAt) ? startedAt : 0,
+    startedAt: effectiveStart,
     active
   }
 }
@@ -272,10 +311,15 @@ function buildStepsBlock(stepItems: ChatItem[]): Extract<DisplayBlock, { kind: '
 const displayBlocks = computed<DisplayBlock[]>(() => {
   const list = items.value
   const result: DisplayBlock[] = []
+  const sessionState = sessionId.value ? acpStore.sessions[sessionId.value] : undefined
+  const isTurnInFlight = Boolean(sessionState?.promptInFlight)
+  const activeTurnStart = sessionState?.currentTurnStartedAt
+  const lastTurnMetrics = sessionState?.metrics.lastTurn
 
   // 按用户消息（或 notice）切分轮次：同一轮次内的所有思考、工具、计划以及中间过程文本统一收进一个折叠组
   let turnStart = 0
-  const flushTurn = (end: number) => {
+  let turnTriggerUser: Extract<ChatItem, { kind: 'user' }> | undefined
+  const flushTurn = (end: number, isLatestTurn: boolean) => {
     if (turnStart >= end) return
     const slice = list.slice(turnStart, end)
     let firstStepIdx = -1
@@ -297,8 +341,47 @@ const displayBlocks = computed<DisplayBlock[]>(() => {
     }
 
     const groupItems = slice.slice(0, lastStepIdx + 1).filter((item) => !isEmptyAgentItem(item))
+    // 紧随步骤组之后的最终回复（若存在），其 `at` 可作为步骤组等待模型最终回复阶段的收尾时间
+    let trailingReplyAt: number | undefined
+    for (let i = lastStepIdx + 1; i < slice.length; i += 1) {
+      const candidate = slice[i]
+      if (!isEmptyAgentItem(candidate) && candidate.at > 0) {
+        trailingReplyAt = candidate.at
+        break
+      }
+    }
+    const turnActive = isLatestTurn && isTurnInFlight && trailingReplyAt === undefined
+
+    const triggerAt = turnTriggerUser?.turnStartedAt || (turnTriggerUser && turnTriggerUser.at > 0 ? turnTriggerUser.at : undefined)
+    const turnStartTime =
+      isLatestTurn && activeTurnStart && activeTurnStart > 0
+        ? triggerAt && triggerAt > 0
+          ? Math.min(triggerAt, activeTurnStart)
+          : activeTurnStart
+        : triggerAt
+
+    // 终点优先级：
+    // 1. 紧随步骤组之后的最终回复起点 `trailingReplyAt`
+    // 2. 该轮次用户消息上持久化的 `turnEndedAt`（历史加载时也有效）
+    // 3. 最新一轮刚完成且尚无最终回复时，用 `lastTurnMetrics.endedAt` 兜底，避免结束瞬间时间倒跳
+    const persistedTurnEnd =
+      turnTriggerUser?.turnEndedAt && turnTriggerUser.turnEndedAt > 0
+        ? turnTriggerUser.turnEndedAt
+        : turnTriggerUser?.turnDurationMs && turnTriggerUser.turnDurationMs > 0 && turnStartTime
+          ? turnStartTime + turnTriggerUser.turnDurationMs
+          : undefined
+    const validLastTurnEnd =
+      isLatestTurn &&
+      !isTurnInFlight &&
+      lastTurnMetrics?.endedAt &&
+      lastTurnMetrics.endedAt > 0 &&
+      (!turnStartTime || lastTurnMetrics.endedAt >= turnStartTime)
+        ? lastTurnMetrics.endedAt
+        : undefined
+    const turnEndedAt = trailingReplyAt ?? persistedTurnEnd ?? validLastTurnEnd
+
     if (groupItems.length > 0) {
-      result.push(buildStepsBlock(groupItems))
+      result.push(buildStepsBlock(groupItems, turnStartTime, turnEndedAt, turnActive))
     }
     for (let i = lastStepIdx + 1; i < slice.length; i += 1) {
       const item = slice[i]
@@ -311,12 +394,13 @@ const displayBlocks = computed<DisplayBlock[]>(() => {
   for (let i = 0; i < list.length; i += 1) {
     const item = list[i]
     if (item.kind === 'user' || item.kind === 'notice') {
-      flushTurn(i)
+      flushTurn(i, false)
       result.push({ kind: 'item', key: item.id, item })
       turnStart = i + 1
+      turnTriggerUser = item.kind === 'user' ? item : undefined
     }
   }
-  flushTurn(list.length)
+  flushTurn(list.length, true)
   return result
 })
 
