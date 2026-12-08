@@ -407,6 +407,21 @@
       "updateBadge": "Update available (v{version})",
       "updating": "Updating…",
       "useBuiltin": "Built-in Only"
+    },
+    "versions": {
+      "current": "Active: v{version}",
+      "deleteConfirm": "Delete archived version v{version}? This cannot be undone.",
+      "empty": "No archived versions yet (previous versions are automatically snapshotted on upgrade or reinstall).",
+      "hide": "Hide Versions",
+      "reasonBeforeSwitch": "Before switch",
+      "reasonMarketUpgrade": "Before market upgrade",
+      "reasonReinstallDir": "Before folder reinstall",
+      "reasonReinstallGit": "Before Git reinstall",
+      "show": "Versions ({count})",
+      "switch": "Switch to this",
+      "switched": "Switched \"{id}\" to v{version}",
+      "switching": "Switching…",
+      "title": "{name} · Version History"
     }
   },
   "acp": {
@@ -787,7 +802,25 @@
     "saved": "Saved \"{name}\"",
     "menuTitle": "Userscript menu",
     "manageMenuItem": "Manage Userscripts…",
-    "editorHint": "Saving re-parses the metadata; changing {'@'}name or {'@'}namespace creates a new script id"
+    "editorHint": "Saving re-parses the metadata; changing {'@'}name or {'@'}namespace creates a new script id",
+    "history": {
+      "deleteConfirm": "Delete this archived backup?",
+      "empty": "No version history yet (previous versions are automatically snapshotted on save, reinstall, or restore).",
+      "hide": "Hide Versions",
+      "noVersion": "No version",
+      "preview": "Preview Source",
+      "reasonManual": "Manual snapshot",
+      "reasonReinstall": "Before reinstall",
+      "reasonRemove": "Before delete",
+      "reasonRestore": "Before switch",
+      "reasonSave": "Before save",
+      "restore": "Switch to this",
+      "restored": "Switched \"{name}\" to {version}",
+      "show": "Versions ({count})",
+      "snapshotCreated": "Created snapshot for \"{name}\"",
+      "snapshotNow": "Create Snapshot",
+      "title": "{name} · Version History"
+    }
   },
   "schedules": {
     "tabLabel": "Cron",

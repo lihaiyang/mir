@@ -108,3 +108,23 @@ export interface PluginInstallResult {
   error?: string
   pluginId?: string
 }
+
+export interface PluginInstallSourceInfo {
+  type: 'git' | 'dir'
+  url?: string
+  subPath?: string
+  branch?: string
+  dirPath?: string
+  marketSourceId?: string
+  marketUrl?: string
+}
+
+export interface PluginVersionEntry {
+  versionKey: string
+  pluginId: string
+  version: string
+  name?: string
+  archivedAt: string
+  reason?: string
+  source?: PluginInstallSourceInfo
+}

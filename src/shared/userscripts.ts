@@ -203,6 +203,8 @@ export const USERSCRIPT_CHANNELS = {
   listBackups: 'userscripts:list-backups',
   /** 从备份恢复：backupId => UserScriptSummary */
   restoreBackup: 'userscripts:restore-backup',
+  /** 删除单条备份：backupId => void */
+  deleteBackup: 'userscripts:delete-backup',
   /** 同步查询某 URL 该注入哪些脚本：url => UserScriptsForUrlPayload */
   forUrl: 'userscripts:for-url',
   /** 持久化 GM 值：{ scriptId, key, value } => void */

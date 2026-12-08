@@ -36,7 +36,9 @@ import {
   installPluginFromDir,
   installPluginFromGit,
   listPluginsForRenderer,
+  listPluginVersions,
   setPluginEnabled,
+  switchPluginVersion,
   uninstallPlugin
 } from '../plugins'
 import {
@@ -855,7 +857,7 @@ const TOOLS: ToolDescriptor[] = [
   {
     name: 'mir_plugins',
     description:
-      '管理 MIR 插件与插件市场：list（列出已安装）、enable/disable（启停）、install_dir（从本地目录安装）、install_git（从 Git 仓库安装）、uninstall（卸载）、market_list（浏览/搜索插件市场）、market_sources（查看/设置/重置市场源）、market_install（从市场一键安装或升级插件）。',
+      '管理 MIR 插件与插件市场：list（列出已安装）、enable/disable（启停）、install_dir（从本地目录安装）、install_git（从 Git 仓库安装）、uninstall（卸载）、list_versions（查看本地保留的历史版本）、switch_version（一键切换到指定历史版本）、market_list（浏览/搜索插件市场）、market_sources（查看/设置/重置市场源）、market_install（从市场一键安装或升级插件）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -868,12 +870,15 @@ const TOOLS: ToolDescriptor[] = [
             'install_dir',
             'install_git',
             'uninstall',
+            'list_versions',
+            'switch_version',
             'market_list',
             'market_sources',
             'market_install'
           ]
         },
-        pluginId: { type: 'string', description: 'enable/disable/uninstall/market_install 时必填' },
+        pluginId: { type: 'string', description: 'enable/disable/uninstall/list_versions/switch_version/market_install 时必填' },
+        versionKey: { type: 'string', description: 'switch_version 时必填：从 list_versions 获取的 versionKey' },
         srcDir: { type: 'string', description: 'install_dir 时的本地目录路径' },
         gitUrl: { type: 'string', description: 'install_git 时的仓库地址（支持 http:// / https:// / ssh）' },
         subPath: { type: 'string', description: 'install_git 时可选的子目录' },
@@ -1631,6 +1636,14 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
         }
         const pluginId = strArg(args, 'pluginId')
         if (!pluginId) return errText('缺少 pluginId')
+        if (action === 'list_versions') {
+          return okText(listPluginVersions(pluginId))
+        }
+        if (action === 'switch_version') {
+          const versionKey = strArg(args, 'versionKey')
+          if (!versionKey) return errText('缺少 versionKey')
+          return okText(await switchPluginVersion(pluginId, versionKey))
+        }
         if (action === 'enable') {
           setPluginEnabled(pluginId, true)
           return okText({ pluginId, enabled: true })

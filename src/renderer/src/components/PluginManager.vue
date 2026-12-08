@@ -133,28 +133,73 @@
       <div
         v-for="p in plugins"
         :key="p.manifest.id"
-        class="pm-card"
-        :class="{ disabled: !p.enabled }"
+        class="pm-card-wrap"
       >
-        <div class="pm-card-info">
-          <div class="pm-card-name">
-            {{ p.manifest.name }}
-            <span class="pm-card-version">v{{ p.manifest.version }}</span>
+        <div class="pm-card" :class="{ disabled: !p.enabled }">
+          <div class="pm-card-info">
+            <div class="pm-card-name">
+              {{ p.manifest.name }}
+              <span class="pm-card-version">v{{ p.manifest.version }}</span>
+            </div>
+            <div class="pm-card-id">
+              <span>{{ p.manifest.id }}</span>
+              <span v-if="p.source" class="pm-card-source"> · {{ formatPluginSource(p.source) }}</span>
+            </div>
+            <div v-if="p.manifest.description" class="pm-card-desc">{{ p.manifest.description }}</div>
+            <div v-if="p.manifest.author" class="pm-card-author">by {{ p.manifest.author }}</div>
           </div>
-          <div class="pm-card-id">{{ p.manifest.id }}</div>
-          <div v-if="p.manifest.description" class="pm-card-desc">{{ p.manifest.description }}</div>
-          <div v-if="p.manifest.author" class="pm-card-author">by {{ p.manifest.author }}</div>
+          <div class="pm-card-actions">
+            <button
+              class="pm-btn pm-btn-sm"
+              :class="{ 'pm-btn-primary': !p.enabled }"
+              @click="toggleEnabled(p)"
+            >{{ p.enabled ? t('plugins.disable') : t('plugins.enable') }}</button>
+            <button
+              class="pm-btn pm-btn-sm"
+              @click="togglePluginVersions(p.manifest.id)"
+            >{{ expandedPluginVersions[p.manifest.id] ? t('plugins.versions.hide') : t('plugins.versions.show', { count: p.versionCount ?? 0 }) }}</button>
+            <button
+              class="pm-btn pm-btn-sm pm-btn-danger"
+              @click="uninstall(p)"
+            >{{ t('plugins.uninstall') }}</button>
+          </div>
         </div>
-        <div class="pm-card-actions">
-          <button
-            class="pm-btn pm-btn-sm"
-            :class="{ 'pm-btn-primary': !p.enabled }"
-            @click="toggleEnabled(p)"
-          >{{ p.enabled ? t('plugins.disable') : t('plugins.enable') }}</button>
-          <button
-            class="pm-btn pm-btn-sm pm-btn-danger"
-            @click="uninstall(p)"
-          >{{ t('plugins.uninstall') }}</button>
+
+        <div v-if="expandedPluginVersions[p.manifest.id]" class="pm-versions-drawer">
+          <div class="pm-versions-head">
+            <span class="pm-versions-title">{{ t('plugins.versions.title', { name: p.manifest.name }) }}</span>
+            <span class="pm-versions-current">{{ t('plugins.versions.current', { version: p.manifest.version }) }}</span>
+          </div>
+          <div v-if="loadingPluginVersions[p.manifest.id]" class="pm-versions-empty">{{ t('common.loading') }}</div>
+          <div v-else-if="(pluginVersionsMap[p.manifest.id] ?? []).length === 0" class="pm-versions-empty">
+            {{ t('plugins.versions.empty') }}
+          </div>
+          <div v-else class="pm-versions-list">
+            <div
+              v-for="ver in pluginVersionsMap[p.manifest.id]"
+              :key="ver.versionKey"
+              class="pm-version-row"
+            >
+              <div class="pm-version-meta">
+                <span class="pm-version-tag">v{{ ver.version }}</span>
+                <span class="pm-version-time">{{ formatIsoTime(ver.archivedAt) }}</span>
+                <span v-if="ver.reason" class="pm-version-reason">{{ formatPluginReason(ver.reason) }}</span>
+                <span v-if="ver.source" class="pm-version-source">{{ formatPluginSource(ver.source) }}</span>
+              </div>
+              <div class="pm-version-actions">
+                <button
+                  class="pm-btn pm-btn-sm pm-btn-primary"
+                  :disabled="switchingVersionKey === ver.versionKey"
+                  @click="switchPluginToVersion(p.manifest.id, ver)"
+                >{{ switchingVersionKey === ver.versionKey ? t('plugins.versions.switching') : t('plugins.versions.switch') }}</button>
+                <button
+                  class="pm-btn pm-btn-sm pm-btn-danger"
+                  :disabled="switchingVersionKey === ver.versionKey"
+                  @click="removePluginVersion(p.manifest.id, ver)"
+                >{{ t('common.delete') }}</button>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </template>
@@ -463,9 +508,11 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type {
   PluginCapability,
+  PluginInstallSourceInfo,
   PluginMarketEntry,
   PluginMarketSource,
-  PluginMarketSourceResult
+  PluginMarketSourceResult,
+  PluginVersionEntry
 } from '@shared/plugins'
 import type { PluginManagerTab } from '../stores/ui'
 import Icon from './ui/Icon.vue'
@@ -490,7 +537,14 @@ interface PluginEntry {
     mainMain?: string
   }
   enabled: boolean
+  source?: PluginInstallSourceInfo
+  versionCount?: number
 }
+
+const expandedPluginVersions = ref<Record<string, boolean>>({})
+const loadingPluginVersions = ref<Record<string, boolean>>({})
+const pluginVersionsMap = ref<Record<string, PluginVersionEntry[]>>({})
+const switchingVersionKey = ref<string | null>(null)
 
 const activeTab = ref<PluginManagerTab>(props.initialTab ?? 'installed')
 const userscriptsCount = ref<number | null>(null)
@@ -592,9 +646,85 @@ function showFeedback(success: boolean, text: string) {
   }, 5000)
 }
 
+function formatIsoTime(iso: string): string {
+  const ts = Date.parse(iso)
+  if (!Number.isFinite(ts)) return iso
+  return new Date(ts).toLocaleString()
+}
+
+function formatPluginSource(src: PluginInstallSourceInfo): string {
+  if (src.type === 'git') {
+    const branch = src.branch ? `#${src.branch}` : ''
+    const sub = src.subPath ? ` (${src.subPath})` : ''
+    return `${src.url ?? ''}${branch}${sub}`
+  }
+  return src.dirPath ?? ''
+}
+
+function formatPluginReason(reason: string): string {
+  const map: Record<string, string> = {
+    'market-upgrade': t('plugins.versions.reasonMarketUpgrade'),
+    'reinstall-git': t('plugins.versions.reasonReinstallGit'),
+    'reinstall-dir': t('plugins.versions.reasonReinstallDir'),
+    'before-switch': t('plugins.versions.reasonBeforeSwitch')
+  }
+  return map[reason] ?? reason
+}
+
+async function fetchPluginVersions(pluginId: string) {
+  loadingPluginVersions.value[pluginId] = true
+  try {
+    pluginVersionsMap.value[pluginId] = await window.electronAPI.pluginVersions(pluginId)
+  } finally {
+    loadingPluginVersions.value[pluginId] = false
+  }
+}
+
+async function togglePluginVersions(pluginId: string) {
+  const next = !expandedPluginVersions.value[pluginId]
+  expandedPluginVersions.value[pluginId] = next
+  if (next) {
+    await fetchPluginVersions(pluginId)
+  }
+}
+
+async function switchPluginToVersion(pluginId: string, ver: PluginVersionEntry) {
+  if (switchingVersionKey.value) return
+  switchingVersionKey.value = ver.versionKey
+  try {
+    const res = await window.electronAPI.pluginSwitchVersion(pluginId, ver.versionKey)
+    if (res.success) {
+      showFeedback(true, t('plugins.versions.switched', { id: pluginId, version: res.version ?? ver.version }))
+      needsRestart.value = true
+      window.dispatchEvent(new CustomEvent('mir-plugin-enable', { detail: pluginId }))
+      await Promise.all([load(), fetchPluginVersions(pluginId)])
+      if (marketLoaded.value) await loadMarket(false)
+    } else {
+      showFeedback(false, res.error || 'Switch version failed')
+    }
+  } finally {
+    switchingVersionKey.value = null
+  }
+}
+
+async function removePluginVersion(pluginId: string, ver: PluginVersionEntry) {
+  if (!confirm(t('plugins.versions.deleteConfirm', { version: ver.version }))) return
+  const res = await window.electronAPI.pluginDeleteVersion(pluginId, ver.versionKey)
+  if (res.success) {
+    await Promise.all([load(), fetchPluginVersions(pluginId)])
+  } else {
+    showFeedback(false, res.error || 'Delete version failed')
+  }
+}
+
 async function load() {
   plugins.value = (await window.electronAPI.pluginList()) as PluginEntry[]
   pluginsDir.value = (await window.electronAPI.pluginPluginsDir()) as string
+  for (const id of Object.keys(expandedPluginVersions.value)) {
+    if (expandedPluginVersions.value[id]) {
+      void fetchPluginVersions(id)
+    }
+  }
 }
 
 async function loadSources() {
@@ -1344,6 +1474,91 @@ onUnmounted(() => {
   border-color: transparent;
 }
 
+.pm-card-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pm-versions-drawer {
+  padding: 12px 14px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pm-versions-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--text-xs);
+}
+.pm-versions-title {
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.pm-versions-current {
+  color: var(--text-faint);
+  font-family: var(--font-mono);
+}
+.pm-versions-empty {
+  font-size: var(--text-xs);
+  color: var(--text-faint);
+  padding: 6px 0;
+}
+.pm-versions-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pm-version-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  background: var(--bg-tertiary);
+  border-radius: var(--radius-sm);
+  flex-wrap: wrap;
+}
+.pm-version-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1;
+}
+.pm-version-tag {
+  font-weight: 600;
+  font-size: var(--text-xs);
+  font-family: var(--font-mono);
+  color: var(--accent-strong);
+}
+.pm-version-time,
+.pm-version-reason,
+.pm-version-source {
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+.pm-version-reason {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-secondary);
+}
+.pm-version-source {
+  font-family: var(--font-mono);
+  color: var(--text-faint);
+  word-break: break-all;
+}
+.pm-version-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
 .pm-modal-overlay {
   position: fixed;
   top: 0; left: 0; right: 0; bottom: 0;

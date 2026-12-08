@@ -21,7 +21,19 @@ import {
 } from './assistant'
 import { registerRemoteIpc } from './remote'
 import { registerUserscriptIpc } from './userscripts-ipc'
-import { listPluginsForRenderer, setPluginEnabled, setSharedModuleKeys, installPluginFromDir, uninstallPlugin, getPluginsDirForRenderer, installPluginFromGit, syncPluginMcpConfig } from './plugins'
+import {
+  listPluginsForRenderer,
+  setPluginEnabled,
+  setSharedModuleKeys,
+  installPluginFromDir,
+  uninstallPlugin,
+  getPluginsDirForRenderer,
+  installPluginFromGit,
+  syncPluginMcpConfig,
+  listPluginVersions,
+  switchPluginVersion,
+  deletePluginVersion
+} from './plugins'
 import { getMarketSources, saveMarketSources, resetMarketSources, listMarketPlugins, installFromMarket } from './pluginMarket'
 import type { PluginMarketEntry, PluginMarketSource } from '../shared/plugins'
 
@@ -259,6 +271,13 @@ export function setupIpcHandlers(): void {
     if (res.success) syncPluginMcpConfig()
     return res
   })
+  ipcMain.handle('plugin:versions', (_e, pluginId: string) => listPluginVersions(pluginId))
+  ipcMain.handle('plugin:switch-version', (_e, pluginId: string, versionKey: string) =>
+    switchPluginVersion(pluginId, versionKey)
+  )
+  ipcMain.handle('plugin:delete-version', (_e, pluginId: string, versionKey: string) =>
+    deletePluginVersion(pluginId, versionKey)
+  )
 
   // --- Plugin Market ---
   ipcMain.handle('plugins:marketList', (_e, options?: { forceRefresh?: boolean; query?: string; tag?: string }) =>

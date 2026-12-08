@@ -407,6 +407,21 @@
       "updateBadge": "可升级（当前 v{version}）",
       "updating": "升级中…",
       "useBuiltin": "仅用内置源"
+    },
+    "versions": {
+      "current": "当前启用：v{version}",
+      "deleteConfirm": "确定删除归档版本 v{version}？删除后无法恢复。",
+      "empty": "暂无保留的历史版本（每次升级或重装会自动快照保留旧版本）。",
+      "hide": "收起历史版本",
+      "reasonBeforeSwitch": "切换前快照",
+      "reasonMarketUpgrade": "市场升级前",
+      "reasonReinstallDir": "本地重装前",
+      "reasonReinstallGit": "Git 重装前",
+      "show": "历史版本 ({count})",
+      "switch": "切换启用",
+      "switched": "已切换「{id}」至 v{version}",
+      "switching": "切换中…",
+      "title": "{name} · 历史版本"
     }
   },
   "acp": {
@@ -787,7 +802,25 @@
     "saved": "已保存「{name}」",
     "menuTitle": "用户脚本菜单",
     "manageMenuItem": "管理油猴脚本…",
-    "editorHint": "保存后会重新解析元数据；修改 {'@'}name 或 {'@'}namespace 会生成新的脚本 id"
+    "editorHint": "保存后会重新解析元数据；修改 {'@'}name 或 {'@'}namespace 会生成新的脚本 id",
+    "history": {
+      "deleteConfirm": "确定删除该历史备份吗？",
+      "empty": "暂无历史版本（保存、重装或恢复时会自动保留旧版本快照）。",
+      "hide": "收起版本",
+      "noVersion": "未标注版本",
+      "preview": "查看源码",
+      "reasonManual": "手动快照",
+      "reasonReinstall": "重装前快照",
+      "reasonRemove": "删除前快照",
+      "reasonRestore": "切换前快照",
+      "reasonSave": "保存前快照",
+      "restore": "切换启用",
+      "restored": "已将「{name}」切换回 {version}",
+      "show": "历史版本 ({count})",
+      "snapshotCreated": "已为「{name}」创建当前版本快照",
+      "snapshotNow": "创建快照",
+      "title": "{name} · 历史版本"
+    }
   },
   "schedules": {
     "tabLabel": "定时",
