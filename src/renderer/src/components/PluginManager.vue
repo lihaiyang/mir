@@ -27,10 +27,21 @@
             <span>{{ t('plugins.tabMarket') }}</span>
             <span v-if="marketEntries.length > 0" class="pm-tab-count">{{ marketEntries.length }}</span>
           </button>
+          <button
+            type="button"
+            role="tab"
+            class="pm-tab-btn"
+            :class="{ active: activeTab === 'userscripts' }"
+            :aria-selected="activeTab === 'userscripts'"
+            @click="switchToUserscripts"
+          >
+            <span>{{ t('plugins.tabUserscripts') }}</span>
+            <span v-if="userscriptsCount !== null" class="pm-tab-count">{{ userscriptsCount }}</span>
+          </button>
         </div>
       </div>
 
-      <div class="pm-header-actions">
+      <div v-if="activeTab !== 'userscripts'" class="pm-header-actions">
         <button class="pm-btn" @click="openFolder" :disabled="!pluginsDir" :title="t('plugins.openFolder')" :aria-label="t('plugins.openFolder')">
           <Icon name="folder-open" :size="13" /> {{ t('plugins.openFolder') }}
         </button>
@@ -149,7 +160,7 @@
     </template>
 
     <!-- TAB 2: Plugin Market -->
-    <template v-else>
+    <template v-else-if="activeTab === 'market'">
       <!-- Market source bar -->
       <div class="pm-market-source-bar">
         <div class="pm-market-source-summary">
@@ -439,11 +450,16 @@
         </div>
       </div>
     </template>
+
+    <!-- TAB 3: Userscripts -->
+    <template v-else-if="activeTab === 'userscripts'">
+      <UserscriptsSettingsSection @updated="onUserscriptsUpdated" />
+    </template>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type {
   PluginCapability,
@@ -451,7 +467,15 @@ import type {
   PluginMarketSource,
   PluginMarketSourceResult
 } from '@shared/plugins'
+import type { PluginManagerTab } from '../stores/ui'
 import Icon from './ui/Icon.vue'
+import UserscriptsSettingsSection from './UserscriptsSettingsSection.vue'
+
+const props = withDefaults(defineProps<{
+  initialTab?: PluginManagerTab
+}>(), {
+  initialTab: 'installed'
+})
 
 const { t } = useI18n()
 
@@ -468,7 +492,8 @@ interface PluginEntry {
   enabled: boolean
 }
 
-const activeTab = ref<'installed' | 'market'>('installed')
+const activeTab = ref<PluginManagerTab>(props.initialTab ?? 'installed')
+const userscriptsCount = ref<number | null>(null)
 const plugins = ref<PluginEntry[]>([])
 const pluginsDir = ref('')
 const installMsg = ref<{ success: boolean; text: string } | null>(null)
@@ -598,6 +623,45 @@ function switchToMarket() {
     void loadMarket(false)
   }
 }
+
+function switchToUserscripts() {
+  activeTab.value = 'userscripts'
+  void loadUserscriptsCount()
+}
+
+async function loadUserscriptsCount() {
+  try {
+    const list = await window.electronAPI.userscriptsList()
+    userscriptsCount.value = list.length
+  } catch {
+    // ignore
+  }
+}
+
+function onUserscriptsUpdated(count: number) {
+  userscriptsCount.value = count
+}
+
+function applyTab(tab: PluginManagerTab) {
+  if (tab === 'market') {
+    switchToMarket()
+  } else if (tab === 'userscripts') {
+    switchToUserscripts()
+  } else {
+    activeTab.value = 'installed'
+  }
+}
+
+function onTabSwitchEvent(e: Event) {
+  const tab = (e as CustomEvent<PluginManagerTab>).detail
+  if (tab === 'installed' || tab === 'market' || tab === 'userscripts') {
+    applyTab(tab)
+  }
+}
+
+watch(() => props.initialTab, (tab) => {
+  if (tab) applyTab(tab)
+})
 
 function toggleSourceEditor() {
   showSourceEditor.value = !showSourceEditor.value
@@ -834,6 +898,11 @@ async function reload() {
 onMounted(() => {
   void load()
   void loadSources()
+  void loadUserscriptsCount()
+  if (activeTab.value === 'market') {
+    void loadMarket(false)
+  }
+  window.addEventListener('mir-plugin-manager-tab', onTabSwitchEvent)
   unsubPluginChanged = window.electronAPI.onPluginChanged(() => {
     void load()
     if (marketLoaded.value) void loadMarket(false)
@@ -841,6 +910,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  window.removeEventListener('mir-plugin-manager-tab', onTabSwitchEvent)
   unsubPluginChanged?.()
   unsubPluginChanged = null
 })

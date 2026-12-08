@@ -65,6 +65,7 @@ import { browserReloadBus, browserActionBus, useBrowserStore, PINNED_BROWSER_PRO
 import { useBookmarkStore, type BookmarkItem } from '../../stores/bookmarks'
 import { useSettingsStore } from '../../stores/settings'
 import { useContextMenu } from '../../composables/useContextMenu'
+import { openPluginManager } from '../../composables/useGlobalActions'
 import Icon from '../ui/Icon.vue'
 import { injectSlimScrollbar } from '../../utils/webviewScrollbar'
 import type { Tab } from '../../stores/tabs'
@@ -162,11 +163,17 @@ function runUserScriptCommand(cmd: UserScriptMenuCommand) {
 }
 
 function showUserScriptMenu(e: MouseEvent) {
-  const items = userScriptCommands.value.map(cmd => ({
-    label: `${cmd.scriptName} · ${cmd.title}`,
-    action: () => runUserScriptCommand(cmd)
-  }))
-  if (items.length > 0) showMenu(e, items)
+  const items = [
+    ...userScriptCommands.value.map(cmd => ({
+      label: `${cmd.scriptName} · ${cmd.title}`,
+      action: () => runUserScriptCommand(cmd)
+    })),
+    {
+      label: t('userscripts.manageMenuItem'),
+      action: () => openPluginManager('userscripts')
+    }
+  ]
+  showMenu(e, items)
 }
 
 function navigate(url: string) {

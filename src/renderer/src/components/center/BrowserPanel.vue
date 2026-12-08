@@ -447,7 +447,7 @@ import { useWebPageStore, parseUnreadCount } from '../../stores/webPages'
 import { useProjectStore } from '../../stores/projects'
 import { useBookmarkStore, type BookmarkItem } from '../../stores/bookmarks'
 import { useSettingsStore } from '../../stores/settings'
-import { openSettings } from '../../composables/useGlobalActions'
+import { openSettings, openPluginManager } from '../../composables/useGlobalActions'
 import type {
   WebviewTag,
   WillNavigateEvent,
@@ -1226,11 +1226,17 @@ function runUserScriptCommand(tabId: string, cmd: UserScriptMenuCommand) {
 function showUserScriptMenu(e: MouseEvent) {
   const tabId = activeTabId.value
   if (!tabId) return
-  const items = activeUserScriptCommands.value.map(cmd => ({
-    label: `${cmd.scriptName} · ${cmd.title}`,
-    action: () => runUserScriptCommand(tabId, cmd)
-  }))
-  if (items.length > 0) showMenu(e, items)
+  const items = [
+    ...activeUserScriptCommands.value.map(cmd => ({
+      label: `${cmd.scriptName} · ${cmd.title}`,
+      action: () => runUserScriptCommand(tabId, cmd)
+    })),
+    {
+      label: t('userscripts.manageMenuItem'),
+      action: () => openPluginManager('userscripts')
+    }
+  ]
+  showMenu(e, items)
 }
 
 function openDevTools() { webviews[activeTabId.value ?? '']?.openDevTools() }

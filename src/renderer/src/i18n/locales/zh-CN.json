@@ -162,6 +162,7 @@
     "groupGeneral": "常规",
     "groupWorkspace": "工作区",
     "groupExtensions": "AI 与扩展",
+    "pluginsAndExtensions": "插件与扩展",
     "accentColor": "强调色"
   },
   "git": {
@@ -350,6 +351,7 @@
     "title": "插件",
     "tabInstalled": "已安装",
     "tabMarket": "插件市场",
+    "tabUserscripts": "油猴脚本",
     "installFromFolder": "从文件夹安装",
     "installFromGit": "从 Git 安装",
     "openFolder": "打开文件夹",
@@ -784,6 +786,7 @@
     "confirmRemove": "确定删除「{name}」吗？它会同时清除该脚本保存的 GM 键值。",
     "saved": "已保存「{name}」",
     "menuTitle": "用户脚本菜单",
+    "manageMenuItem": "管理油猴脚本…",
     "editorHint": "保存后会重新解析元数据；修改 {'@'}name 或 {'@'}namespace 会生成新的脚本 id"
   },
   "schedules": {

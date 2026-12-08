@@ -162,6 +162,7 @@
     "groupGeneral": "General",
     "groupWorkspace": "Workspace",
     "groupExtensions": "AI & Extensions",
+    "pluginsAndExtensions": "Plugins & Extensions",
     "accentColor": "Accent Color"
   },
   "git": {
@@ -350,6 +351,7 @@
     "title": "Plugins",
     "tabInstalled": "Installed",
     "tabMarket": "Market",
+    "tabUserscripts": "Userscripts",
     "installFromFolder": "Install from Folder",
     "installFromGit": "Install from Git",
     "openFolder": "Open Folder",
@@ -784,6 +786,7 @@
     "confirmRemove": "Delete \"{name}\"? This also clears the GM values it stored.",
     "saved": "Saved \"{name}\"",
     "menuTitle": "Userscript menu",
+    "manageMenuItem": "Manage Userscripts…",
     "editorHint": "Saving re-parses the metadata; changing {'@'}name or {'@'}namespace creates a new script id"
   },
   "schedules": {

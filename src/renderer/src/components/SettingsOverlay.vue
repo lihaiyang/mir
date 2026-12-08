@@ -37,7 +37,7 @@
 
       <div class="settings-overlay-body">
         <SettingsTab v-if="mode === 'settings'" />
-        <PluginManager v-else />
+        <PluginManager v-else :initial-tab="uiStore.pluginManagerTab" />
       </div>
 
       <!-- 8-direction macOS-style resize handles when not maximized -->
@@ -60,7 +60,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { OverlayMode } from '../stores/ui'
+import { useUIStore, type OverlayMode } from '../stores/ui'
 import SettingsTab from './SettingsTab.vue'
 import PluginManager from './PluginManager.vue'
 import Icon from './ui/Icon.vue'
@@ -69,6 +69,7 @@ defineProps<{ mode: OverlayMode }>()
 const emit = defineEmits<{ close: [] }>()
 
 const { t } = useI18n()
+const uiStore = useUIStore()
 
 const SIZE_STORAGE_KEY = 'mir:settingsOverlaySize'
 const MIN_W = 680

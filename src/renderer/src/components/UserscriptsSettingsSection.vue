@@ -98,6 +98,10 @@ import type { UserScriptDetail, UserScriptSummary } from '@shared/userscripts'
 
 const { t } = useI18n()
 
+const emit = defineEmits<{
+  updated: [count: number]
+}>()
+
 const scripts = ref<UserScriptSummary[]>([])
 const loading = ref(true)
 const busy = ref(false)
@@ -138,6 +142,7 @@ async function load(): Promise<void> {
   loading.value = true
   try {
     scripts.value = await window.electronAPI.userscriptsList()
+    emit('updated', scripts.value.length)
   } catch (e) {
     errorMsg.value = e instanceof Error ? e.message : String(e)
   } finally {
