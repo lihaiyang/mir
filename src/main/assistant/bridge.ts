@@ -621,12 +621,12 @@ const TOOLS: ToolDescriptor[] = [
   {
     name: 'mir_remember',
     description:
-      '将用户明确要求记住的信息，或助理主动发现的有价值长期偏好、项目约定、环境信息与重要事实写入 Mir 跨会话长期记忆（~/.mir/assistant-memory.md）。核心记忆受严格预算保护（3600字/25条），超限请使用 mir_memory_archive 归档。',
+      '将用户明确要求记住的信息，或对话中主动捕获的用户偏好、交互习惯、纠错反馈、反复强调的要求、项目约定、环境信息与复盘沉淀的关键结论，立即静默写入 Mir 跨会话长期记忆（~/.mir/assistant-memory.md）。无需等用户说“记住”。核心记忆受严格预算保护（3600字/25条，单条≤350字），仅写入确实有长期价值的精炼条目，超限或长流程请使用 mir_memory_archive 归档。',
     inputSchema: {
       type: 'object',
       properties: {
         note: { type: 'string', description: '要记住的精炼信息（或 replaceAll=true 时的完整 Markdown）' },
-        category: { type: 'string', description: '可选分类标题，如：用户偏好 / 项目约定 / 重要事实 / 常用路径' },
+        category: { type: 'string', description: '可选分类标题，如：用户偏好 / 项目约定 / 重要事实 / 常用路径 / 避坑经验' },
         replaceAll: { type: 'boolean', description: '是否整体覆盖记忆文件（默认 false，追加一条并自动去重）' }
       },
       required: ['note']
@@ -650,7 +650,8 @@ const TOOLS: ToolDescriptor[] = [
   },
   {
     name: 'mir_memory_archive',
-    description: '读写不注入系统提示词的按主题归档记忆（~/.mir/assistant-memory-archive/<slug>.md），适合长流程、项目规范与案例集：list/read/write。',
+    description:
+      '读写不注入系统提示词的按主题归档记忆（~/.mir/assistant-memory-archive/<slug>.md），适合长流程、任务复盘详录、项目规范与避坑案例集：list/read/write。配合 mir_remember 在核心记忆中保留一行指针。',
     inputSchema: {
       type: 'object',
       properties: {

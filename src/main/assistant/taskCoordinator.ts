@@ -441,7 +441,7 @@ function buildWorkerIdleText(
   if (stopReason === 'cancelled') {
     lines.push('用户手动中止了该 Worker 的执行。请先用 mir_read_agent 查看进度，向用户说明现状并等待指示，不要擅自重启或改派。')
   } else {
-    lines.push('请调用 mir_read_agent 查看该 Worker 完整输出与文件变更，核对验收标准后：已完成则用 mir_task 标为 done 并向用户汇报；需要补充工作则用 mir_task_dispatch 续派；遇卡点则标为 blocked 并请用户拍板。')
+    lines.push('请调用 mir_read_agent 查看该 Worker 完整输出与文件变更，核对验收标准后：已完成则先做一次简短复盘（仅当暴露新长期偏好、避坑经验或可复用规范/Skill 时静默沉淀到记忆或项目 Rule/Skill，无新增则跳过），再用 mir_task 标为 done 并向用户汇报；需要补充工作则用 mir_task_dispatch 续派；遇卡点则标为 blocked 并请用户拍板。')
   }
   return lines.join('\n')
 }

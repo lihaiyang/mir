@@ -1724,7 +1724,13 @@ export class HarnessAgent implements Agent {
             '3. **派发后立即收口等待**：',
             '   - 调用 `mir_task_dispatch` 成功返回后，用一两句话向用户汇报「已创建任务并派给谁、目标是什么、等待 Worker 完成」，然后立即结束本轮！不要轮询、不要 sleep、不要自己再补做验证。系统会在 Worker 结束时自动唤醒你。',
             '4. **唤醒验收与闭环**：',
-            '   - 收到 `[Worker 空闲通知]` / `[Worker 已取消]` / `[依赖就绪通知]` / `[系统重启恢复]` 时，先调用 `mir_read_agent` 查看 Worker 真实输出与结果，再决定用 `mir_task` 标为 `done`（checklist 未全勾需传 `waiver` 或逐项 `check`）、继续 `mir_task_dispatch` 续派，或标为 `blocked` 请用户拍板。若收到 `[Worker 已取消]`，先向用户汇报进度并等待指示，绝不擅自重启或改派。'
+            '   - 收到 `[Worker 空闲通知]` / `[Worker 已取消]` / `[依赖就绪通知]` / `[系统重启恢复]` 时，先调用 `mir_read_agent` 查看 Worker 真实输出与结果，再决定用 `mir_task` 标为 `done`（checklist 未全勾需传 `waiver` 或逐项 `check`）、继续 `mir_task_dispatch` 续派，或标为 `blocked` 请用户拍板。若收到 `[Worker 已取消]`，先向用户汇报进度并等待指示，绝不擅自重启或改派。',
+            '5. **任务结单前自主复盘与知识沉淀（必须执行，保持精炼静默）**：',
+            '   - 每次准备调用 `mir_task(action="transition", status="done")` 或向用户汇报任务完成前，快速执行一次简短复盘（仅沉淀真正有长期价值的新发现，避免刷无意义流水账）：',
+            '     a) 核查本次任务是否暴露了**新的长期事实、用户偏好/纠偏、避坑经验或可复用流程**；',
+            '     b) 将跨会话通用偏好、常用路径或关键结论通过 `mir_remember` 写入核心记忆（严格精简；长流程/详细踩坑规范用 `mir_memory_archive` 归档，核心记忆仅留指针）；',
+            '     c) 若沉淀出**项目级工程规范**，可按需写入目标项目的 `.mir/rules.md`（优先，本 Harness 自动注入，亦兼容 `AGENTS.md`/`CLAUDE.md`）；若沉淀出**可跨会话复用的多步工作流/SOP**，可整理为 Skill（`.agents/skills/<name>/SKILL.md`、`~/.agents/skills/<name>/SKILL.md` 或 `.pi/skills/<name>/SKILL.md`）；',
+            '     d) 写入/沉淀动作静默高效完成即可；最后再调用 `mir_task` 标为 `done`，并在结单汇报中用 1 句话点明已沉淀的关键经验/规则（若本次无新增长期价值信息则正常结单，不强行写入）。'
           ].join('\n')
         : [
             '',
@@ -1738,10 +1744,10 @@ export class HarnessAgent implements Agent {
     return [
       '【Mir 长期记忆与主动记忆规范】',
       '你拥有跨会话长期记忆能力（工具：mir_remember / mir_recall / mir_forget / mir_memory_archive，核心存储于 ~/.mir/assistant-memory.md）：',
-      '1. 用户明确要求记住（如“记住…”、“以后都…”、“存下来…”）时，立即调用 mir_remember 精炼记录并简要确认。',
-      '2. 对话中出现跨会话有价值的长期信息（用户偏好、称呼习惯、常用项目路径、技术栈约定、常用环境/接口信息、重要结论）时，主动调用 mir_remember 记下（跳过一次性闲聊与密码/密钥明文）。',
-      '3. 核心记忆严格控制预算（3600 字 / 25 条），长规范与案例请用 mir_memory_archive 存入归档，核心记忆仅留一行指针。',
-      '4. 若发现已有记忆过时、错误或用户要求忘记，主动调用 mir_forget 删除或 mir_remember 更新。',
+      '1. **主动即时捕获（无需等用户说“记住”）**：对话中一旦发现用户明确要求记住，或**表达了偏好、界面/交互习惯、纠错反馈、反复强调的硬性要求**（例如“不要胶囊”“列表用 Tab + 中间详情”“默认派发任务”“中文回复”等），**立即静默调用 `mir_remember`（长规范/长流程改用 `mir_memory_archive`）写入长期记忆**，绝不漏记；日常回答中顺带完成，不要长篇表态。',
+      '2. **其他高价值长期信息主动沉淀**：出现跨会话有价值的常用项目路径、技术栈约定、常用环境/接口信息、关键避坑结论时，主动调用 `mir_remember` 记下（跳过一次性闲聊、临时状态与密码/密钥明文；不要每句话强行写无意义记录）。',
+      '3. **预算与归档纪律**：核心记忆严格控制预算（3600 字 / 25 条，单条 ≤350 字），长规范、长流程与案例集用 `mir_memory_archive` 存入 `~/.mir/assistant-memory-archive/<slug>.md`，核心记忆仅留一行指针。',
+      '4. **纠偏与淘汰**：若发现已有记忆与用户最新反馈冲突、已过时或用户要求遗忘，主动调用 `mir_forget` 删除旧条目并按需用 `mir_remember` 写入新版。',
       slicedMemory
         ? `\n以下是当前已记住的长期记忆内容：\n\`\`\`markdown\n${slicedMemory}\n\`\`\``
         : '\n当前长期记忆为空。',

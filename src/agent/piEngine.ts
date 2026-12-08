@@ -279,11 +279,18 @@ export class PiSessionEngine {
               event.messageType === 'user' &&
               this.systemPromptText.includes('【Mir 主会话职责定位与强制默认派发规则')
             ) {
+              const promptText = typeof event.prompt === 'string' ? event.prompt : ''
+              const isWorkerWake =
+                promptText.startsWith('[Worker 空闲通知]') ||
+                promptText.startsWith('[依赖就绪通知]') ||
+                promptText.startsWith('[系统重启恢复]')
+              const reminderContent = isWorkerWake
+                ? '[系统约束提醒] 你当前正在处理 Worker 验收或调度恢复。先调用 mir_read_agent 核对真实产出；若准备调用 mir_task 标为 done 结单，请先做一次简短自主复盘：仅在确实暴露了新的长期偏好、用户纠偏、避坑经验或可复用规范时，静默通过 mir_remember / mir_memory_archive 沉淀（或按需由 Worker/项目约定写入 .mir/rules.md / AGENTS.md / Skill），不要强行写入无意义流水账。'
+                : '[系统约束提醒] 你当前处于 Mir 主会话（assistant-main）。(1) 派发纪律：即使当前 cwd 本身是项目目录，凡涉及读代码、改代码、跑命令、排查问题或发版等工程任务，默认仍应先通过 mir_task + mir_task_dispatch 派发给 Worker 执行，不要在主会话直接动手；仅在纯概念问答、记忆/IDE 控制或用户明确要求主会话直接执行时才由主会话直接处理。(2) 主动记忆：若本轮用户表达了偏好、习惯、纠错或反复强调的规则（如交互方式、UI 偏好、工作流程），立即静默调用 mir_remember（长内容用 mir_memory_archive）写入长期记忆，无需等用户说“记住”。'
               return {
                 message: {
                   customType: 'mir-main-dispatch-reminder',
-                  content:
-                    '[系统约束提醒] 你当前处于 Mir 主会话（assistant-main）。即使当前 cwd 本身是项目目录，凡涉及读代码、改代码、跑命令、排查问题或发版等工程任务，默认仍应先通过 mir_task + mir_task_dispatch 派发给 Worker 执行，不要在主会话直接动手；仅在纯概念问答、记忆/IDE 控制或用户明确要求主会话直接执行时才由主会话直接处理。',
+                  content: reminderContent,
                   display: false
                 }
               }
@@ -303,6 +310,22 @@ export class PiSessionEngine {
               event.toolName === 'grep' ||
               event.toolName === 'find' ||
               event.toolName === 'ls'
+
+            if (event.toolName === 'mir_task') {
+              const action = typeof event.input?.action === 'string' ? event.input.action : ''
+              const status = typeof event.input?.status === 'string' ? event.input.status : ''
+              if (action === 'transition' && status === 'done' && !event.isError) {
+                return {
+                  content: [
+                    ...event.content,
+                    {
+                      type: 'text' as const,
+                      text: '\n[复盘检查] 任务已标为 done。向用户汇报结单前请确认：本次是否暴露了新的长期用户偏好/纠偏、避坑经验、项目级规则（.mir/rules.md / AGENTS.md）或可复用 Skill（.agents/skills/<name>/SKILL.md）？若有且尚未写入，请顺手静默沉淀；若无新增长期价值信息，直接向用户精炼汇报结单结果即可（切勿重复写无意义内容或陷入循环）。'
+                    }
+                  ]
+                }
+              }
+            }
 
             if (isMutationOrExec) {
               return {
