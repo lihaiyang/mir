@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import type { AcpHistoryEntry } from '@shared/acp'
+import type { AssistantTaskView, AssistantTasksSnapshot } from '@shared/assistantTasks'
 import {
   DEFAULT_REMOTE_CONFIG,
   type QqBotStatusView,
@@ -20,6 +21,13 @@ export const useRemoteStore = defineStore('remote', () => {
   const sessionId = ref('')
   const config = ref<RemoteConfig>({ ...DEFAULT_REMOTE_CONFIG })
   const history = ref<AcpHistoryEntry[]>([])
+  const tasksSnapshot = ref<AssistantTasksSnapshot>({
+    tasks: [],
+    archivedCount: 0,
+    knownSessionIds: [],
+    outbox: { pending: 0, failed: 0, delivered: 0, total: 0 },
+    updatedAt: 0
+  })
   const qqStatus = ref<QqBotStatusView>({
     loggedIn: false,
     ready: false,
@@ -50,20 +58,110 @@ export const useRemoteStore = defineStore('remote', () => {
 
   let initialized = false
   let disposeListener: (() => void) | null = null
+  let disposeTasksListener: (() => void) | null = null
+  let disposeAcpListener: (() => void) | null = null
 
-  function isAssistantGlobalHistory(h: AcpHistoryEntry): boolean {
-    if (h.role === 'assistant-main') return true
-    const norm = (h.cwd || '').replace(/\\/g, '/')
+  const taskSessionIds = computed(() => {
+    const ids = new Set<string>()
+    for (const id of tasksSnapshot.value.knownSessionIds ?? []) {
+      if (id) ids.add(id)
+    }
+    for (const t of tasksSnapshot.value.tasks) {
+      if (t.executorSessionId) ids.add(t.executorSessionId)
+    }
+    return ids
+  })
+
+  const latestTaskBySessionId = computed(() => {
+    const map = new Map<string, AssistantTaskView>()
+    for (const t of tasksSnapshot.value.tasks) {
+      if (!t.executorSessionId) continue
+      const existing = map.get(t.executorSessionId)
+      if (!existing || t.updatedAt > existing.updatedAt) {
+        map.set(t.executorSessionId, t)
+      }
+    }
+    return map
+  })
+
+  function isAssistantGlobalWorkspace(cwd: string | undefined): boolean {
+    if (!cwd) return false
+    const norm = cwd.replace(/\\/g, '/')
     return /\/\.mir\/(assistant-workspace|workspaces\/mir-[^/]+)\/?$/.test(norm)
+  }
+
+  function isAssistantBranchOrWorkerEntry(entry: {
+    sessionId: string
+    agentId?: string
+    role?: string
+    cwd?: string
+  }): boolean {
+    if (entry.role === 'assistant-main') return true
+    if (taskSessionIds.value.has(entry.sessionId)) return true
+    const defaultAgentId = config.value.defaultAgentId || 'mir-harness'
+    if (entry.agentId === defaultAgentId && isAssistantGlobalWorkspace(entry.cwd)) return true
+    return false
+  }
+
+  function applyTasksSnapshot(snap: AssistantTasksSnapshot): void {
+    tasksSnapshot.value = snap
+  }
+
+  async function refreshTasks(): Promise<void> {
+    try {
+      const snap = await window.electronAPI.assistantTasksList()
+      tasksSnapshot.value = snap
+    } catch {
+      // ignore
+    }
   }
 
   async function refreshHistory(): Promise<void> {
     try {
-      const list = await window.electronAPI.acpListHistory()
-      const agentId = config.value.defaultAgentId || 'mir-harness'
-      history.value = list
-        .filter((h) => h.agentId === agentId && isAssistantGlobalHistory(h))
-        .sort((a, b) => b.lastActiveAt - a.lastActiveAt)
+      const [list, snap] = await Promise.all([
+        window.electronAPI.acpListHistory(),
+        window.electronAPI.assistantTasksList().catch(() => null)
+      ])
+      if (snap) {
+        tasksSnapshot.value = snap
+      }
+
+      const acpStore = useAcpStore()
+      const merged = new Map<string, AcpHistoryEntry>()
+
+      for (const h of list) {
+        if (isAssistantBranchOrWorkerEntry(h)) {
+          merged.set(h.sessionId, h)
+        }
+      }
+
+      // 合并内存中尚未进 history（或更新时间戳）的活跃分支 / Worker 会话
+      for (const s of acpStore.allSessions) {
+        if (s.status === 'closed') continue
+        if (!isAssistantBranchOrWorkerEntry(s)) continue
+        const existing = merged.get(s.sessionId)
+        if (existing) {
+          merged.set(s.sessionId, {
+            ...existing,
+            title: existing.title || s.title,
+            firstPrompt: existing.firstPrompt || s.firstPrompt,
+            lastActiveAt: Math.max(existing.lastActiveAt, s.updatedAt)
+          })
+        } else {
+          merged.set(s.sessionId, {
+            agentId: s.agentId,
+            sessionId: s.sessionId,
+            cwd: s.cwd,
+            role: s.role,
+            title: s.title,
+            firstPrompt: s.firstPrompt,
+            createdAt: s.createdAt,
+            lastActiveAt: s.updatedAt
+          })
+        }
+      }
+
+      history.value = [...merged.values()].sort((a, b) => b.lastActiveAt - a.lastActiveAt)
     } catch {
       // ignore
     }
@@ -93,11 +191,28 @@ export const useRemoteStore = defineStore('remote', () => {
         config.value = event.config
       }
     })
+    disposeTasksListener = window.electronAPI.onAssistantTasksUpdated((snap) => {
+      tasksSnapshot.value = snap
+      void refreshHistory()
+    })
+    disposeAcpListener = window.electronAPI.onAcpEvent((event) => {
+      if (
+        event.type === 'session-created' ||
+        event.type === 'session-updated' ||
+        event.type === 'session-removed'
+      ) {
+        void refreshHistory()
+      }
+    })
   }
 
   function dispose(): void {
     disposeListener?.()
     disposeListener = null
+    disposeTasksListener?.()
+    disposeTasksListener = null
+    disposeAcpListener?.()
+    disposeAcpListener = null
     initialized = false
   }
 
@@ -133,7 +248,7 @@ export const useRemoteStore = defineStore('remote', () => {
     try {
       const sid = await window.electronAPI.remoteSwitchSession(targetSessionId)
       sessionId.value = sid
-      void refreshHistory()
+      await refreshHistory()
       return sid
     } finally {
       opening.value = false
@@ -247,6 +362,9 @@ export const useRemoteStore = defineStore('remote', () => {
     sessionId,
     config,
     history,
+    tasksSnapshot,
+    taskSessionIds,
+    latestTaskBySessionId,
     activeHistory,
     archivedHistory,
     primarySessionId,
@@ -260,6 +378,8 @@ export const useRemoteStore = defineStore('remote', () => {
     remoteTab,
     init,
     dispose,
+    applyTasksSnapshot,
+    refreshTasks,
     refreshHistory,
     ensureSession,
     newSession,

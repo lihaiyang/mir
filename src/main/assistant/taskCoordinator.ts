@@ -68,11 +68,20 @@ export function ensureTaskCoordinator(): { store: TaskStore; outbox: AssistantOu
 
 export function getTasksSnapshot(): AssistantTasksSnapshot {
   const { store: s, outbox: o } = ensureTaskCoordinator()
-  const active = s.allTasks().map((t) => s.toView(t, false))
-  const archivedCount = s.archivedTasks(200).length
+  const all = s.allTasks()
+  const active = all.map((t) => s.toView(t, false))
+  const archived = s.archivedTasks(200)
+  const knownSessionIdSet = new Set<string>()
+  for (const t of all) {
+    if (t.executorSessionId) knownSessionIdSet.add(t.executorSessionId)
+  }
+  for (const t of archived) {
+    if (t.executorSessionId) knownSessionIdSet.add(t.executorSessionId)
+  }
   return {
     tasks: active.sort((a, b) => b.updatedAt - a.updatedAt),
-    archivedCount,
+    archivedCount: archived.length,
+    knownSessionIds: [...knownSessionIdSet],
     outbox: o.summary(),
     updatedAt: Date.now()
   }

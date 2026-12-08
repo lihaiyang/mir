@@ -223,7 +223,14 @@
                   <div class="session-item-top">
                     <span class="session-dot" :class="{ live: isSessionLive(entry.sessionId), busy: isSessionBusy(entry.sessionId) }" />
                     <span class="session-title">
-                      {{ entry.title || entry.firstPrompt || entry.sessionId.slice(0, 12) }}
+                      {{ branchDisplayTitle(entry) }}
+                    </span>
+                    <span
+                      v-if="branchAgentBadge(entry)"
+                      class="session-agent-badge"
+                      :title="`执行 Agent：${entry.agentId}`"
+                    >
+                      {{ branchAgentBadge(entry) }}
                     </span>
                   </div>
                   <div class="session-meta">
@@ -272,6 +279,10 @@
       </aside>
 
       <div class="remote-main">
+        <div v-if="switchError" class="switch-error-banner" role="alert">
+          <span>{{ switchError }}</span>
+          <button type="button" class="history-icon-btn" title="关闭提示" @click="switchError = ''">✕</button>
+        </div>
         <AcpChatTab v-if="remoteStore.sessionId" :tab="remoteStore.remoteTab" hide-header-actions />
 
         <div v-else class="remote-empty">
@@ -354,8 +365,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import type { AcpHistoryEntry } from '@shared/acp'
-import type { AssistantTasksSnapshot } from '@shared/assistantTasks'
-import { useAcpStore } from '../../stores/acp'
+import { useAcpStore, type ChatItem } from '../../stores/acp'
 import { useRemoteStore } from '../../stores/remote'
 import AcpChatTab from './AcpChatTab.vue'
 import AssistantTaskBoard from './AssistantTaskBoard.vue'
@@ -386,14 +396,10 @@ const quickMemoryNote = ref('')
 const memorySaving = ref(false)
 const memoryStatusMsg = ref('')
 const tasksOpen = ref(false)
-const tasksSnapshot = ref<AssistantTasksSnapshot>({
-  tasks: [],
-  archivedCount: 0,
-  outbox: { pending: 0, failed: 0, delivered: 0, total: 0 },
-  updatedAt: 0
-})
+const switchError = ref('')
+const tasksSnapshot = computed(() => remoteStore.tasksSnapshot)
 let pollTimer: ReturnType<typeof setInterval> | null = null
-let disposeTasksListener: (() => void) | null = null
+let switchErrorTimer: ReturnType<typeof setTimeout> | null = null
 
 const activeTaskCount = computed(
   () =>
@@ -430,7 +436,75 @@ function isSessionBusy(sid: string): boolean {
 }
 
 async function pickHistory(sessionId: string): Promise<void> {
-  await remoteStore.switchSession(sessionId)
+  switchError.value = ''
+  try {
+    await remoteStore.switchSession(sessionId)
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    // 若 Agent 不支持 session/load 或尚未连接，回退读取本地持久化历史并在主区域只读预览
+    const entry = remoteStore.history.find((h) => h.sessionId === sessionId)
+    if (entry) {
+      const saved = await window.electronAPI.acpLoadChatItems(entry.sessionId).catch(() => null)
+      if (saved && saved.items.length > 0) {
+        const existing = acpStore.sessions[entry.sessionId]
+        if (!existing) {
+          acpStore.sessions[entry.sessionId] = {
+            session: {
+              sessionId: entry.sessionId,
+              agentId: entry.agentId || saved.agentId,
+              agentName: saved.agentName || acpStore.configuredAgent(entry.agentId)?.name || entry.agentId,
+              cwd: entry.cwd || saved.cwd || '',
+              role: entry.role,
+              title: entry.title || saved.title,
+              firstPrompt: entry.firstPrompt,
+              createdAt: entry.createdAt ?? saved.updatedAt,
+              updatedAt: entry.lastActiveAt ?? saved.updatedAt,
+              status: 'closed',
+              supportsLoad: Boolean(acpStore.runtimeFor(entry.agentId)?.capabilities?.loadSession),
+              supportsResume: Boolean(acpStore.runtimeFor(entry.agentId)?.capabilities?.resumeSession)
+            },
+            items: saved.items.map((item) => ({
+              ...(item as unknown as ChatItem),
+              replay: true
+            })),
+            pendingPermissions: [],
+            promptInFlight: false,
+            queuedInputs: 0,
+            loading: false,
+            metrics: {
+              turns: 0,
+              totalDurationMs: 0,
+              totalModelDurationMs: 0,
+              totalToolDurationMs: 0,
+              totalToolCount: 0,
+              totalInputTokens: 0,
+              totalOutputTokens: 0
+            }
+          }
+        }
+        remoteStore.sessionId = entry.sessionId
+        return
+      }
+    }
+    switchError.value = `无法切换会话：${msg}`
+    if (switchErrorTimer) clearTimeout(switchErrorTimer)
+    switchErrorTimer = setTimeout(() => {
+      switchError.value = ''
+    }, 5000)
+  }
+}
+
+function branchDisplayTitle(entry: AcpHistoryEntry): string {
+  const task = remoteStore.latestTaskBySessionId.get(entry.sessionId)
+  return entry.title || task?.goal || entry.firstPrompt || entry.sessionId.slice(0, 12)
+}
+
+function branchAgentBadge(entry: AcpHistoryEntry): string {
+  const defaultAgent = remoteStore.config.defaultAgentId || 'mir-harness'
+  if (entry.agentId && entry.agentId !== defaultAgent) {
+    return entry.agentId
+  }
+  return ''
 }
 
 async function openSessionDir(cwd: string): Promise<void> {
@@ -526,11 +600,7 @@ async function openMemoryFile(): Promise<void> {
 }
 
 async function refreshTasks(): Promise<void> {
-  try {
-    tasksSnapshot.value = await window.electronAPI.assistantTasksList()
-  } catch {
-    // ignore
-  }
+  await remoteStore.refreshTasks()
 }
 
 function toggleTasksBoard(): void {
@@ -544,16 +614,14 @@ async function onTaskAction(
   taskId: string,
   action: 'cancel' | 'reopen' | 'done' | 'stop_worker'
 ): Promise<void> {
-  tasksSnapshot.value = await window.electronAPI.assistantTaskAction(taskId, action)
+  const snap = await window.electronAPI.assistantTaskAction(taskId, action)
+  remoteStore.applyTasksSnapshot(snap)
 }
 
 onMounted(() => {
   void refreshTargets()
   void refreshMemory()
   void refreshTasks()
-  disposeTasksListener = window.electronAPI.onAssistantTasksUpdated((snap) => {
-    tasksSnapshot.value = snap
-  })
   pollTimer = setInterval(() => {
     void refreshTargets()
     void refreshMemory()
@@ -561,10 +629,10 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
-  disposeTasksListener?.()
-  disposeTasksListener = null
   if (pollTimer) clearInterval(pollTimer)
   pollTimer = null
+  if (switchErrorTimer) clearTimeout(switchErrorTimer)
+  switchErrorTimer = null
 })
 </script>
 
@@ -800,6 +868,28 @@ onUnmounted(() => {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.session-agent-badge {
+  flex-shrink: 0;
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-hover, rgba(255, 255, 255, 0.08));
+  color: var(--text-secondary);
+}
+
+.switch-error-banner {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  font-size: 12px;
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.12);
+  border-bottom: 1px solid rgba(239, 68, 68, 0.25);
 }
 
 .session-meta {

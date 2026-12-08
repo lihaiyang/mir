@@ -129,6 +129,8 @@ export interface AssistantOutboxSummary {
 export interface AssistantTasksSnapshot {
   tasks: AssistantTaskView[]
   archivedCount: number
+  /** 所有已知任务关联过的 executorSessionId（含已归档任务），用于识别主会话派发的 Worker/分支会话 */
+  knownSessionIds?: string[]
   outbox: AssistantOutboxSummary
   updatedAt: number
 }
