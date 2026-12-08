@@ -80,6 +80,7 @@ import type {
   LlmRequest,
   PersistedSession,
   PersistedSessionSummary,
+  PersistedToolCall,
   SessionConfigValues,
   ThoughtLevel,
   ToolContext,
@@ -129,6 +130,61 @@ const MODE_DEFINITIONS = [
 
 /** 单次权限请求超时兜底（MIR 自己也有 60s 超时，这里只是防御） */
 const PERMISSION_TIMEOUT_MS = 5 * 60 * 1000
+
+/** 工具卡片历史：单个工具输出的落盘上限（字符） */
+const TOOL_HISTORY_OUTPUT_LIMIT = 20_000
+
+/** 工具卡片历史：两次落盘之间的最小间隔（毫秒） */
+const TOOL_PERSIST_INTERVAL_MS = 2000
+
+function clipToolOutput(output: string): string {
+  if (output.length <= TOOL_HISTORY_OUTPUT_LIMIT) return output
+  return `${output.slice(0, TOOL_HISTORY_OUTPUT_LIMIT)}\n…（已截断，共 ${output.length} 字符）`
+}
+
+/** ACP 扩展方法：MIR 在对话进行中又投来一条用户消息 */
+const EXT_SUBMIT_INPUT = 'mir/session/submit_input'
+const EXT_WITHDRAW_INPUT = 'mir/session/withdraw_input'
+const EXT_INPUT_DELIVERED = 'mir/session/input_delivered'
+const EXT_INPUT_QUEUE = 'mir/session/input_queue'
+
+/** 明确叫停：命中即硬打断（零成本，不调模型） */
+const PREEMPT_PATTERNS: readonly RegExp[] = [
+  /^\s*(停|停下|停止|别做了|不要做了|先别|先停|取消|打住|等等|等一下|不对|错了|重来|算了)[\s。！!？?，,、]*$/,
+  /^\s*(stop|abort|cancel|halt|never ?mind|wait)\b[\s.!?,]*$/i
+]
+
+/** 明显是补充说明：命中即插话，不打断正在跑的工具 */
+const STEER_PATTERNS: readonly RegExp[] = [
+  /(补充|另外|顺便|还有|对了|差点忘了|再加|追加|额外|另外一条|插一句|插个话)/,
+  /^\s*(also|and also|btw|by the way|one more|additionally)\b/i
+]
+
+/** 明确要求「做完再看」：命中即排队 */
+const DEFER_PATTERNS: readonly RegExp[] = [
+  /(做完再说|做完再看|做完这个再|先做完|等你做完|不急|稍后再说|回头再看|先不急)/
+]
+
+function matchAny(text: string, patterns: readonly RegExp[]): boolean {
+  return patterns.some((re) => re.test(text))
+}
+
+/**
+ * 用户在 Agent 干活时又发来一条消息，由 Agent 自己决定怎么接：
+ * 硬打断（preempt）/ 插话（steer）/ 做完再看（defer）。
+ *
+ * 现阶段是纯规则裁决（P0/P1）；后续可以在这里挂一个便宜的小模型做语义裁决，
+ * 上层接口（submitInput）不变。
+ */
+function decideInputMode(text: string, explicit: string | undefined): 'preempt' | 'steer' | 'defer' {
+  if (explicit === 'preempt' || explicit === 'steer' || explicit === 'defer') return explicit
+  const trimmed = text.trim()
+  if (matchAny(trimmed, PREEMPT_PATTERNS)) return 'preempt'
+  if (matchAny(trimmed, DEFER_PATTERNS)) return 'defer'
+  if (matchAny(trimmed, STEER_PATTERNS)) return 'steer'
+  // 拿不准时宁可插话：让人感觉「被听见了」，比被默默排队好
+  return 'steer'
+}
 
 const DEBUG_ENABLED = process.env.MIR_HARNESS_DEBUG === '1' || process.env.MIR_HARNESS_DEBUG === 'true'
 
@@ -188,6 +244,20 @@ interface HarnessSession {
   pi?: PiSessionEngine
   /** 当前活跃轮次的上下文（供 PiSessionEngine 回调读取最新 messageId / turnUsage / signal） */
   turnContext?: { messageId: string; turnUsage: TurnUsage; signal: AbortSignal }
+  /** 已经交给 Pi 排队、但还没送达模型的插话（inputId → 文本），用于送达回执与撤回 */
+  pendingInputs: Map<string, string>
+  /** 本轮是否被用户硬打断过（收尾时要如实告诉模型现场可能不完整） */
+  preemptedInTurn?: boolean
+  /**
+   * 工具调用卡片历史（只用于落盘 / 重启后回放，不进模型上下文）。
+   * Pi 内核的 tool 调用不会写进 messages，所以必须单独存一份，
+   * 否则 session/load 之后聊天记录里再也看不到工具调用。
+   */
+  toolHistory: PersistedToolCall[]
+  /** toolHistory 里尚未收尾（没收到 tool_execution_end）的调用，按 toolCallId 索引 */
+  openToolCalls: Map<string, PersistedToolCall>
+  /** 上一次因为工具收尾而落盘的时间戳（节流用） */
+  lastToolPersistAt: number
 }
 
 /** 客户端声明的 fs 能力（决定文件读写走 ACP 还是本地 node:fs） */
@@ -478,6 +548,10 @@ export class HarnessAgent implements Agent {
       abort: null,
       usage: { inputTokens: 0, outputTokens: 0 },
       usedToolCallIds: new Set<string>(),
+      pendingInputs: new Map<string, string>(),
+      toolHistory: [],
+      openToolCalls: new Map<string, PersistedToolCall>(),
+      lastToolPersistAt: 0,
       mcp: new SessionMcpRegistry()
     }
     await session.mcp.init(params.mcpServers, cwd)
@@ -625,11 +699,140 @@ export class HarnessAgent implements Agent {
     void session.pi?.abort()
   }
 
+  /* --------------------------- 对话中插话（扩展） -------------------------- */
+
+  /**
+   * ACP 扩展方法：MIR 在 Agent 正在干活时又投来一条用户消息。
+   * Agent 自己决定是硬打断、插进当前任务，还是做完再看，并立刻回执。
+   */
+  async extMethod(method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
+    if (method === EXT_SUBMIT_INPUT) {
+      return (await this.submitInput(params)) as unknown as Record<string, unknown>
+    }
+    if (method === EXT_WITHDRAW_INPUT) {
+      return await this.withdrawInputs(params)
+    }
+    throw new RequestError(-32601, `未知的扩展方法：${method}`)
+  }
+
+  async extNotification(method: string, _params: Record<string, unknown>): Promise<void> {
+    debug(`忽略未知扩展通知 ${method}`)
+  }
+
+  private async submitInput(params: Record<string, unknown>): Promise<{
+    inputId: string
+    disposition: 'started' | 'steered' | 'preempted' | 'deferred'
+    note?: string
+  }> {
+    const sessionId = typeof params.sessionId === 'string' ? params.sessionId : ''
+    const inputId = typeof params.inputId === 'string' && params.inputId ? params.inputId : randomUUID()
+    const explicit = typeof params.mode === 'string' ? params.mode : 'auto'
+    const session = this.requireSession(sessionId)
+    const parsed = parsePrompt((params.prompt as ContentBlock[] | undefined) ?? [])
+    const text = parsed.text
+
+    // 空闲：告诉客户端直接开新一轮（run 的归属权在客户端）
+    if (!session.abort) {
+      return { inputId, disposition: 'started' }
+    }
+    if (!text && parsed.images.length === 0) {
+      throw new RequestError(INVALID_PARAMS_CODE, '提示词为空')
+    }
+
+    const engine = session.pi
+    if (!engine) {
+      // 理论上忙时一定有引擎；没有就按打断处理，让客户端重开一轮
+      session.preemptedInTurn = true
+      session.abort?.abort()
+      return { inputId, disposition: 'preempted', note: '我先停下，重新来。' }
+    }
+
+    const decision = decideInputMode(text, explicit)
+    log(`session ${sessionId} 收到插话 (${inputId}) mode=${explicit} -> ${decision}`)
+
+    if (decision === 'preempt') {
+      // 硬打断：中止当前运行（可能留下半成品），客户端会在本轮收尾后重开一轮
+      session.preemptedInTurn = true
+      session.pendingInputs.clear()
+      session.abort?.abort()
+      await engine.abort()
+      return { inputId, disposition: 'preempted', note: '好，我先停下手头的事。' }
+    }
+
+    // 记进历史，保证落盘 / 回放时能看到这条用户消息
+    const userMessage: ChatMessage = { role: 'user', content: text }
+    if (parsed.images.length > 0) userMessage.images = parsed.images
+    session.messages.push(userMessage)
+    session.updatedAt = Date.now()
+
+    if (decision === 'defer') {
+      const queued = await engine.followUp(text, parsed.images)
+      if (queued) session.pendingInputs.set(inputId, text)
+      return {
+        inputId,
+        disposition: 'deferred',
+        note: '收到，我做完手头这个再看。'
+      }
+    }
+
+    const queued = await engine.steer(text, parsed.images)
+    if (!queued) {
+      // Pi 认为当前没有进行中的 run：让客户端重开一轮
+      return { inputId, disposition: 'started' }
+    }
+    session.pendingInputs.set(inputId, text)
+    return { inputId, disposition: 'steered', note: '收到，我插进当前任务里。' }
+  }
+
+  /** 撤回还没送达模型的插话 */
+  private async withdrawInputs(params: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const sessionId = typeof params.sessionId === 'string' ? params.sessionId : ''
+    const session = this.requireSession(sessionId)
+    const withdrawn = session.pi?.clearQueuedInputs() ?? []
+    session.pendingInputs.clear()
+    return { withdrawn }
+  }
+
+  /** 插话真正送达模型时告诉客户端（用于把气泡上的「已收到」升级成「已送达」） */
+  private async emitInputDelivered(session: HarnessSession, inputId: string): Promise<void> {
+    try {
+      await this.connection.extNotification(EXT_INPUT_DELIVERED, {
+        sessionId: session.sessionId,
+        inputId
+      })
+    } catch (error) {
+      debug(`input_delivered 投递失败: ${describeError(error)}`)
+    }
+  }
+
+  /** 排队中的插话条数变化：让 UI 能显示「待投递 N 条」并允许撤回 */
+  private async emitInputQueue(session: HarnessSession, pending: number): Promise<void> {
+    try {
+      await this.connection.extNotification(EXT_INPUT_QUEUE, {
+        sessionId: session.sessionId,
+        pending
+      })
+    } catch (error) {
+      debug(`input_queue 投递失败: ${describeError(error)}`)
+    }
+  }
+
   /* -------------------------------- 提示词 ------------------------------- */
 
   async prompt(params: PromptRequest): Promise<PromptResponse> {
     const session = this.requireSession(params.sessionId)
-    if (session.abort) throw new RequestError(INVALID_PARAMS_CODE, '当前会话正在处理上一轮对话')
+    if (session.abort) {
+      // 标准 ACP 语义是「忙时拒绝」。MIR 侧正常会改走 mir/session/submit_input 插话，
+      // 走到这里说明是竞态或旧客户端：仍然按插话处理，绝不把用户的消息丢掉。
+      log(`session ${session.sessionId} 忙时收到 session/prompt，按插话处理`)
+      await this.submitInput({
+        sessionId: params.sessionId,
+        inputId: randomUUID(),
+        mode: 'auto',
+        prompt: params.prompt
+      })
+      return { stopReason: 'end_turn' }
+    }
 
     const parsedPrompt = parsePrompt(params.prompt)
     let promptText = parsedPrompt.text
@@ -673,11 +876,15 @@ export class HarnessAgent implements Agent {
     session.abort = controller
     const signal = controller.signal
     const turnUsage: TurnUsage = { inputTokens: 0, outputTokens: 0 }
+    // 上一轮遗留的排队插话不算数，避免送达回执串到新一轮
+    session.pendingInputs.clear()
+    session.preemptedInTurn = false
 
     try {
       const messageId = randomUUID()
       session.turnContext = { messageId, turnUsage, signal }
       const engine = this.ensurePiEngine(session)
+      await engine.setOneAtATime(true)
       const sysPrompt = String(this.systemMessage(session, config).content ?? '')
       const abortPromise = new Promise<{ cancelled: true; text: string; reasoning: string; errorMessage?: string }>((resolve) => {
         if (signal.aborted) {
@@ -699,7 +906,9 @@ export class HarnessAgent implements Agent {
       ])
 
       if (result.cancelled || signal.aborted) {
+        this.closeDanglingToolCalls(session)
         this.recordAssistant(session, result.text, result.reasoning)
+        this.recordPreemptNotice(session)
         return await this.finishCancelled(session)
       }
 
@@ -707,14 +916,24 @@ export class HarnessAgent implements Agent {
         throw new Error(result.errorMessage)
       }
 
+      this.closeDanglingToolCalls(session)
       this.recordAssistant(session, result.text, result.reasoning)
+      // 本轮结束时 Pi 队列已空：剩下的插话不会再送达，统一标成已送达
+      for (const inputId of [...session.pendingInputs.keys()]) {
+        void this.emitInputDelivered(session, inputId)
+      }
+      session.pendingInputs.clear()
       session.updatedAt = Date.now()
       await this.persist(session)
       await this.emitUsage(session, config)
       return { stopReason: 'end_turn', usage: promptUsage(turnUsage) }
     } catch (error) {
       if (error instanceof RequestError) throw error
-      if (isCancellation(error, signal)) return await this.finishCancelled(session)
+      if (isCancellation(error, signal)) {
+        this.closeDanglingToolCalls(session)
+        this.recordPreemptNotice(session)
+        return await this.finishCancelled(session)
+      }
       if (isLlmAuthError(error)) {
         log(`session ${session.sessionId} 模型鉴权失败: ${describeError(error)}`)
         throw new RequestError(
@@ -724,6 +943,10 @@ export class HarnessAgent implements Agent {
         )
       }
       log(`session ${session.sessionId} 本轮失败: ${describeError(error)}`)
+      // 本轮虽然失败，但已经跑过的工具卡片要留在历史里
+      this.closeDanglingToolCalls(session)
+      session.updatedAt = Date.now()
+      await this.persist(session)
       throw new RequestError(INTERNAL_ERROR_CODE, `模型调用失败：${describeError(error)}`)
     } finally {
       if (session.abort === controller) session.abort = null
@@ -736,6 +959,8 @@ export class HarnessAgent implements Agent {
   private async clearContext(session: HarnessSession): Promise<PromptResponse> {
     await session.pi?.reset()
     session.messages = []
+    session.toolHistory = []
+    session.openToolCalls.clear()
     session.usage = { inputTokens: 0, outputTokens: 0 }
     session.updatedAt = Date.now()
     log(`session ${session.sessionId} 上下文已清空`)
@@ -769,6 +994,11 @@ export class HarnessAgent implements Agent {
       .slice(-20)
     const summaryText = `【早期对话摘要（已压缩 ${oldMessages.length} 条消息）】\n${summaryLines.join('\n')}`
     session.messages = [{ role: 'user', content: summaryText }, ...recentMessages]
+    // 被压缩掉的那段对话里的工具卡片跟着一起丢，并把剩下的 anchor 重新对齐到新的 messages 长度
+    const keptFrom = oldMessages.length
+    session.toolHistory = session.toolHistory
+      .filter((call) => call.anchor >= keptFrom)
+      .map((call) => ({ ...call, anchor: call.anchor - keptFrom + 1 }))
     session.updatedAt = Date.now()
     await this.persist(session)
     await this.emitQuiet(session, {
@@ -1064,6 +1294,7 @@ export class HarnessAgent implements Agent {
       config: session.config
     }
     if (session.title) record.title = session.title
+    if (session.toolHistory.length > 0) record.toolHistory = session.toolHistory
     try {
       writePersistedSession(record)
     } catch (error) {
@@ -1138,6 +1369,10 @@ export class HarnessAgent implements Agent {
       abort: null,
       usage: { inputTokens: 0, outputTokens: 0 },
       usedToolCallIds: new Set<string>(),
+      pendingInputs: new Map<string, string>(),
+      toolHistory: persisted.toolHistory ? [...persisted.toolHistory] : [],
+      openToolCalls: new Map<string, PersistedToolCall>(),
+      lastToolPersistAt: 0,
       mcp: new SessionMcpRegistry()
     }
   }
@@ -1152,13 +1387,49 @@ export class HarnessAgent implements Agent {
   /**
    * 回放历史：user / assistant 文本 / 推理 / 工具卡片各发一条 chunk。
    * 单条截断到 REPLAY_MESSAGE_LIMIT，避免一次 load 灌出几 MB 的 JSON 行。
+   *
+   * 工具卡片（toolHistory）按 anchor 插回对应位置：anchor === i 的调用发生在
+   * messages[i - 1] 之后，所以要先把它发完再发 messages[i]。
    */
   private async replayHistory(session: HarnessSession): Promise<void> {
     const messages = Array.isArray(session.messages) ? session.messages : []
+    const toolCalls = Array.isArray(session.toolHistory) ? session.toolHistory : []
+    const byAnchor = new Map<number, PersistedToolCall[]>()
+    for (const call of toolCalls) {
+      const anchor = Number.isFinite(call.anchor) ? Math.max(0, Math.min(call.anchor, messages.length)) : messages.length
+      const bucket = byAnchor.get(anchor)
+      if (bucket) bucket.push(call)
+      else byAnchor.set(anchor, [call])
+    }
+
     let toolIndex = 0
-    for (const message of messages) {
-      if (!message || typeof message !== 'object') continue
+    const replayToolsAt = async (anchor: number): Promise<void> => {
+      const bucket = byAnchor.get(anchor)
+      if (!bucket) return
+      for (const call of bucket) {
+        toolIndex += 1
+        const output = replayText(call.output)
+        await this.emit(session, {
+          sessionUpdate: 'tool_call',
+          toolCallId: `history-tool-${toolIndex}`,
+          title: call.title || call.toolName || '工具调用',
+          kind: call.kind ?? kindForTool(call.toolName),
+          // 中途被打断的工具没有收尾，回放时不要谎报成功
+          status: call.status === 'in_progress' ? 'failed' : call.status,
+          ...(output ? { content: [textContent(output)] } : {}),
+          ...(call.rawInput === undefined ? {} : { rawInput: call.rawInput }),
+          ...(call.locations && call.locations.length > 0 ? { locations: call.locations } : {})
+        })
+      }
+    }
+
+    for (let index = 0; index < messages.length; index += 1) {
+      const message = messages[index]
       try {
+        // anchor === index 的工具调用发生在上一条消息之后、当前消息之前
+        await replayToolsAt(index)
+
+        if (!message || typeof message !== 'object') continue
         if (message.role === 'user') {
           const imageCount = Array.isArray(message.images) ? message.images.length : 0
           const text = replayText(message.content)
@@ -1185,6 +1456,7 @@ export class HarnessAgent implements Agent {
             })
           }
         } else if (message.role === 'tool') {
+          // 旧格式（未迁移到 Pi 内核前写入的会话）里的 tool 消息
           toolIndex += 1
           const text = replayText(message.content)
           const toolName = (message.toolName ?? '').trim()
@@ -1203,6 +1475,74 @@ export class HarnessAgent implements Agent {
         return
       }
     }
+
+    // anchor 落在末尾（最后一轮的工具调用）在这里补发
+    try {
+      await replayToolsAt(messages.length)
+    } catch (error) {
+      log(`历史回放中断（已回放 ${toolIndex} 个工具结果）: ${describeError(error)}`)
+    }
+  }
+
+  /* --------------------------- 工具调用历史记录 --------------------------- */
+
+  /**
+   * 工具卡片只存在于 UI / 历史回放里（Pi 内核自己维护上下文），
+   * 所以这里单独记一份，保证重启后 session/load 还能把卡片放回去。
+   */
+  private recordToolStart(
+    session: HarnessSession,
+    toolCallId: string,
+    toolName: string,
+    title: string,
+    kind: ToolResult['kind'],
+    args: Record<string, unknown>
+  ): void {
+    const record: PersistedToolCall = {
+      toolCallId,
+      toolName,
+      title,
+      kind,
+      status: 'in_progress',
+      rawInput: args,
+      anchor: session.messages.length,
+      at: Date.now()
+    }
+    const locations = extractLocations(args, session.cwd)
+    if (locations && locations.length > 0) record.locations = locations
+    session.toolHistory.push(record)
+    session.openToolCalls.set(toolCallId, record)
+    session.updatedAt = Date.now()
+  }
+
+  private recordToolUpdate(session: HarnessSession, toolCallId: string, output: string): void {
+    const record = session.openToolCalls.get(toolCallId)
+    if (!record || !output) return
+    record.output = clipToolOutput(output)
+  }
+
+  private recordToolEnd(session: HarnessSession, toolCallId: string, output: string, isError: boolean): void {
+    const record = session.openToolCalls.get(toolCallId)
+    if (!record) return
+    session.openToolCalls.delete(toolCallId)
+    record.status = isError ? 'failed' : 'completed'
+    if (output) record.output = clipToolOutput(output)
+    session.updatedAt = Date.now()
+    // 一轮里工具可能很多：每个工具收尾都落盘，但至少隔 TOOL_PERSIST_INTERVAL_MS 一次，
+    // 避免几百个工具把整个会话 JSON 重写几百遍
+    const now = Date.now()
+    if (now - session.lastToolPersistAt >= TOOL_PERSIST_INTERVAL_MS) {
+      session.lastToolPersistAt = now
+      void this.persist(session)
+    }
+  }
+
+  /** 一轮结束时把还没收尾的工具（被取消 / 进程被杀）统一标成失败，避免回放时一直转圈 */
+  private closeDanglingToolCalls(session: HarnessSession): void {
+    for (const record of session.openToolCalls.values()) {
+      record.status = 'failed'
+    }
+    session.openToolCalls.clear()
   }
 
   /* ------------------------------- 响应构造 ------------------------------- */
@@ -1329,6 +1669,20 @@ export class HarnessAgent implements Agent {
     session.messages.push(message)
   }
 
+  /**
+   * 被用户硬打断时留一条系统注记：下一轮模型能看到「现场可能不完整」，先去核查再继续。
+   */
+  private recordPreemptNotice(session: HarnessSession): void {
+    if (!session.preemptedInTurn) return
+    session.preemptedInTurn = false
+    session.messages.push({
+      role: 'user',
+      content:
+        '[系统提示] 用户刚刚打断了你正在执行的任务。现场可能不完整（命令被中止、文件可能只写了一半）。' +
+        '请先用只读方式核查当前状态，再按用户的新要求继续。'
+    })
+  }
+
   /** 懒加载并复用会话级 PiSessionEngine，同步转发流式事件与权限请求 */
   private ensurePiEngine(session: HarnessSession): PiSessionEngine {
     if (!session.pi) {
@@ -1356,6 +1710,7 @@ export class HarnessAgent implements Agent {
             session.usedToolCallIds.add(toolCallId)
             const kind = kindForTool(toolName)
             const title = describeToolCall(toolName, args)
+            this.recordToolStart(session, toolCallId, toolName, title, kind, args)
             void this.emit(session, {
               sessionUpdate: 'tool_call',
               toolCallId,
@@ -1366,6 +1721,7 @@ export class HarnessAgent implements Agent {
             })
           },
           onToolUpdate: (toolCallId, _toolName, _args, output) => {
+            this.recordToolUpdate(session, toolCallId, output)
             void this.emit(session, {
               sessionUpdate: 'tool_call_update',
               toolCallId,
@@ -1374,6 +1730,7 @@ export class HarnessAgent implements Agent {
             })
           },
           onToolEnd: (toolCallId, _toolName, output, isError) => {
+            this.recordToolEnd(session, toolCallId, output, isError)
             void this.emit(session, {
               sessionUpdate: 'tool_call_update',
               toolCallId,
@@ -1381,6 +1738,17 @@ export class HarnessAgent implements Agent {
               rawOutput: output,
               content: output ? [textContent(output)] : undefined
             })
+          },
+          onQueueChange: (pending) => {
+            void this.emitInputQueue(session, pending)
+            // 队列变短说明有条插话被消费掉了：把最早那条标记为「已送达」
+            if (pending < session.pendingInputs.size) {
+              const delivered = session.pendingInputs.keys().next()
+              if (!delivered.done) {
+                session.pendingInputs.delete(delivered.value)
+                void this.emitInputDelivered(session, delivered.value)
+              }
+            }
           },
           onUsage: (input, output) => {
             if (session.turnContext) {

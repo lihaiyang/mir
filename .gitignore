@@ -21,3 +21,6 @@ doc/
 
 # Local audit artifacts
 .optimization-audit/
+
+# Local audit / codemod run artifacts
+ria-runs/

@@ -157,8 +157,8 @@
     "isDefaultBrowser": "Default",
     "defaultBrowserFailed": "Could not set as default browser (requires packaged app or system settings)",
     "searchPlaceholder": "Search settings…",
-
-    "clearSearch": "Clear search",    "groupGeneral": "General",
+    "clearSearch": "Clear search",
+    "groupGeneral": "General",
     "groupWorkspace": "Workspace",
     "groupExtensions": "AI & Extensions",
     "accentColor": "Accent Color"
@@ -262,9 +262,9 @@
     "projectName": "Browser {index}",
     "tabs": "tabs",
     "findInPage": "Find in page...",
-
     "findPrev": "Previous match",
-    "findNext": "Next match",    "findNoMatch": "No results",
+    "findNext": "Next match",
+    "findNoMatch": "No results",
     "zoomReset": "Reset zoom",
     "duplicateTab": "Duplicate Tab",
     "closeOthers": "Close Other Tabs",
@@ -559,12 +559,16 @@
       "truncated": "Message truncated for display"
     },
     "composer": {
-      "busyHint": "Agent is working…",
+      "busyHint": "Working — you can keep sending · ⌘Enter to interrupt",
       "hint": "Enter to send · Shift+Enter for newline",
       "placeholder": "Ask the agent…",
       "send": "Send",
       "stop": "Stop",
-      "attachImage": "Attach image"
+      "attachImage": "Attach image",
+      "sendWhileBusy": "Send anyway (they decide whether to interrupt)",
+      "queued": "{count} sent to them, not delivered yet",
+      "withdraw": "Withdraw",
+      "withdrawn": "Withdrawn"
     },
     "header": {
       "disconnect": "Disconnect agent",
@@ -604,6 +608,14 @@
       "serial": "Serial (Pipeline)",
       "parallel": "Parallel with prev",
       "promptPlaceholder": "Prompt for this step (supports {{input}} and {{prev}})"
+    },
+    "receipt": {
+      "sending": "Sending…",
+      "started": "Started",
+      "steered": "Folded into the current task",
+      "preempted": "Interrupted",
+      "deferred": "Will look after finishing",
+      "queued": "Queued"
     }
   },
   "harness": {

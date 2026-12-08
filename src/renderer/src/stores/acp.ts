@@ -7,6 +7,8 @@ import type {
   AcpConfig,
   AcpEvent,
   AcpHistoryEntry,
+  AcpInputDisposition,
+  AcpInputMode,
   AcpPermissionRequest,
   AcpPersistedChatItem,
   AcpPromptBlock,
@@ -38,6 +40,14 @@ export interface UserChatItem {
   at: number
   text: string
   images?: Array<{ data: string; mimeType: string; name?: string }>
+  /** 投递 id：主进程 / Agent 用它回报「收到了没、怎么接的」 */
+  inputId?: string
+  /** pending 发送中 → acked 已收到 → delivered 已送达模型 */
+  delivery?: 'pending' | 'acked' | 'delivered'
+  /** Agent 决定怎么接这条消息 */
+  disposition?: AcpInputDisposition
+  /** Agent 的即时回应（不进入主上下文） */
+  ackNote?: string
 }
 export interface AgentChatItem {
   kind: 'agent'
@@ -87,7 +97,10 @@ export interface AcpSessionState {
   session: AcpSessionDetail
   items: ChatItem[]
   pendingPermissions: AcpPermissionRequest[]
+  /** 该会话是否正在跑（可能跨多个 turn）；不代表输入框能不能发消息 */
   promptInFlight: boolean
+  /** 已交给 Agent 但还没送达模型的插话条数（可撤回） */
+  queuedInputs: number
   /** 该会话是否正在被 session/load 回放 */
   loading: boolean
 }
@@ -204,6 +217,7 @@ export const useAcpStore = defineStore('acp', () => {
       items: [],
       pendingPermissions: [],
       promptInFlight: false,
+      queuedInputs: 0,
       loading: false
     }
     sessions.value[detail.sessionId] = state
@@ -228,6 +242,7 @@ export const useAcpStore = defineStore('acp', () => {
       items: [],
       pendingPermissions: [],
       promptInFlight: false,
+      queuedInputs: 0,
       loading: true
     }
     sessions.value[sessionId] = state
@@ -372,6 +387,33 @@ export const useAcpStore = defineStore('acp', () => {
         }
         break
       }
+      case 'input-ack': {
+        const state = sessions.value[event.sessionId]
+        if (!state) break
+        const item = findUserItemByInput(state, event.inputId)
+        if (item) {
+          item.delivery = 'acked'
+          item.disposition = event.disposition
+          if (event.note) item.ackNote = event.note
+        }
+        // 硬打断 / 重开：先前那条消息已经被新消息取代，队列清零
+        if (event.disposition === 'preempted' || event.disposition === 'started') {
+          state.queuedInputs = 0
+        }
+        break
+      }
+      case 'input-delivered': {
+        const state = sessions.value[event.sessionId]
+        if (!state) break
+        const item = findUserItemByInput(state, event.inputId)
+        if (item) item.delivery = 'delivered'
+        break
+      }
+      case 'input-queue': {
+        const state = sessions.value[event.sessionId]
+        if (state) state.queuedInputs = event.pending
+        break
+      }
       case 'auth-required': {
         pushNoticeForAgent(event.agentId, event.methods)
         break
@@ -481,6 +523,14 @@ export const useAcpStore = defineStore('acp', () => {
     }
   }
 
+  function findUserItemByInput(state: AcpSessionState, inputId: string): UserChatItem | null {
+    for (let i = state.items.length - 1; i >= 0; i -= 1) {
+      const item = state.items[i]
+      if (item.kind === 'user' && item.inputId === inputId) return item
+    }
+    return null
+  }
+
   function pushNotice(state: AcpSessionState, level: 'info' | 'warn' | 'error', text: string): void {
     state.items.push({ kind: 'notice', id: itemId(), at: now(), level, text })
   }
@@ -493,6 +543,12 @@ export const useAcpStore = defineStore('acp', () => {
 
   /** 正在做 session/load 回放的会话；回放产生的消息会打上 replay 标记 */
   const replayingSessions = new Set<string>()
+
+  function countToolItems(items: ChatItem[]): number {
+    let count = 0
+    for (const item of items) if (item.kind === 'tool') count += 1
+    return count
+  }
 
   function applyUpdate(sessionId: string, update: SessionUpdate): void {
     const state = sessions.value[sessionId] ?? placeholderSession(sessionId)
@@ -649,6 +705,19 @@ export const useAcpStore = defineStore('acp', () => {
     const placeholder = placeholderSession(sessionId)
     placeholder.loading = true
     replayingSessions.add(sessionId)
+    // 本地聊天记录可能比 Agent 回放更完整（老会话的磁盘历史里没有工具卡片），先留一份快照
+    let localSnapshot: ChatItem[] | null = null
+    try {
+      const saved = await window.electronAPI.acpLoadChatItems(sessionId)
+      if (saved && Array.isArray(saved.items) && saved.items.length > 0) {
+        localSnapshot = saved.items.map((item) => ({
+          ...(item as unknown as ChatItem),
+          replay: true
+        }))
+      }
+    } catch {
+      // 读不到就按 Agent 回放为准
+    }
     const tab = await openChatTab(sessionId)
     try {
       const detail = await window.electronAPI.acpLoadSession(agentId, sessionId, cwd ?? defaultCwd())
@@ -656,11 +725,23 @@ export const useAcpStore = defineStore('acp', () => {
       placeholder.loading = false
       // 回放出来的消息不会收到 prompt-end，这里补一次收尾，避免最后一个气泡一直停在「输出中」
       finishStreaming(placeholder)
+      // Agent 回放丢了工具卡片（老会话 / 磁盘历史不完整）时，用本地完整记录顶上
+      if (localSnapshot && countToolItems(localSnapshot) > countToolItems(placeholder.items)) {
+        placeholder.items = localSnapshot
+        finishStreaming(placeholder)
+      }
       if (tab) void useTabStore().renameTab(tab.projectId, tab.id, detail.title || detail.agentName || 'ACP')
       void refreshHistory()
       return detail
     } catch (e) {
       placeholder.loading = false
+      // Agent 起不来 / 不支持 load 时，至少把本地完整记录（含工具卡片）摆出来
+      if (localSnapshot) {
+        placeholder.items = localSnapshot
+        finishStreaming(placeholder)
+        pushNotice(placeholder, 'warn', i18n.global.t('acp.notice.loadFailed', { error: (e as Error).message }))
+        return placeholder.session
+      }
       pushNotice(placeholder, 'error', i18n.global.t('acp.notice.loadFailed', { error: (e as Error).message }))
       throw e
     } finally {
@@ -703,15 +784,20 @@ export const useAcpStore = defineStore('acp', () => {
 
   /* ------------------------------ 对话操作 ---------------------------- */
 
+  /**
+   * 发一条消息。任何时候都能发：会话忙时不拒绝，而是交给 Agent 自己决定
+   * 打断 / 插进当前任务 / 做完再看。消息立刻上屏并带回执。
+   */
   async function sendPrompt(
     sessionId: string,
     text: string,
     attachments: { uri: string; name: string; mimeType?: string }[] = [],
-    images: { data: string; mimeType: string; name?: string }[] = []
+    images: { data: string; mimeType: string; name?: string }[] = [],
+    mode: AcpInputMode = 'auto'
   ): Promise<void> {
     const state = sessions.value[sessionId]
     const trimmed = text.trim()
-    if (!state || state.promptInFlight) return
+    if (!state) return
     if (!trimmed && attachments.length === 0 && images.length === 0) return
 
     const blocks: AcpPromptBlock[] = []
@@ -723,24 +809,62 @@ export const useAcpStore = defineStore('acp', () => {
       blocks.push({ type: 'image', data: img.data, mimeType: img.mimeType, name: img.name })
     }
 
+    const inputId = itemId()
     state.items.push({
       kind: 'user',
       id: itemId(),
       at: now(),
       text: trimmed,
-      images: images.length ? images : undefined
+      images: images.length ? images : undefined,
+      inputId,
+      delivery: 'pending'
     })
-    state.promptInFlight = true
     if (state.items.filter((i) => i.kind === 'user').length === 1) {
       state.session.firstPrompt = trimmed || '[Image]'
     }
     scheduleSaveChat(sessionId)
+
     try {
-      await window.electronAPI.acpSendPrompt(sessionId, blocks)
+      const result = await window.electronAPI.acpSubmitInput(sessionId, blocks, mode, inputId)
+      const item = findUserItemByInput(state, inputId)
+      if (item) {
+        item.delivery = item.delivery === 'delivered' ? 'delivered' : 'acked'
+        item.disposition = result.disposition
+        if (result.note) item.ackNote = result.note
+      }
+      if (result.disposition === 'steered' || result.disposition === 'deferred') {
+        state.queuedInputs = Math.max(1, state.queuedInputs)
+      }
+      scheduleSaveChat(sessionId)
     } catch (e) {
-      state.promptInFlight = false
+      const item = findUserItemByInput(state, inputId)
+      if (item) item.delivery = 'acked'
       pushNotice(state, 'error', i18n.global.t('acp.notice.sendFailed', { error: (e as Error).message }))
       scheduleSaveChat(sessionId)
+    }
+  }
+
+  /** 撤回还没送达模型的插话 */
+  async function withdrawInputs(sessionId: string): Promise<void> {
+    const state = sessions.value[sessionId]
+    if (!state) return
+    try {
+      const { withdrawn } = await window.electronAPI.acpWithdrawInputs(sessionId)
+      state.queuedInputs = 0
+      for (let i = state.items.length - 1; i >= 0; i -= 1) {
+        const item = state.items[i]
+        if (
+          item.kind === 'user' &&
+          item.delivery !== 'delivered' &&
+          withdrawn.some((text) => text && item.text.includes(text))
+        ) {
+          item.ackNote = i18n.global.t('acp.composer.withdrawn', '已撤回')
+          item.disposition = undefined
+        }
+      }
+      scheduleSaveChat(sessionId)
+    } catch (e) {
+      pushNotice(state, 'error', i18n.global.t('acp.notice.sendFailed', { error: (e as Error).message }))
     }
   }
 
@@ -918,6 +1042,7 @@ export const useAcpStore = defineStore('acp', () => {
     forkSession,
     // chat
     sendPrompt,
+    withdrawInputs,
     cancelPrompt,
     respondPermission,
     setConfigOption,

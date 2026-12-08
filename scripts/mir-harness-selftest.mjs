@@ -668,6 +668,27 @@ async function main() {
     check('session/load 回放 user_message_chunk', agent.client.ofKind('user_message_chunk').length >= 1)
     check('session/load 回放 agent_message_chunk', agent.client.ofKind('agent_message_chunk').length >= 1)
 
+    // 回归：重启后工具调用卡片不能丢（Pi 内核的 tool 调用不进 messages，靠 toolHistory 回放）
+    const replayedTools = agent.client.ofKind('tool_call')
+    check('session/load 回放工具调用卡片', replayedTools.length >= 1, `got ${replayedTools.length}`)
+    const replayedRead = replayedTools.find((entry) => entry.update?.kind === 'read')
+    check('回放的工具卡片 kind === "read"', Boolean(replayedRead), JSON.stringify(replayedTools.map((e) => e.update?.kind)))
+    check(
+      '回放的工具卡片带输出内容',
+      Array.isArray(replayedRead?.update?.content) && replayedRead.update.content.length > 0,
+      JSON.stringify(replayedRead?.update?.content)
+    )
+    // 卡片必须插在它所属那一轮里：前面有 user 消息，后面有 agent 回复，而不是全堆在末尾
+    const kinds = agent.client.updates.map((e) => e.kind)
+    const toolAt = kinds.indexOf('tool_call')
+    const userBefore = kinds.lastIndexOf('user_message_chunk', toolAt)
+    const agentAfter = kinds.indexOf('agent_message_chunk', toolAt + 1)
+    check(
+      '回放的工具卡片插在对应轮次（前面有 user、后面有 agent 回复）',
+      userBefore >= 0 && userBefore < toolAt && agentAfter > toolAt,
+      JSON.stringify(kinds)
+    )
+
     /* --------------------- 8. 无 apiKey 的会话 ----------------------- */
     section('8. 无 apiKey（auth required）')
     noAuthAgent = new AgentHandle('noauth', noAuthConfigPath, homeDir)

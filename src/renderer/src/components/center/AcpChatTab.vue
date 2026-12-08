@@ -73,10 +73,12 @@
         :session-id="session.sessionId"
         :disabled="composerDisabled"
         :busy="busy"
+        :queued="queuedInputs"
         :available-commands="availableCommands"
         :seed="composerSeed"
         @send="onSend"
         @cancel="onCancel"
+        @withdraw="onWithdraw"
       />
     </template>
 
@@ -177,6 +179,12 @@ const busy = computed(() => {
   const id = sessionId.value
   if (!id) return false
   return acpStore.sessions[id]?.promptInFlight ?? false
+})
+
+const queuedInputs = computed(() => {
+  const id = sessionId.value
+  if (!id) return 0
+  return acpStore.sessions[id]?.queuedInputs ?? 0
 })
 
 const pendingPermission = computed<AcpPermissionRequest | null>(() => {
@@ -319,13 +327,25 @@ function seedComposer(text: string): void {
   composerSeed.value = { text, key: seedCounter }
 }
 
-function onSend(payload: { text: string; images: Array<{ data: string; mimeType: string; name?: string }> }): void {
+function onSend(payload: {
+  text: string
+  images: Array<{ data: string; mimeType: string; name?: string }>
+  mode: 'auto' | 'steer' | 'preempt' | 'defer'
+}): void {
   const current = session.value
   if (!current || (!payload.text && payload.images.length === 0)) return
   stick.value = true
   showJump.value = false
-  acpStore.sendPrompt(current.sessionId, payload.text, [], payload.images).catch(() => undefined)
+  acpStore
+    .sendPrompt(current.sessionId, payload.text, [], payload.images, payload.mode)
+    .catch(() => undefined)
   scrollToBottom()
+}
+
+function onWithdraw(): void {
+  const current = session.value
+  if (!current) return
+  acpStore.withdrawInputs(current.sessionId).catch(() => undefined)
 }
 
 function onCancel(): void {

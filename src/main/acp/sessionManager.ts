@@ -27,11 +27,14 @@ import type {
   AcpAgentStatus,
   AcpAuthMethod,
   AcpHistoryEntry,
+  AcpInputDisposition,
+  AcpInputMode,
   AcpPromptBlock,
   AcpRemoteSession,
   AcpSessionDetail,
   AcpSessionSummary,
-  AcpStateSnapshot
+  AcpStateSnapshot,
+  AcpSubmitInputResult
 } from '../../shared/acp'
 import { getAcpConfig, getAgentConfig } from './config'
 import { deleteChatItems } from './chatStore'
@@ -85,6 +88,32 @@ interface SessionRuntime {
   detail: AcpSessionDetail
   agentId: string
   prompting: boolean
+  /** Agent 不支持插话时，由主进程代排队的用户消息（本轮结束后按序补发） */
+  queuedInputs: { inputId: string; blocks: AcpPromptBlock[] }[]
+  /** Agent 硬打断后，等本轮收尾完成就要立刻重开的一轮 */
+  pendingRestart: { inputId: string; blocks: AcpPromptBlock[] } | null
+  /** 该 Agent 是否已经确认不支持 mir/session/submit_input 扩展（避免每次都试一次） */
+  steeringUnsupported?: boolean
+}
+
+/** ACP 扩展方法 / 通知名（与 mir-harness 约定一致） */
+const EXT_SUBMIT_INPUT = 'mir/session/submit_input'
+const EXT_WITHDRAW_INPUT = 'mir/session/withdraw_input'
+const EXT_INPUT_DELIVERED = 'mir/session/input_delivered'
+const EXT_INPUT_QUEUE = 'mir/session/input_queue'
+
+function newInputId(): string {
+  return `in_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
+}
+
+function newSessionRuntime(detail: AcpSessionDetail, agentId: string): SessionRuntime {
+  return {
+    detail,
+    agentId,
+    prompting: false,
+    queuedInputs: [],
+    pendingRestart: null
+  }
 }
 
 const agents = new Map<string, AgentRuntime>()
@@ -504,7 +533,8 @@ async function connect(runtime: AgentRuntime): Promise<void> {
       },
       onExit: (exit) => handleAgentExit(runtime, exit),
       onSessionUpdate: (notification) => applySessionUpdate(notification),
-      requestPermission: (params) => requestPermission(params, runtime.agentId)
+      requestPermission: (params) => requestPermission(params, runtime.agentId),
+      onExtNotification: (method, params) => applyExtNotification(method, params)
     })
 
     runtime.proc = handle.proc
@@ -620,7 +650,7 @@ export async function createSession(
     // 新会话沿用上一次选择的模型 / 模式 / 推理强度（Agent 仍然提供时）
     await applyRememberedConfig(runtime, detail, connection)
 
-    sessions.set(detail.sessionId, { detail, agentId, prompting: false })
+    sessions.set(detail.sessionId, newSessionRuntime(detail, agentId))
     registerSessionCwd(detail.sessionId, workingDirectory)
     emitAcpEvent({ type: 'session-created', session: { ...detail } })
     drainPendingUpdates(detail.sessionId)
@@ -662,7 +692,7 @@ export async function loadSession(
   detail.status = 'loading'
 
   // 先登记占位会话：loadSession 期间 agent 会回放历史 session/update
-  sessions.set(sessionId, { detail, agentId, prompting: false })
+  sessions.set(sessionId, newSessionRuntime(detail, agentId))
   registerSessionCwd(sessionId, workingDirectory)
   emitAcpEvent({ type: 'session-created', session: { ...detail } })
   drainPendingUpdates(sessionId)
@@ -720,7 +750,7 @@ export async function resumeSession(
   const detail = buildDetail(runtime, sessionId, workingDirectory, {}, previous)
   detail.status = 'loading'
 
-  sessions.set(sessionId, { detail, agentId, prompting: false })
+  sessions.set(sessionId, newSessionRuntime(detail, agentId))
   emitAcpEvent({ type: 'session-created', session: { ...detail } })
   drainPendingUpdates(sessionId)
 
@@ -860,21 +890,16 @@ function ensureTitleFromPrompt(session: SessionRuntime, blocks: AcpPromptBlock[]
   })
 }
 
-export async function sendPrompt(
-  sessionId: string,
+/**
+ * 真正发起一轮（run）。只有这里会翻转 prompting；插话不会。
+ * 本轮结束后自动处理「被硬打断后要重开的那一轮」与「代排队的消息」。
+ */
+async function startRun(
+  session: SessionRuntime,
+  connection: AcpConnection,
   blocks: AcpPromptBlock[]
 ): Promise<{ stopReason: StopReason }> {
-  const session = sessions.get(sessionId)
-  if (!session) throw new Error(`会话不存在: ${sessionId}`)
-  const runtime = agents.get(session.agentId)
-  const connection = runtime ? requireConnection(runtime) : null
-  if (!connection) throw new Error('Agent 未连接')
-
-  if (session.prompting) {
-    throw new Error('该会话正在生成回复，请先等待完成或取消')
-  }
-  if (blocks.length === 0) throw new Error('提示词内容为空')
-
+  const sessionId = session.detail.sessionId
   ensureTitleFromPrompt(session, blocks)
   session.prompting = true
   emitAcpEvent({ type: 'prompt-start', sessionId })
@@ -894,6 +919,199 @@ export async function sendPrompt(
     throw error
   } finally {
     session.prompting = false
+    // 本轮收尾后统一在这里续跑，任何调用点都不会漏。
+    // 用微任务而不是同步：让调用方的 await 先返回，同时仍然早于任何新的 I/O 事件，
+    // 因此不会与「用户紧接着又发一条」撞车。
+    queueMicrotask(() => drainAfterRun(session, connection))
+  }
+}
+
+/** 本轮收尾后：先重开被硬打断的那一轮，再按序补发代排队的消息 */
+function drainAfterRun(session: SessionRuntime, connection: AcpConnection): void {
+  // 已经有新一轮在跑（比如用户刚好又发了一条）：交给那一轮的收尾去续跑，
+  // 否则会出现两个 run 并行写同一个会话。
+  if (session.prompting) return
+
+  const restart = session.pendingRestart
+  const queued = [...session.queuedInputs]
+  if (!restart && queued.length === 0) return
+  session.pendingRestart = null
+  session.queuedInputs = []
+
+  const next = restart ?? { inputId: queued[0].inputId, blocks: queued[0].blocks }
+  const rest = restart ? queued : queued.slice(1)
+  session.queuedInputs = rest
+
+  emitAcpEvent({
+    type: 'input-ack',
+    sessionId: session.detail.sessionId,
+    inputId: next.inputId,
+    disposition: 'started'
+  })
+  void startRun(session, connection, next.blocks).catch((error) => {
+    console.warn('[acp] 续跑失败:', error)
+  })
+}
+
+/**
+ * 发起一轮对话。会话忙时不再报错，而是转成「对话中插话」交给 Agent 自己决定怎么接。
+ */
+export async function sendPrompt(
+  sessionId: string,
+  blocks: AcpPromptBlock[]
+): Promise<{ stopReason: StopReason }> {
+  const session = sessions.get(sessionId)
+  if (!session) throw new Error(`会话不存在: ${sessionId}`)
+  const runtime = agents.get(session.agentId)
+  const connection = runtime ? requireConnection(runtime) : null
+  if (!connection) throw new Error('Agent 未连接')
+  if (blocks.length === 0) throw new Error('提示词内容为空')
+
+  if (session.prompting) {
+    // 忙时不拒绝：转成插话，由 Agent 自己决定打断 / 插话 / 排队。
+    // 这一轮的所有权仍在先前那次调用上，这里立刻返回，不阻塞调用方。
+    await submitInput(sessionId, blocks, 'auto')
+    return { stopReason: 'end_turn' as StopReason }
+  }
+
+  return await startRun(session, connection, blocks)
+}
+
+/**
+ * 对话中随时投一条用户消息，永不拒绝、永不丢：
+ * - 空闲 → 直接开新一轮
+ * - 忙   → 走 ACP 扩展 `mir/session/submit_input`，由 Agent 自己决定打断 / 插话 / 排队
+ * - Agent 不支持扩展 → 主进程代排队，本轮结束后按序补发
+ */
+export async function submitInput(
+  sessionId: string,
+  blocks: AcpPromptBlock[],
+  mode: AcpInputMode = 'auto',
+  inputId: string = newInputId()
+): Promise<AcpSubmitInputResult> {
+  const session = sessions.get(sessionId)
+  if (!session) throw new Error(`会话不存在: ${sessionId}`)
+  const runtime = agents.get(session.agentId)
+  const connection = runtime ? requireConnection(runtime) : null
+  if (!connection) throw new Error('Agent 未连接')
+  if (blocks.length === 0) throw new Error('提示词内容为空')
+
+  if (!session.prompting) {
+    session.queuedInputs = []
+    session.pendingRestart = null
+    emitAcpEvent({ type: 'input-ack', sessionId, inputId, disposition: 'started' })
+    void startRun(session, connection, blocks).catch((error) => {
+      console.warn('[acp] 发起对话失败:', error)
+    })
+    return { inputId, disposition: 'started' }
+  }
+
+  ensureTitleFromPrompt(session, blocks)
+
+  // 显式要求打断但 Agent 不支持扩展：主进程代为 cancel + 重开
+  if (session.steeringUnsupported) {
+    if (mode === 'preempt') {
+      session.pendingRestart = { inputId, blocks }
+      session.queuedInputs = []
+      try {
+        await connection.cancel({ sessionId })
+      } catch {
+        // 忽略：本轮可能已经结束
+      }
+      return { inputId, disposition: 'preempted', note: '已打断，做完这一步就按新消息重来。' }
+    }
+    session.queuedInputs.push({ inputId, blocks })
+    emitAcpEvent({ type: 'input-queue', sessionId, pending: session.queuedInputs.length })
+    return { inputId, disposition: 'queued', note: '已收到，做完手头这一轮就接着看。' }
+  }
+
+  try {
+    const raw = (await connection.extMethod(EXT_SUBMIT_INPUT, {
+      sessionId,
+      inputId,
+      mode,
+      prompt: blocks.map(toContentBlock)
+    })) as { inputId?: string; disposition?: AcpInputDisposition; note?: string }
+
+    const disposition = raw?.disposition ?? 'queued'
+    const note = typeof raw?.note === 'string' ? raw.note : undefined
+
+    if (disposition === 'preempted') {
+      session.pendingRestart = { inputId, blocks }
+      session.queuedInputs = []
+    } else if (disposition === 'started') {
+      session.pendingRestart = { inputId, blocks }
+    }
+
+    emitAcpEvent({ type: 'input-ack', sessionId, inputId, disposition, note })
+    return { inputId, disposition, note }
+  } catch (error) {
+    // Agent 不认识这个扩展方法（或中途出错）：降级为主进程排队，绝不丢消息
+    session.steeringUnsupported = true
+    session.queuedInputs.push({ inputId, blocks })
+    emitAcpEvent({ type: 'input-queue', sessionId, pending: session.queuedInputs.length })
+    const note = '已收到，做完手头这一轮就接着看。'
+    emitAcpEvent({ type: 'input-ack', sessionId, inputId, disposition: 'queued', note })
+    debugOnce(`submit_input 降级排队: ${errorMessage(error)}`)
+    return { inputId, disposition: 'queued', note }
+  }
+}
+
+/** 撤回还没送达模型的插话 */
+export async function withdrawInputs(sessionId: string): Promise<{ withdrawn: string[] }> {
+  const session = sessions.get(sessionId)
+  if (!session) throw new Error(`会话不存在: ${sessionId}`)
+  const runtime = agents.get(session.agentId)
+  const connection = runtime?.connection
+
+  const local = [...session.queuedInputs]
+  session.queuedInputs = []
+  const hadRestart = Boolean(session.pendingRestart)
+  session.pendingRestart = null
+  const withdrawn = local.map((item) => textOfBlocks(item.blocks)).filter(Boolean)
+  if (hadRestart) withdrawn.push('(正在重开的那一轮)')
+
+  if (connection && !session.steeringUnsupported) {
+    try {
+      const raw = (await connection.extMethod(EXT_WITHDRAW_INPUT, { sessionId })) as {
+        withdrawn?: string[]
+      }
+      if (Array.isArray(raw?.withdrawn)) withdrawn.push(...raw.withdrawn)
+    } catch {
+      session.steeringUnsupported = true
+    }
+  }
+  emitAcpEvent({ type: 'input-queue', sessionId, pending: 0 })
+  return { withdrawn }
+}
+
+function textOfBlocks(blocks: AcpPromptBlock[]): string {
+  return blocks
+    .filter((b): b is Extract<AcpPromptBlock, { type: 'text' }> => b.type === 'text')
+    .map((b) => b.text)
+    .join(' ')
+    .trim()
+}
+
+const warnedOnce = new Set<string>()
+function debugOnce(message: string): void {
+  if (warnedOnce.has(message)) return
+  warnedOnce.add(message)
+  console.warn('[acp]', message)
+}
+
+/** Agent → 客户端的扩展通知（插话回执 / 送达 / 队列） */
+export function applyExtNotification(method: string, params: Record<string, unknown>): void {
+  const sessionId = typeof params.sessionId === 'string' ? params.sessionId : ''
+  if (!sessionId) return
+  if (method === EXT_INPUT_DELIVERED) {
+    const inputId = typeof params.inputId === 'string' ? params.inputId : ''
+    if (inputId) emitAcpEvent({ type: 'input-delivered', sessionId, inputId })
+    return
+  }
+  if (method === EXT_INPUT_QUEUE) {
+    const pending = typeof params.pending === 'number' ? params.pending : 0
+    emitAcpEvent({ type: 'input-queue', sessionId, pending })
   }
 }
 

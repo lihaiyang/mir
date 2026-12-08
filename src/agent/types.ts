@@ -165,6 +165,25 @@ export interface ToolDefinition {
 
 /* -------------------------------- 会话存储 ------------------------------- */
 
+/** 落盘用的工具调用记录：只用于历史回放 / 展示，不回传给模型 */
+export interface PersistedToolCall {
+  toolCallId: string
+  toolName: string
+  title: string
+  kind: ToolKind
+  status: 'in_progress' | 'completed' | 'failed'
+  /** 工具输出文本（已截断） */
+  output?: string
+  rawInput?: unknown
+  locations?: ToolLocation[]
+  /**
+   * 记录开始时 session.messages 的长度：回放时用它把卡片插回正确位置
+   * （anchor === i 的工具调用发生在 messages[i-1] 之后、messages[i] 之前）。
+   */
+  anchor: number
+  at: number
+}
+
 /** 落盘的一条会话（agent 自己的会话历史，用于 list / load 回放） */
 export interface PersistedSession {
   sessionId: string
@@ -173,6 +192,8 @@ export interface PersistedSession {
   createdAt: number
   updatedAt: number
   messages: ChatMessage[]
+  /** 工具调用卡片历史（Pi 内核的 tool 调用不进 messages，单独存一份供回放） */
+  toolHistory?: PersistedToolCall[]
   config: SessionConfigValues
 }
 

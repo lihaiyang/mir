@@ -105,6 +105,13 @@ interface ElectronAPI {
   acpDisconnectAgent: (agentId: string) => Promise<void>
   acpSendPrompt: (sessionId: string, blocks: import('@shared/acp').AcpPromptBlock[]) => Promise<{ stopReason: string }>
   acpCancelPrompt: (sessionId: string) => Promise<void>
+  acpSubmitInput: (
+    sessionId: string,
+    blocks: import('@shared/acp').AcpPromptBlock[],
+    mode?: import('@shared/acp').AcpInputMode,
+    inputId?: string
+  ) => Promise<import('@shared/acp').AcpSubmitInputResult>
+  acpWithdrawInputs: (sessionId: string) => Promise<{ withdrawn: string[] }>
   acpSetConfigOption: (sessionId: string, configId: string, value: string | boolean) => Promise<import('@shared/acp').SessionConfigOption[]>
   acpSetMode: (sessionId: string, modeId: string) => Promise<void>
   acpSetModel: (sessionId: string, modelId: string) => Promise<void>

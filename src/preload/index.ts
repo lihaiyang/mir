@@ -6,6 +6,7 @@ import type {
   AcpConfig,
   AcpEvent,
   AcpHistoryEntry,
+  AcpInputMode,
   AcpPermissionRequest,
   AcpPersistedChatItem,
   AcpPromptBlock,
@@ -14,6 +15,7 @@ import type {
   AcpSessionDetail,
   AcpSessionSummary,
   AcpStateSnapshot,
+  AcpSubmitInputResult,
   AcpTrafficEntry,
   AcpAgentRuntimeInfo,
   AcpAuthMethod,
@@ -189,6 +191,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
   acpSendPrompt: (sessionId: string, blocks: AcpPromptBlock[]): Promise<{ stopReason: string }> =>
     ipcRenderer.invoke('acp:send-prompt', { sessionId, blocks }),
   acpCancelPrompt: (sessionId: string): Promise<void> => ipcRenderer.invoke('acp:cancel-prompt', sessionId),
+  acpSubmitInput: (
+    sessionId: string,
+    blocks: AcpPromptBlock[],
+    mode: AcpInputMode = 'auto',
+    inputId?: string
+  ): Promise<AcpSubmitInputResult> =>
+    ipcRenderer.invoke('acp:submit-input', { sessionId, blocks, mode, inputId }),
+  acpWithdrawInputs: (sessionId: string): Promise<{ withdrawn: string[] }> =>
+    ipcRenderer.invoke('acp:withdraw-inputs', sessionId),
   acpSetConfigOption: (sessionId: string, configId: string, value: string | boolean): Promise<SessionConfigOption[]> =>
     ipcRenderer.invoke('acp:set-config-option', { sessionId, configId, value }),
   acpSetMode: (sessionId: string, modeId: string): Promise<void> =>

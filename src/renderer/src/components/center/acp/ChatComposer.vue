@@ -18,6 +18,15 @@
       </button>
     </div>
 
+    <div v-if="queued > 0" class="composer-queue">
+      <span class="composer-queue-text">
+        {{ t('acp.composer.queued', { count: queued }, '已交给他 {count} 条，还没送达') }}
+      </span>
+      <button type="button" class="composer-queue-withdraw" @click="emit('withdraw')">
+        {{ t('acp.composer.withdraw', '撤回') }}
+      </button>
+    </div>
+
     <div
       class="composer-box"
       :class="{ 'is-dragover': dragOver }"
@@ -63,13 +72,14 @@
         <button
           class="composer-attach"
           type="button"
-          :disabled="disabled || busy"
+          :disabled="disabled"
           :title="t('acp.composer.attachImage', 'Attach image')"
           @click="fileInputEl?.click()"
          :aria-label="t('acp.composer.attachImage', 'Attach image')">
           <Icon name="plus" :size="13" />
         </button>
         <span class="composer-hint">{{ hintText }}</span>
+        <!-- Stop 与 Send 并存：忙的时候也照样能发消息，打不打断由 Agent 自己决定 -->
         <button
           v-if="busy"
           class="composer-stop"
@@ -81,12 +91,11 @@
           <span>{{ t('acp.composer.stop', 'Stop') }}</span>
         </button>
         <button
-          v-else
           class="composer-send"
           type="button"
           :disabled="!canSend"
-          :title="t('acp.composer.send', 'Send')"
-          @click="submit"
+          :title="sendTitle"
+          @click="submit()"
          :aria-label="t('acp.composer.send', 'Send')">
           <Icon name="send" :size="13" />
         </button>
@@ -106,6 +115,8 @@ const props = withDefaults(
     sessionId?: string
     disabled?: boolean
     busy?: boolean
+    /** 已交给 Agent 但还没送达的插话条数（可撤回） */
+    queued?: number
     availableCommands?: AvailableCommand[]
     placeholder?: string
     /** Lets the parent push text (e.g. a slash-command chip) into the composer. */
@@ -115,6 +126,7 @@ const props = withDefaults(
     sessionId: '',
     disabled: false,
     busy: false,
+    queued: 0,
     availableCommands: () => [],
     placeholder: '',
     seed: null
@@ -127,7 +139,14 @@ export interface ComposerImage {
   name?: string
 }
 
-const emit = defineEmits<{ send: [payload: { text: string; images: ComposerImage[] }]; cancel: [] }>()
+const emit = defineEmits<{
+  send: [payload: { text: string; images: ComposerImage[]; mode: InputMode }]
+  cancel: []
+  withdraw: []
+}>()
+
+/** auto = 交给 Agent 自己判断；其余是用户的显式手势 */
+type InputMode = 'auto' | 'steer' | 'preempt' | 'defer'
 
 const { t } = useI18n()
 
@@ -148,12 +167,19 @@ const placeholderText = computed(
 
 const hintText = computed(() =>
   props.busy
-    ? t('acp.composer.busyHint', 'Agent is working…')
-    : t('acp.composer.hint', 'Enter to send · Shift+Enter for newline')
+    ? t('acp.composer.busyHint', '正在干活，随时可以再发消息 · ⌘Enter 强制打断')
+    : t('acp.composer.hint', 'Enter 发送 · Shift+Enter 换行')
 )
 
+/** 忙不忙都能发：这是「像真人对话」的关键 */
 const canSend = computed(
-  () => !props.disabled && !props.busy && (text.value.trim().length > 0 || images.value.length > 0)
+  () => !props.disabled && (text.value.trim().length > 0 || images.value.length > 0)
+)
+
+const sendTitle = computed(() =>
+  props.busy
+    ? t('acp.composer.sendWhileBusy', '发给他（由他决定是否打断当前任务）')
+    : t('acp.composer.send', '发送')
 )
 
 /** Current `/xxx` query while the user is typing a command name. */
@@ -264,7 +290,7 @@ function onPaste(event: ClipboardEvent): void {
 
 function onDrop(event: DragEvent): void {
   dragOver.value = false
-  if (props.disabled || props.busy) return
+  if (props.disabled) return
   const files = event.dataTransfer?.files
   if (files?.length) void addImageFiles(files)
 }
@@ -277,12 +303,12 @@ function onFileSelect(event: Event): void {
   }
 }
 
-function submit(): void {
+function submit(mode: InputMode = 'auto'): void {
   if (!canSend.value) return
   const value = text.value.trim()
   const attachedImages = [...images.value]
   if (!value && attachedImages.length === 0) return
-  emit('send', { text: value, images: attachedImages })
+  emit('send', { text: value, images: attachedImages, mode })
   text.value = ''
   images.value = []
   dismissed.value = true
@@ -332,7 +358,8 @@ function onKeydown(event: KeyboardEvent): void {
 
   if (event.key === 'Enter' && !event.shiftKey) {
     event.preventDefault()
-    submit()
+    // ⌘/Ctrl+Enter：明确要求他放下手头的事
+    submit(event.metaKey || event.ctrlKey ? 'preempt' : 'auto')
   }
 }
 </script>
@@ -398,6 +425,22 @@ function onKeydown(event: KeyboardEvent): void {
   justify-content: center;
   padding: 0;
 }
+.composer-queue {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 4px var(--space-4);
+  font-size: var(--text-xs);
+  color: var(--text-faint);
+}
+.composer-queue-text { flex: 1; min-width: 0; }
+.composer-queue-withdraw {
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+}
+.composer-queue-withdraw:hover { background: var(--bg-hover); color: var(--text-primary); }
+
 .composer-file-input { display: none; }
 .composer-attach {
   display: inline-flex;
@@ -465,6 +508,7 @@ function onKeydown(event: KeyboardEvent): void {
 }
 .composer-send:hover:not(:disabled) { background: var(--bg-hover); }
 .composer-send:disabled { color: var(--text-faint); }
+.composer-send:not(:disabled) { color: var(--accent-strong); }
 
 .composer-stop {
   display: inline-flex;

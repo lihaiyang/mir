@@ -14,6 +14,7 @@ import type {
   AcpConfig,
   AcpEvent,
   AcpHistoryEntry,
+  AcpInputMode,
   AcpPermissionRequest,
   AcpPersistedChatItem,
   AcpPromptBlock,
@@ -21,6 +22,7 @@ import type {
   AcpRemoteSession,
   AcpSessionDetail,
   AcpStateSnapshot,
+  AcpSubmitInputResult,
   AcpTrafficEntry,
   SessionConfigOption
 } from '../../shared/acp'
@@ -49,6 +51,8 @@ import {
   loadSession,
   resumeSession,
   sendPrompt,
+  submitInput,
+  withdrawInputs,
   setConfigOption,
   setMode,
   setModel,
@@ -161,6 +165,23 @@ export function registerAcpIpc(): void {
 
   ipcMain.handle('acp:cancel-prompt', (_event, sessionId: string): Promise<void> =>
     cancelPrompt(sessionId)
+  )
+
+  /* ---------------------------- 对话中插话 ---------------------------- */
+
+  // 渲染进程不再判断「忙不忙」：任何时候都能投一条消息进来，由 Agent 自己决定怎么接
+  ipcMain.handle(
+    'acp:submit-input',
+    (
+      _event,
+      params: { sessionId?: string; blocks?: AcpPromptBlock[]; mode?: AcpInputMode; inputId?: string } | undefined
+    ): Promise<AcpSubmitInputResult> =>
+      submitInput(requireSessionId(params), params?.blocks ?? [], params?.mode ?? 'auto', params?.inputId)
+  )
+
+  ipcMain.handle(
+    'acp:withdraw-inputs',
+    (_event, sessionId: string): Promise<{ withdrawn: string[] }> => withdrawInputs(sessionId)
   )
 
   /* ---------------------------- 会话配置项 ---------------------------- */
