@@ -297,6 +297,8 @@ function stopResize() {
   -webkit-app-region: drag;
 }
 .tl-center--browser-tabs :deep(.bp-tabbar) {
+  width: 100%;
+  min-width: 0;
   height: 100%;
   padding: 0;
   background: transparent;

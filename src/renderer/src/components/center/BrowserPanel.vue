@@ -851,6 +851,17 @@ function onTabbarWheel(e: WheelEvent) {
   }
 }
 
+watch(
+  [activeTabId, () => tabs.value.length, verticalTabs],
+  async ([id, , isVertical]) => {
+    if (isVertical || !id) return
+    await nextTick()
+    const el = tabEls.get(id)
+    el?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  },
+  { flush: 'post' }
+)
+
 function tabDragStyle(idx: number): Record<string, string> | undefined {
   const from = draggingTabIdx.value
   const to = dragTargetIdx.value
@@ -1323,11 +1334,18 @@ onUnmounted(() => {
   align-items: center;
   gap: 4px;
   padding: 0 10px;
+  width: 100%;
+  min-width: 0;
   height: 100%;
   background: transparent;
   overflow-x: auto;
-  flex-shrink: 0;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  flex-shrink: 1;
   -webkit-app-region: drag;
+}
+.bp-tabbar::-webkit-scrollbar {
+  display: none;
 }
 /* Same sizing/alignment as project TabBar tabs */
 .bp-tab {
