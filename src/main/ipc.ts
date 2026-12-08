@@ -243,8 +243,8 @@ export function setupIpcHandlers(): void {
   ipcMain.handle('plugin:disable', (_e, pluginId: string) => {
     setPluginEnabled(pluginId, false)
   })
-  ipcMain.handle('plugin:install', (_e, srcDir: string) => {
-    const res = installPluginFromDir(srcDir)
+  ipcMain.handle('plugin:install', async (_e, srcDir: string) => {
+    const res = await installPluginFromDir(srcDir)
     if (res.success) syncPluginMcpConfig()
     return res
   })
@@ -254,8 +254,8 @@ export function setupIpcHandlers(): void {
   ipcMain.handle('plugin:plugins-dir', () => {
     return getPluginsDirForRenderer()
   })
-  ipcMain.handle('plugin:install-git', async (_e, gitUrl: string, subPath: string) => {
-    const res = await installPluginFromGit(gitUrl, subPath)
+  ipcMain.handle('plugin:install-git', async (_e, gitUrl: string, subPath: string, branch?: string) => {
+    const res = await installPluginFromGit(gitUrl, subPath, branch)
     if (res.success) syncPluginMcpConfig()
     return res
   })

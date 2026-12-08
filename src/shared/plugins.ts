@@ -73,6 +73,8 @@ export interface PluginMarketEntry {
   gitUrl?: string
   subPath?: string
   branch?: string
+  /** 是否需要在安装时由用户填写内网/自定义 Git 地址（如内网专用插件） */
+  intranetOnly?: boolean
   /** 本地目录安装源（支持 `~/`） */
   dirPath?: string
   /** 来自哪个市场源（后端填充） */

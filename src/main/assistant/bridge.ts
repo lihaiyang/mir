@@ -875,8 +875,9 @@ const TOOLS: ToolDescriptor[] = [
         },
         pluginId: { type: 'string', description: 'enable/disable/uninstall/market_install 时必填' },
         srcDir: { type: 'string', description: 'install_dir 时的本地目录路径' },
-        gitUrl: { type: 'string', description: 'install_git 时的仓库地址' },
+        gitUrl: { type: 'string', description: 'install_git 时的仓库地址（支持 http:// / https:// / ssh）' },
         subPath: { type: 'string', description: 'install_git 时可选的子目录' },
+        branch: { type: 'string', description: 'install_git 时可选的分支名' },
         query: { type: 'string', description: 'market_list 时可选：按名称/描述/标签筛选' },
         tag: { type: 'string', description: 'market_list 时可选：按标签或能力过滤' },
         forceRefresh: { type: 'boolean', description: 'market_list 时可选：跳过缓存强制刷新远程索引' },
@@ -1621,12 +1622,12 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
         if (action === 'install_dir') {
           const srcDir = strArg(args, 'srcDir')
           if (!srcDir) return errText('缺少 srcDir')
-          return okText(installPluginFromDir(srcDir))
+          return okText(await installPluginFromDir(srcDir))
         }
         if (action === 'install_git') {
           const gitUrl = strArg(args, 'gitUrl')
           if (!gitUrl) return errText('缺少 gitUrl')
-          return okText(await installPluginFromGit(gitUrl, strArg(args, 'subPath')))
+          return okText(await installPluginFromGit(gitUrl, strArg(args, 'subPath'), strArg(args, 'branch') || undefined))
         }
         const pluginId = strArg(args, 'pluginId')
         if (!pluginId) return errText('缺少 pluginId')

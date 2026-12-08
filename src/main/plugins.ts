@@ -12,6 +12,9 @@ import type { PluginManifest, PluginMcpServerDeclaration } from '../shared/plugi
 export type { PluginManifest, PluginMcpServerDeclaration }
 
 const execAsync = promisify(execFile)
+const NPM_BIN = process.platform === 'win32' ? 'npm.cmd' : 'npm'
+const NPM_INSTALL_TIMEOUT_MS = 180_000
+const NPM_BUILD_TIMEOUT_MS = 180_000
 
 interface PluginRecord {
   manifest: PluginManifest
@@ -583,10 +586,75 @@ export function setPluginEnabled(pluginId: string, enabled: boolean): void {
   }
 }
 
-export function installPluginFromDir(
+function findPackageJsonDeps(pkg: Record<string, unknown>, includeDev: boolean): boolean {
+  const deps = pkg.dependencies && typeof pkg.dependencies === 'object' ? Object.keys(pkg.dependencies as Record<string, unknown>) : []
+  if (deps.length > 0) return true
+  if (includeDev) {
+    const devDeps = pkg.devDependencies && typeof pkg.devDependencies === 'object' ? Object.keys(pkg.devDependencies as Record<string, unknown>) : []
+    if (devDeps.length > 0) return true
+  }
+  return false
+}
+
+function pluginNeedsBuild(pluginDir: string, manifest: PluginManifest): boolean {
+  const entries = [manifest.main, manifest.mainMain].filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+  for (const rel of entries) {
+    if (!existsSync(join(pluginDir, rel.trim()))) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * 为刚安装/复制的插件准备运行时依赖与构建产物：
+ * 1) 若存在 package.json 且声明了 dependencies（或需 build 且含 devDependencies）但缺少 node_modules，自动执行 npm install
+ * 2) 若 plugin.json 声明的 main / mainMain 入口尚未生成，且 package.json 含 scripts.build，自动执行 npm run build
+ */
+async function prepareInstalledPlugin(pluginDir: string, manifest: PluginManifest): Promise<void> {
+  const pkgPath = join(pluginDir, 'package.json')
+  if (!existsSync(pkgPath)) return
+
+  let pkg: Record<string, unknown>
+  try {
+    pkg = JSON.parse(readFileSync(pkgPath, 'utf-8')) as Record<string, unknown>
+  } catch (e) {
+    console.warn(`[plugins] Failed to parse package.json for ${manifest.id}:`, e)
+    return
+  }
+
+  const scripts = pkg.scripts && typeof pkg.scripts === 'object' ? (pkg.scripts as Record<string, unknown>) : undefined
+  const hasBuildScript = typeof scripts?.build === 'string' && scripts.build.trim().length > 0
+  const needsBuild = hasBuildScript && pluginNeedsBuild(pluginDir, manifest)
+  const hasDeps = findPackageJsonDeps(pkg, needsBuild)
+  const hasNodeModules = existsSync(join(pluginDir, 'node_modules'))
+
+  if (hasDeps && !hasNodeModules) {
+    const npmArgs = needsBuild
+      ? ['install', '--no-audit', '--no-fund']
+      : ['install', '--omit=dev', '--no-audit', '--no-fund']
+    console.log(`[plugins] Installing dependencies for ${manifest.id}: npm ${npmArgs.join(' ')}`)
+    await execAsync(NPM_BIN, npmArgs, {
+      cwd: pluginDir,
+      timeout: NPM_INSTALL_TIMEOUT_MS,
+      maxBuffer: 10 * 1024 * 1024
+    })
+  }
+
+  if (needsBuild) {
+    console.log(`[plugins] Building plugin ${manifest.id}: npm run build`)
+    await execAsync(NPM_BIN, ['run', 'build'], {
+      cwd: pluginDir,
+      timeout: NPM_BUILD_TIMEOUT_MS,
+      maxBuffer: 10 * 1024 * 1024
+    })
+  }
+}
+
+export async function installPluginFromDir(
   srcDir: string,
   sourceMeta?: { sourceId?: string; marketUrl?: string }
-): { success: boolean; error?: string; pluginId?: string } {
+): Promise<{ success: boolean; error?: string; pluginId?: string }> {
   // Validate source dir has plugin.json
   const manifestPath = join(srcDir, 'plugin.json')
   if (!existsSync(manifestPath)) {
@@ -608,6 +676,9 @@ export function installPluginFromDir(
 
     // Copy entire directory
     cpSync(srcDir, destDir, { recursive: true })
+
+    // Prepare dependencies and build artifacts if needed
+    await prepareInstalledPlugin(destDir, manifest)
 
     // Initialize plugin state as enabled
     const state = readPluginState()
@@ -633,8 +704,8 @@ export function installPluginFromDir(
     }
 
     return { success: true, pluginId: manifest.id }
-  } catch (e) {
-    return { success: false, error: String(e) }
+  } catch (e: any) {
+    return { success: false, error: e?.message ? String(e.message) : String(e) }
   }
 }
 
@@ -670,6 +741,9 @@ export async function installPluginFromGit(
   branch?: string,
   sourceMeta?: { sourceId?: string; marketUrl?: string }
 ): Promise<{ success: boolean; error?: string; pluginId?: string }> {
+  const cleanUrl = gitUrl.trim()
+  if (!cleanUrl) return { success: false, error: 'Git repository URL is required' }
+  const normalizedGitUrl = cleanUrl.startsWith('git+') ? cleanUrl.slice(4) : cleanUrl
   const tmpDir = join(app.getPath('temp'), `mir-plugin-git-${Date.now()}`)
   try {
     // Shallow clone (with optional branch)
@@ -677,8 +751,8 @@ export async function installPluginFromGit(
     if (branch && branch.trim()) {
       cloneArgs.push('--branch', branch.trim())
     }
-    cloneArgs.push(gitUrl, tmpDir)
-    await execAsync('git', cloneArgs)
+    cloneArgs.push(normalizedGitUrl, tmpDir)
+    await execAsync('git', cloneArgs, { timeout: 120_000 })
 
     // Resolve the plugin directory inside the cloned repo
     const pluginSrcDir = subPath.trim() ? join(tmpDir, subPath.trim()) : tmpDir
@@ -704,6 +778,9 @@ export async function installPluginFromGit(
     }
     cpSync(pluginSrcDir, destDir, { recursive: true })
 
+    // Prepare dependencies (npm install) and build (npm run build) if needed
+    await prepareInstalledPlugin(destDir, manifest)
+
     // Record state
     const state = readPluginState()
     if (!state[manifest.id]) state[manifest.id] = {}
@@ -712,7 +789,7 @@ export async function installPluginFromGit(
     state[manifest.id].version = manifest.version
     state[manifest.id].source = {
       type: 'git',
-      url: gitUrl,
+      url: normalizedGitUrl,
       subPath: subPath || '',
       ...(branch && branch.trim() ? { branch: branch.trim() } : {}),
       ...(sourceMeta?.sourceId ? { marketSourceId: sourceMeta.sourceId } : {}),

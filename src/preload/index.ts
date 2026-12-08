@@ -172,7 +172,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   pluginEnable: (id: string) => ipcRenderer.invoke('plugin:enable', id),
   pluginDisable: (id: string) => ipcRenderer.invoke('plugin:disable', id),
   pluginInstall: (srcDir: string) => ipcRenderer.invoke('plugin:install', srcDir),
-  pluginInstallGit: (gitUrl: string, subPath: string) => ipcRenderer.invoke('plugin:install-git', gitUrl, subPath),
+  pluginInstallGit: (gitUrl: string, subPath: string, branch?: string) => ipcRenderer.invoke('plugin:install-git', gitUrl, subPath, branch),
   pluginUninstall: (id: string) => ipcRenderer.invoke('plugin:uninstall', id),
   pluginPluginsDir: () => ipcRenderer.invoke('plugin:plugins-dir'),
   pluginMarketList: (options?: { forceRefresh?: boolean; query?: string; tag?: string }): Promise<PluginMarketListResult> =>

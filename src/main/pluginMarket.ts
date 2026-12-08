@@ -74,11 +74,12 @@ export const BUILTIN_MARKET_ENTRIES: PluginMarketEntry[] = [
     name: 'Cloud Dev',
     version: '0.1.0',
     description:
-      '示例 Remote Workspace 与 Remote Workspace (MLP) 统一远程开发插件：双 SSO 登录、Slack 2FA 认证、SSH/Bastion 连接、端口转发、交互式 SSH 终端、远程文件浏览器、rsync 同步与内置 MCP Server。',
+      '示例 Remote Workspace 与 Remote Workspace (MLP) 统一远程开发插件（公司内网专用）：双 SSO 登录、Slack 2FA 认证、SSH/Bastion 连接、端口转发、交互式 SSH 终端、远程文件浏览器、rsync 同步与内置 MCP Server。',
     author: 'MIR Community',
     homepage: 'https://github.com/example/my-plugin',
     gitUrl: 'https://github.com/example/my-plugin.git',
-    tags: ['remote-dev', 'ssh', 'cloud-ide', 'mcp'],
+    intranetOnly: true,
+    tags: ['intranet', 'remote-dev', 'ssh', 'cloud-ide', 'mcp'],
     capabilities: ['mcpServers', 'skills', 'rules', 'globalPanel', 'mainProcess'],
     engines: { mir: '>=0.3.33' }
   },
@@ -194,6 +195,7 @@ function normalizeMarketEntry(raw: unknown): PluginMarketEntry | null {
     ...(gitUrl ? { gitUrl } : {}),
     ...(str(raw.subPath) ? { subPath: str(raw.subPath) } : {}),
     ...(str(raw.branch) ? { branch: str(raw.branch) } : {}),
+    ...(raw.intranetOnly === true ? { intranetOnly: true } : {}),
     ...(dirPath ? { dirPath } : {})
   }
 
@@ -305,7 +307,23 @@ async function fetchJsonWithTimeout(url: string): Promise<unknown> {
     if (!res.ok) {
       throw new Error(`HTTP ${res.status} ${res.statusText || ''}`.trim())
     }
-    return await res.json()
+    const contentType = res.headers.get('content-type') || ''
+    const rawText = await res.text()
+    try {
+      return JSON.parse(rawText) as unknown
+    } catch {
+      const trimmed = rawText.trim().slice(0, 256).toLowerCase()
+      const looksHtml = contentType.includes('text/html') || trimmed.startsWith('<!doctype') || trimmed.startsWith('<html')
+      const looksGitUrl = /\/[^/]+(\.git)?$/i.test(new URL(url).pathname) && !url.toLowerCase().endsWith('.json')
+      if (looksHtml && looksGitUrl) {
+        throw new Error('NON_JSON_HTML_GIT_CANDIDATE')
+      }
+      throw new Error(
+        looksHtml
+          ? `URL returned HTML instead of JSON (${url}). If this is a Git repository, add ".git" or "git+" prefix, or use "Install from Git HTTP URL".`
+          : `Invalid JSON response from ${url}`
+      )
+    }
   } catch (err: any) {
     if (err?.name === 'AbortError') {
       throw new Error(`Request timeout after ${REQUEST_TIMEOUT_MS / 1000}s`)
@@ -380,8 +398,22 @@ async function loadEntriesForSource(source: PluginMarketSource, forceRefresh: bo
     if (url.startsWith('git+') || (/^https?:\/\/.+\.git$/i.test(url))) {
       entries = await fetchFromGitSource(url)
     } else if (/^https?:\/\//i.test(url)) {
-      const payload = await fetchJsonWithTimeout(url)
-      entries = parseMarketPayload(payload)
+      try {
+        const payload = await fetchJsonWithTimeout(url)
+        entries = parseMarketPayload(payload)
+      } catch (fetchErr: any) {
+        if (fetchErr?.message === 'NON_JSON_HTML_GIT_CANDIDATE') {
+          try {
+            entries = await fetchFromGitSource(url)
+          } catch (gitErr: any) {
+            throw new Error(
+              `URL returned HTML instead of market.json, and cloning as Git repo failed: ${gitErr?.message ? String(gitErr.message) : String(gitErr)}`
+            )
+          }
+        } else {
+          throw fetchErr
+        }
+      }
     } else {
       entries = fetchFromLocalPath(url)
     }
@@ -519,7 +551,7 @@ export async function installFromMarket(pluginIdOrEntry: string | PluginMarketEn
   let result: PluginInstallResult
   if (entry.dirPath) {
     const resolvedDir = resolve(expandHomePath(entry.dirPath))
-    result = installPluginFromDir(resolvedDir, sourceMeta)
+    result = await installPluginFromDir(resolvedDir, sourceMeta)
   } else if (entry.gitUrl) {
     result = await installPluginFromGit(entry.gitUrl, entry.subPath ?? '', entry.branch, sourceMeta)
   } else {

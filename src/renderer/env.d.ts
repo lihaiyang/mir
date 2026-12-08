@@ -90,7 +90,7 @@ interface ElectronAPI {
   pluginEnable: (id: string) => Promise<void>
   pluginDisable: (id: string) => Promise<void>
   pluginInstall: (srcDir: string) => Promise<PluginInstallResult>
-  pluginInstallGit: (gitUrl: string, subPath: string) => Promise<PluginInstallResult>
+  pluginInstallGit: (gitUrl: string, subPath: string, branch?: string) => Promise<PluginInstallResult>
   pluginUninstall: (id: string) => Promise<PluginInstallResult>
   pluginPluginsDir: () => Promise<string>
   pluginMarketList: (options?: { forceRefresh?: boolean; query?: string; tag?: string }) => Promise<import('@shared/plugins').PluginMarketListResult>

@@ -56,6 +56,9 @@
     <div v-if="showGitModal" class="pm-modal-overlay" @click.self="showGitModal = false">
       <div class="pm-modal">
         <div class="pm-modal-title"><Icon name="git-branch" :size="15" /> {{ t('plugins.installFromGit') }}</div>
+        <div v-if="gitTargetPluginName" class="pm-modal-hint">
+          {{ t('plugins.market.gitCustomHint', { name: gitTargetPluginName }) }}
+        </div>
         <div class="pm-modal-field">
           <label>{{ t('plugins.gitUrl') }}</label>
           <input
@@ -65,23 +68,34 @@
             @keydown.enter="installFromGit"
           />
         </div>
-        <div class="pm-modal-field">
-          <label>{{ t('plugins.subPath') }}</label>
-          <input
-            v-model="gitSubPath"
-            class="pm-input"
-            :placeholder="t('plugins.subPathPlaceholder')"
-            @keydown.enter="installFromGit"
-          />
+        <div class="pm-modal-field-row">
+          <div class="pm-modal-field pm-modal-field-half">
+            <label>{{ t('plugins.branch') }}</label>
+            <input
+              v-model="gitBranch"
+              class="pm-input"
+              :placeholder="t('plugins.branchPlaceholder')"
+              @keydown.enter="installFromGit"
+            />
+          </div>
+          <div class="pm-modal-field pm-modal-field-half">
+            <label>{{ t('plugins.subPath') }}</label>
+            <input
+              v-model="gitSubPath"
+              class="pm-input"
+              :placeholder="t('plugins.subPathPlaceholder')"
+              @keydown.enter="installFromGit"
+            />
+          </div>
         </div>
         <div v-if="gitInstalling" class="pm-modal-status">{{ t('plugins.scanning') }}</div>
         <div class="pm-modal-actions">
-          <button class="pm-btn" @click="showGitModal = false" :disabled="gitInstalling">{{ t('common.cancel') }}</button>
+          <button class="pm-btn" @click="closeGitModal" :disabled="gitInstalling">{{ t('common.cancel') }}</button>
           <button
             class="pm-btn pm-btn-primary"
             :disabled="!gitUrl.trim() || gitInstalling"
             @click="installFromGit"
-          >{{ t('plugins.installFromGit') }}</button>
+          >{{ gitInstalling ? t('plugins.market.installing') : t('plugins.installFromGit') }}</button>
         </div>
       </div>
     </div>
@@ -224,6 +238,44 @@
         </div>
       </div>
 
+      <!-- Quick install from Git HTTP URL -->
+      <div class="pm-git-quick-bar">
+        <div class="pm-git-quick-title">
+          <Icon name="git-branch" :size="13" />
+          <span>{{ t('plugins.market.quickGitLabel') }}</span>
+        </div>
+        <div class="pm-git-quick-inputs">
+          <input
+            v-model="quickGitUrl"
+            class="pm-input pm-git-quick-url"
+            :placeholder="t('plugins.market.quickGitPlaceholder')"
+            :disabled="quickGitInstalling"
+            @keydown.enter="installFromQuickGit"
+          />
+          <input
+            v-model="quickGitBranch"
+            class="pm-input pm-git-quick-branch"
+            :placeholder="t('plugins.branchPlaceholder')"
+            :disabled="quickGitInstalling"
+            @keydown.enter="installFromQuickGit"
+          />
+          <input
+            v-model="quickGitSubPath"
+            class="pm-input pm-git-quick-subpath"
+            :placeholder="t('plugins.market.quickGitSubPathPlaceholder')"
+            :disabled="quickGitInstalling"
+            @keydown.enter="installFromQuickGit"
+          />
+          <button
+            class="pm-btn pm-btn-sm pm-btn-primary"
+            :disabled="!quickGitUrl.trim() || quickGitInstalling"
+            @click="installFromQuickGit"
+          >
+            {{ quickGitInstalling ? t('plugins.market.installing') : t('plugins.market.quickGitInstall') }}
+          </button>
+        </div>
+      </div>
+
       <!-- Source errors (for custom sources) -->
       <div v-if="sourceErrors.length > 0" class="pm-source-errors">
         <div v-for="err in sourceErrors" :key="err.sourceId" class="pm-source-error-item">
@@ -285,6 +337,9 @@
           <div class="pm-card-name">
             <span>{{ entry.name }}</span>
             <span class="pm-card-version">v{{ entry.version }}</span>
+            <span v-if="entry.intranetOnly" class="pm-status-badge intranet">
+              {{ t('plugins.market.intranetTag') }}
+            </span>
             <span v-if="entry.installed && !entry.updateAvailable" class="pm-status-badge installed">
               {{ t('plugins.market.installed') }}
             </span>
@@ -319,22 +374,45 @@
         </div>
 
         <div class="pm-card-actions">
+          <template v-if="entry.intranetOnly && !entry.installed">
+            <button
+              class="pm-btn pm-btn-sm pm-btn-primary"
+              @click="openCustomGitForEntry(entry)"
+            >
+              {{ t('plugins.market.installWithCustomUrl') }}
+            </button>
+            <button
+              class="pm-btn pm-btn-sm"
+              :disabled="installingId === entry.id"
+              @click="installMarketPlugin(entry)"
+            >
+              {{ installingId === entry.id ? t('plugins.market.installing') : t('plugins.market.install') }}
+            </button>
+          </template>
           <button
-            v-if="!entry.installed"
+            v-else-if="!entry.installed"
             class="pm-btn pm-btn-sm pm-btn-primary"
             :disabled="installingId === entry.id"
             @click="installMarketPlugin(entry)"
           >
             {{ installingId === entry.id ? t('plugins.market.installing') : t('plugins.market.install') }}
           </button>
-          <button
-            v-else-if="entry.updateAvailable"
-            class="pm-btn pm-btn-sm pm-btn-primary"
-            :disabled="installingId === entry.id"
-            @click="installMarketPlugin(entry)"
-          >
-            {{ installingId === entry.id ? t('plugins.market.updating') : t('plugins.market.update') }}
-          </button>
+          <template v-else-if="entry.updateAvailable">
+            <button
+              class="pm-btn pm-btn-sm pm-btn-primary"
+              :disabled="installingId === entry.id"
+              @click="installMarketPlugin(entry)"
+            >
+              {{ installingId === entry.id ? t('plugins.market.updating') : t('plugins.market.update') }}
+            </button>
+            <button
+              v-if="entry.intranetOnly"
+              class="pm-btn pm-btn-sm"
+              @click="openCustomGitForEntry(entry)"
+            >
+              {{ t('plugins.market.installWithCustomUrl') }}
+            </button>
+          </template>
           <template v-else>
             <button
               class="pm-btn pm-btn-sm"
@@ -343,6 +421,14 @@
               {{ t('plugins.market.manageInstalled') }}
             </button>
             <button
+              v-if="entry.intranetOnly"
+              class="pm-btn pm-btn-sm"
+              @click="openCustomGitForEntry(entry)"
+            >
+              {{ t('plugins.market.installWithCustomUrl') }}
+            </button>
+            <button
+              v-else
               class="pm-btn pm-btn-sm"
               :disabled="installingId === entry.id"
               @click="installMarketPlugin(entry)"
@@ -389,8 +475,16 @@ const installMsg = ref<{ success: boolean; text: string } | null>(null)
 const needsRestart = ref(false)
 const showGitModal = ref(false)
 const gitUrl = ref('')
+const gitBranch = ref('')
 const gitSubPath = ref('')
+const gitTargetPluginName = ref('')
 const gitInstalling = ref(false)
+
+// Quick Git HTTP install bar inside market tab
+const quickGitUrl = ref('')
+const quickGitBranch = ref('')
+const quickGitSubPath = ref('')
+const quickGitInstalling = ref(false)
 
 // Market state
 const marketLoading = ref(false)
@@ -655,12 +749,55 @@ function openFolder() {
   }
 }
 
+function closeGitModal() {
+  if (gitInstalling.value) return
+  showGitModal.value = false
+  gitTargetPluginName.value = ''
+}
+
+function openCustomGitForEntry(entry: PluginMarketEntry) {
+  gitTargetPluginName.value = entry.name
+  gitUrl.value = ''
+  gitBranch.value = entry.branch ?? ''
+  gitSubPath.value = entry.subPath ?? ''
+  showGitModal.value = true
+}
+
+async function installFromQuickGit() {
+  const url = quickGitUrl.value.trim()
+  if (!url || quickGitInstalling.value) return
+  quickGitInstalling.value = true
+  try {
+    const result = (await window.electronAPI.pluginInstallGit(
+      url,
+      quickGitSubPath.value.trim(),
+      quickGitBranch.value.trim() || undefined
+    )) as { success: boolean; error?: string; pluginId?: string }
+    if (result.success) {
+      showFeedback(true, t('plugins.installed', { id: result.pluginId }))
+      needsRestart.value = true
+      if (result.pluginId) {
+        window.dispatchEvent(new CustomEvent('mir-plugin-enable', { detail: result.pluginId }))
+      }
+      quickGitUrl.value = ''
+      quickGitBranch.value = ''
+      quickGitSubPath.value = ''
+      await Promise.all([load(), loadMarket(false)])
+    } else {
+      showFeedback(false, result.error || 'Installation failed')
+    }
+  } finally {
+    quickGitInstalling.value = false
+  }
+}
+
 async function installFromGit() {
   if (!gitUrl.value.trim() || gitInstalling.value) return
   gitInstalling.value = true
   const result = (await window.electronAPI.pluginInstallGit(
     gitUrl.value.trim(),
-    gitSubPath.value.trim()
+    gitSubPath.value.trim(),
+    gitBranch.value.trim() || undefined
   )) as { success: boolean; error?: string; pluginId?: string }
   gitInstalling.value = false
   if (result.success) {
@@ -671,7 +808,9 @@ async function installFromGit() {
     }
     showGitModal.value = false
     gitUrl.value = ''
+    gitBranch.value = ''
     gitSubPath.value = ''
+    gitTargetPluginName.value = ''
     await load()
     if (marketLoaded.value) await loadMarket(false)
   } else {
@@ -873,6 +1012,11 @@ onUnmounted(() => {
   background: var(--warning-soft);
   color: var(--text-warning);
 }
+.pm-status-badge.intranet {
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-subtle);
+}
 .pm-card-actions { display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; }
 .pm-btn {
   display: inline-flex;
@@ -1029,6 +1173,45 @@ onUnmounted(() => {
   font-size: var(--text-xs);
 }
 
+/* Quick Git HTTP install bar */
+.pm-git-quick-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+.pm-git-quick-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+.pm-git-quick-inputs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pm-git-quick-url {
+  flex: 1;
+  min-width: 240px;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+.pm-git-quick-branch {
+  width: 110px;
+  font-size: var(--text-xs);
+}
+.pm-git-quick-subpath {
+  width: 140px;
+  font-size: var(--text-xs);
+}
+
 /* Search & Tag filters */
 .pm-market-toolbar {
   display: flex;
@@ -1114,7 +1297,16 @@ onUnmounted(() => {
   gap: 18px;
 }
 .pm-modal-title { font-size: var(--text-lg); line-height: var(--leading-lg); font-weight: 600; display: flex; align-items: center; gap: 8px; }
+.pm-modal-hint {
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  padding: 8px 10px;
+  background: var(--bg-tertiary);
+  border-radius: var(--radius-sm);
+}
 .pm-modal-field { display: flex; flex-direction: column; gap: 4px; }
+.pm-modal-field-row { display: flex; gap: 10px; }
+.pm-modal-field-half { flex: 1; min-width: 0; }
 .pm-modal-field label { font-size: var(--text-xs); color: var(--text-secondary); }
 .pm-input {
   padding: 7px 12px;
