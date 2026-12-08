@@ -413,11 +413,12 @@ async function handleQqInbound(msg: QqInboundMessage): Promise<void> {
   if (text === '/status') {
     const cfg = loadConfig()
     const cwd = activeBinding.cwd || '(待新建)'
+    const primaryId = activeBinding.primarySessionId || activeBinding.sessionId
     await qqBot.sendText(
       [
         `📡 Agent：${activeBinding.agentId || cfg.defaultAgentId}`,
         `📁 工作区：${cwd}`,
-        `💬 会话：${activeBinding.sessionId || '未创建（发消息自动创建）'}`,
+        `💬 主会话：${primaryId || '未创建（发消息自动创建）'}`,
         `⏳ 待确认权限：${pendingRemotePermissions.length}`
       ].join('\n'),
       msg.peer
@@ -426,11 +427,12 @@ async function handleQqInbound(msg: QqInboundMessage): Promise<void> {
   }
 
   if (text === '/stop') {
-    if (!activeBinding.sessionId) {
-      await qqBot.sendText('当前没有运行中的会话。', msg.peer)
+    const targetSessionId = activeBinding.primarySessionId || activeBinding.sessionId
+    if (!targetSessionId) {
+      await qqBot.sendText('当前没有运行中的主会话。', msg.peer)
       return
     }
-    await cancelPrompt(activeBinding.sessionId)
+    await cancelPrompt(targetSessionId)
     qqBot.stopAllTyping()
     await qqBot.sendText('⏹ 已发送中止指令。', msg.peer)
     return
@@ -581,10 +583,12 @@ async function handleWebInbound(text: string): Promise<void> {
 }
 
 function onAcpEvent(event: AcpEvent): void {
-  if (!activeBinding.sessionId) return
-  webConsole.forwardAcpEvent(event, activeBinding.sessionId)
+  const primarySessionId = activeBinding.primarySessionId || activeBinding.sessionId
+  if (!primarySessionId) return
 
-  if (event.type === 'session-update' && event.sessionId === activeBinding.sessionId) {
+  webConsole.forwardAcpEvent(event, primarySessionId)
+
+  if (event.type === 'session-update' && event.sessionId === primarySessionId) {
     const update = event.update
     if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') {
       const prev = bufferedText.get(event.sessionId) ?? ''
@@ -593,7 +597,7 @@ function onAcpEvent(event: AcpEvent): void {
     return
   }
 
-  if (event.type === 'prompt-end' && event.sessionId === activeBinding.sessionId) {
+  if (event.type === 'prompt-end' && event.sessionId === primarySessionId) {
     qqBot.stopAllTyping()
     const reply = bufferedText.get(event.sessionId) ?? ''
     bufferedText.delete(event.sessionId)
@@ -605,7 +609,7 @@ function onAcpEvent(event: AcpEvent): void {
     return
   }
 
-  if (event.type === 'permission-request' && event.request.sessionId === activeBinding.sessionId) {
+  if (event.type === 'permission-request' && event.request.sessionId === primarySessionId) {
     pendingRemotePermissions.push(event.request)
     void qqBot.sendText(formatPermissionPrompt(event.request))
     return
