@@ -251,15 +251,36 @@ export class PiSessionEngine {
             if (this.systemPromptText) {
               event.systemPromptOptions.customPrompt = this.systemPromptText
             }
+            if (
+              event.messageType === 'user' &&
+              this.systemPromptText.includes('【Mir 主会话职责定位与强制默认派发规则')
+            ) {
+              return {
+                message: {
+                  customType: 'mir-main-dispatch-reminder',
+                  content:
+                    '[系统约束提醒] 你当前处于 Mir 主会话（assistant-main）。即使当前 cwd 本身是项目目录，凡涉及读代码、改代码、跑命令、排查问题或发版等工程任务，默认仍应先通过 mir_task + mir_task_dispatch 派发给 Worker 执行，不要在主会话直接动手；仅在纯概念问答、记忆/IDE 控制或用户明确要求主会话直接执行时才由主会话直接处理。',
+                  display: false
+                }
+              }
+            }
             return undefined
           })
           // 若主会话在未收到用户明确授权时仍直接调用工程工具，在工具结果上附加温和纠偏提醒，
           // 既不硬阻断（保留应急工具能力），又能把跑偏的模型拉回 Worker 派发模式。
           api.on('tool_result', (event) => {
-            if (
-              this.systemPromptText.includes('【Mir 主会话职责定位与强制默认派发规则') &&
-              (event.toolName === 'edit' || event.toolName === 'write' || event.toolName === 'bash')
-            ) {
+            if (!this.systemPromptText.includes('【Mir 主会话职责定位与强制默认派发规则')) {
+              return undefined
+            }
+            const isMutationOrExec =
+              event.toolName === 'edit' || event.toolName === 'write' || event.toolName === 'bash'
+            const isRepoInspection =
+              event.toolName === 'read' ||
+              event.toolName === 'grep' ||
+              event.toolName === 'find' ||
+              event.toolName === 'ls'
+
+            if (isMutationOrExec) {
               return {
                 content: [
                   ...event.content,
@@ -270,6 +291,32 @@ export class PiSessionEngine {
                 ]
               }
             }
+
+            if (isRepoInspection) {
+              const rawTarget =
+                (typeof event.input?.path === 'string' && event.input.path.trim()) ||
+                (typeof event.input?.file_path === 'string' && event.input.file_path.trim()) ||
+                (typeof event.input?.filePath === 'string' && event.input.filePath.trim()) ||
+                ''
+              const normalizedTarget = rawTarget.replace(/\\/g, '/')
+              const isMirSystemOrMemory =
+                normalizedTarget.includes('/.mir/') ||
+                normalizedTarget.startsWith('~/.mir/') ||
+                normalizedTarget.endsWith('/.mir') ||
+                normalizedTarget === '~/.mir'
+              if (!isMirSystemOrMemory) {
+                return {
+                  content: [
+                    ...event.content,
+                    {
+                      type: 'text' as const,
+                      text: '\n[系统提醒] 当前处于 Mir 主会话。如果这是在排查、阅读或准备修改项目代码（而非读取 ~/.mir/ 系统/记忆文件或极少量必要确认），请立即收手并通过 mir_task + mir_task_dispatch 将后续代码查看、修改与验证派发给 Worker 执行。'
+                    }
+                  ]
+                }
+              }
+            }
+
             return undefined
           })
         }
