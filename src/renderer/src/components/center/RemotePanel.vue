@@ -63,23 +63,6 @@
           </svg>
           <span>记忆 ({{ memoryCount }})</span>
         </button>
-
-        <button
-          type="button"
-          class="mir-tool-btn"
-          :class="{ 'mir-tool-btn--primary': tasksOpen || activeTaskCount > 0 }"
-          title="查看 Mir 助手委派给其他 Agent 的任务进度看板"
-          @click="toggleTasksBoard"
-        >
-          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3">
-            <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
-            <path d="M5 6h6M5 9h4" stroke-linecap="round" />
-          </svg>
-          <span>任务 ({{ activeTaskCount }})</span>
-          <span v-if="blockedTaskCount > 0" class="task-alert-dot" :title="`${blockedTaskCount} 个任务阻塞`">
-            {{ blockedTaskCount }}
-          </span>
-        </button>
       </div>
 
       <div class="mir-toolbar-right">
@@ -91,14 +74,6 @@
         </span>
       </div>
     </div>
-
-    <!-- Mir 任务看板抽屉 -->
-    <AssistantTaskBoard
-      v-if="tasksOpen"
-      :snapshot="tasksSnapshot"
-      @refresh="refreshTasks"
-      @action="onTaskAction"
-    />
 
     <!-- 后台托管浏览器状态条（仅当有后台受控页面时显示，不抢焦点，随时可点开查看） -->
     <div v-if="bgTargets.length > 0" class="bg-browser-bar">
@@ -189,12 +164,40 @@
             </div>
           </div>
 
-          <!-- 分支会话分区 -->
+          <!-- 分支会话 / 任务 Tab 分区 -->
           <div class="sidebar-section">
-            <div class="sidebar-section-head">
-              <span class="sidebar-section-title">{{ historyTab === 'archived' ? '已归档会话' : '分支会话' }} ({{ displayedBranches.length }})</span>
+            <div class="sidebar-section-head sidebar-section-head--tabs">
+              <div class="sidebar-subtabs" role="tablist" aria-label="分支会话与任务">
+                <button
+                  type="button"
+                  role="tab"
+                  class="subtab-btn"
+                  :aria-selected="sectionTab === 'branches'"
+                  :class="{ active: sectionTab === 'branches' }"
+                  @click="setSectionTab('branches')"
+                >
+                  <span>{{ historyTab === 'archived' ? '已归档' : '分支会话' }}</span>
+                  <span class="subtab-count">{{ displayedBranches.length }}</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  class="subtab-btn"
+                  :aria-selected="sectionTab === 'tasks'"
+                  :class="{ active: sectionTab === 'tasks' }"
+                  @click="setSectionTab('tasks')"
+                >
+                  <span>任务</span>
+                  <span class="subtab-count">{{ displayedTasks.length }}</span>
+                  <span
+                    v-if="blockedTaskCount > 0"
+                    class="subtab-alert-dot"
+                    :title="`${blockedTaskCount} 个任务阻塞`"
+                  />
+                </button>
+              </div>
               <button
-                v-if="historyTab === 'active'"
+                v-if="sectionTab === 'branches' && historyTab === 'active'"
                 type="button"
                 class="sidebar-new-btn"
                 :disabled="remoteStore.opening"
@@ -203,77 +206,120 @@
               >
                 + 新建
               </button>
+              <button
+                v-else-if="sectionTab === 'tasks'"
+                type="button"
+                class="sidebar-new-btn"
+                title="刷新任务列表"
+                @click="refreshTasks()"
+              >
+                刷新
+              </button>
             </div>
 
-            <div v-if="displayedBranches.length === 0" class="history-empty">
-              {{ historyTab === 'archived' ? '暂无已归档会话' : '暂无分支会话' }}
-            </div>
-            <div v-else class="history-list">
-              <div
-                v-for="entry in displayedBranches"
-                :key="entry.sessionId"
-                role="button"
-                tabindex="0"
-                class="session-item"
-                :class="{ active: entry.sessionId === remoteStore.sessionId }"
-                @click="pickHistory(entry.sessionId)"
-                @keydown.enter="pickHistory(entry.sessionId)"
-              >
-                <div class="session-item-main">
-                  <div class="session-item-top">
-                    <span class="session-dot" :class="{ live: isSessionLive(entry.sessionId), busy: isSessionBusy(entry.sessionId) }" />
-                    <span class="session-title">
-                      {{ branchDisplayTitle(entry) }}
-                    </span>
-                    <span
-                      v-if="branchAgentBadge(entry)"
-                      class="session-agent-badge"
-                      :title="`执行 Agent：${entry.agentId}`"
+            <template v-if="sectionTab === 'branches'">
+              <div v-if="displayedBranches.length === 0" class="history-empty">
+                {{ historyTab === 'archived' ? '暂无已归档会话' : '暂无分支会话' }}
+              </div>
+              <div v-else class="history-list">
+                <div
+                  v-for="entry in displayedBranches"
+                  :key="entry.sessionId"
+                  role="button"
+                  tabindex="0"
+                  class="session-item"
+                  :class="{ active: !remoteStore.selectedTaskId && entry.sessionId === remoteStore.sessionId }"
+                  @click="pickHistory(entry.sessionId)"
+                  @keydown.enter="pickHistory(entry.sessionId)"
+                >
+                  <div class="session-item-main">
+                    <div class="session-item-top">
+                      <span class="session-dot" :class="{ live: isSessionLive(entry.sessionId), busy: isSessionBusy(entry.sessionId) }" />
+                      <span class="session-title">
+                        {{ branchDisplayTitle(entry) }}
+                      </span>
+                      <span
+                        v-if="branchAgentBadge(entry)"
+                        class="session-agent-badge"
+                        :title="`执行 Agent：${entry.agentId}`"
+                      >
+                        {{ branchAgentBadge(entry) }}
+                      </span>
+                    </div>
+                    <div class="session-meta">
+                      <span class="history-cwd" :title="entry.cwd">{{ shortCwd(entry.cwd) }}</span>
+                      <span>{{ formatTime(entry.lastActiveAt) }}</span>
+                    </div>
+                  </div>
+                  <div class="history-actions">
+                    <button
+                      v-if="entry.cwd"
+                      type="button"
+                      class="history-icon-btn"
+                      title="打开会话目录"
+                      @click.stop="openSessionDir(entry.cwd)"
                     >
-                      {{ branchAgentBadge(entry) }}
-                    </span>
+                      <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.3">
+                        <path d="M1.8 3.5h4.3l1.3 1.5h6.8v7.5H1.8z" stroke-linejoin="round" />
+                      </svg>
+                    </button>
+                    <button
+                      type="button"
+                      class="history-icon-btn"
+                      :title="entry.archived ? '取消归档' : '归档会话'"
+                      @click.stop="toggleArchive(entry)"
+                    >
+                      <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.3">
+                        <rect x="2" y="2.5" width="12" height="3" rx="0.8" />
+                        <path d="M3 5.5v7.5h10V5.5M6.2 8.5h3.6" stroke-linecap="round" stroke-linejoin="round" />
+                      </svg>
+                    </button>
+                    <button
+                      type="button"
+                      class="history-icon-btn history-icon-btn--danger"
+                      title="删除会话"
+                      @click.stop="removeSession(entry)"
+                    >
+                      <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.3">
+                        <path d="M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" stroke-linecap="round" stroke-linejoin="round" />
+                      </svg>
+                    </button>
                   </div>
-                  <div class="session-meta">
-                    <span class="history-cwd" :title="entry.cwd">{{ shortCwd(entry.cwd) }}</span>
-                    <span>{{ formatTime(entry.lastActiveAt) }}</span>
-                  </div>
-                </div>
-                <div class="history-actions">
-                  <button
-                    v-if="entry.cwd"
-                    type="button"
-                    class="history-icon-btn"
-                    title="打开会话目录"
-                    @click.stop="openSessionDir(entry.cwd)"
-                  >
-                    <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.3">
-                      <path d="M1.8 3.5h4.3l1.3 1.5h6.8v7.5H1.8z" stroke-linejoin="round" />
-                    </svg>
-                  </button>
-                  <button
-                    type="button"
-                    class="history-icon-btn"
-                    :title="entry.archived ? '取消归档' : '归档会话'"
-                    @click.stop="toggleArchive(entry)"
-                  >
-                    <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.3">
-                      <rect x="2" y="2.5" width="12" height="3" rx="0.8" />
-                      <path d="M3 5.5v7.5h10V5.5M6.2 8.5h3.6" stroke-linecap="round" stroke-linejoin="round" />
-                    </svg>
-                  </button>
-                  <button
-                    type="button"
-                    class="history-icon-btn history-icon-btn--danger"
-                    title="删除会话"
-                    @click.stop="removeSession(entry)"
-                  >
-                    <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.3">
-                      <path d="M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" stroke-linecap="round" stroke-linejoin="round" />
-                    </svg>
-                  </button>
                 </div>
               </div>
-            </div>
+            </template>
+
+            <template v-else>
+              <div v-if="displayedTasks.length === 0" class="history-empty">
+                {{ historyTab === 'archived' ? '暂无已结束任务' : '暂无进行中任务' }}
+              </div>
+              <div v-else class="history-list">
+                <div
+                  v-for="task in displayedTasks"
+                  :key="task.taskId"
+                  role="button"
+                  tabindex="0"
+                  class="session-item task-list-item"
+                  :class="{ active: task.taskId === remoteStore.selectedTaskId }"
+                  @click="openTaskDetail(task.taskId)"
+                  @keydown.enter="openTaskDetail(task.taskId)"
+                >
+                  <div class="session-item-main">
+                    <div class="session-item-top">
+                      <span class="task-dot" :class="`is-${task.status}`" :title="taskStatusLabel(task.status)" />
+                      <span class="session-title" :title="task.goal">{{ task.goal }}</span>
+                      <span v-if="task.checklistProgress" class="task-progress-tag">{{ task.checklistProgress }}</span>
+                    </div>
+                    <div class="session-meta">
+                      <span class="history-cwd" :title="`${task.executorAgentId}${task.executorSessionId ? ' · ' + task.executorSessionId : ''}`">
+                        {{ taskStatusLabel(task.status) }} · {{ task.executorAgentId }}
+                      </span>
+                      <span>{{ formatTime(task.updatedAt) }}</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </template>
           </div>
         </div>
       </aside>
@@ -283,7 +329,15 @@
           <span>{{ switchError }}</span>
           <button type="button" class="history-icon-btn" title="关闭提示" @click="switchError = ''">✕</button>
         </div>
-        <AcpChatTab v-if="remoteStore.sessionId" :tab="remoteStore.remoteTab" hide-header-actions />
+        <AssistantTaskDetail
+          v-if="remoteStore.selectedTask"
+          :task="remoteStore.selectedTask"
+          @close="remoteStore.selectTask(null)"
+          @open-session="openWorkerSession"
+          @select-task="openTaskDetail"
+          @action="onTaskAction"
+        />
+        <AcpChatTab v-else-if="remoteStore.sessionId" :tab="remoteStore.remoteTab" hide-header-actions />
 
         <div v-else class="remote-empty">
           <div class="remote-empty-card">
@@ -365,10 +419,11 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import type { AcpHistoryEntry } from '@shared/acp'
+import type { AssistantTaskStatus, AssistantTaskView } from '@shared/assistantTasks'
 import { useAcpStore, type ChatItem } from '../../stores/acp'
 import { useRemoteStore } from '../../stores/remote'
 import AcpChatTab from './AcpChatTab.vue'
-import AssistantTaskBoard from './AssistantTaskBoard.vue'
+import AssistantTaskDetail from './AssistantTaskDetail.vue'
 
 interface BrowserTargetInfo {
   targetId: number
@@ -382,12 +437,16 @@ interface BrowserTargetInfo {
 }
 
 const SIDEBAR_STORAGE_KEY = 'mir:assistant-sidebar-open'
+const SECTION_TAB_STORAGE_KEY = 'mir:assistant-sidebar-section-tab'
 
 const acpStore = useAcpStore()
 const remoteStore = useRemoteStore()
 const targets = ref<BrowserTargetInfo[]>([])
 const sidebarOpen = ref(localStorage.getItem(SIDEBAR_STORAGE_KEY) !== 'false')
 const historyTab = ref<'active' | 'archived'>('active')
+const sectionTab = ref<'branches' | 'tasks'>(
+  localStorage.getItem(SECTION_TAB_STORAGE_KEY) === 'tasks' ? 'tasks' : 'branches'
+)
 const memoryOpen = ref(false)
 const memoryCount = ref(0)
 const memoryPath = ref('')
@@ -395,21 +454,37 @@ const memoryDraft = ref('')
 const quickMemoryNote = ref('')
 const memorySaving = ref(false)
 const memoryStatusMsg = ref('')
-const tasksOpen = ref(false)
 const switchError = ref('')
 const tasksSnapshot = computed(() => remoteStore.tasksSnapshot)
 let pollTimer: ReturnType<typeof setInterval> | null = null
 let switchErrorTimer: ReturnType<typeof setTimeout> | null = null
 
-const activeTaskCount = computed(
-  () =>
-    tasksSnapshot.value.tasks.filter(
-      (t) => t.status === 'open' || t.status === 'working' || t.status === 'blocked'
-    ).length
-)
 const blockedTaskCount = computed(
   () => tasksSnapshot.value.tasks.filter((t) => t.status === 'blocked').length
 )
+
+const TASK_STATUS_PRIORITY: Record<AssistantTaskStatus, number> = {
+  blocked: 0,
+  working: 1,
+  open: 2,
+  failed: 3,
+  done: 4,
+  cancelled: 5
+}
+
+const displayedTasks = computed<AssistantTaskView[]>(() => {
+  const all = tasksSnapshot.value.tasks
+  const filtered =
+    historyTab.value === 'archived'
+      ? all.filter((t) => t.status === 'done' || t.status === 'failed' || t.status === 'cancelled')
+      : all.filter((t) => t.status === 'open' || t.status === 'working' || t.status === 'blocked')
+  return [...filtered].sort((a, b) => {
+    const pa = TASK_STATUS_PRIORITY[a.status] ?? 9
+    const pb = TASK_STATUS_PRIORITY[b.status] ?? 9
+    if (pa !== pb) return pa - pb
+    return b.updatedAt - a.updatedAt
+  })
+})
 
 const bgTargets = computed(() => targets.value.filter((t) => t.kind === 'background'))
 const displayedBranches = computed(() =>
@@ -436,6 +511,7 @@ function isSessionBusy(sid: string): boolean {
 }
 
 async function pickHistory(sessionId: string): Promise<void> {
+  remoteStore.selectTask(null)
   switchError.value = ''
   try {
     await remoteStore.switchSession(sessionId)
@@ -603,11 +679,33 @@ async function refreshTasks(): Promise<void> {
   await remoteStore.refreshTasks()
 }
 
-function toggleTasksBoard(): void {
-  tasksOpen.value = !tasksOpen.value
-  if (tasksOpen.value) {
+function setSectionTab(tab: 'branches' | 'tasks'): void {
+  sectionTab.value = tab
+  localStorage.setItem(SECTION_TAB_STORAGE_KEY, tab)
+  if (tab === 'tasks') {
     void refreshTasks()
   }
+}
+
+function openTaskDetail(taskId: string): void {
+  remoteStore.selectTask(taskId)
+}
+
+async function openWorkerSession(sessionId: string): Promise<void> {
+  remoteStore.selectTask(null)
+  await pickHistory(sessionId)
+}
+
+function taskStatusLabel(status: AssistantTaskStatus): string {
+  const map: Record<AssistantTaskStatus, string> = {
+    open: '待派发',
+    working: '进行中',
+    blocked: '阻塞',
+    done: '已完成',
+    failed: '失败',
+    cancelled: '已取消'
+  }
+  return map[status] ?? status
 }
 
 async function onTaskAction(
@@ -691,20 +789,6 @@ onUnmounted(() => {
   cursor: not-allowed;
 }
 
-.task-alert-dot {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
-  border-radius: 999px;
-  font-size: 10px;
-  font-weight: 700;
-  color: #111;
-  background: #f59e0b;
-}
-
 .remote-body {
   flex: 1;
   min-height: 0;
@@ -740,23 +824,88 @@ onUnmounted(() => {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 8px 6px;
+  padding: 6px 6px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 8px;
 }
 
 .sidebar-section {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
 }
 
 .sidebar-section-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 6px 2px;
+  padding: 0 4px 2px;
+}
+
+.sidebar-section-head--tabs {
+  padding-bottom: 3px;
+  border-bottom: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.06));
+  margin-bottom: 2px;
+}
+
+.sidebar-subtabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.subtab-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 1px 4px;
+  border: none;
+  background: transparent;
+  color: var(--text-faint, var(--text-secondary));
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 0.12s ease;
+}
+
+.subtab-btn:hover {
+  color: var(--text-primary);
+}
+
+.subtab-btn.active {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.subtab-btn.active::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -4px;
+  height: 1.5px;
+  border-radius: 1px;
+  background: var(--accent-strong, #38bdf8);
+}
+
+.subtab-count {
+  font-size: 10px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.subtab-btn.active .subtab-count {
+  color: var(--text-secondary);
+}
+
+.subtab-alert-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #f59e0b;
+  flex-shrink: 0;
 }
 
 .sidebar-section-title {
@@ -799,8 +948,8 @@ onUnmounted(() => {
 .session-item {
   width: 100%;
   text-align: left;
-  padding: 8px 10px;
-  border-radius: 7px;
+  padding: 5px 8px;
+  border-radius: 6px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-primary);
@@ -814,7 +963,8 @@ onUnmounted(() => {
 .session-item--main {
   flex-direction: column;
   align-items: stretch;
-  gap: 4px;
+  gap: 2px;
+  padding: 6px 8px;
   border-color: var(--border-subtle, rgba(255, 255, 255, 0.08));
   background: rgba(255, 255, 255, 0.02);
 }
@@ -833,7 +983,44 @@ onUnmounted(() => {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
+}
+
+.task-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--text-faint, rgba(255, 255, 255, 0.25));
+}
+
+.task-dot.is-working {
+  background: #38bdf8;
+}
+
+.task-dot.is-blocked {
+  background: #f59e0b;
+}
+
+.task-dot.is-open {
+  background: #a78bfa;
+}
+
+.task-dot.is-done {
+  background: #34d399;
+}
+
+.task-dot.is-failed,
+.task-dot.is-cancelled {
+  background: #f87171;
+}
+
+.task-progress-tag {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-family: var(--font-mono);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
 }
 
 .session-item-top {

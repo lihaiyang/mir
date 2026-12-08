@@ -28,6 +28,7 @@ export const useRemoteStore = defineStore('remote', () => {
     outbox: { pending: 0, failed: 0, delivered: 0, total: 0 },
     updatedAt: 0
   })
+  const selectedTaskId = ref<string | null>(null)
   const qqStatus = ref<QqBotStatusView>({
     loggedIn: false,
     ready: false,
@@ -101,6 +102,15 @@ export const useRemoteStore = defineStore('remote', () => {
     const defaultAgentId = config.value.defaultAgentId || 'mir-harness'
     if (entry.agentId === defaultAgentId && isAssistantGlobalWorkspace(entry.cwd)) return true
     return false
+  }
+
+  const selectedTask = computed<AssistantTaskView | null>(() => {
+    if (!selectedTaskId.value) return null
+    return tasksSnapshot.value.tasks.find((t) => t.taskId === selectedTaskId.value) ?? null
+  })
+
+  function selectTask(taskId: string | null): void {
+    selectedTaskId.value = taskId
   }
 
   function applyTasksSnapshot(snap: AssistantTasksSnapshot): void {
@@ -363,6 +373,8 @@ export const useRemoteStore = defineStore('remote', () => {
     config,
     history,
     tasksSnapshot,
+    selectedTaskId,
+    selectedTask,
     taskSessionIds,
     latestTaskBySessionId,
     activeHistory,
@@ -378,6 +390,7 @@ export const useRemoteStore = defineStore('remote', () => {
     remoteTab,
     init,
     dispose,
+    selectTask,
     applyTasksSnapshot,
     refreshTasks,
     refreshHistory,
