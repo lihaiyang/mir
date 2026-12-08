@@ -120,6 +120,7 @@
 
       <ChatComposer
         :session-id="session.sessionId"
+        :cwd="session.cwd || projectStore.activeProject?.path"
         :disabled="composerDisabled"
         :busy="busy"
         :queued="queuedInputs"

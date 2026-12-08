@@ -570,6 +570,10 @@
       "truncated": "Message truncated for display"
     },
     "composer": {
+      "atMentionEmpty": "No matching files or folders",
+      "atMentionHint": "{'@'} mention files or folders",
+      "atMentionLoading": "Searching paths…",
+      "atMentionNavHint": "↑↓ Navigate · Enter / Tab Insert · Esc Close",
       "busyHint": "Working — you can keep sending · ⌘Enter to interrupt",
       "hint": "Enter to send · Shift+Enter for newline",
       "placeholder": "Ask the agent…",

@@ -38,6 +38,7 @@ import type {
 } from '@shared/remote'
 import type { AssistantCommandRequest, AssistantCommandResult } from '@shared/assistant'
 import type { AssistantTasksSnapshot } from '@shared/assistantTasks'
+import type { ListPathMentionsParams, PathMentionEntry } from '../main/pathMention'
 
 
 contextBridge.exposeInMainWorld('electronAPI', {
@@ -60,6 +61,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   rename: (oldPath: string, newPath: string) => ipcRenderer.invoke('fs:rename', oldPath, newPath),
   deleteFile: (p: string) => ipcRenderer.invoke('fs:delete', p),
   stat: (p: string) => ipcRenderer.invoke('fs:stat', p),
+  listPathMentions: (params: ListPathMentionsParams): Promise<PathMentionEntry[]> =>
+    ipcRenderer.invoke('fs:listPathMentions', params),
   showItemInFolder: (p: string) => ipcRenderer.invoke('shell:showItemInFolder', p),
   openPath: (p: string) => ipcRenderer.invoke('shell:openPath', p),
 

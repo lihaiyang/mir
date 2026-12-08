@@ -570,6 +570,10 @@
       "truncated": "消息过长，已截断显示"
     },
     "composer": {
+      "atMentionEmpty": "未找到匹配的文件或目录",
+      "atMentionHint": "{'@'} 引用文件或目录",
+      "atMentionLoading": "正在检索路径…",
+      "atMentionNavHint": "↑↓ 选择 · Enter / Tab 插入 · Esc 关闭",
       "busyHint": "正在干活，随时可以再发消息 · ⌘Enter 强制打断",
       "hint": "Enter 发送 · Shift+Enter 换行",
       "placeholder": "向 agent 提问…",
