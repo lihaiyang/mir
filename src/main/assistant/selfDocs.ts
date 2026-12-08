@@ -58,11 +58,13 @@ const SECTIONS: Record<Exclude<ArchitectureTopic, 'all'>, { title: string; summa
     ].join('\n')
   },
   remote: {
-    title: '手机远程控制（QQ 机器人 + Cloudflare Quick Tunnel）',
-    summary: '同一 Mir 助理大脑的双端同步通道，支持 QQ 官方扫码绑定与免服务器公网 Web 隧道',
+    title: '手机远程控制（QQ / 飞书 / 微信 Claw + Cloudflare Quick Tunnel）',
+    summary: '同一 Mir 助理大脑的多端同步通道，支持 QQ 官方扫码、飞书长连接、微信 Claw iLink 与免服务器公网 Web 隧道',
     details: [
-      '- 统一网关: src/main/remote/gateway.ts 路由手机消息至默认 mir-harness 会话（自动挂载 mir-ide MCP），同时将手机消息以 [QQ]/[Web] 前缀实时同步到桌面端 RemotePanel（AcpChatTab），并转发权限审批请求到手机。',
+      '- 统一网关: src/main/remote/gateway.ts 将 QQ / 飞书 / 微信 Claw / Web 消息统一路由至全局唯一 primarySessionId 主会话（默认 mir-harness），共用斜杠命令（/status /new /clear /stop /cd /agent）、权限审批转发及任务唤醒推送。',
       '- QQ 通道: src/main/remote/qqBot.ts 复用 QQ 开放平台 Lite Bind API（q.qq.com/lite/create_bind_task + poll_bind_result + AES-256-GCM 解密 appSecret），使用 @tencent-connect/qqbot-nodejs 建立 WebSocket 长连接，支持 ownerOnly 主人白名单与 C2C 输入状态。',
+      '- 飞书通道: src/main/remote/feishuBot.ts 基于飞书开放平台 callback/ws/endpoint 与内置 ws 手工编解码 pbbp2 Protobuf 长连接帧（ping/pong 心跳 + im.message.receive_v1 事件监听），支持国内飞书 / 海外 Lark 切换、tenant_access_token 自动刷新、群聊 @ 过滤与 allowFrom 白名单。',
+      '- 微信 Claw 通道: src/main/remote/wechatClaw.ts 对接微信 OpenClaw / iLink Bot 协议（get_bot_qrcode / get_qrcode_status / getupdates 长轮询 / sendmessage），持久化 bot_token、baseUrl、syncBuf 游标与 context_token，支持扫码绑定与手动 Token 配置。',
       '- Web 隧道通道: src/main/remote/webConsole.ts + mobilePage.ts 启动带 20 字节随机 Token 的本地 HTTP/WS 服务托管移动端 H5 页面，并拉起 cloudflared tunnel 生成临时 https://*.trycloudflare.com 二维码（未安装 cloudflared 时可走局域网直连）。'
     ].join('\n')
   },

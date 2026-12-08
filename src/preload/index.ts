@@ -39,11 +39,15 @@ import type {
   UserScriptSummary
 } from '@shared/userscripts'
 import type {
+  FeishuBotConfigInput,
+  FeishuBotStatusView,
   QqBotStatusView,
   RemoteConfig,
   RemoteEvent,
   RemoteStateSnapshot,
-  WebTunnelStatusView
+  WebTunnelStatusView,
+  WechatClawCredsInput,
+  WechatClawStatusView
 } from '@shared/remote'
 import type { AssistantCommandRequest, AssistantCommandResult } from '@shared/assistant'
 import type { AssistantTasksSnapshot } from '@shared/assistantTasks'
@@ -336,13 +340,25 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('userscripts:backup-detail', backupId),
 
   // -------------------------------------------------------------------------
-  // Remote Control（手机远程控制 / QQ 机器人）— see src/shared/remote.ts
+  // Remote Control（手机远程控制 / QQ / 飞书 / 微信 Claw / Web 隧道）— see src/shared/remote.ts
   // -------------------------------------------------------------------------
   remoteGetState: (): Promise<RemoteStateSnapshot> => ipcRenderer.invoke('remote:get-state'),
   remoteSetConfig: (patch: Partial<RemoteConfig>): Promise<RemoteStateSnapshot> =>
     ipcRenderer.invoke('remote:set-config', patch),
   remoteQqLogin: (): Promise<QqBotStatusView> => ipcRenderer.invoke('remote:qq-login'),
   remoteQqLogout: (): Promise<QqBotStatusView> => ipcRenderer.invoke('remote:qq-logout'),
+  remoteFeishuSave: (input: FeishuBotConfigInput): Promise<FeishuBotStatusView> =>
+    ipcRenderer.invoke('remote:feishu-save', input),
+  remoteFeishuStart: (): Promise<FeishuBotStatusView> => ipcRenderer.invoke('remote:feishu-start'),
+  remoteFeishuStop: (): Promise<FeishuBotStatusView> => ipcRenderer.invoke('remote:feishu-stop'),
+  remoteFeishuClear: (): Promise<FeishuBotStatusView> => ipcRenderer.invoke('remote:feishu-clear'),
+  remoteWechatQrLogin: (opts?: { baseUrl?: string; botType?: string }): Promise<WechatClawStatusView> =>
+    ipcRenderer.invoke('remote:wechat-qr-login', opts),
+  remoteWechatSave: (input: WechatClawCredsInput): Promise<WechatClawStatusView> =>
+    ipcRenderer.invoke('remote:wechat-save', input),
+  remoteWechatStart: (): Promise<WechatClawStatusView> => ipcRenderer.invoke('remote:wechat-start'),
+  remoteWechatStop: (): Promise<WechatClawStatusView> => ipcRenderer.invoke('remote:wechat-stop'),
+  remoteWechatLogout: (): Promise<WechatClawStatusView> => ipcRenderer.invoke('remote:wechat-logout'),
   remoteEnsureSession: (): Promise<string> => ipcRenderer.invoke('remote:ensure-session'),
   remoteNewSession: (): Promise<string> => ipcRenderer.invoke('remote:new-session'),
   remoteSwitchSession: (sessionId: string): Promise<string> =>

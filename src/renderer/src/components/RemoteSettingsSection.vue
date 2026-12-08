@@ -4,11 +4,8 @@
     <div class="remote-card">
       <div class="remote-header">
         <div class="remote-title-wrap">
-          <h3 class="remote-title">手机 Web 控制台（Cloudflare Quick Tunnel）</h3>
-          <p class="remote-desc">
-            无需自建中转服务器与域名：本机启动轻量 WebSocket 控制台并通过
-            <code>cloudflared</code> 映射临时 HTTPS 地址，手机浏览器扫码即可实时控制 <code>mir-harness</code>。
-          </p>
+          <h3 class="remote-title">{{ t('remote.webTitle') }}</h3>
+          <p class="remote-desc">{{ t('remote.webDesc') }}</p>
         </div>
         <span class="remote-badge" :class="webBadgeClass">{{ webBadgeText }}</span>
       </div>
@@ -105,19 +102,16 @@
       </div>
     </div>
 
+    <!-- QQ 机器人 -->
     <div class="remote-card">
       <div class="remote-header">
         <div class="remote-title-wrap">
-          <h3 class="remote-title">手机远程控制（QQ 机器人）</h3>
-          <p class="remote-desc">
-            使用手机 QQ 扫码即可在开放平台自动创建并绑定机器人，默认通过
-            <code>mir-harness</code> 与当前工作区对话，支持远程权限审批与指令控制。
-          </p>
+          <h3 class="remote-title">{{ t('remote.qqTitle') }}</h3>
+          <p class="remote-desc">{{ t('remote.qqDesc') }}</p>
         </div>
-        <span class="remote-badge" :class="badgeClass">{{ badgeText }}</span>
+        <span class="remote-badge" :class="qqBadgeClass">{{ qqBadgeText }}</span>
       </div>
 
-      <!-- 已连接状态 -->
       <div v-if="qq.loggedIn" class="remote-connected">
         <div class="remote-info-grid">
           <div class="remote-info-item">
@@ -139,13 +133,12 @@
         </div>
 
         <div class="remote-actions">
-          <button type="button" class="btn-danger" :disabled="busy" @click="logout">
+          <button type="button" class="btn-danger" :disabled="busy" @click="logoutQq">
             解绑并退出
           </button>
         </div>
       </div>
 
-      <!-- 扫码绑定状态 -->
       <div v-else class="remote-bind-box">
         <div v-if="qq.login.qr" class="qr-wrap">
           <img :src="qq.login.qr" alt="QQ 机器人绑定二维码" class="qr-image" />
@@ -162,7 +155,7 @@
             type="button"
             class="btn-primary"
             :disabled="busy || qq.login.phase === 'connecting' || qq.login.phase === 'starting'"
-            @click="startLogin"
+            @click="startQqLogin"
           >
             {{ qq.login.qr ? '刷新二维码' : '扫码创建并绑定 QQ 机器人' }}
           </button>
@@ -170,9 +163,269 @@
       </div>
     </div>
 
+    <!-- 飞书 / Lark 机器人 -->
+    <div class="remote-card">
+      <div class="remote-header">
+        <div class="remote-title-wrap">
+          <h3 class="remote-title">{{ t('remote.feishuTitle') }}</h3>
+          <p class="remote-desc">{{ t('remote.feishuDesc') }}</p>
+        </div>
+        <span class="remote-badge" :class="feishuBadgeClass">{{ feishuBadgeText }}</span>
+      </div>
+
+      <div class="channel-form">
+        <div class="channel-grid">
+          <label class="channel-field">
+            <span class="info-label">{{ t('remote.feishuDomain') }}</span>
+            <select v-model="feishuForm.domain" class="channel-input">
+              <option value="feishu">{{ t('remote.feishuDomainFeishu') }}</option>
+              <option value="lark">{{ t('remote.feishuDomainLark') }}</option>
+            </select>
+          </label>
+          <label class="channel-field">
+            <span class="info-label">{{ t('remote.feishuAppId') }}</span>
+            <input
+              v-model="feishuForm.appId"
+              type="text"
+              class="channel-input"
+              placeholder="cli_xxxxxxxxxxxxxxxx"
+              autocomplete="off"
+            />
+          </label>
+          <label class="channel-field">
+            <span class="info-label">{{ t('remote.feishuAppSecret') }}</span>
+            <input
+              v-model="feishuForm.appSecret"
+              type="password"
+              class="channel-input"
+              :placeholder="feishu.hasSecret ? t('remote.feishuAppSecretKeep') : 'App Secret'"
+              autocomplete="new-password"
+            />
+          </label>
+          <label class="channel-field">
+            <span class="info-label">{{ t('remote.feishuAllowFrom') }}</span>
+            <input
+              v-model="feishuForm.allowFromText"
+              type="text"
+              class="channel-input"
+              placeholder="ou_xxx, oc_xxx"
+              autocomplete="off"
+            />
+          </label>
+        </div>
+
+        <label class="channel-check">
+          <input v-model="feishuForm.requireMentionInGroup" type="checkbox" />
+          <span>{{ t('remote.feishuRequireMention') }}</span>
+        </label>
+
+        <div v-if="feishu.botName || feishu.botOpenId" class="remote-info-grid" style="margin-bottom: 4px">
+          <div class="remote-info-item">
+            <span class="info-label">机器人名称</span>
+            <code class="info-value">{{ feishu.botName || '-' }}</code>
+          </div>
+          <div class="remote-info-item">
+            <span class="info-label">Bot OpenID</span>
+            <code class="info-value">{{ feishu.botOpenId || '-' }}</code>
+          </div>
+        </div>
+
+        <p v-if="feishuStatusLine" class="qr-status-msg" :class="{ 'is-error': feishu.phase === 'error' }" style="text-align: left">
+          {{ feishuStatusLine }}
+        </p>
+
+        <div class="remote-actions">
+          <button
+            type="button"
+            class="btn-primary"
+            :disabled="busy || !feishuForm.appId.trim() || (!feishuForm.appSecret.trim() && !feishu.hasSecret)"
+            @click="saveFeishu"
+          >
+            {{ t('remote.feishuSaveConnect') }}
+          </button>
+          <button
+            v-if="feishu.configured && !feishu.running"
+            type="button"
+            class="btn-secondary"
+            :disabled="busy"
+            @click="startFeishu"
+          >
+            {{ t('remote.feishuStart') }}
+          </button>
+          <button
+            v-if="feishu.running"
+            type="button"
+            class="btn-secondary"
+            :disabled="busy"
+            @click="stopFeishu"
+          >
+            {{ t('remote.feishuStop') }}
+          </button>
+          <button
+            v-if="feishu.configured"
+            type="button"
+            class="btn-danger"
+            :disabled="busy"
+            @click="clearFeishu"
+          >
+            {{ t('remote.feishuClear') }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 微信 Claw（OpenClaw / iLink Bot） -->
+    <div class="remote-card">
+      <div class="remote-header">
+        <div class="remote-title-wrap">
+          <h3 class="remote-title">{{ t('remote.wechatTitle') }}</h3>
+          <p class="remote-desc">{{ t('remote.wechatDesc') }}</p>
+        </div>
+        <span class="remote-badge" :class="wechatBadgeClass">{{ wechatBadgeText }}</span>
+      </div>
+
+      <div v-if="wechat.loggedIn" class="remote-connected">
+        <div class="remote-info-grid">
+          <div class="remote-info-item">
+            <span class="info-label">Bot Account ID</span>
+            <code class="info-value">{{ wechat.accountId || '已授权' }}</code>
+          </div>
+          <div class="remote-info-item">
+            <span class="info-label">绑定 User ID</span>
+            <code class="info-value">{{ wechat.userId || '收到首条消息后自动记录' }}</code>
+          </div>
+          <div class="remote-info-item">
+            <span class="info-label">Base URL</span>
+            <code class="info-value">{{ wechat.baseUrl }}</code>
+          </div>
+          <div class="remote-info-item">
+            <span class="info-label">状态说明</span>
+            <code class="info-value" :class="{ 'is-error-text': wechat.phase === 'error' }">{{ wechat.error || wechat.message }}</code>
+          </div>
+        </div>
+
+        <div v-if="wechat.qr" class="qr-wrap" style="margin-bottom: 12px">
+          <img :src="wechat.qr" alt="微信 Claw 登录二维码" class="qr-image" />
+          <p class="qr-tip">{{ wechat.message }}</p>
+        </div>
+
+        <div class="remote-actions" style="flex-wrap: wrap">
+          <button
+            v-if="!wechat.ready && wechat.phase !== 'connecting'"
+            type="button"
+            class="btn-primary"
+            :disabled="busy"
+            @click="startWechat"
+          >
+            {{ t('remote.wechatStart') }}
+          </button>
+          <button
+            v-else
+            type="button"
+            class="btn-secondary"
+            :disabled="busy"
+            @click="stopWechat"
+          >
+            {{ t('remote.wechatStop') }}
+          </button>
+          <button type="button" class="btn-secondary" :disabled="busy" @click="startWechatQr">
+            {{ t('remote.wechatQrRefresh') }}
+          </button>
+          <button type="button" class="btn-secondary" @click="wechatManualOpen = !wechatManualOpen">
+            {{ wechatManualOpen ? t('remote.wechatManualHide') : t('remote.wechatManualToggle') }}
+          </button>
+          <button type="button" class="btn-danger" :disabled="busy" @click="logoutWechat">
+            {{ t('remote.wechatLogout') }}
+          </button>
+        </div>
+      </div>
+
+      <div v-else class="remote-bind-box">
+        <div v-if="wechat.qr" class="qr-wrap">
+          <img :src="wechat.qr" alt="微信 Claw 登录二维码" class="qr-image" />
+          <p class="qr-tip">{{ wechat.message }}</p>
+        </div>
+        <div v-else class="qr-placeholder">
+          <p class="qr-status-msg" :class="{ 'is-error': wechat.phase === 'error' }">
+            {{ wechat.error || wechat.message || '尚未绑定微信 Claw' }}
+          </p>
+        </div>
+
+        <div class="remote-actions">
+          <button
+            type="button"
+            class="btn-primary"
+            :disabled="busy || wechat.phase === 'qr_loading' || wechat.phase === 'connecting'"
+            @click="startWechatQr"
+          >
+            {{ wechat.qr ? t('remote.wechatQrRefresh') : t('remote.wechatQrBind') }}
+          </button>
+          <button type="button" class="btn-secondary" @click="wechatManualOpen = !wechatManualOpen">
+            {{ wechatManualOpen ? t('remote.wechatManualHide') : t('remote.wechatManualToggle') }}
+          </button>
+        </div>
+      </div>
+
+      <!-- 手动 Token / BaseURL / BotType 配置 -->
+      <div v-if="wechatManualOpen" class="channel-form" style="margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08))">
+        <div class="channel-grid">
+          <label class="channel-field">
+            <span class="info-label">{{ t('remote.wechatToken') }}</span>
+            <input
+              v-model="wechatForm.token"
+              type="password"
+              class="channel-input"
+              placeholder="ilink bot_token"
+              autocomplete="new-password"
+            />
+          </label>
+          <label class="channel-field">
+            <span class="info-label">{{ t('remote.wechatBaseUrl') }}</span>
+            <input
+              v-model="wechatForm.baseUrl"
+              type="text"
+              class="channel-input"
+              placeholder="https://ilinkai.weixin.qq.com"
+            />
+          </label>
+          <label class="channel-field">
+            <span class="info-label">{{ t('remote.wechatBotType') }}</span>
+            <input
+              v-model="wechatForm.botType"
+              type="text"
+              class="channel-input"
+              placeholder="3"
+            />
+          </label>
+          <label class="channel-field">
+            <span class="info-label">{{ t('remote.wechatAllowFrom') }}</span>
+            <input
+              v-model="wechatForm.allowFromText"
+              type="text"
+              class="channel-input"
+              placeholder="user_id_1, user_id_2"
+            />
+          </label>
+        </div>
+        <p v-if="wechatFormError" class="qr-status-msg is-error" style="text-align: left">
+          {{ wechatFormError }}
+        </p>
+        <div class="remote-actions">
+          <button
+            type="button"
+            class="btn-primary"
+            :disabled="busy || !wechatForm.token.trim()"
+            @click="saveWechatManual"
+          >
+            {{ t('remote.wechatSaveConnect') }}
+          </button>
+        </div>
+      </div>
+    </div>
+
     <!-- 对话与安全策略 -->
     <div class="remote-card">
-      <h3 class="remote-subtitle">会话与安全策略</h3>
+      <h3 class="remote-subtitle">{{ t('remote.policyTitle') }}</h3>
 
       <div class="remote-row">
         <div class="row-info">
@@ -220,7 +473,7 @@
       <div class="remote-row">
         <div class="row-info">
           <div class="row-label">仅允许扫码主人控制</div>
-          <div class="row-hint">开启后自动拦截非绑定 userOpenid 发来的任何消息</div>
+          <div class="row-hint">开启后自动拦截非绑定账号发来的任何消息（QQ / 微信 Claw）</div>
         </div>
         <input
           type="checkbox"
@@ -232,7 +485,7 @@
       <div class="remote-row">
         <div class="row-info">
           <div class="row-label">启动 MIR 时自动重连</div>
-          <div class="row-hint">应用启动后自动恢复上次已绑定的 QQ 机器人网关</div>
+          <div class="row-hint">应用启动后自动恢复已启用的 QQ / 飞书 / 微信 Claw 远程通道</div>
         </div>
         <input
           type="checkbox"
@@ -244,11 +497,12 @@
 
     <!-- 指令说明 -->
     <div class="remote-card">
-      <h3 class="remote-subtitle">手机端常用指令</h3>
+      <h3 class="remote-subtitle">{{ t('remote.cmdsTitle') }}</h3>
       <ul class="remote-cmds">
-        <li><code>直接发文字</code>：发送给当前 <code>mir-harness</code> 会话并实时显示输入状态</li>
-        <li><code>/status</code>：查看当前绑定 Agent、工作区路径与待确认权限数</li>
-        <li><code>/new</code>：在当前工作区新建一个会话</li>
+        <li><code>直接发文字</code>：发送给当前 <code>mir-harness</code> 主会话并同步到桌面端</li>
+        <li><code>/status</code>：查看当前绑定 Agent、工作区路径、在线通道与待确认权限数</li>
+        <li><code>/new</code>：新建一个支线会话</li>
+        <li><code>/clear</code>：重置上下文并开启新的主会话</li>
         <li><code>/stop</code>：立即中止正在运行的轮次</li>
         <li><code>/cd &lt;路径&gt;</code>：切换工作区目录并创建新会话</li>
         <li><code>/agent &lt;id&gt;</code>：切换 Agent（如 <code>mir-harness</code> / <code>pi</code>）</li>
@@ -259,20 +513,30 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import type { AcpAgentConfig } from '@shared/acp'
 import { DEFAULT_ACP_AGENTS } from '@shared/acp'
 import {
   DEFAULT_REMOTE_CONFIG,
+  type FeishuBotStatusView,
+  type FeishuDomain,
   type QqBotStatusView,
   type RemoteConfig,
-  type WebTunnelStatusView
+  type WebTunnelStatusView,
+  type WechatClawStatusView
 } from '@shared/remote'
+
+const { t } = useI18n()
 
 const busy = ref(false)
 const copiedWeb = ref(false)
+const wechatManualOpen = ref(false)
+const feishuLocalError = ref('')
+const wechatFormError = ref('')
 const config = ref<RemoteConfig>({ ...DEFAULT_REMOTE_CONFIG })
 const agentChoices = ref<AcpAgentConfig[]>([...DEFAULT_ACP_AGENTS])
+
 const web = ref<WebTunnelStatusView>({
   running: false,
   phase: 'idle',
@@ -288,6 +552,7 @@ const web = ref<WebTunnelStatusView>({
   installProgress: '',
   connectedClients: 0
 })
+
 const qq = ref<QqBotStatusView>({
   loggedIn: false,
   ready: false,
@@ -301,20 +566,138 @@ const qq = ref<QqBotStatusView>({
   login: { phase: 'idle', message: '未连接 QQ 机器人' }
 })
 
-let disposeEvent: (() => void) | null = null
-
-const badgeText = computed(() => {
-  if (qq.value.loggedIn && qq.value.ready) return '在线'
-  if (qq.value.loggedIn) return '连接中'
-  if (qq.value.login.phase === 'waiting') return '等待扫码'
-  if (qq.value.login.phase === 'error') return '异常'
-  return '未连接'
+const feishu = ref<FeishuBotStatusView>({
+  enabled: false,
+  configured: false,
+  running: false,
+  ready: false,
+  phase: 'idle',
+  domain: 'feishu',
+  appId: '',
+  hasSecret: false,
+  botName: '',
+  botOpenId: '',
+  allowFrom: [],
+  requireMentionInGroup: true,
+  startedAt: '',
+  error: '',
+  message: '未配置飞书机器人'
 })
 
-const badgeClass = computed(() => {
+const wechat = ref<WechatClawStatusView>({
+  enabled: false,
+  loggedIn: false,
+  ready: false,
+  phase: 'idle',
+  baseUrl: 'https://ilinkai.weixin.qq.com',
+  botType: '3',
+  accountId: '',
+  userId: '',
+  allowFrom: [],
+  startedAt: '',
+  error: '',
+  message: '未绑定微信 Claw',
+  qr: '',
+  qrUrl: ''
+})
+
+const feishuForm = reactive<{
+  domain: FeishuDomain
+  appId: string
+  appSecret: string
+  allowFromText: string
+  requireMentionInGroup: boolean
+}>({
+  domain: 'feishu',
+  appId: '',
+  appSecret: '',
+  allowFromText: '',
+  requireMentionInGroup: true
+})
+
+const wechatForm = reactive({
+  token: '',
+  baseUrl: 'https://ilinkai.weixin.qq.com',
+  botType: '3',
+  allowFromText: ''
+})
+
+let disposeEvent: (() => void) | null = null
+
+function parseAllowFrom(raw: string): string[] {
+  return raw
+    .split(/[\n,，]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+}
+
+function syncFeishuForm(status: FeishuBotStatusView): void {
+  feishuForm.domain = status.domain
+  feishuForm.appId = status.appId
+  feishuForm.allowFromText = status.allowFrom.join(', ')
+  feishuForm.requireMentionInGroup = status.requireMentionInGroup
+}
+
+function syncWechatForm(status: WechatClawStatusView): void {
+  wechatForm.baseUrl = status.baseUrl || 'https://ilinkai.weixin.qq.com'
+  wechatForm.botType = status.botType || '3'
+  wechatForm.allowFromText = status.allowFrom.join(', ')
+}
+
+const qqBadgeText = computed(() => {
+  if (qq.value.loggedIn && qq.value.ready) return t('remote.statusOnline')
+  if (qq.value.loggedIn) return t('remote.statusConnecting')
+  if (qq.value.login.phase === 'waiting') return t('remote.statusWaitingScan')
+  if (qq.value.login.phase === 'error') return t('remote.statusError')
+  return t('remote.statusIdle')
+})
+
+const qqBadgeClass = computed(() => {
   if (qq.value.loggedIn && qq.value.ready) return 'is-online'
   if (qq.value.login.phase === 'waiting' || qq.value.loggedIn) return 'is-pending'
   if (qq.value.login.phase === 'error') return 'is-error'
+  return 'is-idle'
+})
+
+const feishuBadgeText = computed(() => {
+  if (feishu.value.ready) return t('remote.statusOnline')
+  if (feishu.value.phase === 'connecting') return t('remote.statusConnecting')
+  if (feishu.value.phase === 'reconnecting') return t('remote.statusReconnecting')
+  if (feishu.value.phase === 'error') return t('remote.statusError')
+  if (feishu.value.configured && !feishu.value.enabled) return t('remote.statusPaused')
+  return t('remote.statusIdle')
+})
+
+const feishuBadgeClass = computed(() => {
+  if (feishu.value.ready) return 'is-online'
+  if (feishu.value.phase === 'connecting' || feishu.value.phase === 'reconnecting') return 'is-pending'
+  if (feishu.value.phase === 'error') return 'is-error'
+  return 'is-idle'
+})
+
+const feishuStatusLine = computed(() => feishuLocalError.value || feishu.value.error || feishu.value.message)
+
+const wechatBadgeText = computed(() => {
+  if (wechat.value.ready) return t('remote.statusOnline')
+  if (wechat.value.phase === 'qr_waiting' || wechat.value.phase === 'qr_loading') return t('remote.statusWaitingScan')
+  if (wechat.value.phase === 'qr_scanned') return t('remote.statusScanned')
+  if (wechat.value.phase === 'connecting') return t('remote.statusConnecting')
+  if (wechat.value.phase === 'error') return t('remote.statusError')
+  if (wechat.value.loggedIn && !wechat.value.enabled) return t('remote.statusPaused')
+  return t('remote.statusIdle')
+})
+
+const wechatBadgeClass = computed(() => {
+  if (wechat.value.ready) return 'is-online'
+  if (
+    wechat.value.phase === 'qr_waiting' ||
+    wechat.value.phase === 'qr_loading' ||
+    wechat.value.phase === 'qr_scanned' ||
+    wechat.value.phase === 'connecting'
+  ) {
+    return 'is-pending'
+  }
+  if (wechat.value.phase === 'error') return 'is-error'
   return 'is-idle'
 })
 
@@ -350,7 +733,11 @@ async function loadState(): Promise<void> {
   ])
   config.value = remoteSnap.config
   qq.value = remoteSnap.qq
+  feishu.value = remoteSnap.feishu
+  wechat.value = remoteSnap.wechat
   web.value = remoteSnap.web
+  syncFeishuForm(remoteSnap.feishu)
+  syncWechatForm(remoteSnap.wechat)
   if (acpCfg.agents?.length) {
     agentChoices.value = acpCfg.agents.filter((a) => a.enabled !== false)
   }
@@ -402,7 +789,7 @@ async function copyWebUrl(): Promise<void> {
   }, 1500)
 }
 
-async function startLogin(): Promise<void> {
+async function startQqLogin(): Promise<void> {
   busy.value = true
   try {
     qq.value = await window.electronAPI.remoteQqLogin()
@@ -411,10 +798,129 @@ async function startLogin(): Promise<void> {
   }
 }
 
-async function logout(): Promise<void> {
+async function logoutQq(): Promise<void> {
   busy.value = true
   try {
     qq.value = await window.electronAPI.remoteQqLogout()
+  } finally {
+    busy.value = false
+  }
+}
+
+async function saveFeishu(): Promise<void> {
+  busy.value = true
+  feishuLocalError.value = ''
+  try {
+    feishu.value = await window.electronAPI.remoteFeishuSave({
+      enabled: true,
+      domain: feishuForm.domain,
+      appId: feishuForm.appId.trim(),
+      appSecret: feishuForm.appSecret.trim(),
+      allowFrom: parseAllowFrom(feishuForm.allowFromText),
+      requireMentionInGroup: feishuForm.requireMentionInGroup
+    })
+    feishuForm.appSecret = ''
+  } catch (err) {
+    feishuLocalError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function startFeishu(): Promise<void> {
+  busy.value = true
+  feishuLocalError.value = ''
+  try {
+    feishu.value = await window.electronAPI.remoteFeishuStart()
+  } catch (err) {
+    feishuLocalError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function stopFeishu(): Promise<void> {
+  busy.value = true
+  feishuLocalError.value = ''
+  try {
+    feishu.value = await window.electronAPI.remoteFeishuStop()
+  } finally {
+    busy.value = false
+  }
+}
+
+async function clearFeishu(): Promise<void> {
+  busy.value = true
+  feishuLocalError.value = ''
+  try {
+    feishu.value = await window.electronAPI.remoteFeishuClear()
+    feishuForm.appSecret = ''
+    syncFeishuForm(feishu.value)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function startWechatQr(): Promise<void> {
+  busy.value = true
+  wechatFormError.value = ''
+  try {
+    wechat.value = await window.electronAPI.remoteWechatQrLogin({
+      baseUrl: wechatForm.baseUrl.trim() || undefined,
+      botType: wechatForm.botType.trim() || undefined
+    })
+  } finally {
+    busy.value = false
+  }
+}
+
+async function saveWechatManual(): Promise<void> {
+  busy.value = true
+  wechatFormError.value = ''
+  try {
+    wechat.value = await window.electronAPI.remoteWechatSave({
+      token: wechatForm.token.trim(),
+      baseUrl: wechatForm.baseUrl.trim() || undefined,
+      botType: wechatForm.botType.trim() || undefined,
+      allowFrom: parseAllowFrom(wechatForm.allowFromText)
+    })
+    wechatForm.token = ''
+    wechatManualOpen.value = false
+  } catch (err) {
+    wechatFormError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function startWechat(): Promise<void> {
+  busy.value = true
+  wechatFormError.value = ''
+  try {
+    wechat.value = await window.electronAPI.remoteWechatStart()
+  } catch (err) {
+    wechatFormError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function stopWechat(): Promise<void> {
+  busy.value = true
+  try {
+    wechat.value = await window.electronAPI.remoteWechatStop()
+  } finally {
+    busy.value = false
+  }
+}
+
+async function logoutWechat(): Promise<void> {
+  busy.value = true
+  wechatFormError.value = ''
+  try {
+    wechat.value = await window.electronAPI.remoteWechatLogout()
+    wechatForm.token = ''
+    syncWechatForm(wechat.value)
   } finally {
     busy.value = false
   }
@@ -424,12 +930,17 @@ async function updateConfig(patch: Partial<RemoteConfig>): Promise<void> {
   const snap = await window.electronAPI.remoteSetConfig(patch)
   config.value = snap.config
   qq.value = snap.qq
+  feishu.value = snap.feishu
+  wechat.value = snap.wechat
+  web.value = snap.web
 }
 
 onMounted(() => {
   void loadState()
   disposeEvent = window.electronAPI.onRemoteEvent((event) => {
     if (event.type === 'qq-status') qq.value = event.status
+    else if (event.type === 'feishu-status') feishu.value = event.status
+    else if (event.type === 'wechat-status') wechat.value = event.status
     else if (event.type === 'web-status') web.value = event.status
     else if (event.type === 'config-updated') config.value = event.config
   })
@@ -548,7 +1059,8 @@ onUnmounted(() => {
   text-align: center;
 }
 
-.qr-status-msg.is-error {
+.qr-status-msg.is-error,
+.is-error-text {
   color: #ef4444;
 }
 
@@ -574,6 +1086,49 @@ onUnmounted(() => {
   font-size: 12px;
   color: var(--text-primary);
   word-break: break-all;
+}
+
+.channel-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.channel-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+}
+
+.channel-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.channel-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.15));
+  background: var(--bg-input, rgba(255, 255, 255, 0.03));
+  color: var(--text-primary);
+  font-size: 12px;
+  outline: none;
+}
+
+.channel-input:focus {
+  border-color: var(--accent-primary, #0b6da9);
+}
+
+.channel-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
 }
 
 .remote-actions {
@@ -604,6 +1159,7 @@ onUnmounted(() => {
 }
 
 .btn-primary:disabled,
+.btn-secondary:disabled,
 .btn-danger:disabled {
   opacity: 0.55;
   cursor: not-allowed;

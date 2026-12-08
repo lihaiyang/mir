@@ -4,10 +4,12 @@ import type { AcpHistoryEntry } from '@shared/acp'
 import type { AssistantTaskView, AssistantTasksSnapshot } from '@shared/assistantTasks'
 import {
   DEFAULT_REMOTE_CONFIG,
+  type FeishuBotStatusView,
   type QqBotStatusView,
   type RemoteConfig,
   type RemoteSessionStartPolicy,
-  type WebTunnelStatusView
+  type WebTunnelStatusView,
+  type WechatClawStatusView
 } from '@shared/remote'
 import type { Tab } from './tabs'
 import { useAcpStore } from './acp'
@@ -40,6 +42,39 @@ export const useRemoteStore = defineStore('remote', () => {
     activeAgentId: 'mir-harness',
     activeCwd: '',
     login: { phase: 'idle', message: '' }
+  })
+  const feishuStatus = ref<FeishuBotStatusView>({
+    enabled: false,
+    configured: false,
+    running: false,
+    ready: false,
+    phase: 'idle',
+    domain: 'feishu',
+    appId: '',
+    hasSecret: false,
+    botName: '',
+    botOpenId: '',
+    allowFrom: [],
+    requireMentionInGroup: true,
+    startedAt: '',
+    error: '',
+    message: ''
+  })
+  const wechatStatus = ref<WechatClawStatusView>({
+    enabled: false,
+    loggedIn: false,
+    ready: false,
+    phase: 'idle',
+    baseUrl: 'https://ilinkai.weixin.qq.com',
+    botType: '3',
+    accountId: '',
+    userId: '',
+    allowFrom: [],
+    startedAt: '',
+    error: '',
+    message: '',
+    qr: '',
+    qrUrl: ''
   })
   const webStatus = ref<WebTunnelStatusView>({
     running: false,
@@ -185,6 +220,8 @@ export const useRemoteStore = defineStore('remote', () => {
       .then((snap) => {
         config.value = snap.config
         qqStatus.value = snap.qq
+        feishuStatus.value = snap.feishu
+        wechatStatus.value = snap.wechat
         webStatus.value = snap.web
       })
       .catch(() => {})
@@ -195,6 +232,10 @@ export const useRemoteStore = defineStore('remote', () => {
         if (event.status.activeSessionId) {
           sessionId.value = event.status.activeSessionId
         }
+      } else if (event.type === 'feishu-status') {
+        feishuStatus.value = event.status
+      } else if (event.type === 'wechat-status') {
+        wechatStatus.value = event.status
       } else if (event.type === 'web-status') {
         webStatus.value = event.status
       } else if (event.type === 'config-updated') {
@@ -386,6 +427,8 @@ export const useRemoteStore = defineStore('remote', () => {
     isInBranch,
     currentCwd,
     qqStatus,
+    feishuStatus,
+    wechatStatus,
     webStatus,
     remoteTab,
     init,

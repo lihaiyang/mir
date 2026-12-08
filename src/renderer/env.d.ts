@@ -191,11 +191,20 @@ interface ElectronAPI {
   userscriptsDeleteBackup: (backupId: string) => Promise<void>
   userscriptsBackupDetail: (backupId: string) => Promise<{ backup: import('@shared/userscripts').UserScriptBackupEntry; source: string } | null>
 
-  // Remote Control（手机远程控制 / QQ 机器人）
+  // Remote Control（手机远程控制 / QQ / 飞书 / 微信 Claw / Web 隧道）
   remoteGetState: () => Promise<import('@shared/remote').RemoteStateSnapshot>
   remoteSetConfig: (patch: Partial<import('@shared/remote').RemoteConfig>) => Promise<import('@shared/remote').RemoteStateSnapshot>
   remoteQqLogin: () => Promise<import('@shared/remote').QqBotStatusView>
   remoteQqLogout: () => Promise<import('@shared/remote').QqBotStatusView>
+  remoteFeishuSave: (input: import('@shared/remote').FeishuBotConfigInput) => Promise<import('@shared/remote').FeishuBotStatusView>
+  remoteFeishuStart: () => Promise<import('@shared/remote').FeishuBotStatusView>
+  remoteFeishuStop: () => Promise<import('@shared/remote').FeishuBotStatusView>
+  remoteFeishuClear: () => Promise<import('@shared/remote').FeishuBotStatusView>
+  remoteWechatQrLogin: (opts?: { baseUrl?: string; botType?: string }) => Promise<import('@shared/remote').WechatClawStatusView>
+  remoteWechatSave: (input: import('@shared/remote').WechatClawCredsInput) => Promise<import('@shared/remote').WechatClawStatusView>
+  remoteWechatStart: () => Promise<import('@shared/remote').WechatClawStatusView>
+  remoteWechatStop: () => Promise<import('@shared/remote').WechatClawStatusView>
+  remoteWechatLogout: () => Promise<import('@shared/remote').WechatClawStatusView>
   remoteEnsureSession: () => Promise<string>
   remoteNewSession: () => Promise<string>
   remoteSwitchSession: (sessionId: string) => Promise<string>
