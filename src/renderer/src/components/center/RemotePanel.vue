@@ -195,6 +195,17 @@
                     :title="`${blockedTaskCount} 个任务阻塞`"
                   />
                 </button>
+                <button
+                  type="button"
+                  role="tab"
+                  class="subtab-btn"
+                  :aria-selected="sectionTab === 'schedules'"
+                  :class="{ active: sectionTab === 'schedules' }"
+                  @click="setSectionTab('schedules')"
+                >
+                  <span>{{ t('schedules.tabLabel') }}</span>
+                  <span class="subtab-count">{{ schedulesStore.enabledCount }}</span>
+                </button>
               </div>
               <button
                 v-if="sectionTab === 'branches' && historyTab === 'active'"
@@ -215,6 +226,15 @@
               >
                 刷新
               </button>
+              <button
+                v-else-if="sectionTab === 'schedules'"
+                type="button"
+                class="sidebar-new-btn"
+                :title="t('schedules.newBtnTitle')"
+                @click="openCreateSchedule()"
+              >
+                {{ t('schedules.newBtn') }}
+              </button>
             </div>
 
             <template v-if="sectionTab === 'branches'">
@@ -228,7 +248,7 @@
                   role="button"
                   tabindex="0"
                   class="session-item"
-                  :class="{ active: !remoteStore.selectedTaskId && entry.sessionId === remoteStore.sessionId }"
+                  :class="{ active: !schedulesStore.isEditingView && !remoteStore.selectedTaskId && entry.sessionId === remoteStore.sessionId }"
                   @click="pickHistory(entry.sessionId)"
                   @keydown.enter="pickHistory(entry.sessionId)"
                 >
@@ -289,7 +309,7 @@
               </div>
             </template>
 
-            <template v-else>
+            <template v-else-if="sectionTab === 'tasks'">
               <div v-if="displayedTasks.length === 0" class="history-empty">
                 {{ historyTab === 'archived' ? '暂无已结束任务' : '暂无进行中任务' }}
               </div>
@@ -300,7 +320,7 @@
                   role="button"
                   tabindex="0"
                   class="session-item task-list-item"
-                  :class="{ active: task.taskId === remoteStore.selectedTaskId }"
+                  :class="{ active: !schedulesStore.isEditingView && task.taskId === remoteStore.selectedTaskId }"
                   @click="openTaskDetail(task.taskId)"
                   @keydown.enter="openTaskDetail(task.taskId)"
                 >
@@ -320,6 +340,46 @@
                 </div>
               </div>
             </template>
+
+            <template v-else>
+              <div v-if="schedulesStore.sortedJobs.length === 0" class="history-empty">
+                {{ t('schedules.emptyList') }}
+              </div>
+              <div v-else class="history-list">
+                <div
+                  v-for="job in schedulesStore.sortedJobs"
+                  :key="job.id"
+                  role="button"
+                  tabindex="0"
+                  class="session-item schedule-list-item"
+                  :class="{ active: !schedulesStore.creatingNew && job.id === schedulesStore.selectedScheduleId, 'is-disabled': !job.enabled }"
+                  @click="openScheduleDetail(job.id)"
+                  @keydown.enter="openScheduleDetail(job.id)"
+                >
+                  <div class="session-item-main">
+                    <div class="session-item-top">
+                      <span
+                        class="schedule-dot"
+                        :class="{
+                          enabled: job.enabled,
+                          running: job.lastStatus === 'running',
+                          error: job.lastStatus === 'error'
+                        }"
+                        :title="job.enabled ? t('schedules.enabled') : t('schedules.paused')"
+                      />
+                      <span class="session-title" :title="job.name">{{ job.name }}</span>
+                      <span class="schedule-kind-tag">{{ scheduleKindLabel(job.kind) }}</span>
+                    </div>
+                    <div class="session-meta">
+                      <span class="history-cwd">
+                        {{ job.enabled ? t('schedules.enabled') : t('schedules.paused') }} · {{ scheduleTimingText(job) }}
+                      </span>
+                      <span>{{ scheduleTimeBadge(job) }}</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </template>
           </div>
         </div>
       </aside>
@@ -329,8 +389,15 @@
           <span>{{ switchError }}</span>
           <button type="button" class="history-icon-btn" title="关闭提示" @click="switchError = ''">✕</button>
         </div>
+        <AssistantSchedulesPanel
+          v-if="schedulesStore.isEditingView"
+          :job="schedulesStore.selectedJob"
+          :is-create="schedulesStore.creatingNew"
+          @close="schedulesStore.closeEditor()"
+          @open-session="openWorkerSession"
+        />
         <AssistantTaskDetail
-          v-if="remoteStore.selectedTask"
+          v-else-if="remoteStore.selectedTask"
           :task="remoteStore.selectedTask"
           @close="remoteStore.selectTask(null)"
           @open-session="openWorkerSession"
@@ -418,12 +485,15 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import type { AcpHistoryEntry } from '@shared/acp'
 import type { AssistantTaskStatus, AssistantTaskView } from '@shared/assistantTasks'
 import { useAcpStore, type ChatItem } from '../../stores/acp'
 import { useRemoteStore } from '../../stores/remote'
+import { useSchedulesStore, type ScheduleJob, type ScheduleKind } from '../../stores/schedules'
 import AcpChatTab from './AcpChatTab.vue'
 import AssistantTaskDetail from './AssistantTaskDetail.vue'
+import AssistantSchedulesPanel from './AssistantSchedulesPanel.vue'
 
 interface BrowserTargetInfo {
   targetId: number
@@ -439,13 +509,16 @@ interface BrowserTargetInfo {
 const SIDEBAR_STORAGE_KEY = 'mir:assistant-sidebar-open'
 const SECTION_TAB_STORAGE_KEY = 'mir:assistant-sidebar-section-tab'
 
+const { t } = useI18n()
 const acpStore = useAcpStore()
 const remoteStore = useRemoteStore()
+const schedulesStore = useSchedulesStore()
 const targets = ref<BrowserTargetInfo[]>([])
 const sidebarOpen = ref(localStorage.getItem(SIDEBAR_STORAGE_KEY) !== 'false')
 const historyTab = ref<'active' | 'archived'>('active')
-const sectionTab = ref<'branches' | 'tasks'>(
-  localStorage.getItem(SECTION_TAB_STORAGE_KEY) === 'tasks' ? 'tasks' : 'branches'
+const storedSectionTab = localStorage.getItem(SECTION_TAB_STORAGE_KEY)
+const sectionTab = ref<'branches' | 'tasks' | 'schedules'>(
+  storedSectionTab === 'tasks' || storedSectionTab === 'schedules' ? storedSectionTab : 'branches'
 )
 const memoryOpen = ref(false)
 const memoryCount = ref(0)
@@ -511,6 +584,7 @@ function isSessionBusy(sid: string): boolean {
 }
 
 async function pickHistory(sessionId: string): Promise<void> {
+  schedulesStore.closeEditor()
   remoteStore.selectTask(null)
   switchError.value = ''
   try {
@@ -679,16 +753,75 @@ async function refreshTasks(): Promise<void> {
   await remoteStore.refreshTasks()
 }
 
-function setSectionTab(tab: 'branches' | 'tasks'): void {
+function setSectionTab(tab: 'branches' | 'tasks' | 'schedules'): void {
   sectionTab.value = tab
   localStorage.setItem(SECTION_TAB_STORAGE_KEY, tab)
   if (tab === 'tasks') {
     void refreshTasks()
+  } else if (tab === 'schedules') {
+    void schedulesStore.refreshAll()
   }
 }
 
 function openTaskDetail(taskId: string): void {
+  schedulesStore.closeEditor()
   remoteStore.selectTask(taskId)
+}
+
+function openScheduleDetail(jobId: string): void {
+  remoteStore.selectTask(null)
+  schedulesStore.selectSchedule(jobId)
+}
+
+function openCreateSchedule(): void {
+  remoteStore.selectTask(null)
+  schedulesStore.startCreate()
+}
+
+function scheduleKindLabel(kind: ScheduleKind): string {
+  if (kind === 'cron') return t('schedules.kindCronShort')
+  if (kind === 'interval') return t('schedules.kindIntervalShort')
+  if (kind === 'once') return t('schedules.kindOnceShort')
+  return 'Webhook'
+}
+
+function formatShortFutureOrPast(ts: number): string {
+  const diff = ts - Date.now()
+  const abs = Math.abs(diff)
+  if (abs < 60_000) return diff >= 0 ? t('schedules.inSoon') : t('schedules.justNow')
+  if (abs < 3_600_000) {
+    const mins = Math.floor(abs / 60_000)
+    return diff >= 0 ? t('schedules.inMinutes', { count: mins }) : t('schedules.minutesAgo', { count: mins })
+  }
+  if (abs < 86_400_000) {
+    const hrs = Math.floor(abs / 3_600_000)
+    return diff >= 0 ? t('schedules.inHours', { count: hrs }) : t('schedules.hoursAgo', { count: hrs })
+  }
+  return new Date(ts).toLocaleDateString()
+}
+
+function scheduleTimingText(job: ScheduleJob): string {
+  if (job.enabled && job.nextRunAt) {
+    return `${t('schedules.nextShort')} ${formatShortFutureOrPast(job.nextRunAt)}`
+  }
+  if (job.lastRunAt) {
+    return `${t('schedules.lastShort')} ${formatShortFutureOrPast(job.lastRunAt)}`
+  }
+  return t('schedules.neverRun')
+}
+
+function scheduleTimeBadge(job: ScheduleJob): string {
+  if (job.kind === 'cron' && job.cronExpr) return job.cronExpr
+  if (job.kind === 'interval' && job.intervalMs) {
+    const ms = job.intervalMs
+    if (ms >= 3_600_000 && ms % 3_600_000 === 0) return `${ms / 3_600_000}h`
+    if (ms >= 60_000 && ms % 60_000 === 0) return `${ms / 60_000}m`
+    return `${Math.max(1, Math.round(ms / 1000))}s`
+  }
+  if (job.kind === 'once' && job.runAt) {
+    return new Date(job.runAt).toLocaleDateString()
+  }
+  return `#${job.runCount}`
 }
 
 async function openWorkerSession(sessionId: string): Promise<void> {
@@ -717,6 +850,7 @@ async function onTaskAction(
 }
 
 onMounted(() => {
+  schedulesStore.init()
   void refreshTargets()
   void refreshMemory()
   void refreshTasks()
@@ -1021,6 +1155,39 @@ onUnmounted(() => {
   font-family: var(--font-mono);
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
+}
+
+.schedule-list-item.is-disabled {
+  opacity: 0.68;
+}
+
+.schedule-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--text-faint, rgba(255, 255, 255, 0.25));
+}
+
+.schedule-dot.enabled {
+  background: #34d399;
+}
+
+.schedule-dot.running {
+  background: #38bdf8;
+}
+
+.schedule-dot.error {
+  background: #f87171;
+}
+
+.schedule-kind-tag {
+  flex-shrink: 0;
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-hover, rgba(255, 255, 255, 0.08));
+  color: var(--text-secondary);
 }
 
 .session-item-top {
