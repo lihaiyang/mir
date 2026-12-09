@@ -48,24 +48,32 @@
 
           <template v-else>
             <template v-for="block in displayBlocks" :key="block.key">
-              <div v-if="block.kind === 'steps'" class="steps-group">
-                <button
-                  type="button"
-                  class="steps-toggle"
-                  @click="toggleStepGroup(block.key)"
-                >
-                  <span class="steps-chevron" :class="{ 'is-open': isStepGroupExpanded(block.key) }">
-                    <Icon name="chevron-right" :size="11" />
-                  </span>
-                  <span v-if="block.active" class="steps-working-fx" aria-hidden="true">
-                    <span class="steps-orbit" />
-                    <span class="steps-core" />
-                  </span>
-                  <span class="steps-summary" :class="{ 'is-active': block.active }">{{ stepsSummary(block) }}</span>
-                  <span v-if="stepBlockDurationMs(block) > 0" class="steps-duration" :class="{ 'is-active': block.active }">
-                    · {{ formatDuration(stepBlockDurationMs(block)) }}
-                  </span>
-                </button>
+              <div
+                v-if="block.kind === 'steps'"
+                :data-steps-key="block.key"
+                class="steps-group"
+                :class="{ 'is-expanded': isStepGroupExpanded(block.key) }"
+              >
+                <div class="steps-header" :class="{ 'is-sticky': isStepGroupExpanded(block.key) }">
+                  <button
+                    type="button"
+                    class="steps-toggle"
+                    :aria-expanded="isStepGroupExpanded(block.key)"
+                    @click="toggleStepGroup(block.key)"
+                  >
+                    <span class="steps-chevron" :class="{ 'is-open': isStepGroupExpanded(block.key) }">
+                      <Icon name="chevron-right" :size="11" />
+                    </span>
+                    <span v-if="block.active" class="steps-working-fx" aria-hidden="true">
+                      <span class="steps-orbit" />
+                      <span class="steps-core" />
+                    </span>
+                    <span class="steps-summary" :class="{ 'is-active': block.active }">{{ stepsSummary(block) }}</span>
+                    <span v-if="stepBlockDurationMs(block) > 0" class="steps-duration" :class="{ 'is-active': block.active }">
+                      · {{ formatDuration(stepBlockDurationMs(block)) }}
+                    </span>
+                  </button>
+                </div>
                 <div v-if="isStepGroupExpanded(block.key)" class="steps-items">
                   <template v-for="row in stepRenderRows(block)" :key="row.key">
                     <div
@@ -516,7 +524,23 @@ function isStepGroupExpanded(key: string): boolean {
 }
 
 function toggleStepGroup(key: string): void {
-  stepGroupExpanded.value[key] = !isStepGroupExpanded(key)
+  const wasExpanded = isStepGroupExpanded(key)
+  stepGroupExpanded.value[key] = !wasExpanded
+  if (wasExpanded) {
+    // Collapsing a long expanded block can shift scrollHeight dramatically; if sticky header was scrolled past,
+    // keep the collapsed header in view when it was above the viewport top.
+    void nextTick(() => {
+      const container = listEl.value
+      if (!container) return
+      const el = container.querySelector<HTMLElement>(`[data-steps-key="${CSS.escape(key)}"]`)
+      if (!el) return
+      const containerRect = container.getBoundingClientRect()
+      const elRect = el.getBoundingClientRect()
+      if (elRect.top < containerRect.top) {
+        container.scrollTop += elRect.top - containerRect.top - 8
+      }
+    })
+  }
 }
 
 function stepBlockDurationMs(block: Extract<DisplayBlock, { kind: 'steps' }>): number {
@@ -884,23 +908,41 @@ function openAcpSettings(): void {
 .steps-group {
   margin: 4px 0 8px;
 }
+.steps-header {
+  display: flex;
+  align-items: center;
+}
+.steps-header.is-sticky {
+  position: sticky;
+  top: calc(-1 * var(--space-5));
+  z-index: 4;
+  margin: 0 -10px;
+  padding: 6px 10px;
+  background: color-mix(in srgb, var(--bg-primary) 90%, transparent);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+}
 .steps-toggle {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 2px 0;
-  border-radius: 0;
+  padding: 3px 6px;
+  margin-left: -6px;
+  border-radius: var(--radius-sm);
   background: transparent;
   border: none;
   color: var(--text-faint);
   font-size: var(--text-xs);
-  transition: color var(--transition-fast) ease;
+  cursor: pointer;
+  transition: color var(--transition-fast) ease, background var(--transition-fast) ease;
 }
 .steps-toggle:hover,
 .steps-toggle:not(:disabled):hover {
   color: var(--text-secondary);
-  background: transparent;
-  border-radius: 0;
+  background: var(--bg-hover);
+  border-radius: var(--radius-sm);
 }
 .steps-chevron {
   display: inline-flex;

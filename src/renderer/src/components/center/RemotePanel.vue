@@ -329,6 +329,7 @@
                     <div class="session-item-top">
                       <span class="task-dot" :class="`is-${task.status}`" :title="taskStatusLabel(task.status)" />
                       <span class="session-title" :title="task.goal">{{ task.goal }}</span>
+                      <span v-if="task.stage" class="task-stage-tag">{{ taskStageLabel(task.stage) }}</span>
                       <span v-if="task.checklistProgress" class="task-progress-tag">{{ task.checklistProgress }}</span>
                     </div>
                     <div class="session-meta">
@@ -488,7 +489,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { AcpHistoryEntry } from '@shared/acp'
-import type { AssistantTaskStatus, AssistantTaskView } from '@shared/assistantTasks'
+import type { AssistantTaskStage, AssistantTaskStatus, AssistantTaskView } from '@shared/assistantTasks'
 import { useAcpStore, type ChatItem } from '../../stores/acp'
 import { useRemoteStore } from '../../stores/remote'
 import { useSchedulesStore, type ScheduleJob, type ScheduleKind } from '../../stores/schedules'
@@ -849,6 +850,17 @@ function taskStatusLabel(status: AssistantTaskStatus): string {
   return map[status] ?? status
 }
 
+function taskStageLabel(stage: AssistantTaskStage | undefined): string {
+  const map: Record<AssistantTaskStage, string> = {
+    research: '调研',
+    design: '设计',
+    implement: '实现',
+    verify: '验收',
+    release: '合流'
+  }
+  return stage ? map[stage] ?? stage : ''
+}
+
 async function onTaskAction(
   taskId: string,
   action: 'cancel' | 'reopen' | 'done' | 'stop_worker'
@@ -1156,6 +1168,15 @@ onUnmounted(() => {
 .task-dot.is-failed,
 .task-dot.is-cancelled {
   background: #f87171;
+}
+
+.task-stage-tag {
+  flex-shrink: 0;
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--accent-soft, rgba(11, 109, 169, 0.16));
+  color: var(--accent-strong, #38bdf8);
 }
 
 .task-progress-tag {

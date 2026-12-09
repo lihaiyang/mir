@@ -872,7 +872,9 @@ export async function loadSession(
   const previous = listHistory().find(
     (entry) => entry.agentId === agentId && entry.sessionId === sessionId
   )
-  const workingDirectory = resolveCwd(previous?.cwd ?? cwd)
+  const workingDirectory = resolveCwd(
+    options?.role === 'assistant-main' ? (cwd ?? previous?.cwd) : (previous?.cwd ?? cwd)
+  )
   const role: AcpSessionRole = options?.role ?? previous?.role ?? inferSessionRole(agentId, workingDirectory)
   const detail = buildDetail(runtime, sessionId, workingDirectory, {}, previous, role)
   detail.status = 'loading'

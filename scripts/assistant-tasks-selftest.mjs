@@ -55,13 +55,25 @@ async function run() {
   const queueEvents = []
   store.onQueueEvent = (ev) => queueEvents.push(ev)
 
-  // 1. 创建与 checklist 门禁
+  // 1. 创建、stage/parentTaskId/targetFiles 与 checklist 门禁
+  const t0 = store.createTask({
+    goal: '调研登录验证链路',
+    acceptance: '输出定位报告',
+    stage: 'research',
+    targetFiles: ['src/auth/login.ts']
+  })
+  assert(t0.stage === 'research' && t0.targetFiles.length === 1 && t0.parentTaskId === null, 'task should support stage and targetFiles')
+
   const t1 = store.createTask({
     goal: '修复登录验证',
     acceptance: '单测通过',
+    stage: 'implement',
+    parentTaskId: t0.taskId,
+    targetFiles: ['src/auth/login.ts', 'src/auth/login.test.ts'],
     checklist: ['复现问题', '修改代码', '补充测试']
   })
   assert(t1.status === 'open', 'new task should be open')
+  assert(t1.stage === 'implement' && t1.parentTaskId === t0.taskId, 'task should preserve stage and parentTaskId')
   assert(t1.checklist.length === 3, 'checklist should have 3 items')
 
   // 未完成 checklist 直接置 done 必须抛出 checklist_pending

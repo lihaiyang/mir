@@ -66,15 +66,15 @@
     </Teleport>
     <div class="tab-toolbar" ref="toolbarRef">
       <template v-if="!toolbarOverflow">
-        <button class="tab-action-btn" :title="t('tab.terminal')" @click.stop="createTab('terminal')" :aria-label="t('tab.terminal')"><Icon name="terminal" :size="17" /></button>
-        <button class="tab-action-btn" :title="t('tab.newAgentSession')" @click.stop="createAgentSessionTab" :aria-label="t('tab.newAgentSession')"><Icon name="robot" :size="17" /></button>
-        <button class="tab-action-btn" :title="t('tab.fileEditor')" @click.stop="createTab('editor')" :aria-label="t('tab.fileEditor')"><Icon name="file-text" :size="17" /></button>
-        <button class="tab-action-btn" :title="t('tab.browser')" @click.stop="createTab('browser')" :aria-label="t('tab.browser')"><Icon name="globe" :size="17" /></button>
-        <button class="tab-action-btn" :title="t('tab.splitDown')" @click.stop="splitPane('vertical')" :aria-label="t('tab.splitDown')"><Icon name="rows" :size="17" /></button>
-        <button class="tab-action-btn" :title="t('tab.splitRight')" @click.stop="splitPane('horizontal')" :aria-label="t('tab.splitRight')"><Icon name="columns" :size="17" /></button>
-        <button class="tab-action-btn" :title="t('tab.closePane')" @click.stop="closeThisPane" :aria-label="t('tab.closePane')"><Icon name="x" :size="17" /></button>
+        <button class="tab-action-btn" type="button" :title="t('tab.terminal')" @click.stop="createTab('terminal')" :aria-label="t('tab.terminal')"><Icon name="terminal" :size="17" /></button>
+        <button class="tab-action-btn" type="button" :disabled="creatingAgentSession" :title="t('tab.newAgentSession')" @click.stop="createAgentSessionTab" :aria-label="t('tab.newAgentSession')"><Icon name="robot" :size="17" /></button>
+        <button class="tab-action-btn" type="button" :title="t('tab.fileEditor')" @click.stop="createTab('editor')" :aria-label="t('tab.fileEditor')"><Icon name="file-text" :size="17" /></button>
+        <button class="tab-action-btn" type="button" :title="t('tab.browser')" @click.stop="createTab('browser')" :aria-label="t('tab.browser')"><Icon name="globe" :size="17" /></button>
+        <button class="tab-action-btn" type="button" :title="t('tab.splitDown')" @click.stop="splitPane('vertical')" :aria-label="t('tab.splitDown')"><Icon name="rows" :size="17" /></button>
+        <button class="tab-action-btn" type="button" :title="t('tab.splitRight')" @click.stop="splitPane('horizontal')" :aria-label="t('tab.splitRight')"><Icon name="columns" :size="17" /></button>
+        <button class="tab-action-btn" type="button" :title="t('tab.closePane')" @click.stop="closeThisPane" :aria-label="t('tab.closePane')"><Icon name="x" :size="17" /></button>
       </template>
-      <button v-else ref="moreBtnRef" class="tab-action-btn" @click.stop="toggleMoreDropdown" :aria-label="t('tab.more')"><Icon name="more" :size="17" /></button>
+      <button v-else ref="moreBtnRef" class="tab-action-btn" type="button" @click.stop="toggleMoreDropdown" :aria-label="t('tab.more')"><Icon name="more" :size="17" /></button>
     </div>
 
     <!-- Overflow dropdown -->
@@ -148,6 +148,7 @@ const activeTabId = computed(() => tabStore.getGroupActiveTabId(props.projectId,
 const tabBarRef = ref<HTMLElement | null>(null)
 const toolbarRef = ref<HTMLElement | null>(null)
 const toolbarOverflow = ref(false)
+const creatingAgentSession = ref(false)
 let resizeObserver: ResizeObserver | null = null
 
 function checkOverflow() {
@@ -439,9 +440,11 @@ async function createTab(type: TabType) {
 }
 
 async function createAgentSessionTab() {
+  if (creatingAgentSession.value) return
+  creatingAgentSession.value = true
   const project = projectStore.projects.find((p) => p.id === props.projectId) ?? projectStore.activeProject
   try {
-    const detail = await acpStore.startQuickSession(project?.path, props.groupId)
+    const detail = await acpStore.startQuickSession(project?.path, props.groupId, props.projectId)
     if (!detail) {
       openSettings()
       setTimeout(() => {
@@ -455,6 +458,8 @@ async function createAgentSessionTab() {
     window.dispatchEvent(new CustomEvent('mir-notification', {
       detail: { type: 'error', text: err instanceof Error ? err.message : String(err) }
     }))
+  } finally {
+    creatingAgentSession.value = false
   }
 }
 
@@ -681,8 +686,10 @@ onUnmounted(() => {
   height: 28px;
   border-radius: var(--radius-xs);
   color: var(--text-faint);
+  -webkit-app-region: no-drag;
 }
 .tab-action-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
+.tab-action-btn:disabled { opacity: 0.45; cursor: wait; }
 
 .tab-dropdown {
   position: absolute;

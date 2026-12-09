@@ -7,6 +7,8 @@
 
 export type AssistantTaskStatus = 'open' | 'working' | 'blocked' | 'done' | 'failed' | 'cancelled'
 
+export type AssistantTaskStage = 'research' | 'design' | 'implement' | 'verify' | 'release'
+
 export type AssistantWaitingOn =
   | 'assistant'
   | 'worker'
@@ -85,6 +87,9 @@ export interface AssistantTask {
   taskId: string
   goal: string
   acceptance: string
+  stage?: AssistantTaskStage
+  parentTaskId?: string | null
+  targetFiles?: string[]
   status: AssistantTaskStatus
   waitingOn: AssistantWaitingOn
   executorAgentId: string

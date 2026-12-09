@@ -204,6 +204,7 @@ export class PiSessionEngine {
   private readonly cwd: string
   private readonly mcp: SessionMcpRegistry
   private readonly callbacks: PiEngineCallbacks
+  private readonly sessionRole: 'assistant-main' | 'assistant-branch' | 'worker'
   private session: AgentSession | null = null
   /** 复用的 ModelRuntime：重新注册 provider 时不能新建，否则会话会看不到新模型 */
   private runtime: PiModelRuntime | null = null
@@ -230,10 +231,12 @@ export class PiSessionEngine {
   constructor(params: {
     cwd: string
     mcp: SessionMcpRegistry
+    sessionRole?: 'assistant-main' | 'assistant-branch' | 'worker'
     callbacks: PiEngineCallbacks
   }) {
     this.cwd = params.cwd
     this.mcp = params.mcp
+    this.sessionRole = params.sessionRole ?? 'assistant-branch'
     this.callbacks = params.callbacks
   }
 
@@ -324,18 +327,32 @@ export class PiSessionEngine {
             if (this.systemPromptText) {
               event.systemPromptOptions.customPrompt = this.systemPromptText
             }
-            if (
-              event.messageType === 'user' &&
-              this.systemPromptText.includes('【Mir 主会话职责定位与强制默认派发规则')
-            ) {
+            if (event.messageType === 'user' && this.sessionRole === 'assistant-main') {
               const promptText = typeof event.prompt === 'string' ? event.prompt : ''
               const isWorkerWake =
                 promptText.startsWith('[Worker 空闲通知]') ||
                 promptText.startsWith('[依赖就绪通知]') ||
                 promptText.startsWith('[系统重启恢复]')
-              const reminderContent = isWorkerWake
-                ? '[系统约束提醒] 你当前正在处理 Worker 验收或调度恢复。先调用 mir_read_agent 核对真实产出；若准备调用 mir_task 标为 done 结单，请先做一次简短自主复盘：仅在确实暴露了新的长期偏好、用户纠偏、避坑经验或可复用规范时，静默通过 mir_remember / mir_memory_archive 沉淀（或按需由 Worker/项目约定写入 .mir/rules.md / AGENTS.md / Skill），不要强行写入无意义流水账。'
-                : '[系统约束提醒] 你当前处于 Mir 主会话（assistant-main）。(1) 派发纪律：即使当前 cwd 本身是项目目录，凡涉及读代码、改代码、跑命令、排查问题或发版等工程任务，默认仍应先通过 mir_task + mir_task_dispatch 派发给 Worker 执行，不要在主会话直接动手；仅在纯概念问答、记忆/IDE 控制或用户明确要求主会话直接执行时才由主会话直接处理。(2) 主动记忆：若本轮用户表达了偏好、习惯、纠错或反复强调的规则（如交互方式、UI 偏好、工作流程），立即静默调用 mir_remember（长内容用 mir_memory_archive）写入长期记忆，无需等用户说“记住”。'
+              let reminderContent =
+                '[系统约束提醒] 你当前处于 Mir 主会话（assistant-main），完全不具备直接读写项目文件、修改代码或执行本地命令的工具，所有工程工作都必须由分支/Worker 会话完成。(1) 需求分级与全流程编排：小/明确单点任务直接设计清晰方案并派发 implement；排查 Bug、陌生模块或跨文件需求，先派 stage="research" 的只读调研任务定位文件/行号/根因，再基于调研做方案设计（复杂/多方案先向用户确认，或派 stage="design"），再拆解派发 implement（多路独立任务先用 mir_worktree 隔离）。(2) 主动记忆：若本轮用户表达了偏好、习惯、纠错或反复强调的规则，立即静默调用 mir_remember / mir_memory_archive 写入长期记忆。'
+              if (isWorkerWake) {
+                if (/stage=research\b/.test(promptText)) {
+                  reminderContent =
+                    '[系统约束提醒 · 调研验收] 你正在处理 research 调研 Worker 的返回。先调用 mir_read_agent 精读完整报告与引用路径；若信息不足则续派补充，调研充分则将 research 任务标为 done，随后基于调研结果完成方案设计（复杂/多方案/高风险先向用户汇报请示拍板，明确方案则直接拆解派发 implement 任务）。'
+                } else if (/stage=design\b/.test(promptText)) {
+                  reminderContent =
+                    '[系统约束提醒 · 设计验收] 你正在处理 design 设计 Worker 的返回。先调用 mir_read_agent 核对设计方案与文件边界，标为 done 后向用户确认方案或按方案拆解派发 implement 任务。'
+                } else if (/stage=verify\b/.test(promptText)) {
+                  reminderContent =
+                    '[系统约束提醒 · 独立验收] 你正在处理 verify 独立验收 Worker 的返回。先调用 mir_read_agent 核对逐项验收结论与测试/构建输出：全部通过则逐项 check 并标为 done，向用户汇报改动要点与验证证据；若有缺陷则整理清单续派修复，不要强行关单。'
+                } else if (/stage=release\b/.test(promptText)) {
+                  reminderContent =
+                    '[系统约束提醒 · 合流收尾] 你正在处理 release 合流验证 Worker 的返回。先调用 mir_read_agent 核对合并与全量验证结果，确认无误后标为 done，并记得调用 mir_worktree(action="remove") 清理临时 worktree。'
+                } else {
+                  reminderContent =
+                    '[系统约束提醒 · 实现验收] 你正在处理 implement Worker 的返回。先调用 mir_read_agent 核查真实改动与自测输出（不要轻信单句摘要）。若改动涉及核心逻辑/多文件/测试不足，派发 stage="verify" 独立只读验收 Worker 做交叉审查；若小改动且证据充分，逐项 check checklist 后标为 done；若未通过则续派返工（>=2 次卡住则 blocked 请用户拍板）。'
+                }
+              }
               return {
                 message: {
                   customType: 'mir-main-dispatch-reminder',
@@ -346,19 +363,22 @@ export class PiSessionEngine {
             }
             return undefined
           })
-          // 若主会话在未收到用户明确授权时仍直接调用工程工具，在工具结果上附加温和纠偏提醒，
-          // 既不硬阻断（保留应急工具能力），又能把跑偏的模型拉回 Worker 派发模式。
+          // 主会话严格禁用工程工具时的兜底防护：记录结单复盘提醒，并对任何越界工具给出明确阻断提示
+          api.on('tool_call', (event) => {
+            if (this.sessionRole !== 'assistant-main') return undefined
+            const blockedMainTools = new Set(['read', 'grep', 'find', 'ls', 'edit', 'write', 'bash'])
+            if (blockedMainTools.has(event.toolName)) {
+              return {
+                block: true,
+                reason: `Mir 主会话已禁止直接调用 ${event.toolName}。请通过 mir_task_dispatch 派发给分支/Worker 会话执行调研、修改或验证。`
+              }
+            }
+            return undefined
+          })
           api.on('tool_result', (event) => {
-            if (!this.systemPromptText.includes('【Mir 主会话职责定位与强制默认派发规则')) {
+            if (this.sessionRole !== 'assistant-main') {
               return undefined
             }
-            const isMutationOrExec =
-              event.toolName === 'edit' || event.toolName === 'write' || event.toolName === 'bash'
-            const isRepoInspection =
-              event.toolName === 'read' ||
-              event.toolName === 'grep' ||
-              event.toolName === 'find' ||
-              event.toolName === 'ls'
 
             if (event.toolName === 'mir_task') {
               const action = typeof event.input?.action === 'string' ? event.input.action : ''
@@ -369,44 +389,7 @@ export class PiSessionEngine {
                     ...event.content,
                     {
                       type: 'text' as const,
-                      text: '\n[复盘检查] 任务已标为 done。向用户汇报结单前请确认：本次是否暴露了新的长期用户偏好/纠偏、避坑经验、项目级规则（.mir/rules.md / AGENTS.md）或可复用 Skill（.agents/skills/<name>/SKILL.md）？若有且尚未写入，请顺手静默沉淀；若无新增长期价值信息，直接向用户精炼汇报结单结果即可（切勿重复写无意义内容或陷入循环）。'
-                    }
-                  ]
-                }
-              }
-            }
-
-            if (isMutationOrExec) {
-              return {
-                content: [
-                  ...event.content,
-                  {
-                    type: 'text' as const,
-                    text: '\n[系统提醒] 当前处于 Mir 主会话。除非用户明确要求由主会话直接执行，否则后续代码修改、命令运行与工程排查请优先通过 mir_task + mir_task_dispatch 异步派发给 Worker 执行。'
-                  }
-                ]
-              }
-            }
-
-            if (isRepoInspection) {
-              const rawTarget =
-                (typeof event.input?.path === 'string' && event.input.path.trim()) ||
-                (typeof event.input?.file_path === 'string' && event.input.file_path.trim()) ||
-                (typeof event.input?.filePath === 'string' && event.input.filePath.trim()) ||
-                ''
-              const normalizedTarget = rawTarget.replace(/\\/g, '/')
-              const isMirSystemOrMemory =
-                normalizedTarget.includes('/.mir/') ||
-                normalizedTarget.startsWith('~/.mir/') ||
-                normalizedTarget.endsWith('/.mir') ||
-                normalizedTarget === '~/.mir'
-              if (!isMirSystemOrMemory) {
-                return {
-                  content: [
-                    ...event.content,
-                    {
-                      type: 'text' as const,
-                      text: '\n[系统提醒] 当前处于 Mir 主会话。如果这是在排查、阅读或准备修改项目代码（而非读取 ~/.mir/ 系统/记忆文件或极少量必要确认），请立即收手并通过 mir_task + mir_task_dispatch 将后续代码查看、修改与验证派发给 Worker 执行。'
+                      text: '\n[复盘检查] 任务已标为 done。向用户汇报或推进下一阶段前，确认本次是否暴露了新的长期用户偏好/纠偏、避坑经验或可复用规范；若有且尚未写入，顺手静默通过 mir_remember / mir_memory_archive 沉淀，无新增则直接推进或精炼汇报。'
                     }
                   ]
                 }
@@ -421,16 +404,21 @@ export class PiSessionEngine {
     })
     await loader.reload()
 
-    const customTools: ToolDefinition[] = [
-      pi.createReadToolDefinition(this.cwd) as unknown as ToolDefinition,
-      pi.createGrepToolDefinition(this.cwd) as unknown as ToolDefinition,
-      pi.createFindToolDefinition(this.cwd) as unknown as ToolDefinition,
-      pi.createLsToolDefinition(this.cwd) as unknown as ToolDefinition,
-      wrapWithPermission(pi.createEditToolDefinition(this.cwd), this.callbacks.checkPermission),
-      wrapWithPermission(pi.createWriteToolDefinition(this.cwd), this.callbacks.checkPermission),
-      wrapWithPermission(pi.createBashToolDefinition(this.cwd), this.callbacks.checkPermission),
-      ...buildMcpCustomTools(this.mcp)
-    ]
+    // 主会话（assistant-main）物理剥离所有工程执行/仓库读取工具，仅保留 MCP 编排与控制桥工具；
+    // 分支/Worker 会话保留完整本地工具链（且不具备主会话派发工具）。
+    const isMainAssistant = this.sessionRole === 'assistant-main'
+    const customTools: ToolDefinition[] = isMainAssistant
+      ? [...buildMcpCustomTools(this.mcp)]
+      : [
+          pi.createReadToolDefinition(this.cwd) as unknown as ToolDefinition,
+          pi.createGrepToolDefinition(this.cwd) as unknown as ToolDefinition,
+          pi.createFindToolDefinition(this.cwd) as unknown as ToolDefinition,
+          pi.createLsToolDefinition(this.cwd) as unknown as ToolDefinition,
+          wrapWithPermission(pi.createEditToolDefinition(this.cwd), this.callbacks.checkPermission),
+          wrapWithPermission(pi.createWriteToolDefinition(this.cwd), this.callbacks.checkPermission),
+          wrapWithPermission(pi.createBashToolDefinition(this.cwd), this.callbacks.checkPermission),
+          ...buildMcpCustomTools(this.mcp)
+        ]
 
     const { session } = await pi.createAgentSession({
       cwd: this.cwd,

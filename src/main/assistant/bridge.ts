@@ -14,8 +14,9 @@ import http from 'node:http'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { McpServer } from '@agentclientprotocol/sdk'
-import type { AcpEvent } from '../../shared/acp'
+import type { AcpEvent, AcpSessionRole } from '../../shared/acp'
 import type { AssistantCommandRequest, AssistantCommandResult } from '../../shared/assistant'
+import type { AssistantTaskStage } from '../../shared/assistantTasks'
 import type { ScheduleCreateInput, ScheduleKind, ScheduleUpdateInput } from '../../shared/schedules'
 import { getAcpConfig } from '../acp/config'
 import { searchChatItems } from '../acp/chatStore'
@@ -100,7 +101,8 @@ import {
   readAgentConversation,
   shutdownTaskCoordinator
 } from './taskCoordinator'
-import { TASK_STATUSES, TaskStoreError } from './taskStore'
+import { TASK_STAGES, TASK_STATUSES, TaskStoreError } from './taskStore'
+import { createManagedWorktree, listManagedWorktrees, removeManagedWorktree } from './worktree'
 import {
   createSchedule,
   deleteSchedule,
@@ -127,6 +129,29 @@ import {
   showBrowserTarget,
   shutdownBrowserInspector
 } from './browserInspector'
+
+const MAIN_DISALLOWED_TOOLS = new Set([
+  'mir_terminal_exec',
+  'mir_terminal_close',
+  'mir_git',
+  'mir_spawn_agent',
+  'mir_ask_agent'
+])
+
+const WORKER_DISALLOWED_TOOLS = new Set([
+  'mir_task_dispatch',
+  'mir_worktree'
+])
+
+function toolsForRole(role: string): ToolDescriptor[] {
+  if (role === 'assistant-main') {
+    return TOOLS.filter((t) => !MAIN_DISALLOWED_TOOLS.has(t.name))
+  }
+  if (role === 'assistant-branch' || role === 'worker') {
+    return TOOLS.filter((t) => !WORKER_DISALLOWED_TOOLS.has(t.name))
+  }
+  return TOOLS
+}
 
 interface ToolDescriptor {
   name: string
@@ -602,6 +627,17 @@ const TOOLS: ToolDescriptor[] = [
         scope: { type: 'string', enum: ['active', 'all', 'history'], description: 'action=list 时的范围，默认 active' },
         goal: { type: 'string', description: '任务目标（create 时必填）' },
         acceptance: { type: 'string', description: '验收标准' },
+        stage: {
+          type: 'string',
+          enum: ['research', 'design', 'implement', 'verify', 'release'],
+          description: '任务阶段：research（只读调研）/ design（方案设计）/ implement（实现）/ verify（独立只读验收）/ release（合流验证发布）'
+        },
+        parentTaskId: { type: 'string', description: '可选父任务 ID，用于关联同一需求下的调研/设计/实现/验收子任务' },
+        targetFiles: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '声明该任务允许修改的文件或目录边界（用于并行冲突约束与验收核对）'
+        },
         executorAgentId: { type: 'string', description: '目标 Agent ID，默认 mir-harness' },
         executorSessionId: { type: 'string', description: '绑定已有 Worker 会话 ID' },
         executorCwd: { type: 'string', description: 'Worker 工作目录绝对路径' },
@@ -627,13 +663,29 @@ const TOOLS: ToolDescriptor[] = [
   {
     name: 'mir_task_dispatch',
     description:
-      '【推荐】异步派发任务给专业 Worker ACP 会话（不阻塞当前对话）。执行前自动做工作区/忙碌状态/依赖 queueToken 预检；发送后立即返回并由后台监听 Worker 结束（prompt-end）自动唤醒 Mir 助手验收，支持多 Worker 并发。同仓库多个可独立拆分的任务默认并行派发（各自绑定独立 git worktree 目录作为 cwd，并在 docs/parallel-coordination.md 锁定互不重叠的文件边界、各自 commit 且不改版本号/不打 tag/不 push main）；仅在存在强前后依赖或必须修改同一组强耦合文件时才用 dependsOn 串行。',
+      '【推荐】异步派发任务给专业 Worker ACP 会话（不阻塞当前对话）。支持指定 stage（research/design/implement/verify/release）、parentTaskId 与 targetFiles 文件边界；执行前自动做工作区/忙碌状态/依赖 queueToken 预检，发送后立即返回并由后台监听 Worker 结束（prompt-end）自动唤醒 Mir 主会话按阶段验收。同仓库多个可独立拆分的任务默认并行派发（先用 mir_worktree 创建独立 worktree 目录作为 cwd，再锁定互不重叠的 targetFiles）。',
     inputSchema: {
       type: 'object',
       properties: {
         taskId: { type: 'string', description: '已有任务 ID；不传则自动创建新任务' },
         goal: { type: 'string', description: '未传 taskId 时的任务目标' },
         acceptance: { type: 'string', description: '未传 taskId 时的验收标准' },
+        stage: {
+          type: 'string',
+          enum: ['research', 'design', 'implement', 'verify', 'release'],
+          description: '未传 taskId 时的任务阶段（默认 implement）'
+        },
+        parentTaskId: { type: 'string', description: '未传 taskId 时关联的父任务 ID' },
+        targetFiles: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '未传 taskId 时声明该任务负责的文件/目录边界'
+        },
+        checklist: {
+          type: 'array',
+          description: '未传 taskId 时的任务检查清单（字符串数组或 {text, done} 数组）',
+          items: { type: 'object' }
+        },
         dependsOn: { type: 'array', items: { type: 'string' }, description: '仅在存在强前后依赖或修改强耦合文件时填写前置依赖 taskId；独立任务请勿无故串行' },
         sessionId: { type: 'string', description: '目标 Worker 会话 ID（不传则按 agentId + cwd 自动新建会话）' },
         agentId: { type: 'string', description: 'Agent ID，如 pi / mir-harness / deepseek-harness' },
@@ -643,6 +695,25 @@ const TOOLS: ToolDescriptor[] = [
         queueToken: { type: 'string', description: '若任务含 dependsOn，必须传入就绪通知里的 queueToken' }
       },
       required: ['prompt']
+    }
+  },
+  {
+    name: 'mir_worktree',
+    description:
+      '管理并行开发所需的 Git Worktree 隔离目录（主会话专用受控工具，无需 bash/git）：create（创建 /tmp/mir-wt-<repo>-<slug> 与 feat/<slug> 分支，并自动软链 node_modules）、list（列出当前仓库所有 worktree）、remove（清理指定 worktree 及临时分支）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['create', 'list', 'remove'] },
+        repoPath: { type: 'string', description: '主仓库绝对路径' },
+        slug: { type: 'string', description: 'action=create 时必填，action=remove 时可选（如 ui-fix）' },
+        baseBranch: { type: 'string', description: 'action=create 时可选基线分支/commit，默认 HEAD' },
+        symlinkNodeModules: { type: 'boolean', description: 'action=create 时是否自动软链主仓库 node_modules，默认 true' },
+        worktreePath: { type: 'string', description: 'action=remove 时可选 worktree 绝对路径' },
+        deleteBranch: { type: 'boolean', description: 'action=remove 时是否顺带删除 feat/* 分支，默认 true' },
+        force: { type: 'boolean', description: 'action=remove 时是否强制移除，默认 false' }
+      },
+      required: ['action', 'repoPath']
     }
   },
   {
@@ -1435,9 +1506,16 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
             return okText(listTasksForMcp('active', taskId))
           }
           if (action === 'create') {
+            const stageRaw = strArg(args, 'stage')
+            const stage = stageRaw && TASK_STAGES.includes(stageRaw as AssistantTaskStage)
+              ? (stageRaw as AssistantTaskStage)
+              : undefined
             const created = store.createTask({
               goal: strArg(args, 'goal'),
               acceptance: strArg(args, 'acceptance') || undefined,
+              stage,
+              parentTaskId: strArg(args, 'parentTaskId') || null,
+              targetFiles: Array.isArray(args.targetFiles) ? (args.targetFiles as string[]) : undefined,
               executorAgentId: strArg(args, 'executorAgentId') || undefined,
               executorSessionId: strArg(args, 'executorSessionId') || null,
               executorCwd: strArg(args, 'executorCwd') || null,
@@ -1457,9 +1535,16 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
             return okText({ ok: true, task: store.toView(updated) })
           }
           if (action === 'update') {
+            const stageRaw = strArg(args, 'stage')
+            const stage = stageRaw && TASK_STAGES.includes(stageRaw as AssistantTaskStage)
+              ? (stageRaw as AssistantTaskStage)
+              : undefined
             const updated = store.updateTask(taskId, {
               ...(typeof args.goal === 'string' ? { goal: args.goal } : {}),
               ...(typeof args.acceptance === 'string' ? { acceptance: args.acceptance } : {}),
+              ...(stage ? { stage } : {}),
+              ...(args.parentTaskId !== undefined ? { parentTaskId: strArg(args, 'parentTaskId') || null } : {}),
+              ...(Array.isArray(args.targetFiles) ? { targetFiles: args.targetFiles as string[] } : {}),
               ...(typeof args.executorAgentId === 'string' ? { executorAgentId: args.executorAgentId } : {}),
               ...(args.executorSessionId !== undefined ? { executorSessionId: strArg(args, 'executorSessionId') || null } : {}),
               ...(args.executorCwd !== undefined ? { executorCwd: strArg(args, 'executorCwd') || null } : {}),
@@ -1499,10 +1584,18 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
         }
       }
       case 'mir_task_dispatch': {
+        const stageRaw = strArg(args, 'stage')
+        const stage = stageRaw && TASK_STAGES.includes(stageRaw as AssistantTaskStage)
+          ? (stageRaw as AssistantTaskStage)
+          : undefined
         const res = await dispatchAssistantTask({
           taskId: strArg(args, 'taskId') || undefined,
           goal: strArg(args, 'goal') || undefined,
           acceptance: strArg(args, 'acceptance') || undefined,
+          stage,
+          parentTaskId: strArg(args, 'parentTaskId') || undefined,
+          targetFiles: Array.isArray(args.targetFiles) ? (args.targetFiles as string[]) : undefined,
+          checklist: args.checklist,
           dependsOn: Array.isArray(args.dependsOn) ? (args.dependsOn as string[]) : undefined,
           sessionId: strArg(args, 'sessionId') || undefined,
           agentId: strArg(args, 'agentId') || undefined,
@@ -1512,6 +1605,38 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
           queueToken: strArg(args, 'queueToken') || undefined
         })
         return okText(res)
+      }
+      case 'mir_worktree': {
+        const action = strArg(args, 'action')
+        const repoPath = strArg(args, 'repoPath')
+        if (!repoPath) return errText('缺少 repoPath')
+        if (action === 'list') {
+          return okText({ ok: true, worktrees: await listManagedWorktrees(repoPath) })
+        }
+        if (action === 'create') {
+          const slug = strArg(args, 'slug')
+          if (!slug) return errText('action=create 需要传 slug')
+          return okText(
+            await createManagedWorktree({
+              repoPath,
+              slug,
+              baseBranch: strArg(args, 'baseBranch') || undefined,
+              symlinkNodeModules: boolArg(args, 'symlinkNodeModules')
+            })
+          )
+        }
+        if (action === 'remove') {
+          return okText(
+            await removeManagedWorktree({
+              repoPath,
+              worktreePath: strArg(args, 'worktreePath') || undefined,
+              slug: strArg(args, 'slug') || undefined,
+              deleteBranch: boolArg(args, 'deleteBranch'),
+              force: boolArg(args, 'force')
+            })
+          )
+        }
+        return errText(`未知 mir_worktree 操作：${action}`)
       }
       case 'mir_read_agent': {
         const sessionId = strArg(args, 'sessionId')
@@ -1900,9 +2025,10 @@ export async function ensureAssistantBridge(): Promise<void> {
       }
 
       const url = new URL(req.url || '/', 'http://127.0.0.1')
+      const callerRole = String(req.headers['x-mir-role'] || '')
       if (req.method === 'GET' && url.pathname === '/tools') {
         res.writeHead(200, { 'content-type': 'application/json' })
-        res.end(JSON.stringify({ ok: true, data: TOOLS }))
+        res.end(JSON.stringify({ ok: true, data: toolsForRole(callerRole) }))
         return
       }
 
@@ -1912,7 +2038,23 @@ export async function ensureAssistantBridge(): Promise<void> {
             name?: string
             arguments?: Record<string, unknown>
           }
-          const result = await executeTool(body.name || '', body.arguments || {})
+          const toolName = body.name || ''
+          const allowed = toolsForRole(callerRole).some((t) => t.name === toolName)
+          if (!allowed && callerRole) {
+            res.writeHead(200, { 'content-type': 'application/json' })
+            res.end(
+              JSON.stringify({
+                ok: true,
+                data: errText(
+                  callerRole === 'assistant-main'
+                    ? `工具 ${toolName} 已在 Mir 主会话禁用。主会话只负责调研/设计/派发/验收，请通过 mir_task_dispatch 派发给分支 Worker 会话执行，或使用 mir_worktree 管理隔离工作区。`
+                    : `工具 ${toolName} 仅限 Mir 主会话编排使用，当前分支/Worker 会话不可调用。`
+                )
+              })
+            )
+            return
+          }
+          const result = await executeTool(toolName, body.arguments || {})
           res.writeHead(200, { 'content-type': 'application/json' })
           res.end(JSON.stringify({ ok: true, data: result }))
         } catch (err) {
@@ -1941,7 +2083,7 @@ export async function ensureAssistantBridge(): Promise<void> {
   })
 }
 
-export async function getMirControlMcpServer(role: 'assistant-main' | 'assistant-branch' | 'worker' = 'assistant-branch'): Promise<McpServer> {
+export async function getMirControlMcpServer(role: AcpSessionRole = 'assistant-branch'): Promise<McpServer> {
   await ensureAssistantBridge()
   const shimPath = join(app.getAppPath(), 'out/main/assistant-mcp/index.js')
   return {

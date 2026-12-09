@@ -17,6 +17,7 @@ import type { AcpEvent, AcpPromptMeta, AgentMonitorEntry } from '../../shared/ac
 import type {
   AssistantAttention,
   AssistantTasksSnapshot,
+  AssistantTaskStage,
   AssistantTaskStatus,
   AssistantTaskView
 } from '../../shared/assistantTasks'
@@ -425,7 +426,13 @@ async function onAcpEvent(event: AcpEvent): Promise<void> {
       if (!cancelled && now - prevAt < WORKER_IDLE_THROTTLE_MS) continue
       lastWakeAt.set(throttleKey, now)
 
-      const wakeText = buildWorkerIdleText(task.taskId, task.goal, event.sessionId, event.stopReason, event.error, replySnippet)
+      const wakeText = buildWorkerIdleText(
+        task,
+        event.sessionId,
+        event.stopReason,
+        event.error,
+        replySnippet
+      )
       o.enqueue({
         kind: 'assistant_wake',
         dedupeKey: `worker_idle:${task.taskId}:${event.sessionId}:${Math.floor(now / 1000)}`,
@@ -522,17 +529,20 @@ async function onAcpEvent(event: AcpEvent): Promise<void> {
 }
 
 function buildWorkerIdleText(
-  taskId: string,
-  goal: string,
+  task: Pick<AssistantTaskView, 'taskId' | 'goal' | 'acceptance' | 'stage' | 'parentTaskId' | 'targetFiles'>,
   sessionId: string,
   stopReason: string | undefined,
   error: string | undefined,
   replySnippet: string
 ): string {
+  const stage = task.stage ?? 'implement'
   const lines = [
     stopReason === 'cancelled' ? '[Worker 已取消]' : '[Worker 空闲通知]',
-    `taskId=${taskId} | workerSessionId=${sessionId}`,
-    `任务目标：${goal}`,
+    `taskId=${task.taskId} | stage=${stage} | workerSessionId=${sessionId}`,
+    `任务目标：${task.goal}`,
+    ...(task.acceptance ? [`验收标准：${task.acceptance}`] : []),
+    ...(task.parentTaskId ? [`父任务：${task.parentTaskId}`] : []),
+    ...(task.targetFiles?.length ? [`文件边界：${task.targetFiles.join(', ')}`] : []),
     `结束原因：${error ? `error (${error})` : stopReason ?? 'end_turn'}`
   ]
   if (replySnippet) {
@@ -540,9 +550,34 @@ function buildWorkerIdleText(
   }
   if (stopReason === 'cancelled') {
     lines.push('用户手动中止了该 Worker 的执行。请先用 mir_read_agent 查看进度，向用户说明现状并等待指示，不要擅自重启或改派。')
-  } else {
-    lines.push('请调用 mir_read_agent 查看该 Worker 完整输出与文件变更，核对验收标准后：已完成则先做一次简短复盘（仅当暴露新长期偏好、避坑经验或可复用规范/Skill 时静默沉淀到记忆或项目 Rule/Skill，无新增则跳过），再用 mir_task 标为 done 并向用户汇报；需要补充工作则用 mir_task_dispatch 续派；遇卡点则标为 blocked 并请用户拍板。')
+    return lines.join('\n')
   }
+
+  lines.push('请先调用 mir_read_agent 查看该 Worker 完整输出与过程记录，切勿只凭摘要做判断：')
+  if (stage === 'research') {
+    lines.push(
+      '- 【调研阶段（research）收口引导】：核实调研报告是否给出精确文件路径、行号/符号、根因与影响面。若信息仍不足可继续追问或续派调研；调研充分则先将本调研任务标为 done（勾选 checklist），随后由你基于调研结论做方案设计与任务拆解（简单明确直接派发 implement；复杂/多方案/高风险先向用户汇报调研结论与方案请用户确认，或派发 design 任务）。'
+    )
+  } else if (stage === 'design') {
+    lines.push(
+      '- 【设计阶段（design）收口引导】：审阅设计方案是否可执行、文件边界是否清晰、风险是否评估到位。方案完备则先将本设计任务标为 done，再视复杂度向用户汇报方案拍板，或拆解为并行/串行的 implement 任务派发出去。'
+    )
+  } else if (stage === 'verify') {
+    lines.push(
+      '- 【独立验收阶段（verify）收口引导】：核对验收 Worker 的逐项检查结果与实际测试/构建输出。若全部通过，将对应 implement 任务与本 verify 任务逐项勾选 checklist 并标为 done，然后向用户汇报改动要点与验证证据；若发现缺陷/未通过项，保持或回退对应实现任务并整理问题清单续派修复，不要强行关单。'
+    )
+  } else if (stage === 'release') {
+    lines.push(
+      '- 【合流发布阶段（release）收口引导】：核对分支合并结果、全量构建/测试输出与工作区状态。确认无误后将本任务标为 done，并调用 mir_worktree(action="remove") 清理临时 worktree，最后向用户汇报总验收结果。'
+    )
+  } else {
+    lines.push(
+      '- 【实现阶段（implement）收口引导】：对照 acceptance 与 targetFiles 核查 Worker 真实产出与自测证据。若改动涉及多文件/核心逻辑/未充分自测，建议新派一个只读独立验收任务（stage="verify"）做交叉审查与回归测试；若属明确小改动且自测证据充分，可直接逐项 check 后标为 done；若有遗漏或失败，直接续派当前 Worker 返工（连续返工 >= 2 次仍卡住时标为 blocked 请用户拍板）。'
+    )
+  }
+  lines.push(
+    '注意：准备将任务标为 done 前，仅当确实暴露了新的长期偏好、用户纠偏、避坑经验或可复用规范时，才顺手静默写入记忆/规则，无新增则直接结单。'
+  )
   return lines.join('\n')
 }
 
@@ -754,6 +789,9 @@ export interface DispatchTaskParams {
   taskId?: string
   goal?: string
   acceptance?: string
+  stage?: AssistantTaskStage
+  parentTaskId?: string
+  targetFiles?: string[]
   checklist?: unknown
   dependsOn?: string[]
   agentId?: string
@@ -788,6 +826,9 @@ export async function dispatchAssistantTask(params: DispatchTaskParams): Promise
     const created = s.createTask({
       goal,
       acceptance: params.acceptance,
+      stage: params.stage,
+      parentTaskId: params.parentTaskId?.trim() || null,
+      targetFiles: params.targetFiles,
       checklist: params.checklist,
       dependsOn: params.dependsOn,
       executorAgentId: params.agentId?.trim() || 'mir-harness',
@@ -936,7 +977,7 @@ export async function dispatchAssistantTask(params: DispatchTaskParams): Promise
     task: s.toView(updated),
     sessionId: targetSessionId,
     requestId,
-    message: `已异步派发任务 ${taskId} 至 ${targetAgentId}（会话 ${targetSessionId}）。请简明向用户说明安排并结束当前轮次，系统会在 Worker 完成后自动唤醒你验收。`
+    message: `已异步派发任务 ${taskId}（stage=${updated.stage ?? 'implement'}）至 ${targetAgentId}（会话 ${targetSessionId}）。请简明向用户说明阶段安排并结束当前轮次，系统会在 Worker 完成后自动唤醒你。`
   }
 }
 

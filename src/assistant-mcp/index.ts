@@ -15,6 +15,7 @@ interface JsonRpcRequest {
 
 const CONTROL_URL = (process.env.MIR_CONTROL_URL || '').replace(/\/$/, '')
 const CONTROL_TOKEN = process.env.MIR_CONTROL_TOKEN || ''
+const SESSION_ROLE = process.env.MIR_SESSION_ROLE || ''
 
 function send(msg: unknown): void {
   process.stdout.write(`${JSON.stringify(msg)}\n`)
@@ -32,12 +33,16 @@ function sendError(id: number | string | null | undefined, code: number, message
 
 async function callBridge<T = unknown>(path: string, method: 'GET' | 'POST', body?: unknown): Promise<T> {
   if (!CONTROL_URL) throw new Error('MIR_CONTROL_URL 未配置')
+  const headers: Record<string, string> = {
+    'content-type': 'application/json',
+    'x-mir-token': CONTROL_TOKEN
+  }
+  if (SESSION_ROLE) {
+    headers['x-mir-role'] = SESSION_ROLE
+  }
   const res = await fetch(`${CONTROL_URL}${path}`, {
     method,
-    headers: {
-      'content-type': 'application/json',
-      'x-mir-token': CONTROL_TOKEN
-    },
+    headers,
     body: body !== undefined ? JSON.stringify(body) : undefined
   })
   const payload = (await res.json()) as { ok?: boolean; data?: T; error?: string }

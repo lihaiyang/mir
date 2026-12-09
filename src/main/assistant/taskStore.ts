@@ -26,6 +26,7 @@ import type {
   AssistantTask,
   AssistantTaskFailure,
   AssistantTaskResolution,
+  AssistantTaskStage,
   AssistantTaskStatus,
   AssistantTaskTurnSummary,
   AssistantTaskView,
@@ -40,6 +41,7 @@ export const TASK_STATUSES: readonly AssistantTaskStatus[] = [
   'failed',
   'cancelled'
 ]
+export const TASK_STAGES: readonly AssistantTaskStage[] = ['research', 'design', 'implement', 'verify', 'release']
 export const TERMINAL_STATUSES: readonly AssistantTaskStatus[] = ['done', 'failed', 'cancelled']
 export const ACTIVE_STATUSES: readonly AssistantTaskStatus[] = ['open', 'working', 'blocked']
 
@@ -275,9 +277,32 @@ export function checklistCloseCheck(
 /* TaskStore                                                                  */
 /* -------------------------------------------------------------------------- */
 
+function normalizeStage(raw: unknown): AssistantTaskStage {
+  return typeof raw === 'string' && TASK_STAGES.includes(raw as AssistantTaskStage)
+    ? (raw as AssistantTaskStage)
+    : 'implement'
+}
+
+function normalizeTargetFiles(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const item of raw) {
+    const val = asString(item)
+    if (!val || seen.has(val)) continue
+    seen.add(val)
+    out.push(clipText(val, 240))
+    if (out.length >= 60) break
+  }
+  return out
+}
+
 export interface CreateTaskInput {
   goal: string
   acceptance?: string
+  stage?: AssistantTaskStage
+  parentTaskId?: string | null
+  targetFiles?: string[]
   executorAgentId?: string
   executorSessionId?: string | null
   executorCwd?: string | null
@@ -359,6 +384,9 @@ export class TaskStore {
       taskId,
       goal: asString(obj.goal) || '(未填写目标)',
       acceptance: typeof obj.acceptance === 'string' ? obj.acceptance : '',
+      stage: normalizeStage(obj.stage),
+      parentTaskId: typeof obj.parentTaskId === 'string' && obj.parentTaskId.trim() ? obj.parentTaskId.trim() : null,
+      targetFiles: normalizeTargetFiles(obj.targetFiles),
       status,
       waitingOn: (obj.waitingOn as AssistantWaitingOn) || WAITING_ON_BY_STATUS[status],
       executorAgentId: asString(obj.executorAgentId) || 'mir-harness',
@@ -617,6 +645,10 @@ export class TaskStore {
     const at = Date.now()
     const taskId = `task_${at.toString(36)}_${randomUUID().replace(/-/g, '').slice(0, 6)}`
     const dependsOn = input.dependsOn !== undefined ? this.validateDependencies(taskId, input.dependsOn) : []
+    const parentTaskId = asString(input.parentTaskId) || null
+    if (parentTaskId && !this.findKnownTask(parentTaskId)) {
+      throw new TaskStoreError('parent_missing', `父任务不存在：${parentTaskId}`)
+    }
     const checklist =
       input.checklist !== undefined
         ? parseChecklistInput(input.checklist).map((i) => ({ text: i.text, done: i.done }))
@@ -626,6 +658,9 @@ export class TaskStore {
       taskId,
       goal: clipText(goal, 1000),
       acceptance: typeof input.acceptance === 'string' ? input.acceptance.trim() : '',
+      stage: normalizeStage(input.stage),
+      parentTaskId,
+      targetFiles: normalizeTargetFiles(input.targetFiles),
       status: 'open',
       waitingOn: 'assistant',
       executorAgentId: asString(input.executorAgentId) || 'mir-harness',
@@ -660,6 +695,9 @@ export class TaskStore {
     patch: {
       goal?: string
       acceptance?: string
+      stage?: AssistantTaskStage
+      parentTaskId?: string | null
+      targetFiles?: string[]
       executorAgentId?: string
       executorSessionId?: string | null
       executorCwd?: string | null
@@ -702,6 +740,18 @@ export class TaskStore {
       task.goal = clipText(goal, 1000)
     }
     if (patch.acceptance !== undefined) task.acceptance = String(patch.acceptance).trim()
+    if (patch.stage !== undefined) task.stage = normalizeStage(patch.stage)
+    if (patch.parentTaskId !== undefined) {
+      const nextParent = patch.parentTaskId ? asString(patch.parentTaskId) : null
+      if (nextParent === taskId) {
+        throw new TaskStoreError('parent_self', '任务的 parentTaskId 不能指向自身')
+      }
+      if (nextParent && !this.findKnownTask(nextParent)) {
+        throw new TaskStoreError('parent_missing', `父任务不存在：${nextParent}`)
+      }
+      task.parentTaskId = nextParent
+    }
+    if (patch.targetFiles !== undefined) task.targetFiles = normalizeTargetFiles(patch.targetFiles)
     if (patch.executorAgentId !== undefined) task.executorAgentId = asString(patch.executorAgentId) || task.executorAgentId
     if (patch.executorSessionId !== undefined) task.executorSessionId = patch.executorSessionId ? asString(patch.executorSessionId) : null
     if (patch.executorCwd !== undefined) task.executorCwd = patch.executorCwd ? asString(patch.executorCwd) : null

@@ -117,14 +117,11 @@
         </div>
       </div>
 
-      <div v-else-if="!paneTree" class="no-tabs-hint">
-        <div class="empty-icon"><Icon name="terminal" :size="28" /></div>
-        <p>{{ $t('centerPane.noTabs') }}</p>
-        <div class="no-tabs-actions">
-          <button class="btn-primary" @click="createTab('terminal')" :aria-label="$t('centerPane.newTab')"><Icon name="plus" :size="13" /> {{ $t('centerPane.newTab') }}</button>
-          <button class="btn-secondary" @click="createAgentSession" :aria-label="$t('tab.newAgentSession')"><Icon name="robot" :size="13" /> {{ $t('tab.newAgentSession') }}</button>
-        </div>
-      </div>
+      <EmptyPaneHint
+        v-else-if="!paneTree"
+        :project-id="activeProject.id"
+        offset-titlebar
+      />
     </template>
   </div>
 </template>
@@ -137,13 +134,12 @@ import { useWebPageStore, standaloneNavBus } from '../../stores/webPages'
 import { useBrowserStore } from '../../stores/browser'
 import { useRemoteStore } from '../../stores/remote'
 import { useSettingsStore } from '../../stores/settings'
-import { useTabStore, type TabType, type TreeNode } from '../../stores/tabs'
-import { useAcpStore } from '../../stores/acp'
-import { openSettings } from '../../composables/useGlobalActions'
+import { useTabStore, type TreeNode } from '../../stores/tabs'
 import { matchesShortcut } from '../../utils'
 import { startDragShield, endDragShield } from '../../utils/dragShield'
 import { getTabType, getActiveGlobalViewId, getMountedGlobalViews, setActiveGlobalViewId } from '../../plugins/registries'
 import PaneGroup from './PaneGroup.vue'
+import EmptyPaneHint from './EmptyPaneHint.vue'
 import BrowserTab from './BrowserTab.vue'
 import BrowserPanel from './BrowserPanel.vue'
 import RemotePanel from './RemotePanel.vue'
@@ -156,7 +152,6 @@ const browserStore = useBrowserStore()
 const remoteStore = useRemoteStore()
 const settingsStore = useSettingsStore()
 const tabStore = useTabStore()
-const acpStore = useAcpStore()
 
 const activeGlobalViewId = computed(() => getActiveGlobalViewId())
 const mountedGlobalViews = computed(() => getMountedGlobalViews())
@@ -525,31 +520,6 @@ onUnmounted(() => {
   endDragShield()
 })
 
-async function createTab(type: TabType) {
-  if (!activeProject.value) return
-  await tabStore.addTab(activeProject.value.id, type)
-}
-
-async function createAgentSession() {
-  if (!activeProject.value) return
-  try {
-    const detail = await acpStore.startQuickSession(activeProject.value.path)
-    if (!detail) {
-      openSettings()
-      setTimeout(() => {
-        window.dispatchEvent(new CustomEvent('mir-settings-section', { detail: 'acp' }))
-      }, 30)
-      window.dispatchEvent(new CustomEvent('mir-notification', {
-        detail: { type: 'info', text: t('acp.noAgentConfigured') }
-      }))
-    }
-  } catch (err) {
-    window.dispatchEvent(new CustomEvent('mir-notification', {
-      detail: { type: 'error', text: err instanceof Error ? err.message : String(err) }
-    }))
-  }
-}
-
 async function openFolder() {
   const path = await window.electronAPI.openFolder()
   if (path) {
@@ -567,19 +537,6 @@ async function openFolder() {
   background: var(--bg-primary);
   position: relative;
   overflow: hidden;
-}
-
-.no-tabs-hint,
-.no-project-hint {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding-bottom: calc(var(--titlebar-height, 38px) + 8px);
-  color: var(--text-secondary);
-  gap: 12px;
 }
 
 .welcome-screen {
@@ -633,25 +590,6 @@ async function openFolder() {
 .welcome-sc-item .mir-icon { color: var(--text-accent); }
 .welcome-sc-item span:nth-child(2) { flex: 1; }
 .welcome-btn { margin-top: 14px; display: inline-flex; align-items: center; gap: 6px; }
-
-.empty-icon {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-faint);
-  margin-bottom: 4px;
-}
-
-.no-tabs-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.no-tabs-actions button {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
 
 .standalone-browser {
   position: absolute;

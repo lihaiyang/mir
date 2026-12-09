@@ -299,9 +299,10 @@ async function ensurePrimarySession(): Promise<string> {
 
     // 2. 应用重启后内存为空：优先从磁盘 loadSession 恢复原主会话，绝不乱建新会话
     const hist = getAcpHistory().find((h) => h.sessionId === primaryId && !h.archived)
-    if (hist) {
+    if (hist && isAssistantHistoryEntry(hist)) {
+      const mainCwd = getAssistantWorkspace()
       try {
-        const loaded = await loadSession(hist.agentId || targetAgent, hist.sessionId, hist.cwd, {
+        const loaded = await loadSession(hist.agentId || targetAgent, hist.sessionId, mainCwd, {
           role: 'assistant-main'
         })
         saveBinding({
@@ -330,7 +331,7 @@ async function ensurePrimarySession(): Promise<string> {
 
   for (const candidate of candidates) {
     try {
-      const loaded = await loadSession(targetAgent, candidate.sessionId, candidate.cwd, {
+      const loaded = await loadSession(targetAgent, candidate.sessionId, getAssistantWorkspace(), {
         role: 'assistant-main'
       })
       saveBinding({
@@ -529,7 +530,7 @@ async function handleRemoteInbound(rawText: string, channel: RemoteChannelAdapte
   if (text === '/clear') {
     const cfg = loadConfig()
     const targetAgent = activeBinding.agentId || cfg.defaultAgentId || 'mir-harness'
-    const cwd = activeBinding.cwd || getAssistantWorkspace()
+    const cwd = getAssistantWorkspace()
     const created = await createSession(targetAgent, cwd, { role: 'assistant-main' })
     saveBinding({
       sessionId: created.sessionId,

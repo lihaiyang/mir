@@ -17,6 +17,7 @@
           <span class="td-status-dot" />
           {{ statusLabel(task.status) }}
         </span>
+        <span v-if="task.stage" class="td-tag">{{ stageLabel(task.stage) }}</span>
         <span class="td-id" :title="task.taskId">{{ task.taskId }}</span>
         <span v-if="task.archived" class="td-tag">已归档</span>
         <span v-if="task.revision" class="td-tag td-tag--muted">v{{ task.revision }}</span>
@@ -77,6 +78,16 @@
           <div class="td-meta-item">
             <span class="td-meta-label">等待方</span>
             <span class="td-meta-val">{{ waitingOnLabel(task.waitingOn) }}</span>
+          </div>
+          <div v-if="task.parentTaskId" class="td-meta-item">
+            <span class="td-meta-label">父任务</span>
+            <button
+              type="button"
+              class="td-link-btn td-mono"
+              @click="$emit('select-task', task.parentTaskId)"
+            >
+              {{ task.parentTaskId }}
+            </button>
           </div>
           <div class="td-meta-item">
             <span class="td-meta-label">执行 Agent</span>
@@ -174,10 +185,12 @@
         </div>
       </section>
 
-      <!-- 验收标准 -->
-      <section v-if="task.acceptance" class="td-section">
-        <div class="td-section-title">验收标准</div>
-        <div class="td-box td-pre">{{ task.acceptance }}</div>
+      <!-- 验收标准与文件边界 -->
+      <section v-if="task.acceptance || task.targetFiles?.length" class="td-section">
+        <div v-if="task.acceptance" class="td-section-title">验收标准</div>
+        <div v-if="task.acceptance" class="td-box td-pre">{{ task.acceptance }}</div>
+        <div v-if="task.targetFiles?.length" class="td-section-title" style="margin-top: 8px">文件边界</div>
+        <div v-if="task.targetFiles?.length" class="td-box td-pre">{{ task.targetFiles.join('\n') }}</div>
       </section>
 
       <!-- Checklist 进度与明细 -->
@@ -287,6 +300,7 @@ import { computed } from 'vue'
 import type {
   AssistantAttentionKind,
   AssistantTaskResolution,
+  AssistantTaskStage,
   AssistantTaskStatus,
   AssistantTaskView,
   AssistantWaitingOn
@@ -312,6 +326,17 @@ const checklistPercent = computed(() => {
 })
 
 const reversedHistory = computed(() => [...props.task.history].reverse())
+
+function stageLabel(stage: AssistantTaskStage | undefined): string {
+  const map: Record<AssistantTaskStage, string> = {
+    research: '调研阶段',
+    design: '设计阶段',
+    implement: '实现阶段',
+    verify: '独立验收',
+    release: '合流发布'
+  }
+  return stage ? map[stage] ?? stage : ''
+}
 
 function statusLabel(status: AssistantTaskStatus): string {
   const map: Record<AssistantTaskStatus, string> = {

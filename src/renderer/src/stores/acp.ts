@@ -1067,12 +1067,17 @@ export const useAcpStore = defineStore('acp', () => {
     return useProjectStore().activeProject?.path
   }
 
-  async function createSession(agentId: string, cwd?: string, targetGroupId?: string): Promise<AcpSessionDetail> {
+  async function createSession(
+    agentId: string,
+    cwd?: string,
+    targetGroupId?: string,
+    targetProjectId?: string
+  ): Promise<AcpSessionDetail> {
     const detail = await window.electronAPI.acpCreateSession(agentId, cwd ?? defaultCwd())
     ensureSessionState(detail)
     await refreshAgents()
     void refreshHistory()
-    await openChatTab(detail.sessionId, targetGroupId)
+    await openChatTab(detail.sessionId, targetGroupId, targetProjectId)
     return detail
   }
 
@@ -1089,11 +1094,15 @@ export const useAcpStore = defineStore('acp', () => {
   }
 
   /** 在指定目录（默认当前激活项目）一键用默认 Agent 新建会话并打开聊天 Tab */
-  async function startQuickSession(cwd?: string, targetGroupId?: string): Promise<AcpSessionDetail | null> {
+  async function startQuickSession(
+    cwd?: string,
+    targetGroupId?: string,
+    targetProjectId?: string
+  ): Promise<AcpSessionDetail | null> {
     if (!initialized.value) await init()
     const agentId = resolveDefaultAgentId()
     if (!agentId) return null
-    return createSession(agentId, cwd, targetGroupId)
+    return createSession(agentId, cwd, targetGroupId, targetProjectId)
   }
 
   async function loadSession(agentId: string, sessionId: string, cwd?: string): Promise<AcpSessionDetail> {
@@ -1393,15 +1402,19 @@ export const useAcpStore = defineStore('acp', () => {
   /* ------------------------------ Tab 关联 ---------------------------- */
 
   /** 打开（或激活）某会话对应的聊天 Tab。返回被打开的 Tab。 */
-  async function openChatTab(sessionId: string, targetGroupId?: string) {
+  async function openChatTab(sessionId: string, targetGroupId?: string, targetProjectId?: string) {
     const tabStore = useTabStore()
     const projectStore = useProjectStore()
     const state = sessions.value[sessionId]
     const sessionCwd = state?.session.cwd
+    const matchedByCwd = sessionCwd
+      ? [...projectStore.projects]
+          .sort((a, b) => b.path.length - a.path.length)
+          .find((p) => sessionCwd === p.path || sessionCwd.startsWith(`${p.path}/`))
+      : undefined
     const project =
-      (sessionCwd
-        ? projectStore.projects.find((p) => sessionCwd === p.path || sessionCwd.startsWith(`${p.path}/`))
-        : undefined) ??
+      (targetProjectId ? projectStore.projects.find((p) => p.id === targetProjectId) : undefined) ??
+      matchedByCwd ??
       projectStore.activeProject ??
       projectStore.projects[0]
     if (!project) return null

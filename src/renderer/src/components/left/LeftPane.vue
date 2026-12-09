@@ -791,7 +791,7 @@ async function startAgentForProject(project: Project) {
   webPageStore.selectWebPage(null)
   layout.persist()
   try {
-    const detail = await acpStore.startQuickSession(project.path)
+    const detail = await acpStore.startQuickSession(project.path, undefined, project.id)
     if (!detail) {
       openSettings()
       setTimeout(() => {

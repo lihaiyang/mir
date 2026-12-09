@@ -18,35 +18,21 @@
       >
         <BrowserTab :tab="tab" />
       </div>
-      <div v-if="tabs.length === 0" class="no-tabs-hint">
-        <div class="empty-icon"><Icon name="terminal" :size="22" /></div>
-        <p>{{ $t('tab.noTabs') }}</p>
-        <div class="no-tabs-actions">
-          <button class="btn-secondary" type="button" @click="createTab('terminal')">
-            <Icon name="terminal" :size="13" />
-            <span>{{ $t('tab.terminal') }}</span>
-          </button>
-          <button class="btn-primary" type="button" @click="createAgentSession">
-            <Icon name="robot" :size="13" />
-            <span>{{ $t('tab.newAgentSession') }}</span>
-          </button>
-        </div>
-      </div>
+      <EmptyPaneHint
+        v-if="tabs.length === 0"
+        :project-id="projectId"
+        :group-id="groupId"
+      />
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { useI18n } from 'vue-i18n'
-import { useTabStore, type Tab, type TabType } from '../../stores/tabs'
-import { useProjectStore } from '../../stores/projects'
-import { useAcpStore } from '../../stores/acp'
-import { openSettings } from '../../composables/useGlobalActions'
-import { resolveTabTitle } from '../../plugins/registries'
+import { useTabStore, type Tab } from '../../stores/tabs'
 import TabBar from './TabBar.vue'
 import BrowserTab from './BrowserTab.vue'
-import Icon from '../ui/Icon.vue'
+import EmptyPaneHint from './EmptyPaneHint.vue'
 
 const props = defineProps<{
   projectId: string
@@ -54,10 +40,7 @@ const props = defineProps<{
   focused: boolean
 }>()
 
-const { t } = useI18n()
 const tabStore = useTabStore()
-const projectStore = useProjectStore()
-const acpStore = useAcpStore()
 
 const tabs = computed(() => tabStore.getGroupTabs(props.projectId, props.groupId))
 const activeTabId = computed(() => tabStore.getGroupActiveTabId(props.projectId, props.groupId))
@@ -85,35 +68,6 @@ const isFirstRow = computed(() => tabStore.getFirstRowPaneIds(props.projectId).i
 function onPaneFocus() {
   if (!props.focused) {
     tabStore.focusPane(props.projectId, props.groupId)
-  }
-}
-
-async function createTab(type: TabType) {
-  const extra: Record<string, unknown> = {}
-  if (type === 'terminal') extra.terminalCwd = projectStore.activeProject?.path
-  if (type === 'browser') extra.browserUrl = 'https://www.google.com'
-  extra.title = resolveTabTitle(type)
-  tabStore.focusPane(props.projectId, props.groupId)
-  await tabStore.addTab(props.projectId, type, extra as any)
-}
-
-async function createAgentSession() {
-  const project = projectStore.projects.find((p) => p.id === props.projectId) ?? projectStore.activeProject
-  try {
-    const detail = await acpStore.startQuickSession(project?.path, props.groupId)
-    if (!detail) {
-      openSettings()
-      setTimeout(() => {
-        window.dispatchEvent(new CustomEvent('mir-settings-section', { detail: 'acp' }))
-      }, 30)
-      window.dispatchEvent(new CustomEvent('mir-notification', {
-        detail: { type: 'info', text: t('acp.noAgentConfigured') }
-      }))
-    }
-  } catch (err) {
-    window.dispatchEvent(new CustomEvent('mir-notification', {
-      detail: { type: 'error', text: err instanceof Error ? err.message : String(err) }
-    }))
   }
 }
 </script>
@@ -153,31 +107,5 @@ async function createAgentSession() {
 .pane-teleport-target {
   position: absolute;
   inset: 0;
-}
-
-.no-tabs-hint {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  height: 100%;
-  color: var(--text-secondary);
-  gap: 10px;
-}
-.empty-icon {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-faint);
-}
-.no-tabs-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.no-tabs-actions button {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
 }
 </style>
