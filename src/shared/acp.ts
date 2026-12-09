@@ -393,6 +393,10 @@ export type AcpEvent =
       error?: string
       durationMs?: number
       usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number }
+      source?: AcpPromptSource
+      wakeKind?: string
+      taskId?: string
+      hasRemoteInput?: boolean
     }
   /** Agent 收到一条「对话中插话」并决定了怎么接 */
   | {

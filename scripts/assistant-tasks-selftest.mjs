@@ -10,7 +10,7 @@
  * 5. 长期记忆预算守卫（字符/条数超限拒绝）
  */
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -261,6 +261,65 @@ async function run() {
   } finally {
     whServer.stop()
   }
+
+  // 8. 远程通道内部 Worker 协作过滤与派发回执 remote_notice 移除校验
+  const turnFilterMod = await import(pathToFileURL(bundle('src/main/remote/turnFilter.ts', 'turnFilter.mjs')).href)
+  const { isInternalWorkerCoordinationTurn } = turnFilterMod
+
+  // 8.1 Worker 内部协作唤醒轮次应被拦截（不推送 QQ/飞书/微信）
+  assert(
+    isInternalWorkerCoordinationTurn({ source: 'assistant-wake', wakeKind: 'worker_idle' }) === true,
+    'assistant-wake/worker_idle should be treated as internal worker coordination turn'
+  )
+  assert(
+    isInternalWorkerCoordinationTurn({ source: 'assistant-wake', wakeKind: 'queue_wake' }) === true,
+    'assistant-wake/queue_wake should be treated as internal worker coordination turn'
+  )
+  assert(
+    isInternalWorkerCoordinationTurn({ source: 'assistant-wake', wakeKind: 'dispatch_failed' }) === true,
+    'assistant-wake/dispatch_failed should be treated as internal worker coordination turn'
+  )
+  assert(
+    isInternalWorkerCoordinationTurn({ source: 'assistant-wake' }) === true,
+    'assistant-wake without wakeKind should be treated as internal worker coordination turn'
+  )
+  assert(
+    isInternalWorkerCoordinationTurn({ source: 'worker-dispatch' }) === true,
+    'worker-dispatch should be treated as internal worker coordination turn'
+  )
+
+  // 8.2 用户直接对话、混入远程输入的轮次、定时任务/Webhook 唤醒必须放行
+  assert(
+    isInternalWorkerCoordinationTurn({ source: 'user' }) === false,
+    'user turn should not be filtered'
+  )
+  assert(
+    isInternalWorkerCoordinationTurn({ source: 'remote' }) === false,
+    'remote turn should not be filtered'
+  )
+  assert(
+    isInternalWorkerCoordinationTurn({}) === false,
+    'turn without source should not be filtered'
+  )
+  assert(
+    isInternalWorkerCoordinationTurn({ source: 'assistant-wake', wakeKind: 'worker_idle', hasRemoteInput: true }) === false,
+    'worker wake turn with mixed-in remote input must not be filtered'
+  )
+  assert(
+    isInternalWorkerCoordinationTurn({ source: 'assistant-wake', wakeKind: 'schedule_trigger' }) === false,
+    'schedule_trigger wake turn must not be filtered'
+  )
+  assert(
+    isInternalWorkerCoordinationTurn({ source: 'assistant-wake', wakeKind: 'schedule_webhook' }) === false,
+    'schedule_webhook wake turn must not be filtered'
+  )
+
+  // 8.3 taskCoordinator 不再将派发回执入队为 remote_notice
+  const coordinatorSrc = readFileSync(join(root, 'src/main/assistant/taskCoordinator.ts'), 'utf8')
+  assert(
+    !/kind:\s*['"]remote_notice['"]/.test(coordinatorSrc),
+    'taskCoordinator should not enqueue remote_notice for worker dispatches'
+  )
 
   console.log('✓ assistant-tasks-selftest passed all assertions!')
 }

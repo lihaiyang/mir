@@ -114,6 +114,8 @@ interface SessionRuntime {
   /** 最近一轮提示词（用于彻底 error 后的一键重跑） */
   lastBlocks?: AcpPromptBlock[]
   lastMeta?: AcpPromptMeta
+  /** 当前活跃轮次是否混入过远程输入（例如忙时 steered/deferred 进来的远程用户输入） */
+  activeTurnHasRemoteInput?: boolean
   /** 监控态字段 */
   runState: AgentRunState
   retryInfo?: AgentMonitorRetryInfo
@@ -612,7 +614,10 @@ function handleAgentExit(runtime: AgentRuntime, exit: AgentExit): void {
   for (const session of sessions.values()) {
     if (session.agentId !== runtime.agentId) continue
     const wasPrompting = session.prompting
+    const turnMeta = session.lastMeta
+    const turnHasRemoteInput = Boolean(session.activeTurnHasRemoteInput)
     session.prompting = false
+    session.activeTurnHasRemoteInput = false
     session.waitingPermission = false
     session.retryInfo = undefined
     session.currentTool = undefined
@@ -633,7 +638,11 @@ function handleAgentExit(runtime: AgentRuntime, exit: AgentExit): void {
       emitAcpEvent({
         type: 'prompt-end',
         sessionId: session.detail.sessionId,
-        error: 'agent process exited'
+        error: 'agent process exited',
+        ...(turnMeta?.source ? { source: turnMeta.source } : {}),
+        ...(turnMeta?.wakeKind ? { wakeKind: turnMeta.wakeKind } : {}),
+        ...(turnMeta?.taskId ? { taskId: turnMeta.taskId } : {}),
+        ...(turnHasRemoteInput ? { hasRemoteInput: true } : {})
       })
     }
   }
@@ -1181,6 +1190,7 @@ async function startRun(
   session.prompting = true
   session.lastBlocks = blocks
   session.lastMeta = meta
+  session.activeTurnHasRemoteInput = meta?.source === 'remote'
   if (meta?.taskId) session.taskId = meta.taskId
   session.error = undefined
   session.retryInfo = undefined
@@ -1241,12 +1251,18 @@ async function startRun(
     recomputeRunState(session)
     scheduleAgentMonitorBroadcast(true)
     patchHistory(session.agentId, sessionId, { lastActiveAt: session.detail.updatedAt })
+    const hasRemoteInput = Boolean(session.activeTurnHasRemoteInput)
+    session.activeTurnHasRemoteInput = false
     emitAcpEvent({
       type: 'prompt-end',
       sessionId,
       stopReason: response.stopReason,
       durationMs,
-      usage: rawUsage
+      usage: rawUsage,
+      ...(meta?.source ? { source: meta.source } : {}),
+      ...(meta?.wakeKind ? { wakeKind: meta.wakeKind } : {}),
+      ...(meta?.taskId ? { taskId: meta.taskId } : {}),
+      ...(hasRemoteInput ? { hasRemoteInput: true } : {})
     })
     if (shouldGenerateTitle) {
       scheduleAutoTitleGeneration(session, firstUserPrompt, firstAssistantReply)
@@ -1256,6 +1272,8 @@ async function startRun(
     session.capturingFirstReply = false
     const durationMs = Math.max(0, Date.now() - startedAt)
     const errMsg = errorMessage(error)
+    const hasRemoteInput = Boolean(session.activeTurnHasRemoteInput)
+    session.activeTurnHasRemoteInput = false
     session.prompting = false
     session.retryInfo = undefined
     session.currentTool = undefined
@@ -1263,10 +1281,20 @@ async function startRun(
     session.lastActivityAt = Date.now()
     recomputeRunState(session)
     scheduleAgentMonitorBroadcast(true)
-    emitAcpEvent({ type: 'prompt-end', sessionId, error: errMsg, durationMs })
+    emitAcpEvent({
+      type: 'prompt-end',
+      sessionId,
+      error: errMsg,
+      durationMs,
+      ...(meta?.source ? { source: meta.source } : {}),
+      ...(meta?.wakeKind ? { wakeKind: meta.wakeKind } : {}),
+      ...(meta?.taskId ? { taskId: meta.taskId } : {}),
+      ...(hasRemoteInput ? { hasRemoteInput: true } : {})
+    })
     throw error
   } finally {
     session.prompting = false
+    session.activeTurnHasRemoteInput = false
     session.waitingPermission = false
     recomputeRunState(session)
     // 本轮收尾后统一在这里续跑，任何调用点都不会漏。
@@ -1402,14 +1430,19 @@ export async function submitInput(
       session.queuedInputs = []
     } else if (disposition === 'started') {
       session.pendingRestart = { inputId, blocks, meta }
-    } else if (meta?.source === 'assistant-wake') {
-      // 忙时被 steered/deferred 插入本轮时，仍发一个轻量 notice，让前端在当前/后续可见明确唤醒分隔，不致漏掉
-      emitAcpEvent({
-        type: 'notice',
-        level: 'info',
-        sessionId,
-        message: meta.wakeLabel || '后台任务通知已排队等待本轮结束'
-      })
+    } else {
+      if (meta?.source === 'remote') {
+        session.activeTurnHasRemoteInput = true
+      }
+      if (meta?.source === 'assistant-wake') {
+        // 忙时被 steered/deferred 插入本轮时，仍发一个轻量 notice，让前端在当前/后续可见明确唤醒分隔，不致漏掉
+        emitAcpEvent({
+          type: 'notice',
+          level: 'info',
+          sessionId,
+          message: meta.wakeLabel || '后台任务通知已排队等待本轮结束'
+        })
+      }
     }
 
     emitAcpEvent({ type: 'input-ack', sessionId, inputId, disposition, note })
