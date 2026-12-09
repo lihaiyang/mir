@@ -1,6 +1,6 @@
 {
   "name": "mir",
-  "version": "0.3.39",
+  "version": "0.3.40",
   "description": "Multi-pane IDE for AI agent management",
   "main": "out/main/index.js",
   "scripts": {
@@ -13,6 +13,7 @@
     "typecheck": "vue-tsc --noEmit -p tsconfig.node.json && vue-tsc --noEmit -p tsconfig.web.json",
     "acp:selftest": "node scripts/acp-selftest.mjs",
     "assistant:selftest": "node scripts/assistant-tasks-selftest.mjs",
+    "assistant:bridge-tools-selftest": "node scripts/assistant-bridge-tools-selftest.mjs",
     "harness:selftest": "node scripts/mir-harness-selftest.mjs",
     "harness:steer-selftest": "node scripts/harness-steer-selftest.mjs",
     "harness:config-selftest": "node scripts/harness-config-switch-selftest.mjs",
