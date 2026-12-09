@@ -633,7 +633,9 @@
       "generatingReply": "生成回复",
       "truncated": "消息过长，已截断显示",
       "maxTokensTruncated": "回复达到最大输出长度而被截断",
-      "backgroundExpandedNote": "后台调度过程 · 主会话与 Worker 的协调，非对你的回复"
+      "backgroundExpandedNote": "后台调度过程 · 主会话与 Worker 的协调，非对你的回复",
+      "wakeExpandPrompt": "点击展开完整提示词",
+      "wakeCollapsePrompt": "点击收起完整提示词"
     },
     "composer": {
       "atMentionEmpty": "未找到匹配的文件或目录",

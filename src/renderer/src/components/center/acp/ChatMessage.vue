@@ -73,6 +73,8 @@
           v-if="item.wakeMeta.detail"
           type="button"
           class="wake-trigger"
+          :aria-expanded="wakeDetailExpanded"
+          :title="wakeDetailExpanded ? t('acp.chat.wakeCollapsePrompt', '点击收起完整提示词') : t('acp.chat.wakeExpandPrompt', '点击展开完整提示词')"
           @click="wakeDetailExpanded = !wakeDetailExpanded"
         >
           <span class="wake-chevron" :class="{ 'is-open': wakeDetailExpanded }">
@@ -516,6 +518,8 @@ function onMarkdownClick(event: MouseEvent): void {
   display: inline-flex;
   align-items: center;
   gap: 3px;
+  min-width: 0;
+  max-width: 100%;
   padding: 0;
   border: none;
   background: transparent;
@@ -528,6 +532,7 @@ function onMarkdownClick(event: MouseEvent): void {
 }
 .wake-chevron {
   display: inline-flex;
+  flex-shrink: 0;
   transition: transform var(--transition-fast) ease;
 }
 .wake-chevron.is-open {
@@ -537,7 +542,7 @@ function onMarkdownClick(event: MouseEvent): void {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 520px;
+  min-width: 0;
 }
 .wake-duration {
   font-family: var(--font-mono);
@@ -547,16 +552,19 @@ function onMarkdownClick(event: MouseEvent): void {
   flex-shrink: 0;
 }
 .wake-detail {
-  margin: var(--space-1) 0 var(--space-1) 0;
-  padding-left: var(--space-3);
-  border-left: 1px solid var(--border-subtle);
+  margin: var(--space-1) 0;
+  padding: var(--space-2) var(--space-3);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border, var(--border-subtle));
+  border-radius: var(--radius-sm);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   line-height: 1.5;
-  color: var(--text-faint);
+  color: var(--text-secondary);
   white-space: pre-wrap;
   word-break: break-word;
-  max-height: 180px;
+  max-height: 360px;
   overflow: auto;
+  user-select: text;
 }
 </style>
