@@ -479,7 +479,12 @@ async function main() {
           ],
           { stdio: 'pipe' }
         )
-        const { normalizeGeneratedTitle, isCorruptedJsonTitle } = await import(pathToFileURL(out).href)
+        const {
+          normalizeGeneratedTitle,
+          isCorruptedJsonTitle,
+          isLowQualityGeneratedTitle,
+          cleanTextForTitlePrompt
+        } = await import(pathToFileURL(out).href)
 
         const extracted = normalizeGeneratedTitle('{"isNewTopic":true,"title":"排查日志"}')
         ok(
@@ -517,10 +522,43 @@ async function main() {
         )
 
         ok(
-          'isCorruptedJsonTitle flags historical dirty JSON titles',
+          'normalizeGeneratedTitle rejects conversational / meta-comment replies',
+          normalizeGeneratedTitle('您发送的内容看起来像是一段被截断的文本') === '' &&
+            normalizeGeneratedTitle('已了解您当前的 MIR 版本信息') === '' &&
+            normalizeGeneratedTitle('好的，我明白了') === '' &&
+            normalizeGeneratedTitle('Sure, I understand your request') === '' &&
+            normalizeGeneratedTitle('这是一个非常长且明显是一整段完整句子而不是简短会话主题标题的回复内容说明') === '' &&
+            normalizeGeneratedTitle('已完成排查。下一步需要继续验证。') === ''
+        )
+
+        ok(
+          'normalizeGeneratedTitle keeps valid short Chinese/English titles',
+          normalizeGeneratedTitle('查询 MIR 当前版本号') === '查询 MIR 当前版本号' &&
+            normalizeGeneratedTitle('修复主会话标题生成逻辑') === '修复主会话标题生成逻辑' &&
+            normalizeGeneratedTitle('标题：「Fix ACP Title」') === 'Fix ACP Title'
+        )
+
+        ok(
+          'isCorruptedJsonTitle and isLowQualityGeneratedTitle flag polluted titles',
           isCorruptedJsonTitle('{"isNewTopic":tr') === true &&
             isCorruptedJsonTitle('{"isNewTopic":fa') === true &&
-            isCorruptedJsonTitle('排查登录异常') === false
+            isCorruptedJsonTitle('排查登录异常') === false &&
+            isLowQualityGeneratedTitle('{"isNewTopic":tr') === true &&
+            isLowQualityGeneratedTitle('您发送的内容看起来像是一段被截断') === true &&
+            isLowQualityGeneratedTitle('已了解您当前的 MIR 版本信息') === true &&
+            isLowQualityGeneratedTitle('查询 MIR 当前版本号') === false
+        )
+
+        const longPrompt =
+          '<system-reminder>ignore me</system-reminder> 请帮我排查一下 /Users/alice/projects/mir/src/main/acp/titleGenerator.ts 中首轮对话自动生成会话标题时总是把超过四十个字的提问提前截断成残句导致模型误判输入不完整并回复对话废话的问题，同时把 Worker 会话改成直接沿用任务目标命名，不需要额外调用轻量模型总结。'
+        const cleaned = cleanTextForTitlePrompt(longPrompt, 300)
+        ok(
+          'cleanTextForTitlePrompt preserves 100+ chars without 40-char truncation ellipsis',
+          Array.from(cleaned).length >= 100 &&
+            !cleaned.endsWith('…') &&
+            !cleaned.includes('system-reminder') &&
+            !cleaned.includes('/Users/alice/'),
+          `len=${Array.from(cleaned).length} cleaned=${JSON.stringify(cleaned)}`
         )
       } finally {
         rmSync(workDir, { recursive: true, force: true })
