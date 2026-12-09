@@ -976,6 +976,8 @@
     "statusError": "Error",
     "statusIdle": "Disconnected",
     "policyTitle": "Session & Security Policy",
-    "cmdsTitle": "Remote Slash Commands"
+    "cmdsTitle": "Remote Slash Commands",
+    "sessionOriginUser": "Manual",
+    "sessionOriginUserTitle": "Created manually by you"
   }
 }

@@ -143,7 +143,7 @@ export function registerAcpIpc(): void {
   ipcMain.handle(
     'acp:create-session',
     (_event, params: { agentId?: string, cwd?: string } | undefined): Promise<AcpSessionDetail> =>
-      createSession(requireAgentId(params), params?.cwd)
+      createSession(requireAgentId(params), params?.cwd, { origin: 'user' })
   )
 
   ipcMain.handle(

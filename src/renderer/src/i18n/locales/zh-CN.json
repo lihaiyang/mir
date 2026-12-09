@@ -976,6 +976,8 @@
     "statusError": "异常",
     "statusIdle": "未连接",
     "policyTitle": "会话与安全策略",
-    "cmdsTitle": "手机端常用指令"
+    "cmdsTitle": "手机端常用指令",
+    "sessionOriginUser": "自建",
+    "sessionOriginUserTitle": "我手动新建的会话"
   }
 }

@@ -899,7 +899,7 @@ export async function dispatchAssistantTask(params: DispatchTaskParams): Promise
       return { ok: false, code: 'workspace_missing', message: `创建 Worker 会话失败：${cwdProblem}` }
     }
     const role = targetAgentId === 'mir-harness' ? 'assistant-branch' : 'worker'
-    const createdSession = await createAcpSession(targetAgentId, targetCwd, { role })
+    const createdSession = await createAcpSession(targetAgentId, targetCwd, { role, origin: 'assistant' })
     targetSessionId = createdSession.sessionId
     targetAgentId = createdSession.agentId
     targetCwd = createdSession.cwd

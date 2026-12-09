@@ -5,6 +5,7 @@ import { debounce, toPlainObject } from '../utils'
 export const useLayoutStore = defineStore('layout', () => {
   const leftWidth = ref(260)
   const rightWidth = ref(340)
+  const remoteSidebarWidth = ref(268)
   const leftCollapsed = ref(false)
   const rightCollapsed = ref(false)
   const rightActivePanel = ref<string>('files')
@@ -16,6 +17,9 @@ export const useLayoutStore = defineStore('layout', () => {
       const l = stored as Record<string, unknown>
       if (typeof l.leftWidth === 'number') leftWidth.value = l.leftWidth
       if (typeof l.rightWidth === 'number') rightWidth.value = l.rightWidth
+      if (typeof l.remoteSidebarWidth === 'number' && Number.isFinite(l.remoteSidebarWidth)) {
+        remoteSidebarWidth.value = Math.max(200, Math.min(480, Math.round(l.remoteSidebarWidth)))
+      }
       if (typeof l.leftCollapsed === 'boolean') leftCollapsed.value = l.leftCollapsed
       if (typeof l.rightCollapsed === 'boolean') rightCollapsed.value = l.rightCollapsed
       if (typeof l.rightActivePanel === 'string') {
@@ -29,6 +33,7 @@ export const useLayoutStore = defineStore('layout', () => {
     await window.electronAPI.storeSet('layout', toPlainObject({
       leftWidth: leftWidth.value,
       rightWidth: rightWidth.value,
+      remoteSidebarWidth: remoteSidebarWidth.value,
       leftCollapsed: leftCollapsed.value,
       rightCollapsed: rightCollapsed.value,
       rightActivePanel: rightActivePanel.value,
@@ -51,7 +56,7 @@ export const useLayoutStore = defineStore('layout', () => {
   }
 
   return {
-    leftWidth, rightWidth, leftCollapsed, rightCollapsed, rightActivePanel, rightFileTreeExpanded,
+    leftWidth, rightWidth, remoteSidebarWidth, leftCollapsed, rightCollapsed, rightActivePanel, rightFileTreeExpanded,
     load, persist, doPersist, setExpandedState, getExpandedState
   }
 })

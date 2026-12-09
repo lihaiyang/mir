@@ -102,7 +102,12 @@
 
     <!-- 主体区域：左侧主/分支会话侧边栏 + 右侧聊天区 -->
     <div class="remote-body">
-      <aside v-if="sidebarOpen" class="session-sidebar" aria-label="Mir 会话侧边栏">
+      <aside
+        v-if="sidebarOpen"
+        class="session-sidebar"
+        :style="{ width: layout.remoteSidebarWidth + 'px' }"
+        aria-label="Mir 会话侧边栏"
+      >
         <div class="sidebar-head">
           <div class="sidebar-tabs">
             <button
@@ -260,6 +265,13 @@
                         {{ branchDisplayTitle(entry) }}
                       </span>
                       <span
+                        v-if="isUserCreatedBranch(entry)"
+                        class="session-origin-badge"
+                        :title="t('remote.sessionOriginUserTitle')"
+                      >
+                        {{ t('remote.sessionOriginUser') }}
+                      </span>
+                      <span
                         v-if="branchAgentBadge(entry)"
                         class="session-agent-badge"
                         :title="`执行 Agent：${entry.agentId}`"
@@ -391,6 +403,12 @@
           </div>
         </div>
       </aside>
+      <div
+        v-if="sidebarOpen"
+        class="sidebar-splitter"
+        :class="{ dragging: resizingSidebar }"
+        @mousedown="startSidebarResize"
+      />
 
       <div class="remote-main">
         <div v-if="switchError" class="switch-error-banner" role="alert">
@@ -498,8 +516,10 @@ import type { AcpHistoryEntry } from '@shared/acp'
 import type { AssistantTaskStage, AssistantTaskStatus, AssistantTaskView } from '@shared/assistantTasks'
 import { queueStateColorVars, taskStatusColorVars } from '@shared/statusColors'
 import { useAcpStore, type ChatItem } from '../../stores/acp'
+import { useLayoutStore } from '../../stores/layout'
 import { useRemoteStore } from '../../stores/remote'
 import { useSchedulesStore, type ScheduleJob, type ScheduleKind } from '../../stores/schedules'
+import { startDragShield, endDragShield } from '../../utils/dragShield'
 import AcpChatTab from './AcpChatTab.vue'
 import AssistantTaskDetail from './AssistantTaskDetail.vue'
 import AssistantSchedulesPanel from './AssistantSchedulesPanel.vue'
@@ -520,10 +540,14 @@ const SECTION_TAB_STORAGE_KEY = 'mir:assistant-sidebar-section-tab'
 
 const { t } = useI18n()
 const acpStore = useAcpStore()
+const layout = useLayoutStore()
 const remoteStore = useRemoteStore()
 const schedulesStore = useSchedulesStore()
 const targets = ref<BrowserTargetInfo[]>([])
 const sidebarOpen = ref(localStorage.getItem(SIDEBAR_STORAGE_KEY) !== 'false')
+const resizingSidebar = ref(false)
+let sidebarResizeStartX = 0
+let sidebarResizeStartWidth = 268
 const historyTab = ref<'active' | 'archived'>('active')
 const storedSectionTab = localStorage.getItem(SECTION_TAB_STORAGE_KEY)
 const sectionTab = ref<'branches' | 'tasks' | 'schedules'>(
@@ -581,6 +605,28 @@ function toggleSidebar(): void {
   if (sidebarOpen.value) {
     void remoteStore.refreshHistory()
   }
+}
+
+function onSidebarResizeMove(e: MouseEvent): void {
+  if (!resizingSidebar.value) return
+  const delta = e.clientX - sidebarResizeStartX
+  layout.remoteSidebarWidth = Math.max(200, Math.min(480, Math.round(sidebarResizeStartWidth + delta)))
+}
+
+function stopSidebarResize(): void {
+  if (!resizingSidebar.value) return
+  resizingSidebar.value = false
+  window.removeEventListener('mousemove', onSidebarResizeMove)
+  void layout.doPersist()
+}
+
+function startSidebarResize(e: MouseEvent): void {
+  e.preventDefault()
+  resizingSidebar.value = true
+  sidebarResizeStartX = e.clientX
+  sidebarResizeStartWidth = layout.remoteSidebarWidth
+  window.addEventListener('mousemove', onSidebarResizeMove)
+  startDragShield({ cursor: 'col-resize', onEnd: stopSidebarResize })
 }
 
 function isSessionLive(sid: string): boolean {
@@ -664,6 +710,13 @@ function branchAgentBadge(entry: AcpHistoryEntry): string {
     return entry.agentId
   }
   return ''
+}
+
+function isUserCreatedBranch(entry: AcpHistoryEntry): boolean {
+  if (entry.origin === 'user') return true
+  if (entry.origin === 'assistant') return false
+  // 兼容旧历史（无 origin 字段）：非任务关联会话且 role 为 assistant-branch 视为用户自建
+  return entry.role === 'assistant-branch' && !remoteStore.taskSessionIds.has(entry.sessionId)
 }
 
 async function openSessionDir(cwd: string): Promise<void> {
@@ -888,6 +941,11 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  if (resizingSidebar.value) {
+    resizingSidebar.value = false
+    window.removeEventListener('mousemove', onSidebarResizeMove)
+    endDragShield()
+  }
   if (pollTimer) clearInterval(pollTimer)
   pollTimer = null
   if (switchErrorTimer) clearTimeout(switchErrorTimer)
@@ -957,13 +1015,41 @@ onUnmounted(() => {
 }
 
 .session-sidebar {
-  width: 268px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
   min-height: 0;
   border-right: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
   background: var(--bg-secondary, rgba(255, 255, 255, 0.02));
+}
+
+.sidebar-splitter {
+  position: relative;
+  width: 6px;
+  margin-left: -3px;
+  cursor: col-resize;
+  background: transparent;
+  flex-shrink: 0;
+  z-index: 2;
+}
+
+.sidebar-splitter::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 2px;
+  height: 24px;
+  border-radius: 999px;
+  background: var(--border-hairline);
+  transition: background var(--transition-fast) ease, height var(--transition-fast) ease;
+}
+
+.sidebar-splitter:hover::after,
+.sidebar-splitter.dragging::after {
+  background: var(--accent-strong);
+  height: 56px;
 }
 
 .sidebar-head {
@@ -1249,6 +1335,17 @@ onUnmounted(() => {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.session-origin-badge {
+  flex-shrink: 0;
+  font-size: 10px;
+  line-height: 1.4;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--accent-strong) 28%, transparent);
+  background: var(--accent-soft, rgba(11, 109, 169, 0.14));
+  color: var(--accent-strong);
 }
 
 .session-agent-badge {

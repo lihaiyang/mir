@@ -34,6 +34,7 @@ import type {
   AcpPromptMeta,
   AcpRemoteSession,
   AcpSessionDetail,
+  AcpSessionOrigin,
   AcpSessionRole,
   AcpSessionSummary,
   AcpStateSnapshot,
@@ -49,7 +50,7 @@ import { buildAugmentedPathEnv, getShellPath } from '../../shared/commandPath'
 import { recordTokenUsage } from './tokenStats'
 import { deleteChatItems } from './chatStore'
 import { inferSessionRole, listHistory, patchHistory, reconcile, removeHistory, upsertHistory } from './history'
-import { generateSessionTitleWithLlm, sanitizePromptForTitle } from './titleGenerator'
+import { generateSessionTitleWithLlm, isCorruptedJsonTitle, sanitizePromptForTitle } from './titleGenerator'
 import {
   getRememberedSessionConfig,
   isRememberedOption,
@@ -146,6 +147,7 @@ function newInputId(): string {
 }
 
 function newSessionRuntime(detail: AcpSessionDetail, agentId: string): SessionRuntime {
+  const corruptedTitle = isCorruptedJsonTitle(detail.title)
   return {
     detail,
     agentId,
@@ -155,7 +157,13 @@ function newSessionRuntime(detail: AcpSessionDetail, agentId: string): SessionRu
     runState: 'idle',
     lastActivityAt: detail.updatedAt || Date.now(),
     titleCustomized: Boolean(detail.titleCustomized),
-    autoTitled: Boolean(detail.titleCustomized || (detail.title && detail.firstPrompt && detail.title !== sanitizePromptForTitle(detail.firstPrompt))),
+    autoTitled: Boolean(
+      detail.titleCustomized ||
+        (!corruptedTitle &&
+          detail.title &&
+          detail.firstPrompt &&
+          detail.title !== sanitizePromptForTitle(detail.firstPrompt))
+    ),
     firstAssistantReplyBuffer: '',
     capturingFirstReply: false
   }
@@ -354,6 +362,7 @@ function historyEntryFromDetail(detail: AcpSessionDetail): AcpHistoryEntry {
     createdAt: detail.createdAt,
     lastActiveAt: detail.updatedAt
   }
+  if (detail.origin) entry.origin = detail.origin
   if (detail.title) entry.title = detail.title
   if (detail.titleCustomized) entry.titleCustomized = true
   if (detail.firstPrompt) entry.firstPrompt = detail.firstPrompt
@@ -400,10 +409,12 @@ function buildDetail(
   cwd: string,
   source: SessionConfigSource = {},
   previous?: AcpHistoryEntry,
-  explicitRole?: AcpSessionRole
+  explicitRole?: AcpSessionRole,
+  explicitOrigin?: AcpSessionOrigin
 ): AcpSessionDetail {
   const now = Date.now()
   const role = explicitRole ?? previous?.role ?? inferSessionRole(runtime.agentId, cwd)
+  const origin = explicitOrigin ?? previous?.origin
   const detail: AcpSessionDetail = {
     sessionId,
     agentId: runtime.agentId,
@@ -416,6 +427,7 @@ function buildDetail(
     supportsLoad: runtime.capabilities.loadSession,
     supportsResume: runtime.capabilities.resumeSession
   }
+  if (origin) detail.origin = origin
   if (previous?.title) detail.title = previous.title
   if (previous?.titleCustomized) detail.titleCustomized = true
   if (previous?.firstPrompt) detail.firstPrompt = previous.firstPrompt
@@ -821,7 +833,7 @@ async function resolveSessionMcpServers(
 export async function createSession(
   agentId: string,
   cwd?: string,
-  options?: { extraMcpServers?: McpServer[]; role?: AcpSessionRole }
+  options?: { extraMcpServers?: McpServer[]; role?: AcpSessionRole; origin?: AcpSessionOrigin }
 ): Promise<AcpSessionDetail> {
   const runtime = await ensureAgentConnected(agentId)
   const connection = requireConnection(runtime)
@@ -837,7 +849,7 @@ export async function createSession(
     const detail = buildDetail(runtime, response.sessionId, workingDirectory, {
       models: response.models ?? undefined,
       configOptions: response.configOptions ?? undefined
-    }, undefined, role)
+    }, undefined, role, options?.origin)
     if (response.modes) detail.modes = response.modes
 
     // 新会话沿用上一次选择的模型 / 模式 / 推理强度（Agent 仍然提供时）
@@ -1086,7 +1098,7 @@ function ensureTitleFromPrompt(session: SessionRuntime, blocks: AcpPromptBlock[]
 
   const sanitized = sanitizePromptForTitle(rawText) || (compact.length > 40 ? `${compact.slice(0, 40)}…` : compact)
   let changed = false
-  if (!session.detail.title && !session.titleCustomized && sanitized) {
+  if ((!session.detail.title || isCorruptedJsonTitle(session.detail.title)) && !session.titleCustomized && sanitized) {
     session.detail.title = sanitized
     changed = true
   }
@@ -1111,15 +1123,52 @@ function ensureTitleFromPrompt(session: SessionRuntime, blocks: AcpPromptBlock[]
   }
 }
 
+function applyGeneratedSessionTitle(
+  session: SessionRuntime,
+  sessionId: string,
+  agentId: string,
+  finalTitle: string
+): void {
+  if (!finalTitle) return
+  if (session.titleCustomized) return
+  const live = sessions.get(sessionId)
+  if (live && live.titleCustomized) return
+
+  const now = Date.now()
+  session.detail.title = finalTitle
+  session.detail.updatedAt = now
+
+  emitAcpEvent({
+    type: 'session-updated',
+    sessionId,
+    patch: {
+      title: finalTitle,
+      updatedAt: now
+    }
+  })
+
+  const updatedEntry = patchHistory(agentId, sessionId, {
+    title: finalTitle,
+    lastActiveAt: now
+  })
+  if (updatedEntry) {
+    emitAcpEvent({ type: 'history-updated', entry: updatedEntry })
+  }
+  scheduleAgentMonitorBroadcast(true)
+}
+
 function scheduleAutoTitleGeneration(
   session: SessionRuntime,
   userPrompt: string,
   assistantReply: string
 ): void {
-  if (session.titleCustomized || session.autoTitled) return
+  const hasCorruptedTitle = isCorruptedJsonTitle(session.detail.title)
+  if (session.titleCustomized) return
+  if (session.autoTitled && !hasCorruptedTitle) return
   if (session.detail.role === 'assistant-main') return
   if (!userPrompt.trim()) return
 
+  // 正在请求期间先标记，防止并发重复发起；仅在拿到有效标题或完成回退后定稿
   session.autoTitled = true
   const sessionId = session.detail.sessionId
   const agentId = session.agentId
@@ -1134,36 +1183,26 @@ function scheduleAutoTitleGeneration(
     preferredModelId
   })
     .then((generatedTitle) => {
-      if (!generatedTitle) return
-      // 请求返回后再次校验：若期间已被手动重命名或被关闭/清理，则绝不覆盖
-      if (session.titleCustomized) return
-      const live = sessions.get(sessionId)
-      if (live && live.titleCustomized) return
-
-      const now = Date.now()
-      session.detail.title = generatedTitle
-      session.detail.updatedAt = now
-
-      emitAcpEvent({
-        type: 'session-updated',
-        sessionId,
-        patch: {
-          title: generatedTitle,
-          updatedAt: now
-        }
-      })
-
-      const updatedEntry = patchHistory(agentId, sessionId, {
-        title: generatedTitle,
-        lastActiveAt: now
-      })
-      if (updatedEntry) {
-        emitAcpEvent({ type: 'history-updated', entry: updatedEntry })
+      if (generatedTitle) {
+        applyGeneratedSessionTitle(session, sessionId, agentId, generatedTitle)
+        return
       }
-      scheduleAgentMonitorBroadcast(true)
+      // LLM 返回空或被脏 JSON 校验拒绝时，回退使用 sanitizePromptForTitle(prompt)
+      const fallbackTitle = sanitizePromptForTitle(userPrompt)
+      if (fallbackTitle && (!session.detail.title || isCorruptedJsonTitle(session.detail.title))) {
+        applyGeneratedSessionTitle(session, sessionId, agentId, fallbackTitle)
+      } else if (!fallbackTitle) {
+        // 未能产出任何有效标题，允许后续轮次再试
+        session.autoTitled = false
+      }
     })
     .catch(() => {
-      // 异步命名失败或超时静默保留临时兜底标题
+      const fallbackTitle = sanitizePromptForTitle(userPrompt)
+      if (fallbackTitle && (!session.detail.title || isCorruptedJsonTitle(session.detail.title))) {
+        applyGeneratedSessionTitle(session, sessionId, agentId, fallbackTitle)
+      } else if (!fallbackTitle) {
+        session.autoTitled = false
+      }
     })
 }
 
@@ -1178,9 +1217,13 @@ async function startRun(
   meta?: AcpPromptMeta
 ): Promise<{ stopReason: StopReason }> {
   const sessionId = session.detail.sessionId
+  const hasCorruptedTitle = isCorruptedJsonTitle(session.detail.title)
+  if (hasCorruptedTitle && !session.titleCustomized) {
+    session.autoTitled = false
+  }
   const hadAutoTitleEligibleTurn =
     !session.titleCustomized &&
-    !session.autoTitled &&
+    (!session.autoTitled || hasCorruptedTitle) &&
     session.detail.role !== 'assistant-main'
   ensureTitleFromPrompt(session, blocks)
   session.capturingFirstReply = hadAutoTitleEligibleTurn
