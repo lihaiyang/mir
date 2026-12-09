@@ -696,7 +696,7 @@ export const useAcpStore = defineStore('acp', () => {
         sessionId,
         agentId: state.session.agentId,
         agentName: state.session.agentName,
-        title: state.session.title,
+        title: state.session.role === 'assistant-main' ? undefined : state.session.title,
         cwd: state.session.cwd,
         items: JSON.parse(JSON.stringify(state.items)) as AcpPersistedChatItem[]
       })
@@ -1106,9 +1106,10 @@ export const useAcpStore = defineStore('acp', () => {
       }
       case 'session_info_update': {
         const info = update as { title?: string | null; updatedAt?: string | null }
-        if (info.title !== undefined) state.session.title = info.title ?? undefined
+        const isMain = state.session.role === 'assistant-main'
+        if (!isMain && info.title !== undefined) state.session.title = info.title ?? undefined
         state.session.updatedAt = now()
-        if (info.title) syncTabTitle(sessionId, info.title)
+        if (!isMain && info.title) syncTabTitle(sessionId, info.title)
         break
       }
       case 'usage_update': {

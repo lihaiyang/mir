@@ -133,24 +133,19 @@
         <div class="sidebar-scroll">
           <!-- 主会话分区 -->
           <div v-if="historyTab === 'active'" class="sidebar-section">
-            <div class="sidebar-section-head">
-              <span class="sidebar-section-title">主会话</span>
-              <span class="sidebar-section-badge">常驻</span>
-            </div>
             <div
               v-if="remoteStore.primaryEntry"
               role="button"
               tabindex="0"
               class="session-item session-item--main"
-              :class="{ active: remoteStore.primaryEntry.sessionId === remoteStore.sessionId }"
+              :class="{ active: !schedulesStore.isEditingView && !remoteStore.selectedTaskId && remoteStore.primaryEntry.sessionId === remoteStore.sessionId }"
               @click="pickHistory(remoteStore.primaryEntry.sessionId)"
               @keydown.enter="pickHistory(remoteStore.primaryEntry.sessionId)"
             >
-              <div class="session-item-top">
+              <div class="session-item-top session-item-top--main">
                 <span class="session-dot" :class="{ live: isSessionLive(remoteStore.primaryEntry.sessionId), busy: isSessionBusy(remoteStore.primaryEntry.sessionId) }" />
-                <span class="session-title">
-                  {{ remoteStore.primaryEntry.title || remoteStore.primaryEntry.firstPrompt || 'Mir 全局主会话' }}
-                </span>
+                <span class="session-title">Mir 主会话</span>
+                <span class="sidebar-section-badge">常驻</span>
               </div>
               <div class="session-meta">
                 <span class="history-cwd" :title="remoteStore.primaryEntry.cwd">{{ shortCwd(remoteStore.primaryEntry.cwd) }}</span>
@@ -660,7 +655,7 @@ async function pickHistory(sessionId: string): Promise<void> {
               agentName: saved.agentName || acpStore.configuredAgent(entry.agentId)?.name || entry.agentId,
               cwd: entry.cwd || saved.cwd || '',
               role: entry.role,
-              title: entry.title || saved.title,
+              title: entry.role === 'assistant-main' ? undefined : (entry.title || saved.title),
               firstPrompt: entry.firstPrompt,
               createdAt: entry.createdAt ?? saved.updatedAt,
               updatedAt: entry.lastActiveAt ?? saved.updatedAt,
@@ -1211,10 +1206,15 @@ onUnmounted(() => {
 .session-item--main {
   flex-direction: column;
   align-items: stretch;
-  gap: 2px;
-  padding: 6px 8px;
+  gap: 3px;
+  padding: 7px 8px;
   border-color: var(--border-subtle, rgba(255, 255, 255, 0.08));
   background: rgba(255, 255, 255, 0.02);
+}
+
+.session-item-top--main .sidebar-section-badge {
+  margin-left: auto;
+  flex-shrink: 0;
 }
 
 .session-item:hover {

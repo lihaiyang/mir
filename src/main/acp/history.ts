@@ -62,8 +62,10 @@ function normalizeEntry(raw: unknown): AcpHistoryEntry | null {
   if (typeof raw.origin === 'string' && (VALID_ORIGINS as readonly string[]).includes(raw.origin)) {
     entry.origin = raw.origin as AcpSessionOrigin
   }
-  if (typeof raw.title === 'string' && raw.title) entry.title = raw.title
-  if (raw.titleCustomized === true) entry.titleCustomized = true
+  if (entry.role !== 'assistant-main') {
+    if (typeof raw.title === 'string' && raw.title) entry.title = raw.title
+    if (raw.titleCustomized === true) entry.titleCustomized = true
+  }
   if (typeof raw.firstPrompt === 'string' && raw.firstPrompt) entry.firstPrompt = raw.firstPrompt
   if (raw.archived === true) entry.archived = true
   return entry
@@ -121,7 +123,10 @@ export function upsertHistory(entry: AcpHistoryEntry): AcpHistoryEntry {
   if (!next.origin && previous?.origin) {
     next.origin = previous.origin
   }
-  if (previous?.titleCustomized && next.titleCustomized === undefined) {
+  if (next.role === 'assistant-main') {
+    delete next.title
+    delete next.titleCustomized
+  } else if (previous?.titleCustomized && next.titleCustomized === undefined) {
     next.titleCustomized = true
   }
   if (previous?.archived !== undefined && next.archived === undefined) {
@@ -149,6 +154,10 @@ export function patchHistory(
     sessionId: current.sessionId
   }
   if (!next.cwd) next.cwd = current.cwd
+  if (next.role === 'assistant-main') {
+    delete next.title
+    delete next.titleCustomized
+  }
   const updated = [...entries]
   updated[index] = next
   save(trimPerAgent(updated))
@@ -175,15 +184,16 @@ export function reconcile(agentId: string, remote: AcpRemoteSession[]): AcpHisto
     const remoteUpdatedAt = session.updatedAt ?? Date.now()
 
     if (!existing) {
+      const role = inferSessionRole(agentId, session.cwd ?? '')
       const entry: AcpHistoryEntry = {
         agentId,
         sessionId: session.sessionId,
         cwd: session.cwd ?? '',
-        role: inferSessionRole(agentId, session.cwd ?? ''),
+        role,
         createdAt: remoteUpdatedAt,
         lastActiveAt: remoteUpdatedAt
       }
-      if (session.title) entry.title = session.title
+      if (role !== 'assistant-main' && session.title) entry.title = session.title
       entries.push(entry)
       byId.set(entry.sessionId, entry)
       continue
@@ -191,7 +201,12 @@ export function reconcile(agentId: string, remote: AcpRemoteSession[]): AcpHisto
 
     existing.lastActiveAt = Math.max(existing.lastActiveAt, remoteUpdatedAt)
     if (session.cwd) existing.cwd = session.cwd
-    if (session.title && !existing.titleCustomized) existing.title = session.title
+    if (existing.role === 'assistant-main') {
+      delete existing.title
+      delete existing.titleCustomized
+    } else if (session.title && !existing.titleCustomized) {
+      existing.title = session.title
+    }
   }
 
   save(trimPerAgent(entries))
