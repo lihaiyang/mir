@@ -73,7 +73,6 @@
   "centerPane": {
     "noProject": "没有选中的项目",
     "noProjectHint": "从左栏添加一个项目以开始",
-    "noTabs": "暂无打开的标签",
     "newTab": "+ 新建标签",
     "welcome": "欢迎使用 MIR",
     "welcomeHint": "打开一个项目,开始使用终端、编辑器与 AI 代理",
@@ -101,6 +100,7 @@
     "duplicate": "复制",
     "rename": "重命名",
     "noTabs": "暂无打开的标签",
+    "noTabsHint": "打开文件、终端或新建 Agent 会话开始工作",
     "newTab": "+ 新建标签",
     "acpChat": "ACP",
     "newAgentSession": "新建 Agent 会话",

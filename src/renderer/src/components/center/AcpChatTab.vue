@@ -189,38 +189,44 @@
     </template>
 
     <!-- Stale/restored tab: no runtime session behind this tab id. -->
-    <div v-else class="chat-missing">
-      <Icon name="robot" :size="28" class="chat-missing-icon" />
-      <div class="chat-missing-title">{{ t('acp.chat.noSessionTitle', 'Session not attached') }}</div>
-      <div class="chat-missing-hint">
-        {{ t('acp.chat.noSessionHint', 'This tab is not connected to an agent session. Start a new session to continue.') }}
-      </div>
-      <div v-if="!availableAgents.length" class="chat-missing-subhint">
-        {{ t('acp.chat.noAgents', 'No agents configured yet — add one in the agent panel.') }}
-      </div>
+    <EmptyPaneHint
+      v-else
+      icon="robot"
+      :title="t('acp.chat.noSessionTitle', 'Session not attached')"
+      :subtitle="t('acp.chat.noSessionHint', 'This tab is not connected to an agent session. Start a new session to continue.')"
+      offset-titlebar
+    >
+      <template v-if="!availableAgents.length" #meta>
+        <div class="chat-missing-subhint">
+          {{ t('acp.chat.noAgents', 'No agents configured yet — add one in the agent panel.') }}
+        </div>
+      </template>
 
-      <div class="chat-missing-actions">
+      <template #actions>
         <select v-if="availableAgents.length" v-model="pickedAgentId" class="chat-agent-select">
           <option v-for="agent in availableAgents" :key="agent.id" :value="agent.id">
             {{ agent.name }}
           </option>
         </select>
         <button
-          class="btn-primary chat-primary-btn"
+          class="btn-primary"
           type="button"
           :disabled="!pickedAgentId || creating"
+          :aria-label="creating ? t('acp.chat.creating', 'Starting…') : t('acp.chat.startSession', 'Start session')"
           @click="startSession"
-         :aria-label="creating ? t('acp.chat.creating', 'Starting…') : t('acp.chat.startSession', 'Start session')">
-          <Icon name="plus" :size="12" />
+        >
+          <Icon name="plus" :size="13" />
           <span>{{ creating ? t('acp.chat.creating', 'Starting…') : t('acp.chat.startSession', 'Start session') }}</span>
         </button>
-        <button class="btn-secondary chat-secondary-btn" type="button" @click="openAcpSettings">
+        <button class="btn-secondary" type="button" @click="openAcpSettings">
           {{ t('acp.openSettings', 'ACP settings') }}
         </button>
-      </div>
+      </template>
 
-      <div v-if="createError" class="chat-missing-error">{{ createError }}</div>
-    </div>
+      <template v-if="createError" #footer>
+        <div class="chat-missing-error">{{ createError }}</div>
+      </template>
+    </EmptyPaneHint>
   </div>
 </template>
 
@@ -228,6 +234,7 @@
 import { computed, nextTick, onActivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '../ui/Icon.vue'
+import EmptyPaneHint from './EmptyPaneHint.vue'
 import ChatMessage from './acp/ChatMessage.vue'
 import ToolCallCard from './acp/ToolCallCard.vue'
 import PlanCard from './acp/PlanCard.vue'
@@ -1384,76 +1391,28 @@ function openAcpSettings(): void {
   white-space: nowrap;
 }
 
-/* ── missing session ── */
-.chat-missing {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: var(--space-4) var(--space-4) calc(var(--titlebar-height, 38px) + var(--space-4));
-  text-align: center;
-}
-.chat-missing-icon { color: var(--text-faint); opacity: 0.7; }
-.chat-missing-title {
-  margin-top: var(--space-3);
-  font-size: var(--text-lg);
-  font-weight: 600;
-  color: var(--text-primary);
-}
-.chat-missing-hint {
-  margin-top: var(--space-1);
-  max-width: 420px;
-  font-size: var(--text-sm);
-  line-height: 1.5;
-  color: var(--text-faint);
-}
+/* ── missing session (uses EmptyPaneHint) ── */
 .chat-missing-subhint {
-  margin-top: var(--space-2);
-  max-width: 420px;
   font-size: var(--text-xs);
   color: var(--text-faint);
 }
-.chat-missing-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  margin-top: var(--space-4);
-}
 .chat-missing-error {
-  margin-top: var(--space-3);
   font-size: var(--text-xs);
   color: var(--text-danger);
 }
 
+/* Match global .btn-primary / .btn-secondary height (8px vertical padding + --leading-md + 1px border) */
 .chat-agent-select {
-  height: 34px;
+  height: calc(var(--text-md) * var(--leading-md) + 18px);
   max-width: 220px;
-  padding: 0 var(--space-3);
+  padding: 0 12px;
   border: 1px solid var(--border-color);
   border-radius: var(--radius-sm);
   background: var(--bg-tertiary);
-  color: var(--text-secondary);
-  font-size: var(--text-sm);
+  color: var(--text-primary);
+  font-size: var(--text-md);
+  line-height: var(--leading-md);
 }
-
-/* Sizing only — the base look comes from the shared .btn-primary / .btn-secondary classes */
-.chat-primary-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 34px;
-  padding: 0 var(--space-4);
-  font-size: var(--text-sm);
-}
-
-.chat-secondary-btn {
-  height: 34px;
-  padding: 0 var(--space-4);
-  font-size: var(--text-sm);
-  color: var(--text-secondary);
-}
-.chat-secondary-btn:hover { color: var(--text-primary); }
 
 .spin { animation: spin 1.1s linear infinite; }
 @keyframes spin {

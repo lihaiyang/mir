@@ -1,21 +1,31 @@
 <template>
-  <div class="no-tabs-hint" :class="{ 'with-titlebar-offset': offsetTitlebar }">
-    <div class="empty-icon"><Icon name="terminal" :size="26" /></div>
-    <p>{{ $t('tab.noTabs') }}</p>
-    <div class="no-tabs-actions">
-      <button class="btn-secondary" type="button" @click="createTerminal">
-        <Icon name="terminal" :size="13" />
-        <span>{{ $t('tab.terminal') }}</span>
-      </button>
-      <button class="btn-primary" type="button" @click="createAgentSession">
-        <Icon name="robot" :size="13" />
-        <span>{{ $t('tab.newAgentSession') }}</span>
-      </button>
+  <div class="empty-pane-hint" :class="{ 'with-titlebar-offset': offsetTitlebar }">
+    <div class="empty-pane-icon"><Icon :name="icon" :size="26" /></div>
+    <div class="empty-pane-title">{{ resolvedTitle }}</div>
+    <p v-if="resolvedSubtitle" class="empty-pane-subtitle">{{ resolvedSubtitle }}</p>
+    <div v-if="$slots.meta" class="empty-pane-meta">
+      <slot name="meta" />
+    </div>
+    <div class="empty-pane-actions">
+      <slot name="actions">
+        <button class="btn-secondary" type="button" @click="createTerminal">
+          <Icon name="terminal" :size="13" />
+          <span>{{ $t('tab.terminal') }}</span>
+        </button>
+        <button class="btn-primary" type="button" @click="createAgentSession">
+          <Icon name="robot" :size="13" />
+          <span>{{ $t('tab.newAgentSession') }}</span>
+        </button>
+      </slot>
+    </div>
+    <div v-if="$slots.footer" class="empty-pane-footer">
+      <slot name="footer" />
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useTabStore, type Tab } from '../../stores/tabs'
 import { useProjectStore } from '../../stores/projects'
@@ -24,37 +34,52 @@ import { openSettings } from '../../composables/useGlobalActions'
 import { resolveTabTitle } from '../../plugins/registries'
 import Icon from '../ui/Icon.vue'
 
-const props = defineProps<{
-  projectId: string
+const props = withDefaults(defineProps<{
+  projectId?: string
   groupId?: string
   offsetTitlebar?: boolean
-}>()
+  icon?: string
+  title?: string
+  subtitle?: string
+}>(), {
+  icon: 'terminal'
+})
 
 const { t } = useI18n()
 const tabStore = useTabStore()
 const projectStore = useProjectStore()
 const acpStore = useAcpStore()
 
+const resolvedTitle = computed(() => props.title ?? t('tab.noTabs'))
+const resolvedSubtitle = computed(() => (props.subtitle === undefined ? t('tab.noTabsHint') : props.subtitle))
+
 function targetProject() {
-  return projectStore.projects.find((p) => p.id === props.projectId) ?? projectStore.activeProject
+  if (props.projectId) {
+    return projectStore.projects.find((p) => p.id === props.projectId) ?? projectStore.activeProject
+  }
+  return projectStore.activeProject
 }
 
 async function createTerminal() {
   const project = targetProject()
+  const projectId = props.projectId ?? project?.id
+  if (!projectId) return
   const extra: Partial<Tab> = {
     title: resolveTabTitle('terminal')
   }
   if (project?.path) extra.terminalCwd = project.path
   if (props.groupId) {
-    tabStore.focusPane(props.projectId, props.groupId)
+    tabStore.focusPane(projectId, props.groupId)
   }
-  await tabStore.addTab(props.projectId, 'terminal', extra)
+  await tabStore.addTab(projectId, 'terminal', extra)
 }
 
 async function createAgentSession() {
   const project = targetProject()
+  const projectId = props.projectId ?? project?.id
+  if (!projectId) return
   try {
-    const detail = await acpStore.startQuickSession(project?.path, props.groupId, props.projectId)
+    const detail = await acpStore.startQuickSession(project?.path, props.groupId, projectId)
     if (!detail) {
       openSettings()
       setTimeout(() => {
@@ -73,7 +98,7 @@ async function createAgentSession() {
 </script>
 
 <style scoped>
-.no-tabs-hint {
+.empty-pane-hint {
   position: absolute;
   inset: 0;
   z-index: 2;
@@ -81,30 +106,61 @@ async function createAgentSession() {
   flex-direction: column;
   align-items: center;
   justify-content: center;
+  padding: var(--space-4);
+  text-align: center;
   color: var(--text-secondary);
-  gap: 12px;
 }
 
-.no-tabs-hint.with-titlebar-offset {
-  padding-bottom: calc(var(--titlebar-height, 38px) + 8px);
+.empty-pane-hint.with-titlebar-offset {
+  padding-bottom: calc(var(--titlebar-height, 42px) + var(--space-4));
 }
 
-.empty-icon {
+.empty-pane-icon {
   display: flex;
   align-items: center;
   justify-content: center;
   color: var(--text-faint);
+  opacity: 0.78;
 }
 
-.no-tabs-actions {
+.empty-pane-title {
+  margin-top: var(--space-3);
+  font-size: var(--text-base);
+  line-height: var(--leading-base);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.empty-pane-subtitle {
+  margin-top: var(--space-1);
+  max-width: 420px;
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  color: var(--text-secondary);
+}
+
+.empty-pane-meta {
+  margin-top: var(--space-2);
+  max-width: 420px;
+}
+
+.empty-pane-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  justify-content: center;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
 }
 
-.no-tabs-actions button {
+.empty-pane-actions :deep(button) {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
+}
+
+.empty-pane-footer {
+  margin-top: var(--space-3);
+  max-width: 420px;
 }
 </style>

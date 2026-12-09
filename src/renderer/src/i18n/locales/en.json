@@ -73,7 +73,6 @@
   "centerPane": {
     "noProject": "No project selected",
     "noProjectHint": "Add a project from the left panel to get started",
-    "noTabs": "No tabs open",
     "newTab": "+ New Tab",
     "welcome": "Welcome to MIR",
     "welcomeHint": "Open a project to start working with terminals, editors and AI agents",
@@ -101,6 +100,7 @@
     "duplicate": "Duplicate",
     "rename": "Rename",
     "noTabs": "No tabs open",
+    "noTabsHint": "Open a file, terminal, or start a new Agent session.",
     "newTab": "+ New Tab",
     "acpChat": "ACP",
     "newAgentSession": "New Agent Session",
