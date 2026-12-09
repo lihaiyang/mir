@@ -248,6 +248,7 @@ import { openSettings } from '../../composables/useGlobalActions'
 import type { Tab } from '../../stores/tabs'
 import type { AcpAgentConfig, AcpPermissionRequest, AcpSessionMetrics } from '@shared/acp'
 import { sessionStatusColorVars } from '@shared/statusColors'
+import { isSilentBackgroundOrchestrationTurn } from '../../utils/backgroundTurn'
 
 const props = defineProps<{ tab: Tab; hideHeaderActions?: boolean }>()
 
@@ -525,16 +526,20 @@ const displayBlocks = computed<DisplayBlock[]>(() => {
     const slice = list.slice(turnStart, end)
 
     // 主会话后台协调轮次：唤醒通知 + 思考/工具/计划 + 中间过程叙述默认折叠成一行，不刷消息流；
-    // 但「最后一个步骤之后的最终回复」是主会话答复用户的内容，必须和普通轮次一样正常展示，不能一起折叠。
+    // - 纯后台中间调度轮次（继续派发了新任务且无 blocked/attention/error）：整轮（含 trailing 文本）全部折叠进后台块；
+    // - 非纯后台中间调度轮次（如全部收口完成或需用户拍板）：过程步折叠，trailing 正式回复正常展示在主聊天流中。
     if (turnBackground && turnTriggerItem?.kind === 'notice') {
       const trigger = turnTriggerItem
+      const silentIntermediate = isSilentBackgroundOrchestrationTurn(trigger, slice)
       let lastStepIdx = -1
       for (let i = 0; i < slice.length; i += 1) {
         if (isStepItem(slice[i])) lastStepIdx = i
       }
-      const foldEnd = lastStepIdx === -1 ? 0 : lastStepIdx + 1
+      const foldEnd = silentIntermediate ? slice.length : lastStepIdx === -1 ? 0 : lastStepIdx + 1
       const body = slice.slice(0, foldEnd).filter((item) => item !== trigger && !isEmptyAgentItem(item))
-      const trailing = slice.slice(foldEnd).filter((item) => !isEmptyAgentItem(item))
+      const trailing = silentIntermediate
+        ? []
+        : slice.slice(foldEnd).filter((item) => item !== trigger && !isEmptyAgentItem(item))
       let thoughtCount = 0
       let toolCount = 0
       let planCount = 0

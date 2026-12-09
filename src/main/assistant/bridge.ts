@@ -926,7 +926,7 @@ const TOOLS: ToolDescriptor[] = [
         agentId: { type: 'string', description: 'Agent ID，如 pi / mir-harness / deepseek-harness' },
         cwd: { type: 'string', description: '新建 Worker 会话时的工作目录绝对路径' },
         prompt: { type: 'string', description: '发送给 Worker 的具体任务指令' },
-        note: { type: 'string', description: '给用户看的简短派发回执（同步桌面通知与远程通道）' },
+        note: { type: 'string', description: '简短的后台任务进度摘要（供后台调度记录展示，不再主动弹窗或推送远程通道）' },
         queueToken: { type: 'string', description: '若任务含 dependsOn，必须传入就绪通知里的 queueToken' }
       },
       required: ['prompt']

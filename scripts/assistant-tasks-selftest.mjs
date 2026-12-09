@@ -315,11 +315,125 @@ async function run() {
     'schedule_webhook wake turn must not be filtered'
   )
 
-  // 8.3 taskCoordinator 不再将派发回执入队为 remote_notice
+  // 8.3 taskCoordinator 不再将派发回执入队为 remote_notice，且普通派发不再弹出 desktop_toast
   const coordinatorSrc = readFileSync(join(root, 'src/main/assistant/taskCoordinator.ts'), 'utf8')
   assert(
     !/kind:\s*['"]remote_notice['"]/.test(coordinatorSrc),
     'taskCoordinator should not enqueue remote_notice for worker dispatches'
+  )
+  const dispatchFnIdx = coordinatorSrc.indexOf('export async function dispatchAssistantTask')
+  const readAgentFnIdx = coordinatorSrc.indexOf('export function readAgentConversation')
+  assert(dispatchFnIdx > 0 && readAgentFnIdx > dispatchFnIdx, 'should locate dispatchAssistantTask body')
+  const dispatchFnBody = coordinatorSrc.slice(dispatchFnIdx, readAgentFnIdx)
+  assert(
+    !/kind:\s*['"]desktop_toast['"]/.test(dispatchFnBody),
+    'dispatchAssistantTask should not enqueue desktop_toast for normal task dispatches'
+  )
+
+  // 8.4 后台中间调度轮次折叠判定（isSilentBackgroundOrchestrationTurn）
+  const bgTurnMod = await import(
+    pathToFileURL(bundle('src/renderer/src/utils/backgroundTurn.ts', 'backgroundTurn.mjs')).href
+  )
+  const { isSilentBackgroundOrchestrationTurn } = bgTurnMod
+
+  const normalTrigger = {
+    kind: 'notice',
+    id: 'n1',
+    at: 1000,
+    level: 'info',
+    text: 'Worker 空闲',
+    wakeMeta: { kind: 'worker_idle', summary: 'Worker 完成' }
+  }
+  const dispatchTool = {
+    kind: 'tool',
+    id: 't1',
+    at: 1010,
+    toolCall: {
+      toolCallId: 'tc1',
+      title: 'mcp__mir-ide__mir_task_dispatch · 派发实现',
+      kind: 'other',
+      status: 'completed',
+      rawInput: { prompt: 'implement feature' }
+    }
+  }
+  const readTool = {
+    kind: 'tool',
+    id: 't0',
+    at: 1005,
+    toolCall: {
+      toolCallId: 'tc0',
+      title: 'mcp__mir-ide__mir_read_agent',
+      kind: 'read',
+      status: 'completed',
+      rawInput: { sessionId: 'w1' }
+    }
+  }
+  const trailingReply = {
+    kind: 'agent',
+    id: 'a1',
+    at: 1020,
+    text: '已继续派发实现任务',
+    streaming: false
+  }
+
+  // 调了 mir_task_dispatch 且无 blocked/attention/error → 纯后台中间调度（整轮折叠）
+  assert(
+    isSilentBackgroundOrchestrationTurn(normalTrigger, [normalTrigger, readTool, dispatchTool, trailingReply]) === true,
+    'turn with mir_task_dispatch and no decision/error should be silent background orchestration turn'
+  )
+
+  // 未调 mir_task_dispatch（如全部收口完成准备向用户汇报）→ 非纯后台中间轮次（trailing 正常展示）
+  assert(
+    isSilentBackgroundOrchestrationTurn(normalTrigger, [normalTrigger, readTool, trailingReply]) === false,
+    'turn without mir_task_dispatch should keep trailing reply visible'
+  )
+
+  // 调了 mir_task_dispatch 但同时标记 mir_task(status=blocked) → 需用户介入，不能整轮静默折叠
+  const blockedTool = {
+    kind: 'tool',
+    id: 't2',
+    at: 1015,
+    toolCall: {
+      toolCallId: 'tc2',
+      title: 'mcp__mir-ide__mir_task',
+      kind: 'other',
+      status: 'completed',
+      rawInput: { action: 'transition', taskId: 'task_1', status: 'blocked' }
+    }
+  }
+  assert(
+    isSilentBackgroundOrchestrationTurn(normalTrigger, [normalTrigger, dispatchTool, blockedTool, trailingReply]) === false,
+    'turn with mir_task status=blocked should not be silently folded'
+  )
+
+  // 调了 mir_task_dispatch 但传了 attention → 需用户拍板，不能整轮静默折叠
+  const attentionTool = {
+    kind: 'tool',
+    id: 't3',
+    at: 1016,
+    toolCall: {
+      toolCallId: 'tc3',
+      title: 'mir_task',
+      kind: 'other',
+      status: 'completed',
+      rawInput: { action: 'update', taskId: 'task_1', attention: { kind: 'decision', question: '选方案 A 还是 B？' } }
+    }
+  }
+  assert(
+    isSilentBackgroundOrchestrationTurn(normalTrigger, [normalTrigger, dispatchTool, attentionTool, trailingReply]) === false,
+    'turn with mir_task attention should not be silently folded'
+  )
+
+  // 触发 notice 为 error 级，或轮次内有 error notice → 不能整轮静默折叠
+  const errorTrigger = { ...normalTrigger, level: 'error' }
+  assert(
+    isSilentBackgroundOrchestrationTurn(errorTrigger, [errorTrigger, dispatchTool, trailingReply]) === false,
+    'turn triggered by error notice should not be silently folded'
+  )
+  const innerErrorNotice = { kind: 'notice', id: 'n2', at: 1012, level: 'error', text: '执行异常' }
+  assert(
+    isSilentBackgroundOrchestrationTurn(normalTrigger, [normalTrigger, dispatchTool, innerErrorNotice, trailingReply]) === false,
+    'turn containing error notice should not be silently folded'
   )
 
   // 9. readAgentConversation 长文本默认上限 8000 与截断标记校验
