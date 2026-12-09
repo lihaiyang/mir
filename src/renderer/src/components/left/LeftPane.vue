@@ -15,31 +15,38 @@
       </div>
 
     <!-- Top-pinned Mir assistant / remote entry -->
-    <div class="left-remote-wrap" :class="{ active: remoteStore.active }">
-      <button
-        class="left-remote-btn"
-        type="button"
-        :title="remoteTooltip"
-        @click="openRemoteSession"
-      >
-        <span class="mir-avatar-wrap">
-          <svg class="mir-avatar" viewBox="0 0 28 28" width="22" height="22" aria-hidden="true">
-            <!-- Monochrome minimal companion head -->
-            <rect x="3" y="4" width="22" height="20" rx="7" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.4" />
-            <rect x="6.5" y="9" width="15" height="9" rx="4.5" fill="currentColor" fill-opacity="0.88" />
-            <!-- Eyes cut out in background color -->
-            <circle cx="11.2" cy="13.5" r="1.4" fill="var(--bg-primary, #11141b)" />
-            <circle cx="16.8" cy="13.5" r="1.4" fill="var(--bg-primary, #11141b)" />
-            <!-- Subtle smile -->
-            <path d="M12.2 20.5c1 .7 2.6.7 3.6 0" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
-          </svg>
-          <span class="remote-dot" :class="remoteDotClass" />
-        </span>
-        <div class="remote-meta">
-          <span class="remote-name">Mir</span>
-          <span class="remote-sub">{{ remoteSubtitle }}</span>
-        </div>
-      </button>
+    <div
+      class="left-remote-wrap"
+      :class="{ active: remoteStore.active }"
+      role="button"
+      tabindex="0"
+      :title="remoteTooltip"
+      @click="openRemoteSession"
+      @keydown.enter="openRemoteSession"
+    >
+      <span class="mir-avatar-wrap">
+        <svg
+          class="mir-avatar"
+          viewBox="0 0 24 24"
+          width="16"
+          height="16"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.65"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <!-- Minimal four-point sparkle matching sidebar icon style -->
+          <path d="M12 3.2c.55 4.2 3.1 6.75 7.3 7.3-4.2.55-6.75 3.1-7.3 7.3-.55-4.2-3.1-6.75-7.3-7.3 4.2-.55 6.75-3.1 7.3-7.3Z" />
+          <path d="M18.6 16.4v2.6M17.3 17.7h2.6" stroke-width="1.5" />
+        </svg>
+        <span class="remote-dot" :class="remoteDotClass" />
+      </span>
+      <div class="remote-meta">
+        <span class="remote-name">Mir</span>
+        <span class="remote-sub">{{ remoteSubtitle }}</span>
+      </div>
       <button
         class="left-remote-gear"
         type="button"
@@ -47,7 +54,7 @@
         aria-label="远程控制设置"
         @click.stop="openRemoteSettings"
       >
-        <Icon name="settings" :size="13" />
+        <Icon name="settings" :size="12" />
       </button>
     </div>
 
@@ -1281,42 +1288,36 @@ function cancelEdit() { editing.value = false }
   flex-shrink: 0;
   display: flex;
   align-items: center;
-  gap: 4px;
-  margin: 4px 8px 6px;
-  padding: 2px;
-  border-radius: var(--radius-md);
-  background: var(--bg-surface, rgba(255, 255, 255, 0.03));
+  gap: 8px;
+  margin: 4px 8px 4px;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface, rgba(255, 255, 255, 0.02));
   border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.07));
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: background var(--transition-fast) ease, border-color var(--transition-fast) ease;
+}
+.left-remote-wrap:hover {
+  background: var(--bg-hover);
 }
 .left-remote-wrap.active {
   background: var(--accent-soft, rgba(11, 109, 169, 0.14));
   border-color: var(--accent, rgba(11, 109, 169, 0.45));
 }
-.left-remote-btn {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 6px 8px;
-  border-radius: var(--radius-sm);
-  color: var(--text-primary);
-  text-align: left;
-  cursor: pointer;
-  transition: background var(--transition-fast) ease;
-}
-.left-remote-btn:hover {
-  background: var(--bg-hover);
-}
 .mir-avatar-wrap {
   position: relative;
-  width: 24px;
-  height: 24px;
+  width: 20px;
+  height: 20px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  color: var(--text-primary);
+  color: var(--text-secondary);
+  transition: color var(--transition-fast) ease;
+}
+.left-remote-wrap.active .mir-avatar-wrap {
+  color: var(--accent-strong);
 }
 .mir-avatar {
   display: block;
@@ -1325,20 +1326,22 @@ function cancelEdit() { editing.value = false }
   position: absolute;
   right: -1px;
   bottom: -1px;
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   border: 1.5px solid var(--bg-secondary, #14171f);
   background: var(--text-faint, #6b7280);
+  pointer-events: none;
 }
 .remote-dot.is-online {
   background: var(--text-success);
-  box-shadow: 0 0 0 2px var(--success-soft);
+  box-shadow: 0 0 0 1.5px var(--success-soft);
 }
 .remote-dot.is-pending {
   background: var(--text-warning);
 }
 .remote-meta {
+  flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -1347,13 +1350,15 @@ function cancelEdit() { editing.value = false }
 .remote-name {
   font-size: var(--text-xs);
   font-weight: 600;
+  line-height: 1.3;
   color: var(--text-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .remote-sub {
-  font-size: 11px;
+  font-size: 10px;
+  line-height: 1.3;
   color: var(--text-secondary);
   white-space: nowrap;
   overflow: hidden;
@@ -1361,25 +1366,25 @@ function cancelEdit() { editing.value = false }
 }
 .left-remote-gear {
   flex-shrink: 0;
-  width: 26px;
-  height: 26px;
-  display: flex;
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-xs);
   color: var(--text-secondary);
   cursor: pointer;
   transition: background var(--transition-fast) ease, color var(--transition-fast) ease;
 }
 .left-remote-gear:hover {
-  background: var(--bg-hover);
+  background: var(--bg-tertiary);
   color: var(--text-primary);
 }
 .left-global-views {
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
   margin: 0 8px 6px;
 }
 .left-global-item {
@@ -1423,12 +1428,14 @@ function cancelEdit() { editing.value = false }
 .left-global-name {
   font-size: var(--text-xs);
   font-weight: 600;
+  line-height: 1.3;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .left-global-sub {
   font-size: 10px;
+  line-height: 1.3;
   color: var(--text-secondary);
   white-space: nowrap;
   overflow: hidden;
