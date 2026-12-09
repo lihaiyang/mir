@@ -39,7 +39,6 @@
      <QuickOpenModal v-if="showQuickOpen" @close="showQuickOpen = false" @open="openQuickOpenFile" />
      <WorkspaceModal v-if="showWorkspaces" @close="showWorkspaces = false" />
      <SettingsOverlay v-if="uiStore.overlayMode" :mode="uiStore.overlayMode" @close="uiStore.closeOverlay()" />
-     <StatusBar />
   </div>
 </template>
 
@@ -71,7 +70,6 @@ import RightPane from './components/right/RightPane.vue'
 import ContextMenuHost from './components/ContextMenuHost.vue'
 import CommandPalette from './components/CommandPalette.vue'
 import UpdateToast from './components/UpdateToast.vue'
-import StatusBar from './components/StatusBar.vue'
 import NotificationToast from './components/NotificationToast.vue'
 import ToastHost from './components/ui/ToastHost.vue'
 import QuickOpenModal from './components/QuickOpenModal.vue'
@@ -113,13 +111,6 @@ function onBeforeUnload() {
   tabStore.doPersist()
   terminalStore.persistNow()
   void browserHistoryStore.persistNow()
-}
-
-function onWindowFocus() {
-  const p = projectStore.activeProject
-  if (p && !(!layout.rightCollapsed && layout.rightActivePanel === 'git')) {
-    loadGitStatusForStatusBar(p.path)
-  }
 }
 
 const totalDockBadge = computed(() => {
@@ -183,9 +174,6 @@ onMounted(async () => {
     })
     .catch(() => {})
 
-  // All stores loaded: notify status bar to initialize from current active tab
-  window.dispatchEvent(new CustomEvent('statusbar-init'))
-
   watch(() => settingsStore.settings.language, (lang) => {
     locale.value = lang
   })
@@ -197,19 +185,12 @@ onMounted(async () => {
   watch(() => projectStore.activeProject, (p) => {
     if (p) {
       recentStore.touchProject(p.id, p.name, p.path)
-      loadGitStatusForStatusBar(p.path)
     }
   })
 
   window.addEventListener('mir-notification', onMirNotification)
   window.addEventListener('mir-plugin-enable', onPluginEnable)
   window.addEventListener('mir-plugin-disable', onPluginDisable)
-  window.addEventListener('focus', onWindowFocus)
-
-  // Load git status immediately if a project is already active on startup
-  if (projectStore.activeProject) {
-    loadGitStatusForStatusBar(projectStore.activeProject.path)
-  }
 
   // Flush any pending debounced persists when window is closing
   window.addEventListener('beforeunload', onBeforeUnload)
@@ -618,34 +599,7 @@ function onPluginDisable(e: Event) {
   if (pluginId) unloadRendererPlugin(pluginId)
 }
 
-async function loadGitStatusForStatusBar(projectPath: string) {
-  try {
-    const s = await window.electronAPI.gitStatus(projectPath)
-    if (s) {
-      window.dispatchEvent(new CustomEvent('statusbar-git', { detail: { branch: s.branch, ahead: s.ahead ?? 0, behind: s.behind ?? 0 } }))
-    } else {
-      window.dispatchEvent(new CustomEvent('statusbar-git', { detail: { branch: null, ahead: 0, behind: 0 } }))
-    }
-  } catch { /* ignore */ }
-}
-
-let gitStatusInterval: ReturnType<typeof setInterval> | null = null
-function startGitStatusPolling() {
-  if (gitStatusInterval) clearInterval(gitStatusInterval)
-  gitStatusInterval = setInterval(() => {
-    if (document.hidden) return
-    if (!layout.rightCollapsed && layout.rightActivePanel === 'git') return
-    const p = projectStore.activeProject
-    if (p) loadGitStatusForStatusBar(p.path)
-  }, 10000)
-}
-startGitStatusPolling()
-
 onUnmounted(() => {
-  if (gitStatusInterval) {
-    clearInterval(gitStatusInterval)
-    gitStatusInterval = null
-  }
   for (const off of unsubs) off()
   unsubs.length = 0
   disposeAssistantBridge()
@@ -656,7 +610,6 @@ onUnmounted(() => {
   window.removeEventListener('mir-notification', onMirNotification)
   window.removeEventListener('mir-plugin-enable', onPluginEnable)
   window.removeEventListener('mir-plugin-disable', onPluginDisable)
-  window.removeEventListener('focus', onWindowFocus)
   window.removeEventListener('beforeunload', onBeforeUnload)
 })
 </script>

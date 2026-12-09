@@ -9,7 +9,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onBeforeUnmount, onActivated, onDeactivated, nextTick, watch } from 'vue'
+import { ref, onMounted, onBeforeUnmount, onActivated, nextTick, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
@@ -65,7 +65,6 @@ function parseOsc7Cwd(data: string): string | null {
 
 onMounted(async () => {
   await initTerminal()
-  window.dispatchEvent(new CustomEvent('statusbar-editor', { detail: { active: false } }))
 })
 
 onActivated(() => {
@@ -73,11 +72,6 @@ onActivated(() => {
     fitAddon?.fit()
     term?.focus()
   })
-  window.dispatchEvent(new CustomEvent('statusbar-editor', { detail: { active: false } }))
-})
-
-onDeactivated(() => {
-  window.dispatchEvent(new CustomEvent('statusbar-editor', { detail: { active: false } }))
 })
 
 async function initTerminal() {

@@ -74,7 +74,6 @@ async function save() {
 
 async function switchTo(name: string) {
   await workspaceStore.switchTo(name)
-  window.dispatchEvent(new CustomEvent('statusbar-init'))
   emit('close')
 }
 
