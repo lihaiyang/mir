@@ -652,8 +652,18 @@
       "sendWhileBusy": "Send anyway (they decide whether to interrupt)",
       "sendWhileBusyMain": "Send (will queue until this turn finishes)",
       "queued": "{count} sent to them, not delivered yet",
+      "queueTitle": "Queued · {count}",
       "withdraw": "Withdraw",
-      "withdrawn": "Withdrawn"
+      "withdrawAll": "Withdraw all",
+      "withdrawn": "Withdrawn",
+      "channelDesktop": "Desktop",
+      "channelQq": "QQ",
+      "channelFeishu": "Feishu",
+      "channelWechat": "WeChat",
+      "channelWeb": "Web",
+      "channelSystem": "System",
+      "imageTagSingle": "[Image]",
+      "imageTagMultiple": "[Image×{count}]"
     },
     "header": {
       "disconnect": "Disconnect agent",

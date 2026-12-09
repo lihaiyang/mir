@@ -11,7 +11,7 @@
 import { existsSync, mkdirSync, readdirSync, rmdirSync } from 'node:fs'
 import os from 'node:os'
 import { basename, join, resolve } from 'node:path'
-import type { AcpEvent, AcpPermissionRequest } from '../../shared/acp'
+import type { AcpEvent, AcpInputChannel, AcpPermissionRequest } from '../../shared/acp'
 import {
   DEFAULT_REMOTE_CONFIG,
   type FeishuBotConfigInput,
@@ -60,6 +60,7 @@ type RemoteChannelTag = 'QQ' | '飞书' | '微信' | 'Web'
 
 interface RemoteChannelAdapter {
   tag: RemoteChannelTag
+  channel: Extract<AcpInputChannel, 'qq' | 'feishu' | 'wechat' | 'web'>
   reply: (text: string) => Promise<void>
   beginTyping?: () => void
   stopTyping?: () => void
@@ -573,23 +574,26 @@ async function handleRemoteInbound(rawText: string, channel: RemoteChannelAdapte
   try {
     const sessionId = await ensurePrimarySession()
     bufferedText.set(sessionId, '')
-    const displayTag = `[${channel.tag}] ${text}`
-    emitAcpEvent({
-      type: 'session-update',
-      sessionId,
-      update: {
-        sessionUpdate: 'user_message_chunk',
-        content: { type: 'text', text: displayTag }
-      }
-    })
-    webConsole.broadcast({ type: 'user', text: channel.tag === 'Web' ? text : displayTag })
     channel.beginTyping?.()
 
     // 远程通道默认严格 FIFO 排队，绝不在半路强行插话/打断 Mir 本体当前轮次
     const result = await submitInput(sessionId, [{ type: 'text', text }], 'defer', undefined, {
-      source: 'remote'
+      source: 'remote',
+      channel: channel.channel,
+      channelLabel: channel.tag
     })
-    if (result.disposition !== 'started') {
+    const displayTag = `[${channel.tag}] ${text}`
+    if (result.disposition === 'started') {
+      emitAcpEvent({
+        type: 'session-update',
+        sessionId,
+        update: {
+          sessionUpdate: 'user_message_chunk',
+          content: { type: 'text', text: displayTag }
+        }
+      })
+      webConsole.broadcast({ type: 'user', text: channel.tag === 'Web' ? text : displayTag })
+    } else {
       const note = result.note ?? '已收到，Mir 正在处理手头任务，完成后按顺序处理你的消息。'
       void channel.reply(`⏳ ${note}`).catch(() => {})
       if (channel.tag !== 'Web') {
@@ -606,6 +610,7 @@ async function handleRemoteInbound(rawText: string, channel: RemoteChannelAdapte
 async function handleQqInbound(msg: QqInboundMessage): Promise<void> {
   await handleRemoteInbound(msg.text, {
     tag: 'QQ',
+    channel: 'qq',
     reply: (text) => qqBot.sendText(text, msg.peer),
     beginTyping: () => qqBot.beginTyping(msg.peer),
     stopTyping: () => qqBot.stopAllTyping()
@@ -615,6 +620,7 @@ async function handleQqInbound(msg: QqInboundMessage): Promise<void> {
 async function handleFeishuInbound(msg: FeishuInboundMessage): Promise<void> {
   await handleRemoteInbound(msg.text, {
     tag: '飞书',
+    channel: 'feishu',
     reply: (text) => feishuBot.sendText(text, msg.peer)
   })
 }
@@ -622,6 +628,7 @@ async function handleFeishuInbound(msg: FeishuInboundMessage): Promise<void> {
 async function handleWechatInbound(msg: WechatInboundMessage): Promise<void> {
   await handleRemoteInbound(msg.text, {
     tag: '微信',
+    channel: 'wechat',
     reply: (text) => wechatClaw.sendText(text, msg.peer)
   })
 }
@@ -629,6 +636,7 @@ async function handleWechatInbound(msg: WechatInboundMessage): Promise<void> {
 async function handleWebInbound(text: string): Promise<void> {
   await handleRemoteInbound(text, {
     tag: 'Web',
+    channel: 'web',
     reply: async (replyText) => {
       webConsole.broadcast({ type: 'notice', text: replyText })
     }
@@ -640,6 +648,22 @@ function onAcpEvent(event: AcpEvent): void {
   if (!primarySessionId) return
 
   webConsole.forwardAcpEvent(event, primarySessionId)
+
+  if (event.type === 'input-delivered' && event.sessionId === primarySessionId) {
+    if (event.item?.source === 'remote') {
+      const label = event.item.channelLabel
+      const deliveredText =
+        event.item.channel === 'web'
+          ? event.item.text
+          : label
+            ? `[${label}] ${event.item.text}`
+            : event.item.text
+      if (deliveredText) {
+        webConsole.broadcast({ type: 'user', text: deliveredText })
+      }
+    }
+    return
+  }
 
   if (event.type === 'session-update' && event.sessionId === primarySessionId) {
     const update = event.update

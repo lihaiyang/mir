@@ -59,13 +59,27 @@
       </div>
     </div>
 
-    <div v-if="queued > 0" class="composer-queue">
-      <span class="composer-queue-text">
-        {{ t('acp.composer.queued', { count: queued }, '已交给他 {count} 条，还没送达') }}
-      </span>
-      <button type="button" class="composer-queue-withdraw" @click="emit('withdraw')">
-        {{ t('acp.composer.withdraw', '撤回') }}
-      </button>
+    <div v-if="queuedItems.length > 0" class="composer-queue">
+      <div class="composer-queue-header">
+        <span class="composer-queue-title">
+          {{ t('acp.composer.queueTitle', { count: queuedItems.length }, '排队中 · {count} 条') }}
+        </span>
+        <button type="button" class="composer-queue-withdraw" @click="emit('withdraw')">
+          {{ t('acp.composer.withdrawAll', '全部撤回') }}
+        </button>
+      </div>
+      <div class="composer-queue-list">
+        <div
+          v-for="(item, idx) in queuedItems"
+          :key="item.inputId"
+          class="composer-queue-item"
+          :title="queuedItemTitle(item)"
+        >
+          <span class="composer-queue-idx">{{ idx + 1 }}</span>
+          <span class="composer-queue-channel">{{ queuedChannelLabel(item) }}</span>
+          <span class="composer-queue-preview">{{ queuedItemPreview(item) }}</span>
+        </div>
+      </div>
     </div>
 
     <div
@@ -154,7 +168,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '../../ui/Icon.vue'
-import type { AvailableCommand } from '@shared/acp'
+import type { AcpQueuedInputItem, AvailableCommand } from '@shared/acp'
 
 const props = withDefaults(
   defineProps<{
@@ -166,6 +180,8 @@ const props = withDefaults(
     isMainAssistant?: boolean
     /** 已交给 Agent 但还没送达的插话条数（可撤回） */
     queued?: number
+    /** 排队中等待送达的消息详情列表 */
+    queuedItems?: AcpQueuedInputItem[]
     availableCommands?: AvailableCommand[]
     placeholder?: string
     /** Lets the parent push text (e.g. a slash-command chip) into the composer. */
@@ -178,6 +194,7 @@ const props = withDefaults(
     busy: false,
     isMainAssistant: false,
     queued: 0,
+    queuedItems: () => [],
     availableCommands: () => [],
     placeholder: '',
     seed: null
@@ -254,6 +271,45 @@ const sendTitle = computed(() =>
       : t('acp.composer.sendWhileBusy', '发给他（由他决定是否打断当前任务）')
     : t('acp.composer.send', '发送')
 )
+
+function queuedChannelLabel(item: AcpQueuedInputItem): string {
+  switch (item.channel) {
+    case 'desktop':
+      return t('acp.composer.channelDesktop', '桌面')
+    case 'qq':
+      return t('acp.composer.channelQq', 'QQ')
+    case 'feishu':
+      return t('acp.composer.channelFeishu', '飞书')
+    case 'wechat':
+      return t('acp.composer.channelWechat', '微信')
+    case 'web':
+      return t('acp.composer.channelWeb', 'Web')
+    default:
+      return item.channelLabel || t('acp.composer.channelSystem', '系统')
+  }
+}
+
+function queuedImageTag(count: number): string {
+  if (count <= 0) return ''
+  return count === 1
+    ? t('acp.composer.imageTagSingle', '[图片]')
+    : t('acp.composer.imageTagMultiple', { count }, '[图片×{count}]')
+}
+
+function queuedItemPreview(item: AcpQueuedInputItem): string {
+  const textPart = (item.text ?? '').replace(/\s+/g, ' ').trim()
+  const imgTag = queuedImageTag(item.images?.length ?? 0)
+  if (textPart && imgTag) return `${textPart} ${imgTag}`
+  return textPart || imgTag
+}
+
+function queuedItemTitle(item: AcpQueuedInputItem): string {
+  const channel = queuedChannelLabel(item)
+  const textPart = (item.text ?? '').trim()
+  const imgTag = queuedImageTag(item.images?.length ?? 0)
+  const body = textPart && imgTag ? `${textPart} ${imgTag}` : textPart || imgTag
+  return `[${channel}] ${body}`
+}
 
 /** Current `/xxx` query while the user is typing a command name. */
 const commandQuery = computed<string | null>(() => {
@@ -734,19 +790,78 @@ function onKeydown(event: KeyboardEvent): void {
 }
 .composer-queue {
   display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: 4px var(--space-4);
+  flex-direction: column;
+  gap: 3px;
+  margin: 0 2px 6px;
+  padding: 5px var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
   font-size: var(--text-xs);
-  color: var(--text-faint);
-}
-.composer-queue-text { flex: 1; min-width: 0; }
-.composer-queue-withdraw {
-  padding: 2px var(--space-2);
-  border-radius: var(--radius-sm);
   color: var(--text-secondary);
 }
-.composer-queue-withdraw:hover { background: var(--bg-hover); color: var(--text-primary); }
+.composer-queue-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  line-height: 1.3;
+}
+.composer-queue-title {
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  color: var(--text-faint);
+}
+.composer-queue-withdraw {
+  padding: 1px var(--space-2);
+  border-radius: var(--radius-xs);
+  font-size: var(--text-2xs);
+  color: var(--text-secondary);
+}
+.composer-queue-withdraw:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.composer-queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 120px;
+  overflow-y: auto;
+}
+.composer-queue-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 2px 0;
+  line-height: 1.4;
+}
+.composer-queue-idx {
+  flex-shrink: 0;
+  min-width: 14px;
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  color: var(--text-faint);
+  text-align: center;
+}
+.composer-queue-channel {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-xs);
+  font-size: var(--text-2xs);
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+.composer-queue-preview {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 .composer-file-input { display: none; }
 .composer-attach {

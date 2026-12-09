@@ -670,6 +670,7 @@ async function pickHistory(sessionId: string): Promise<void> {
             pendingPermissions: [],
             promptInFlight: false,
             queuedInputs: 0,
+            queuedItems: [],
             loading: false,
             metrics: {
               turns: 0,
