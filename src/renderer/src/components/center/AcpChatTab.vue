@@ -10,11 +10,11 @@
         @cancel="onCancel"
       />
 
-      <div v-if="loading" class="chat-banner">
+      <div v-if="loading" class="chat-banner" :style="sessionStatusColorVars('loading')">
         <Icon name="rotate" :size="12" class-name="spin" />
         <span>{{ t('acp.chat.replaying', 'Loading session history…') }}</span>
       </div>
-      <div v-else-if="sessionStatus !== 'active'" class="chat-banner chat-banner--warn">
+      <div v-else-if="sessionStatus !== 'active'" class="chat-banner" :style="sessionStatusColorVars(sessionStatus)">
         <Icon name="alert-triangle" :size="12" />
         <span>{{ sessionStatusNotice }}</span>
       </div>
@@ -193,6 +193,7 @@ import { useTabStore } from '../../stores/tabs'
 import { openSettings } from '../../composables/useGlobalActions'
 import type { Tab } from '../../stores/tabs'
 import type { AcpAgentConfig, AcpPermissionRequest, AcpSessionMetrics } from '@shared/acp'
+import { sessionStatusColorVars } from '@shared/statusColors'
 
 const props = defineProps<{ tab: Tab; hideHeaderActions?: boolean }>()
 
@@ -887,9 +888,10 @@ function openAcpSettings(): void {
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-secondary);
   font-size: var(--text-xs);
-  color: var(--text-faint);
+  /* 颜色来自 :style="sessionStatusColorVars(...)" 的统一映射：
+     loading → 进行中（蓝）、interrupted → 需注意（黄）、closed → 未激活（灰） */
+  color: var(--status-color, var(--text-faint));
 }
-.chat-banner--warn { color: var(--text-warning); }
 
 .chat-body {
   position: relative;

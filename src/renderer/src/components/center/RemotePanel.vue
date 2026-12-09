@@ -327,7 +327,7 @@
                 >
                   <div class="session-item-main">
                     <div class="session-item-top">
-                      <span class="task-dot" :class="`is-${task.status}`" :title="taskStatusLabel(task.status)" />
+                      <span class="task-dot" :style="taskStatusColorVars(task.status)" :title="taskStatusLabel(task.status)" />
                       <span class="session-title" :title="task.goal">{{ task.goal }}</span>
                       <span v-if="task.stage" class="task-stage-tag">{{ taskStageLabel(task.stage) }}</span>
                       <span v-if="task.checklistProgress" class="task-progress-tag">{{ task.checklistProgress }}</span>
@@ -336,6 +336,12 @@
                       <span class="history-cwd" :title="`${task.executorAgentId}${task.executorSessionId ? ' · ' + task.executorSessionId : ''}`">
                         {{ taskStatusLabel(task.status) }} · {{ task.executorAgentId }}
                       </span>
+                      <span
+                        v-if="task.queueText"
+                        class="task-queue-text"
+                        :style="queueStateColorVars(task.queueState)"
+                        :title="task.queueText"
+                      >{{ task.queueText }}</span>
                       <span>{{ formatTime(task.updatedAt) }}</span>
                     </div>
                   </div>
@@ -490,6 +496,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { AcpHistoryEntry } from '@shared/acp'
 import type { AssistantTaskStage, AssistantTaskStatus, AssistantTaskView } from '@shared/assistantTasks'
+import { queueStateColorVars, taskStatusColorVars } from '@shared/statusColors'
 import { useAcpStore, type ChatItem } from '../../stores/acp'
 import { useRemoteStore } from '../../stores/remote'
 import { useSchedulesStore, type ScheduleJob, type ScheduleKind } from '../../stores/schedules'
@@ -935,7 +942,7 @@ onUnmounted(() => {
 
 .mir-tool-btn--primary {
   border-color: var(--accent, rgba(11, 109, 169, 0.5));
-  color: var(--accent-strong, #38bdf8);
+  color: var(--accent-strong);
 }
 
 .mir-tool-btn:disabled {
@@ -1041,7 +1048,7 @@ onUnmounted(() => {
   bottom: -4px;
   height: 1.5px;
   border-radius: 1px;
-  background: var(--accent-strong, #38bdf8);
+  background: var(--accent-strong);
 }
 
 .subtab-count {
@@ -1058,7 +1065,7 @@ onUnmounted(() => {
   width: 5px;
   height: 5px;
   border-radius: 50%;
-  background: #f59e0b;
+  background: var(--text-warning);
   flex-shrink: 0;
 }
 
@@ -1073,13 +1080,13 @@ onUnmounted(() => {
   padding: 1px 6px;
   border-radius: 999px;
   background: var(--accent-soft, rgba(11, 109, 169, 0.16));
-  color: var(--accent-strong, #38bdf8);
+  color: var(--accent-strong);
 }
 
 .sidebar-new-btn {
   border: none;
   background: transparent;
-  color: var(--accent-strong, #38bdf8);
+  color: var(--accent-strong);
   font-size: 11px;
   padding: 2px 5px;
   border-radius: 4px;
@@ -1146,28 +1153,18 @@ onUnmounted(() => {
   height: 6px;
   border-radius: 50%;
   flex-shrink: 0;
-  background: var(--text-faint, rgba(255, 255, 255, 0.25));
+  /* 颜色来自 :style="taskStatusColorVars(...)" 的统一映射 */
+  background: var(--status-color, var(--text-faint));
 }
 
-.task-dot.is-working {
-  background: #38bdf8;
-}
-
-.task-dot.is-blocked {
-  background: #f59e0b;
-}
-
-.task-dot.is-open {
-  background: #a78bfa;
-}
-
-.task-dot.is-done {
-  background: #34d399;
-}
-
-.task-dot.is-failed,
-.task-dot.is-cancelled {
-  background: #f87171;
+/* 队列卡住时（dependency_alert / blocked）才上色，其余保持中性 */
+/* 队列卡住时（dependency_alert / blocked）才上色；中性值由
+   queueStateColorVars() 显式写入 --status-color（见 shared/statusColors.ts）。 */
+.task-queue-text {
+  color: var(--status-color, var(--text-secondary));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .task-stage-tag {
@@ -1176,7 +1173,7 @@ onUnmounted(() => {
   padding: 1px 5px;
   border-radius: 4px;
   background: var(--accent-soft, rgba(11, 109, 169, 0.16));
-  color: var(--accent-strong, #38bdf8);
+  color: var(--accent-strong);
 }
 
 .task-progress-tag {
@@ -1196,19 +1193,19 @@ onUnmounted(() => {
   height: 6px;
   border-radius: 50%;
   flex-shrink: 0;
-  background: var(--text-faint, rgba(255, 255, 255, 0.25));
+  background: var(--text-faint);
 }
 
 .schedule-dot.enabled {
-  background: #34d399;
+  background: var(--text-success);
 }
 
 .schedule-dot.running {
-  background: #38bdf8;
+  background: var(--text-accent);
 }
 
 .schedule-dot.error {
-  background: #f87171;
+  background: var(--text-danger);
 }
 
 .schedule-kind-tag {
@@ -1232,15 +1229,15 @@ onUnmounted(() => {
   height: 6px;
   border-radius: 50%;
   flex-shrink: 0;
-  background: var(--text-faint, rgba(255, 255, 255, 0.25));
+  background: var(--text-faint);
 }
 
 .session-dot.live {
-  background: #10b981;
+  background: var(--text-success);
 }
 
 .session-dot.busy {
-  background: #f59e0b;
+  background: var(--text-warning);
 }
 
 .session-title {
@@ -1271,9 +1268,9 @@ onUnmounted(() => {
   gap: 8px;
   padding: 6px 12px;
   font-size: 12px;
-  color: #fca5a5;
-  background: rgba(239, 68, 68, 0.12);
-  border-bottom: 1px solid rgba(239, 68, 68, 0.25);
+  color: var(--text-danger);
+  background: var(--danger-soft);
+  border-bottom: 1px solid color-mix(in srgb, var(--text-danger) 25%, transparent);
 }
 
 .session-meta {
@@ -1324,7 +1321,7 @@ onUnmounted(() => {
 .pop-refresh {
   border: none;
   background: transparent;
-  color: var(--accent-strong, #38bdf8);
+  color: var(--accent-strong);
   font-size: 11px;
   cursor: pointer;
 }
@@ -1386,8 +1383,8 @@ onUnmounted(() => {
 }
 
 .history-icon-btn--danger:hover {
-  color: #f87171;
-  background: rgba(248, 113, 113, 0.14);
+  color: var(--text-danger);
+  background: var(--danger-soft);
 }
 
 .history-cwd {
@@ -1436,7 +1433,7 @@ onUnmounted(() => {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #10b981;
+  background: var(--text-success);
   flex-shrink: 0;
 }
 
@@ -1580,7 +1577,7 @@ onUnmounted(() => {
 }
 
 .memory-quick-input:focus {
-  border-color: var(--accent, #38bdf8);
+  border-color: var(--accent);
 }
 
 .memory-textarea {
@@ -1600,7 +1597,7 @@ onUnmounted(() => {
 }
 
 .memory-textarea:focus {
-  border-color: var(--accent, #38bdf8);
+  border-color: var(--accent);
 }
 
 .memory-modal-foot {

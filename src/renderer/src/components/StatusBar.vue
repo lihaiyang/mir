@@ -66,7 +66,7 @@
             :class="`is-${entry.runState}`"
           >
             <div class="amp-row-top">
-              <span class="amp-dot" :class="`dot-${entry.runState}`" />
+              <span class="amp-dot" :style="agentRunStateColorVars(entry.runState)" />
               <span class="amp-name" :title="entry.title || entry.agentName">
                 {{ entry.title || entry.agentName }}
               </span>
@@ -160,6 +160,7 @@ import { computed, nextTick, ref, onMounted, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import * as monaco from 'monaco-editor'
 import type { AgentMonitorEntry } from '@shared/acp'
+import { agentRunStateColorVars } from '@shared/statusColors'
 import { useProjectStore } from '../stores/projects'
 import { useTabStore } from '../stores/tabs'
 import { useAcpStore } from '../stores/acp'
@@ -770,7 +771,7 @@ async function refreshGitStatus() {
 .behind { color: var(--text-warning); }
 
 .qq-online {
-  color: #10b981;
+  color: var(--text-success);
   font-weight: 500;
 }
 
@@ -778,7 +779,7 @@ async function refreshGitStatus() {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #10b981;
+  background: var(--text-success);
   display: inline-block;
 }
 
@@ -818,12 +819,12 @@ async function refreshGitStatus() {
   color: var(--text-accent);
 }
 .agent-monitor-trigger.is-retrying {
-  color: var(--text-warning, #f59e0b);
-  background: color-mix(in srgb, var(--text-warning, #f59e0b) 12%, transparent);
+  color: var(--text-warning);
+  background: var(--warning-soft);
 }
 .agent-monitor-trigger.is-error {
-  color: var(--text-danger, #ef4444);
-  background: color-mix(in srgb, var(--text-danger, #ef4444) 14%, transparent);
+  color: var(--text-danger);
+  background: var(--danger-soft);
 }
 .agent-monitor-dot {
   width: 6px;
@@ -912,10 +913,10 @@ async function refreshGitStatus() {
   gap: 4px;
 }
 .amp-row.is-retrying {
-  border-color: color-mix(in srgb, var(--text-warning, #f59e0b) 45%, transparent);
+  border-color: color-mix(in srgb, var(--text-warning) 45%, transparent);
 }
 .amp-row.is-error {
-  border-color: color-mix(in srgb, var(--text-danger, #ef4444) 45%, transparent);
+  border-color: color-mix(in srgb, var(--text-danger) 45%, transparent);
 }
 .amp-row-top {
   display: flex;
@@ -928,13 +929,9 @@ async function refreshGitStatus() {
   height: 7px;
   border-radius: 50%;
   flex-shrink: 0;
-  background: var(--text-faint);
+  /* 颜色来自 :style="agentRunStateColorVars(...)" 的统一映射 */
+  background: var(--status-color, var(--text-faint));
 }
-.amp-dot.dot-running { background: var(--text-accent); }
-.amp-dot.dot-retrying { background: var(--text-warning, #f59e0b); }
-.amp-dot.dot-waiting_permission { background: #a855f7; }
-.amp-dot.dot-error { background: var(--text-danger, #ef4444); }
-.amp-dot.dot-idle { background: var(--text-success, #10b981); }
 .amp-name {
   flex: 1;
   min-width: 0;
@@ -987,8 +984,8 @@ async function refreshGitStatus() {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.amp-detail--warn { color: var(--text-warning, #f59e0b); }
-.amp-detail--error { color: var(--text-danger, #ef4444); }
+.amp-detail--warn { color: var(--text-warning); }
+.amp-detail--error { color: var(--text-danger); }
 .amp-actions {
   display: flex;
   align-items: center;
@@ -1015,7 +1012,7 @@ async function refreshGitStatus() {
   background: var(--accent-soft);
 }
 .amp-btn--danger:hover {
-  border-color: var(--text-danger, #ef4444);
-  color: var(--text-danger, #ef4444);
+  border-color: var(--text-danger);
+  color: var(--text-danger);
 }
 </style>

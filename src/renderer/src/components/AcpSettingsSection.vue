@@ -279,7 +279,14 @@
       </div>
       <div v-if="acpStore.config.agents.length === 0" class="acp-hint">{{ t('acp.settings.noAgents') }}</div>
       <div v-for="agent in acpStore.config.agents" :key="'runtime-' + agent.id" class="acp-runtime-row">
-        <span class="acp-dot" :class="'dot-' + runtimeStatus(agent.id)" />
+        <span
+          class="acp-dot"
+          :class="[
+            `acp-dot--${agentStatusTone(runtimeStatus(agent.id))}`,
+            { 'acp-dot--full': runtimeStatus(agent.id) === 'idle' }
+          ]"
+          :style="agentStatusColorVars(runtimeStatus(agent.id))"
+        />
         <span class="acp-runtime-name" :title="agent.name">{{ agent.name || agent.id }}</span>
         <span class="acp-runtime-status">{{ statusLabel(runtimeStatus(agent.id)) }}</span>
         <span v-if="runtimePid(agent.id)" class="acp-runtime-meta">pid {{ runtimePid(agent.id) }}</span>
@@ -302,6 +309,7 @@ import type {
   AcpMcpServerConfig,
   AcpRegistryAgent
 } from '@shared/acp'
+import { agentStatusColorVars, agentStatusTone } from '@shared/statusColors'
 import { useAcpStore } from '../stores/acp'
 import Icon from './ui/Icon.vue'
 import HarnessSettingsSection from './HarnessSettingsSection.vue'
@@ -1222,16 +1230,14 @@ onBeforeUnmount(() => {
   height: 7px;
   border-radius: var(--radius-pill);
   flex-shrink: 0;
-  background: var(--text-faint);
+  /* 颜色来自 :style="agentStatusColorVars(...)" 的统一映射 */
+  background: var(--status-color, var(--text-faint));
 }
-.dot-idle { background: var(--text-faint); }
-.dot-closed { background: var(--text-faint); opacity: 0.6; }
-.dot-ready { background: var(--text-success); }
-.dot-error { background: var(--text-danger); }
-.dot-starting {
-  background: var(--text-accent);
-  animation: acp-pulse 1s ease-in-out infinite;
-}
+.acp-dot--inactive { opacity: 0.6; }
+/* 与 AcpAgentsPanel 一致：HEAD 的 `.dot-idle` 不透明、`.dot-closed` 为 0.6，
+   两者语义色同为 inactive 灰，需靠 --full 补回 idle 的层次。 */
+.acp-dot--full { opacity: 1; }
+.acp-dot--active { animation: acp-pulse 1s ease-in-out infinite; }
 @keyframes acp-pulse {
   0%, 100% { opacity: 0.3; transform: scale(0.85); }
   50% { opacity: 1; transform: scale(1); }

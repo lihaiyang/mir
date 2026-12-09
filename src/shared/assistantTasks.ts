@@ -116,9 +116,23 @@ export interface AssistantTask {
   closedAt: number | null
 }
 
+/**
+ * 调度队列态。抽成具名别名（而非内联字面量）是为了让
+ * `shared/statusColors.ts` 的 `QUEUE_STATE_TONE` 能用
+ * `Record<AssistantQueueState, ...>` 引用同一份定义——增删值时编译器会报
+ * TS2741/TS2353，避免 UI 侧静默漏配。
+ */
+export type AssistantQueueState =
+  | 'waiting_dependency'
+  | 'ready'
+  | 'dependency_alert'
+  | 'dispatched'
+  | 'blocked'
+  | 'none'
+
 export interface AssistantTaskView extends AssistantTask {
   checklistProgress: string
-  queueState: 'waiting_dependency' | 'ready' | 'dependency_alert' | 'dispatched' | 'blocked' | 'none'
+  queueState: AssistantQueueState
   queueText: string
   queueToken: string | null
   archived?: boolean
