@@ -207,17 +207,14 @@ async function loadStatus() {
       status.value = null
       commits.value = []
       errorMsg.value = t('git.notARepo')
-      window.dispatchEvent(new CustomEvent('statusbar-git', { detail: { branch: null, ahead: 0, behind: 0 } }))
       return
     }
     status.value = s
     commits.value = (await window.electronAPI.gitLog(activeProject.value.path)) as GitCommit[]
     errorMsg.value = ''
-    window.dispatchEvent(new CustomEvent('statusbar-git', { detail: { branch: s.branch, ahead: s.ahead ?? 0, behind: s.behind ?? 0 } }))
   } catch (e: any) {
     status.value = null
     commits.value = []
-    window.dispatchEvent(new CustomEvent('statusbar-git', { detail: { branch: null } }))
     const msg = e.message || String(e)
     if (/not a git repository/i.test(msg)) {
       errorMsg.value = t('git.notARepo')

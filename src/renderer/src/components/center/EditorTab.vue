@@ -23,7 +23,7 @@ let untitledCounter = 0
 </script>
 
 <script setup lang="ts">
-import { ref, onMounted, onBeforeUnmount, onActivated, onDeactivated, watch, nextTick, computed } from 'vue'
+import { ref, onMounted, onBeforeUnmount, onActivated, watch, nextTick, computed } from 'vue'
 import * as monaco from 'monaco-editor'
 import { useI18n } from 'vue-i18n'
 import { useProjectStore } from '../../stores/projects'
@@ -91,7 +91,6 @@ onMounted(async () => {
     if (isPreviewableDocument(fp)) {
       currentFilePath.value = fp
       initialized = true
-      window.dispatchEvent(new CustomEvent('statusbar-editor', { detail: { active: false } }))
     } else {
       try {
         const encoding = props.tab.encoding || fileMetaStore.get(fp)?.encoding
@@ -104,81 +103,16 @@ onMounted(async () => {
         if (isMarkdown.value && showPreview.value && model) {
           previewContent.value = model.getValue()
         }
-        window.dispatchEvent(new CustomEvent('statusbar-editor', { detail: { active: true, language: detectLanguage(fp), encoding: detectedEncoding } }))
         initialized = true
       } catch { createScratch() }
     }
   } else {
     createScratch()
-    window.dispatchEvent(new CustomEvent('statusbar-editor', { detail: { active: true, language: '', encoding: 'utf-8' } }))
   }
   window.addEventListener('editor-toggle-wordwrap', onToggleWordWrapEvent)
-  window.addEventListener('statusbar-goto-line', onStatusBarGotoLine)
-  window.addEventListener('editor-set-language', onSetLanguage)
-  window.addEventListener('editor-set-encoding', onSetEncoding)
-  window.addEventListener('editor-set-line-ending', onSetLineEnding)
   window.addEventListener('editor-save', onEditorSave)
   window.addEventListener('editor-find', onEditorFind)
 })
-
-function onStatusBarGotoLine(e: Event) {
-  const detail = (e as CustomEvent).detail
-  if (detail?.tabId !== props.tab.id) return
-  editor?.getAction('editor.action.gotoLine')?.run()
-}
-
-function onSetLanguage(e: Event) {
-  const detail = (e as CustomEvent).detail
-  if (detail?.tabId !== props.tab.id) return
-  const lang = detail?.language
-  if (!lang || !model) return
-  monaco.editor.setModelLanguage(model, lang)
-  tabStore.updateTab(props.tab.projectId, props.tab.id, { languageOverride: lang })
-  const fp = currentFilePath.value
-  if (fp && !isScratchPath(fp)) fileMetaStore.set(fp, { languageOverride: lang })
-  window.dispatchEvent(new CustomEvent('statusbar-editor', {
-    detail: { active: true, language: lang, encoding: props.tab.encoding || 'utf-8' }
-  }))
-}
-
-async function onSetEncoding(e: Event) {
-  const detail = (e as CustomEvent).detail
-  if (detail?.tabId !== props.tab.id) return
-  const encoding = detail?.encoding
-  if (!encoding) return
-  const fp = currentFilePath.value
-  if (!fp || isScratchPath(fp)) return
-  try {
-    const { content } = await window.electronAPI.readFile(fp, encoding)
-    model?.setValue(content)
-    tabStore.updateTab(props.tab.projectId, props.tab.id, { encoding })
-    fileMetaStore.set(fp, { encoding })
-    window.dispatchEvent(new CustomEvent('statusbar-editor', {
-      detail: { active: true, language: props.tab.languageOverride || detectLanguage(fp), encoding }
-    }))
-  } catch (err) {
-    window.dispatchEvent(new CustomEvent('mir-notification', {
-      detail: { type: 'error', text: `Failed to reload file with ${encoding}` }
-    }))
-  }
-}
-
-function onSetLineEnding(e: Event) {
-  const detail = (e as CustomEvent).detail
-  if (detail?.tabId !== props.tab.id) return
-  const le = detail?.lineEnding
-  if (!le || !model) return
-  const eol = le === 'crlf'
-    ? monaco.editor.EndOfLineSequence.CRLF
-    : monaco.editor.EndOfLineSequence.LF
-  model.setEOL(eol)
-  tabStore.updateTab(props.tab.projectId, props.tab.id, { lineEnding: le })
-  const fp = currentFilePath.value
-  if (fp && !isScratchPath(fp)) fileMetaStore.set(fp, { lineEnding: le })
-  window.dispatchEvent(new CustomEvent('statusbar-editor', {
-    detail: { active: true, language: props.tab.languageOverride || detectLanguage(fp || ''), lineEnding: le, encoding: props.tab.encoding || 'utf-8' }
-  }))
-}
 
 function onEditorSave(e: Event) {
   const detail = (e as CustomEvent).detail
@@ -200,7 +134,6 @@ function createScratch() {
   initMonaco(scratchPath, '')
   currentFilePath.value = scratchPath
   editor?.focus()
-  window.dispatchEvent(new CustomEvent('statusbar-editor', { detail: { active: true, language: '' } }))
 }
 
 function initMonaco(fp: string, content: string) {
@@ -269,10 +202,6 @@ function initMonaco(fp: string, content: string) {
     if (isMarkdown.value && showPreview.value) {
       previewContent.value = model?.getValue() || ''
     }
-  })
-
-  editor.onDidChangeCursorPosition((e) => {
-    window.dispatchEvent(new CustomEvent('statusbar-cursor', { detail: { line: e.position.lineNumber, column: e.position.column } }))
   })
 
   // Ctrl+Shift+P → open global command palette
@@ -379,7 +308,6 @@ async function openFile(fp: string) {
     tabStore.updateTab(props.tab.projectId, props.tab.id, { modified: false })
     persistTabState()
     try { useRecentStore().touchFile(fp, props.tab.projectId) } catch { /* ignore */ }
-    window.dispatchEvent(new CustomEvent('statusbar-editor', { detail: { active: false } }))
     return
   }
   await nextTick()
@@ -409,7 +337,6 @@ async function openFile(fp: string) {
       previewContent.value = cleanContent
     }
     try { useRecentStore().touchFile(fp, props.tab.projectId) } catch { /* ignore */ }
-    window.dispatchEvent(new CustomEvent('statusbar-editor', { detail: { active: true, language: detectLanguage(fp), encoding: detectedEncoding } }))
   } catch (e) {
     console.error('Failed to open file', fp, e)
   }
@@ -498,16 +425,8 @@ function onToggleWordWrapEvent() {
 }
 
 onActivated(() => {
-  if (isDocPreview.value) {
-    window.dispatchEvent(new CustomEvent('statusbar-editor', { detail: { active: false } }))
-    return
-  }
+  if (isDocPreview.value) return
   editor?.focus()
-  window.dispatchEvent(new CustomEvent('statusbar-editor', { detail: { active: true, language: detectLanguage(currentFilePath.value || '') } }))
-})
-
-onDeactivated(() => {
-  window.dispatchEvent(new CustomEvent('statusbar-editor', { detail: { active: false } }))
 })
 
   // Watch settings — same pattern that already works for theme/fontSize
@@ -542,10 +461,6 @@ onBeforeUnmount(() => {
   acquiredPath = null
   if (autoSaveTimer !== null) clearTimeout(autoSaveTimer)
   window.removeEventListener('editor-toggle-wordwrap', onToggleWordWrapEvent)
-  window.removeEventListener('statusbar-goto-line', onStatusBarGotoLine)
-  window.removeEventListener('editor-set-language', onSetLanguage)
-  window.removeEventListener('editor-set-encoding', onSetEncoding)
-  window.removeEventListener('editor-set-line-ending', onSetLineEnding)
   window.removeEventListener('editor-save', onEditorSave)
   window.removeEventListener('editor-find', onEditorFind)
 })

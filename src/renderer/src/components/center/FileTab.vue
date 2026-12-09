@@ -19,7 +19,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onBeforeUnmount, onActivated, onDeactivated, watch, computed, nextTick } from 'vue'
+import { ref, onMounted, onBeforeUnmount, onActivated, watch, computed, nextTick } from 'vue'
 import * as monaco from 'monaco-editor'
 import { useI18n } from 'vue-i18n'
 import { useSettingsStore } from '../../stores/settings'
@@ -65,7 +65,6 @@ onMounted(async () => {
   if (!filePath) return
   if (isDocPreview.value) {
     try { useRecentStore().touchFile(filePath, props.tab.projectId) } catch { /* ignore */ }
-    window.dispatchEvent(new CustomEvent('statusbar-editor', { detail: { active: false } }))
     return
   }
   try {
@@ -76,14 +75,9 @@ onMounted(async () => {
     }
     initEditor(content)
     try { useRecentStore().touchFile(filePath, props.tab.projectId) } catch { /* ignore */ }
-    window.dispatchEvent(new CustomEvent('statusbar-editor', { detail: { active: true, language: detectLanguage(filePath), encoding: detectedEncoding } }))
   } catch (e) {
     console.error('Failed to open file', filePath, e)
   }
-  window.addEventListener('statusbar-goto-line', onStatusBarGotoLine)
-  window.addEventListener('editor-set-language', onSetLanguage)
-  window.addEventListener('editor-set-encoding', onSetEncoding)
-  window.addEventListener('editor-set-line-ending', onSetLineEnding)
   window.addEventListener('editor-save', onEditorSave)
   window.addEventListener('editor-find', onEditorFind)
   window.addEventListener('mir-file-written', onExternalFileWritten)
@@ -106,61 +100,6 @@ async function onExternalFileWritten(e: Event) {
   } catch {
     // ignore
   }
-}
-
-function onStatusBarGotoLine(e: Event) {
-  const detail = (e as CustomEvent).detail
-  if (detail?.tabId !== props.tab.id) return
-  editor?.getAction('editor.action.gotoLine')?.run()
-}
-
-function onSetLanguage(e: Event) {
-  const detail = (e as CustomEvent).detail
-  if (detail?.tabId !== props.tab.id) return
-  const lang = detail?.language
-  if (!lang || !model) return
-  monaco.editor.setModelLanguage(model, lang)
-  tabStore.updateTab(props.tab.projectId, props.tab.id, { languageOverride: lang })
-  fileMetaStore.set(filePath, { languageOverride: lang })
-  window.dispatchEvent(new CustomEvent('statusbar-editor', {
-    detail: { active: true, language: lang, encoding: props.tab.encoding || 'utf-8' }
-  }))
-}
-
-async function onSetEncoding(e: Event) {
-  const detail = (e as CustomEvent).detail
-  if (detail?.tabId !== props.tab.id) return
-  const encoding = detail?.encoding
-  if (!encoding) return
-  try {
-    const { content } = await window.electronAPI.readFile(filePath, encoding)
-    model?.setValue(content)
-    tabStore.updateTab(props.tab.projectId, props.tab.id, { encoding })
-    fileMetaStore.set(filePath, { encoding })
-    window.dispatchEvent(new CustomEvent('statusbar-editor', {
-      detail: { active: true, language: props.tab.languageOverride || detectLanguage(filePath), encoding }
-    }))
-  } catch (err) {
-    window.dispatchEvent(new CustomEvent('mir-notification', {
-      detail: { type: 'error', text: `Failed to reload file with ${encoding}` }
-    }))
-  }
-}
-
-function onSetLineEnding(e: Event) {
-  const detail = (e as CustomEvent).detail
-  if (detail?.tabId !== props.tab.id) return
-  const le = detail?.lineEnding
-  if (!le || !model) return
-  const eol = le === 'crlf'
-    ? monaco.editor.EndOfLineSequence.CRLF
-    : monaco.editor.EndOfLineSequence.LF
-  model.setEOL(eol)
-  tabStore.updateTab(props.tab.projectId, props.tab.id, { lineEnding: le })
-  fileMetaStore.set(filePath, { lineEnding: le })
-  window.dispatchEvent(new CustomEvent('statusbar-editor', {
-    detail: { active: true, language: props.tab.languageOverride || detectLanguage(filePath), lineEnding: le, encoding: props.tab.encoding || 'utf-8' }
-  }))
 }
 
 function onEditorSave(e: Event) {
@@ -229,10 +168,6 @@ function initEditor(content: string) {
     if (isMarkdown.value && showPreview.value) {
       previewContent.value = model?.getValue() || ''
     }
-  })
-
-  editor.onDidChangeCursorPosition((e) => {
-    window.dispatchEvent(new CustomEvent('statusbar-cursor', { detail: { line: e.position.lineNumber, column: e.position.column } }))
   })
 
   // Ctrl+Shift+P → open the global command palette instead of Monaco's built-in one
@@ -346,16 +281,8 @@ watch(() => props.tab.fileLine, (line) => {
 })
 
 onActivated(() => {
-  if (isDocPreview.value) {
-    window.dispatchEvent(new CustomEvent('statusbar-editor', { detail: { active: false } }))
-    return
-  }
+  if (isDocPreview.value) return
   editor?.focus()
-  window.dispatchEvent(new CustomEvent('statusbar-editor', { detail: { active: true, language: detectLanguage(filePath) } }))
-})
-
-onDeactivated(() => {
-  window.dispatchEvent(new CustomEvent('statusbar-editor', { detail: { active: false } }))
 })
 
 onBeforeUnmount(() => {
@@ -365,10 +292,6 @@ onBeforeUnmount(() => {
   // refcount now; the model is disposed only if no other viewer holds it.
   if (filePath) releaseModel(filePath)
   if (autoSaveTimer !== null) clearTimeout(autoSaveTimer)
-  window.removeEventListener('statusbar-goto-line', onStatusBarGotoLine)
-  window.removeEventListener('editor-set-language', onSetLanguage)
-  window.removeEventListener('editor-set-encoding', onSetEncoding)
-  window.removeEventListener('editor-set-line-ending', onSetLineEnding)
   window.removeEventListener('editor-save', onEditorSave)
   window.removeEventListener('editor-find', onEditorFind)
   window.removeEventListener('mir-file-written', onExternalFileWritten)
