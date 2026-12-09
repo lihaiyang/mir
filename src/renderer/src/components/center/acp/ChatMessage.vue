@@ -36,6 +36,17 @@
             {{ t('acp.chat.showFull', 'Show full message') }}
           </button>
         </div>
+        <div v-if="item.maxTokensTruncated" class="max-tokens-row">
+          <Icon name="alert-triangle" :size="12" class="max-tokens-icon" />
+          <span class="max-tokens-text">
+            {{
+              t(
+                'acp.chat.maxTokensTruncated',
+                'Reply reached the maximum output length and was truncated'
+              )
+            }}
+          </span>
+        </div>
       </div>
     </div>
 
@@ -383,6 +394,23 @@ function onMarkdownClick(event: MouseEvent): void {
   margin-top: var(--space-2);
   font-size: var(--text-xs);
   color: var(--text-faint);
+}
+.max-tokens-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: var(--space-2);
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-secondary);
+  font-size: var(--text-xs);
+  color: var(--text-warning);
+}
+.max-tokens-icon {
+  flex-shrink: 0;
+}
+.max-tokens-text {
+  line-height: 1.4;
 }
 .agent-step-meta {
   margin-top: 2px;

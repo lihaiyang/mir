@@ -518,6 +518,7 @@
     },
     "notice": {
       "cancelled": "Turn cancelled",
+      "maxTokensTruncated": "Reply reached the maximum output length and was truncated",
       "turnEnded": "Turn ended: {reason}",
       "authRequired": "{agent} requires authentication.",
       "authRequiredWithMethods": "{agent} requires authentication: {methods}. Finish it in the Agents panel on the right.",
@@ -631,6 +632,7 @@
       "waitFinalReply": "Waiting for reply",
       "generatingReply": "Generating reply",
       "truncated": "Message truncated for display",
+      "maxTokensTruncated": "Reply reached the maximum output length and was truncated",
       "backgroundExpandedNote": "Background coordination between the main session and workers, not a reply to you"
     },
     "composer": {

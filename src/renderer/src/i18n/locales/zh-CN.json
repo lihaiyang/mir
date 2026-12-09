@@ -518,6 +518,7 @@
     },
     "notice": {
       "cancelled": "本轮已取消",
+      "maxTokensTruncated": "回复达到最大输出长度而被截断",
       "turnEnded": "本轮结束：{reason}",
       "authRequired": "{agent} 需要登录。",
       "authRequiredWithMethods": "{agent} 需要登录：{methods}（在右侧 Agents 面板完成认证）",
@@ -631,6 +632,7 @@
       "waitFinalReply": "等待生成回复",
       "generatingReply": "生成回复",
       "truncated": "消息过长，已截断显示",
+      "maxTokensTruncated": "回复达到最大输出长度而被截断",
       "backgroundExpandedNote": "后台调度过程 · 主会话与 Worker 的协调，非对你的回复"
     },
     "composer": {

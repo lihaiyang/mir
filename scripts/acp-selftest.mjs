@@ -392,7 +392,8 @@ async function main() {
         cwd: target.cwd,
         mcpServers: []
       })
-      const replayed = new Set(client.updates.slice(before).map((entry) => entry.update.sessionUpdate))
+      const replayedUpdates = client.updates.slice(before).map((entry) => entry.update)
+      const replayed = new Set(replayedUpdates.map((update) => update.sessionUpdate))
       ok(
         'loadSession replays user_message_chunk',
         replayed.has('user_message_chunk'),
@@ -403,6 +404,12 @@ async function main() {
         replayed.has('agent_message_chunk'),
         [...replayed].join(', ')
       )
+      const replayedAgentText = agentText(replayedUpdates)
+      ok(
+        'loadSession preserves long (>800 chars) replayed agent message without truncation',
+        replayedAgentText.length > 1200 && replayedAgentText.includes('L'.repeat(1200)),
+        `length=${replayedAgentText.length}`
+      )
       ok('loadSession replays a tool_call', replayed.has('tool_call'), [...replayed].join(', '))
       ok(
         'loadSession returns modes + configOptions',
@@ -410,6 +417,22 @@ async function main() {
           Array.isArray(loaded?.configOptions) &&
           loaded.configOptions.length === 2
       )
+    })
+
+    // 6.5 --------------------------------------------------------- max_tokens stopReason
+    await step('max_tokens stopReason', async () => {
+      const before = client.updates.length
+      const response = await conn.prompt({
+        sessionId: session.sessionId,
+        prompt: [{ type: 'text', text: 'trigger max_tokens truncation' }]
+      })
+      ok(
+        'prompt("…max_tokens…") returns stopReason=max_tokens',
+        response?.stopReason === 'max_tokens',
+        response?.stopReason
+      )
+      const text = agentText(client.updates.slice(before).map((entry) => entry.update))
+      ok('max_tokens turn still streams partial agent text', text.includes('Partial answer'), JSON.stringify(text))
     })
 
     // 7 ------------------------------------------------------- session config/modes

@@ -273,6 +273,8 @@ export interface AcpPersistedChatItem {
   messageId?: string
   streaming?: boolean
   replay?: boolean
+  /** 模型是否因达到 max_tokens / length 上限而截断本条回复 */
+  maxTokensTruncated?: boolean
   toolCall?: ToolCall
   entries?: PlanEntry[]
   level?: 'info' | 'warn' | 'error'

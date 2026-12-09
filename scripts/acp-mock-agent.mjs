@@ -262,6 +262,8 @@ class MockAgent {
         session.cancelled = false
 
         // Replay a tiny conversation so the client has history to render.
+        // Include a >800-char message so selftest verifies long messages are not truncated.
+        const longReplayTail = 'L'.repeat(1200)
         await this.#emit(session, {
           sessionUpdate: 'user_message_chunk',
           content: { type: 'text', text: 'Replayed user message: what is in this repo?' }
@@ -272,7 +274,7 @@ class MockAgent {
         })
         await this.#emit(session, {
           sessionUpdate: 'agent_message_chunk',
-          content: { type: 'text', text: 'Replayed agent answer: this is the MIR Electron app.' }
+          content: { type: 'text', text: `Replayed agent answer: this is the MIR Electron app. ${longReplayTail}` }
         })
         await this.#emit(session, {
           sessionUpdate: 'agent_message_chunk',
@@ -411,6 +413,14 @@ class MockAgent {
         if (/\bfail\b/i.test(text)) {
           log('prompt -> refusal (prompt contained "fail")')
           return { stopReason: 'refusal' }
+        }
+
+        if (/\bmax_tokens\b/i.test(text)) {
+          await this.#emit(session, {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'Partial answer truncated by max_tokens.' }
+          })
+          return { stopReason: 'max_tokens' }
         }
 
         try {
