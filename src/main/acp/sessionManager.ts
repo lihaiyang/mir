@@ -27,11 +27,14 @@ import type {
   AcpAgentStatus,
   AcpAuthMethod,
   AcpHistoryEntry,
+  AcpInputChannel,
   AcpInputDisposition,
   AcpInputMode,
   AcpMcpServerConfig,
   AcpPromptBlock,
   AcpPromptMeta,
+  AcpPromptSource,
+  AcpQueuedInputItem,
   AcpRemoteSession,
   AcpSessionDetail,
   AcpSessionOrigin,
@@ -104,12 +107,15 @@ interface QueuedPromptEntry {
   inputId: string
   blocks: AcpPromptBlock[]
   meta?: AcpPromptMeta
+  item: AcpQueuedInputItem
 }
 
 interface SessionRuntime {
   detail: AcpSessionDetail
   agentId: string
   prompting: boolean
+  /** 已交给 Agent 内核排队、尚未送达模型的消息元数据（权威队列镜像） */
+  agentQueuedMeta: AcpQueuedInputItem[]
   /** Agent 不支持插话时，由主进程代排队的用户消息（本轮结束后按序补发） */
   queuedInputs: QueuedPromptEntry[]
   /** Agent 硬打断后，等本轮收尾完成就要立刻重开的一轮 */
@@ -162,6 +168,7 @@ function newSessionRuntime(
     detail,
     agentId,
     prompting: false,
+    agentQueuedMeta: [],
     queuedInputs: [],
     pendingRestart: null,
     runState: 'idle',
@@ -1388,11 +1395,87 @@ async function startRun(
     session.activeTurnDesktopPrompts = []
     session.waitingPermission = false
     recomputeRunState(session)
+    // 兜底：一轮结束且主进程本地队列与 pendingRestart 均为空时，若 agentQueuedMeta 仍有残留，
+    // 按 FIFO 补发 input-delivered 并清空，避免队列条长期残留。
+    if (
+      session.queuedInputs.length === 0 &&
+      !session.pendingRestart &&
+      session.agentQueuedMeta.length > 0
+    ) {
+      const leftover = [...session.agentQueuedMeta]
+      session.agentQueuedMeta = []
+      for (const item of leftover) {
+        emitAcpEvent({
+          type: 'input-delivered',
+          sessionId,
+          inputId: item.inputId,
+          item
+        })
+      }
+      emitQueueSnapshot(session)
+    }
     // 本轮收尾后统一在这里续跑，任何调用点都不会漏。
     // 用微任务而不是同步：让调用方的 await 先返回，同时仍然早于任何新的 I/O 事件，
     // 因此不会与「用户紧接着又发一条」撞车。
     queueMicrotask(() => drainAfterRun(session, connection))
   }
+}
+
+function imagesOfBlocks(
+  blocks: AcpPromptBlock[]
+): Array<{ data: string; mimeType: string; name?: string }> | undefined {
+  const imgs = blocks
+    .filter((b): b is Extract<AcpPromptBlock, { type: 'image' }> => b.type === 'image')
+    .map((b) => ({
+      data: b.data,
+      mimeType: b.mimeType,
+      ...(b.name ? { name: b.name } : {})
+    }))
+  return imgs.length > 0 ? imgs : undefined
+}
+
+function buildQueuedItem(
+  inputId: string,
+  blocks: AcpPromptBlock[],
+  disposition: AcpInputDisposition,
+  meta?: AcpPromptMeta
+): AcpQueuedInputItem {
+  const source: AcpPromptSource = meta?.source ?? 'user'
+  const channel: AcpInputChannel =
+    meta?.channel ?? (source === 'user' ? 'desktop' : source === 'remote' ? 'web' : 'system')
+  const images = imagesOfBlocks(blocks)
+  const item: AcpQueuedInputItem = {
+    inputId,
+    text: textOfBlocks(blocks),
+    source,
+    channel,
+    disposition,
+    at: Date.now()
+  }
+  if (images) item.images = images
+  if (meta?.channelLabel) item.channelLabel = meta.channelLabel
+  return item
+}
+
+function isUserFacingQueueSource(source: AcpPromptSource | undefined): boolean {
+  const s = source ?? 'user'
+  return s === 'user' || s === 'remote'
+}
+
+/** 推送当前会话的权威排队列表快照（agentQueuedMeta + queuedInputs 有序合并，仅含用户/远程来源） */
+function emitQueueSnapshot(session: SessionRuntime): void {
+  const items: AcpQueuedInputItem[] = [
+    ...session.agentQueuedMeta.filter((item) => isUserFacingQueueSource(item.source)),
+    ...session.queuedInputs
+      .filter((entry) => isUserFacingQueueSource(entry.item.source))
+      .map((entry) => entry.item)
+  ]
+  emitAcpEvent({
+    type: 'input-queue',
+    sessionId: session.detail.sessionId,
+    pending: items.length,
+    items
+  })
 }
 
 /** 本轮收尾后：先重开被硬打断的那一轮，再按序补发代排队的消息 */
@@ -1411,6 +1494,13 @@ function drainAfterRun(session: SessionRuntime, connection: AcpConnection): void
   const rest = restart ? queued : queued.slice(1)
   session.queuedInputs = rest
 
+  emitQueueSnapshot(session)
+  emitAcpEvent({
+    type: 'input-delivered',
+    sessionId: session.detail.sessionId,
+    inputId: next.inputId,
+    item: next.item
+  })
   emitAcpEvent({
     type: 'input-ack',
     sessionId: session.detail.sessionId,
@@ -1468,8 +1558,16 @@ export async function submitInput(
   if (blocks.length === 0) throw new Error('提示词内容为空')
 
   if (!session.prompting) {
+    const hadPendingQueue =
+      session.queuedInputs.length > 0 ||
+      session.pendingRestart !== null ||
+      session.agentQueuedMeta.length > 0
     session.queuedInputs = []
     session.pendingRestart = null
+    session.agentQueuedMeta = []
+    if (hadPendingQueue) {
+      emitQueueSnapshot(session)
+    }
     emitAcpEvent({ type: 'input-ack', sessionId, inputId, disposition: 'started' })
     void startRun(session, connection, blocks, meta).catch((error) => {
       console.warn('[acp] 发起对话失败:', error)
@@ -1489,8 +1587,11 @@ export async function submitInput(
   // 其余（包括 'defer'）均走 queuedInputs 严格排队，不打断当前轮次。
   if (session.steeringUnsupported) {
     if (effectiveMode === 'preempt') {
-      session.pendingRestart = { inputId, blocks, meta }
+      const preemptItem = buildQueuedItem(inputId, blocks, 'preempted', meta)
+      session.pendingRestart = { inputId, blocks, meta, item: preemptItem }
       session.queuedInputs = []
+      session.agentQueuedMeta = []
+      emitQueueSnapshot(session)
       try {
         await connection.cancel({ sessionId })
       } catch {
@@ -1498,8 +1599,11 @@ export async function submitInput(
       }
       return { inputId, disposition: 'preempted', note: '已打断，做完这一步就按新消息重来。' }
     }
-    session.queuedInputs.push({ inputId, blocks, meta })
-    emitAcpEvent({ type: 'input-queue', sessionId, pending: session.queuedInputs.length })
+    const queuedItem = buildQueuedItem(inputId, blocks, 'queued', meta)
+    session.queuedInputs.push({ inputId, blocks, meta, item: queuedItem })
+    if (isUserFacingQueueSource(meta?.source)) {
+      emitQueueSnapshot(session)
+    }
     const note = '已排队，做完本轮接着看'
     emitAcpEvent({ type: 'input-ack', sessionId, inputId, disposition: 'queued', note })
     return { inputId, disposition: 'queued', note }
@@ -1515,12 +1619,15 @@ export async function submitInput(
 
     const disposition = raw?.disposition ?? 'queued'
     const note = typeof raw?.note === 'string' ? raw.note : undefined
+    const queuedItem = buildQueuedItem(inputId, blocks, disposition, meta)
 
     if (disposition === 'preempted') {
-      session.pendingRestart = { inputId, blocks, meta }
+      session.pendingRestart = { inputId, blocks, meta, item: queuedItem }
       session.queuedInputs = []
+      session.agentQueuedMeta = []
+      emitQueueSnapshot(session)
     } else if (disposition === 'started') {
-      session.pendingRestart = { inputId, blocks, meta }
+      session.pendingRestart = { inputId, blocks, meta, item: queuedItem }
     } else {
       if (meta?.source === 'remote') {
         session.activeTurnHasRemoteInput = true
@@ -1533,6 +1640,10 @@ export async function submitInput(
           if (!session.activeTurnDesktopPrompts) session.activeTurnDesktopPrompts = []
           session.activeTurnDesktopPrompts.push(preview)
         }
+      }
+      if (isUserFacingQueueSource(meta?.source)) {
+        session.agentQueuedMeta.push(queuedItem)
+        emitQueueSnapshot(session)
       }
       if (meta?.source === 'assistant-wake' || meta?.source === 'worker-dispatch') {
         // 忙时被 steered/deferred 插入本轮时，仍发一个轻量 notice，让前端在当前/后续可见明确唤醒分隔，不致漏掉
@@ -1552,8 +1663,11 @@ export async function submitInput(
   } catch (error) {
     // Agent 不认识这个扩展方法（或中途出错）：降级为主进程排队，绝不丢消息
     session.steeringUnsupported = true
-    session.queuedInputs.push({ inputId, blocks, meta })
-    emitAcpEvent({ type: 'input-queue', sessionId, pending: session.queuedInputs.length })
+    const queuedItem = buildQueuedItem(inputId, blocks, 'queued', meta)
+    session.queuedInputs.push({ inputId, blocks, meta, item: queuedItem })
+    if (isUserFacingQueueSource(meta?.source)) {
+      emitQueueSnapshot(session)
+    }
     const note = '已排队，做完本轮接着看'
     emitAcpEvent({ type: 'input-ack', sessionId, inputId, disposition: 'queued', note })
     debugOnce(`submit_input 降级排队: ${errorMessage(error)}`)
@@ -1572,6 +1686,7 @@ export async function withdrawInputs(sessionId: string): Promise<{ withdrawn: st
   session.queuedInputs = []
   const hadRestart = Boolean(session.pendingRestart)
   session.pendingRestart = null
+  session.agentQueuedMeta = []
   const withdrawn = local.map((item) => textOfBlocks(item.blocks)).filter(Boolean)
   if (hadRestart) withdrawn.push('(正在重开的那一轮)')
 
@@ -1585,7 +1700,7 @@ export async function withdrawInputs(sessionId: string): Promise<{ withdrawn: st
       session.steeringUnsupported = true
     }
   }
-  emitAcpEvent({ type: 'input-queue', sessionId, pending: 0 })
+  emitQueueSnapshot(session)
   return { withdrawn }
 }
 
@@ -1656,12 +1771,35 @@ export function applyExtNotification(method: string, params: Record<string, unkn
   if (!sessionId) return
   if (method === EXT_INPUT_DELIVERED) {
     const inputId = typeof params.inputId === 'string' ? params.inputId : ''
-    if (inputId) emitAcpEvent({ type: 'input-delivered', sessionId, inputId })
+    if (!inputId) return
+    const session = sessions.get(sessionId)
+    let item: AcpQueuedInputItem | undefined
+    if (session) {
+      const idx = session.agentQueuedMeta.findIndex((entry) => entry.inputId === inputId)
+      if (idx >= 0) {
+        ;[item] = session.agentQueuedMeta.splice(idx, 1)
+      }
+    }
+    emitAcpEvent({
+      type: 'input-delivered',
+      sessionId,
+      inputId,
+      ...(item ? { item } : {})
+    })
+    if (session) {
+      emitQueueSnapshot(session)
+    }
     return
   }
   if (method === EXT_INPUT_QUEUE) {
-    const pending = typeof params.pending === 'number' ? params.pending : 0
-    emitAcpEvent({ type: 'input-queue', sessionId, pending })
+    const session = sessions.get(sessionId)
+    if (session) {
+      // 以主进程权威快照为准，附带完整 items
+      emitQueueSnapshot(session)
+    } else {
+      const pending = typeof params.pending === 'number' ? params.pending : 0
+      emitAcpEvent({ type: 'input-queue', sessionId, pending })
+    }
     return
   }
   if (method === EXT_RETRY_STATUS) {

@@ -652,8 +652,18 @@
       "sendWhileBusy": "发给他（由他决定是否打断当前任务）",
       "sendWhileBusyMain": "发送（将排队等待本轮结束）",
       "queued": "已交给他 {count} 条，还没送达",
+      "queueTitle": "排队中 · {count} 条",
       "withdraw": "撤回",
-      "withdrawn": "已撤回"
+      "withdrawAll": "全部撤回",
+      "withdrawn": "已撤回",
+      "channelDesktop": "桌面",
+      "channelQq": "QQ",
+      "channelFeishu": "飞书",
+      "channelWechat": "微信",
+      "channelWeb": "Web",
+      "channelSystem": "系统",
+      "imageTagSingle": "[图片]",
+      "imageTagMultiple": "[图片×{count}]"
     },
     "header": {
       "disconnect": "断开 agent",

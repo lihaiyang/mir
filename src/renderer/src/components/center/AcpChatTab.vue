@@ -180,6 +180,7 @@
         :busy="busy"
         :is-main-assistant="isMainAssistant"
         :queued="queuedInputs"
+        :queued-items="queuedItems"
         :available-commands="availableCommands"
         :seed="composerSeed"
         @send="onSend"
@@ -820,6 +821,12 @@ const queuedInputs = computed(() => {
   const id = sessionId.value
   if (!id) return 0
   return acpStore.sessions[id]?.queuedInputs ?? 0
+})
+
+const queuedItems = computed(() => {
+  const id = sessionId.value
+  if (!id) return []
+  return acpStore.sessions[id]?.queuedItems ?? []
 })
 
 const pendingPermission = computed<AcpPermissionRequest | null>(() => {

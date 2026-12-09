@@ -258,14 +258,31 @@ export interface AcpSubmitInputResult {
 
 export type AcpPromptSource = 'user' | 'assistant-wake' | 'worker-dispatch' | 'remote' | 'system'
 
+export type AcpInputChannel = 'desktop' | 'qq' | 'feishu' | 'wechat' | 'web' | 'system'
+
 export interface AcpPromptMeta {
   source?: AcpPromptSource
+  /** 输入来源渠道（桌面 / QQ / 飞书 / 微信 / Web / 系统） */
+  channel?: AcpInputChannel
+  /** 渠道展示标签（如 'QQ' / '飞书' / '微信' / 'Web'） */
+  channelLabel?: string
   /** 后台唤醒/系统触发时给前端展示的极简摘要（如 "子任务已完成，已唤醒主会话验收"） */
   wakeLabel?: string
   /** 关联任务 ID（可选） */
   taskId?: string
   /** 唤醒类型（如 worker_idle / queue_wake / startup_recovery 等） */
   wakeKind?: string
+}
+
+export interface AcpQueuedInputItem {
+  inputId: string
+  text: string
+  images?: Array<{ data: string; mimeType: string; name?: string }>
+  source: AcpPromptSource
+  channel: AcpInputChannel
+  channelLabel?: string
+  disposition: AcpInputDisposition
+  at: number
 }
 
 export interface AcpPersistedChatItem {
@@ -419,9 +436,9 @@ export type AcpEvent =
       note?: string
     }
   /** 这条插话已经真正送达模型 */
-  | { type: 'input-delivered'; sessionId: string; inputId: string }
+  | { type: 'input-delivered'; sessionId: string; inputId: string; item?: AcpQueuedInputItem }
   /** 待投递队列变化（用户可撤回） */
-  | { type: 'input-queue'; sessionId: string; pending: number }
+  | { type: 'input-queue'; sessionId: string; pending: number; items?: AcpQueuedInputItem[] }
   | { type: 'auth-required'; agentId: string; sessionId?: string; methods: AcpAuthMethod[] }
   | { type: 'file-written'; sessionId?: string; path: string }
   | { type: 'agent-stderr'; agentId: string; chunk: string }

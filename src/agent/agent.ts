@@ -1950,13 +1950,12 @@ export class HarnessAgent implements Agent {
           },
           onQueueChange: (pending) => {
             void this.emitInputQueue(session, pending)
-            // 队列变短说明有条插话被消费掉了：把最早那条标记为「已送达」
-            if (pending < session.pendingInputs.size) {
+            // 队列变短说明有插话被消费掉了：把最早的逐条标记为「已送达」
+            while (pending < session.pendingInputs.size) {
               const delivered = session.pendingInputs.keys().next()
-              if (!delivered.done) {
-                session.pendingInputs.delete(delivered.value)
-                void this.emitInputDelivered(session, delivered.value)
-              }
+              if (delivered.done) break
+              session.pendingInputs.delete(delivered.value)
+              void this.emitInputDelivered(session, delivered.value)
             }
           },
           onRetryState: (retryState) => {

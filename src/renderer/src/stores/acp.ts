@@ -12,6 +12,7 @@ import type {
   AcpPermissionRequest,
   AcpPersistedChatItem,
   AcpPromptBlock,
+  AcpQueuedInputItem,
   AcpRegistryAgent,
   AcpRemoteSession,
   AcpSessionDetail,
@@ -131,6 +132,8 @@ export interface AcpSessionState {
   promptInFlight: boolean
   /** 已交给 Agent 但还没送达模型的插话条数（可撤回） */
   queuedInputs: number
+  /** 排队中等待送达的消息详情列表（在输入框上方队列条展示） */
+  queuedItems: AcpQueuedInputItem[]
   /** 该会话是否正在被 session/load 回放 */
   loading: boolean
   /** 当前正在进行的轮次起始时间 */
@@ -286,6 +289,7 @@ export const useAcpStore = defineStore('acp', () => {
       pendingPermissions: [],
       promptInFlight: false,
       queuedInputs: 0,
+      queuedItems: [],
       loading: false,
       metrics: emptyMetrics()
     }
@@ -312,6 +316,7 @@ export const useAcpStore = defineStore('acp', () => {
       pendingPermissions: [],
       promptInFlight: false,
       queuedInputs: 0,
+      queuedItems: [],
       loading: true,
       metrics: emptyMetrics()
     }
@@ -587,22 +592,56 @@ export const useAcpStore = defineStore('acp', () => {
           item.disposition = event.disposition
           if (event.note) item.ackNote = event.note
         }
-        // 硬打断 / 重开：先前那条消息已经被新消息取代，队列清零
-        if (event.disposition === 'preempted' || event.disposition === 'started') {
+        // 硬打断：先前排队的消息已经被新消息取代，队列清零；started 交由主进程权威 input-queue 快照驱动
+        if (event.disposition === 'preempted') {
           state.queuedInputs = 0
+          state.queuedItems = []
         }
         break
       }
       case 'input-delivered': {
         const state = sessions.value[event.sessionId]
         if (!state) break
-        const item = findUserItemByInput(state, event.inputId)
-        if (item) item.delivery = 'delivered'
+        const queuedIdx = state.queuedItems.findIndex((q) => q.inputId === event.inputId)
+        const removedQueued = queuedIdx >= 0 ? state.queuedItems.splice(queuedIdx, 1)[0] : undefined
+        state.queuedInputs = Math.max(0, state.queuedItems.length)
+        const existing = findUserItemByInput(state, event.inputId)
+        if (existing) {
+          existing.delivery = 'delivered'
+        } else {
+          const delivered = event.item ?? removedQueued
+          if (delivered && (delivered.source === 'user' || delivered.source === 'remote')) {
+            const displayText = formatDeliveredText(delivered)
+            if (displayText || (delivered.images && delivered.images.length > 0)) {
+              state.items.push({
+                kind: 'user',
+                id: itemId(),
+                at: delivered.at || now(),
+                text: displayText,
+                images: delivered.images?.length ? delivered.images : undefined,
+                inputId: delivered.inputId,
+                delivery: 'delivered',
+                disposition: delivered.disposition
+              })
+              if (state.items.filter((i) => i.kind === 'user').length === 1) {
+                state.session.firstPrompt = displayText || '[Image]'
+              }
+              scheduleSaveChat(event.sessionId)
+            }
+          }
+        }
         break
       }
       case 'input-queue': {
         const state = sessions.value[event.sessionId]
-        if (state) state.queuedInputs = event.pending
+        if (state) {
+          state.queuedInputs = event.pending
+          if (Array.isArray(event.items)) {
+            state.queuedItems = event.items
+          } else if (event.pending === 0) {
+            state.queuedItems = []
+          }
+        }
         break
       }
       case 'auth-required': {
@@ -1307,9 +1346,36 @@ export const useAcpStore = defineStore('acp', () => {
 
   /* ------------------------------ 对话操作 ---------------------------- */
 
+  function formatDeliveredText(delivered: AcpQueuedInputItem): string {
+    const raw = delivered.text ?? ''
+    if (delivered.channel === 'desktop' || delivered.channel === 'system') {
+      return raw
+    }
+    const label =
+      delivered.channelLabel ||
+      (delivered.channel === 'qq'
+        ? 'QQ'
+        : delivered.channel === 'feishu'
+          ? '飞书'
+          : delivered.channel === 'wechat'
+            ? '微信'
+            : delivered.channel === 'web'
+              ? 'Web'
+              : '')
+    return label ? (raw ? `[${label}] ${raw}` : `[${label}]`) : raw
+  }
+
+  function removeUserItemByInput(state: AcpSessionState, inputId: string): UserChatItem | undefined {
+    const idx = state.items.findIndex((i) => i.kind === 'user' && i.inputId === inputId)
+    if (idx < 0) return undefined
+    const [removed] = state.items.splice(idx, 1)
+    return removed as UserChatItem
+  }
+
   /**
-   * 发一条消息。任何时候都能发：会话忙时不拒绝，而是交给 Agent 自己决定
-   * 打断 / 插进当前任务 / 做完再看。消息立刻上屏并带回执。
+   * 发一条消息。任何时候都能发：
+   * - 空闲时即时上屏（若竞态下后端返回非 started，则撤回并转入队列条）；
+   * - 忙碌时不提前插入对话流，先放入输入框上方队列条，待真正出队送达后再插入对话流。
    */
   async function sendPrompt(
     sessionId: string,
@@ -1333,35 +1399,109 @@ export const useAcpStore = defineStore('acp', () => {
     }
 
     const inputId = itemId()
-    state.items.push({
-      kind: 'user',
-      id: itemId(),
-      at: now(),
-      text: trimmed,
-      images: images.length ? images : undefined,
-      inputId,
-      delivery: 'pending'
-    })
-    if (state.items.filter((i) => i.kind === 'user').length === 1) {
-      state.session.firstPrompt = trimmed || '[Image]'
+    const sentAt = now()
+    const wasBusy = state.promptInFlight
+
+    if (!wasBusy) {
+      state.items.push({
+        kind: 'user',
+        id: itemId(),
+        at: sentAt,
+        text: trimmed,
+        images: images.length ? images : undefined,
+        inputId,
+        delivery: 'pending'
+      })
+      if (state.items.filter((i) => i.kind === 'user').length === 1) {
+        state.session.firstPrompt = trimmed || '[Image]'
+      }
+      scheduleSaveChat(sessionId)
+    } else {
+      state.queuedItems.push({
+        inputId,
+        text: trimmed,
+        images: images.length ? images : undefined,
+        source: 'user',
+        channel: 'desktop',
+        disposition: mode === 'preempt' ? 'preempted' : 'deferred',
+        at: sentAt
+      })
+      state.queuedInputs = state.queuedItems.length
     }
-    scheduleSaveChat(sessionId)
 
     try {
       const result = await window.electronAPI.acpSubmitInput(sessionId, blocks, mode, inputId)
-      const item = findUserItemByInput(state, inputId)
-      if (item) {
-        item.delivery = item.delivery === 'delivered' ? 'delivered' : 'acked'
-        item.disposition = result.disposition
-        if (result.note) item.ackNote = result.note
+      if (!wasBusy) {
+        if (result.disposition === 'started') {
+          const item = findUserItemByInput(state, inputId)
+          if (item) {
+            item.delivery = item.delivery === 'delivered' ? 'delivered' : 'acked'
+            item.disposition = result.disposition
+            if (result.note) item.ackNote = result.note
+          }
+          scheduleSaveChat(sessionId)
+        } else {
+          // 竞态：发送瞬间会话变忙；仅当原气泡仍在且未送达且非硬打断时，才撤回并转入队列条
+          const existing = findUserItemByInput(state, inputId)
+          if (existing && existing.delivery !== 'delivered' && result.disposition !== 'preempted') {
+            removeUserItemByInput(state, inputId)
+            if (!state.queuedItems.some((q) => q.inputId === inputId)) {
+              state.queuedItems.push({
+                inputId,
+                text: trimmed,
+                images: images.length ? images : undefined,
+                source: 'user',
+                channel: 'desktop',
+                disposition: result.disposition,
+                at: sentAt
+              })
+              state.queuedInputs = state.queuedItems.length
+            }
+          }
+          scheduleSaveChat(sessionId)
+        }
+      } else {
+        if (result.disposition === 'started') {
+          // 竞态：发送瞬间会话刚空闲，从队列条移出并上屏
+          const qIdx = state.queuedItems.findIndex((q) => q.inputId === inputId)
+          if (qIdx >= 0) state.queuedItems.splice(qIdx, 1)
+          state.queuedInputs = state.queuedItems.length
+          if (!findUserItemByInput(state, inputId)) {
+            state.items.push({
+              kind: 'user',
+              id: itemId(),
+              at: sentAt,
+              text: trimmed,
+              images: images.length ? images : undefined,
+              inputId,
+              delivery: 'acked',
+              disposition: result.disposition,
+              ...(result.note ? { ackNote: result.note } : {})
+            })
+            if (state.items.filter((i) => i.kind === 'user').length === 1) {
+              state.session.firstPrompt = trimmed || '[Image]'
+            }
+          }
+          scheduleSaveChat(sessionId)
+        } else if (result.disposition === 'preempted') {
+          // 硬打断：主进程已清空旧队列，待 drainAfterRun 触发 input-delivered 上屏
+          state.queuedItems = state.queuedItems.filter((q) => q.inputId !== inputId)
+          state.queuedInputs = state.queuedItems.length
+        } else {
+          const queuedEntry = state.queuedItems.find((q) => q.inputId === inputId)
+          if (queuedEntry) queuedEntry.disposition = result.disposition
+          state.queuedInputs = Math.max(state.queuedItems.length, state.queuedInputs)
+        }
       }
-      if (result.disposition === 'steered' || result.disposition === 'deferred') {
-        state.queuedInputs = Math.max(1, state.queuedInputs)
-      }
-      scheduleSaveChat(sessionId)
     } catch (e) {
-      const item = findUserItemByInput(state, inputId)
-      if (item) item.delivery = 'acked'
+      if (!wasBusy) {
+        const item = findUserItemByInput(state, inputId)
+        if (item) item.delivery = 'acked'
+      } else {
+        const qIdx = state.queuedItems.findIndex((q) => q.inputId === inputId)
+        if (qIdx >= 0) state.queuedItems.splice(qIdx, 1)
+        state.queuedInputs = state.queuedItems.length
+      }
       pushNotice(state, 'error', i18n.global.t('acp.notice.sendFailed', { error: (e as Error).message }))
       scheduleSaveChat(sessionId)
     }
@@ -1374,6 +1514,7 @@ export const useAcpStore = defineStore('acp', () => {
     try {
       const { withdrawn } = await window.electronAPI.acpWithdrawInputs(sessionId)
       state.queuedInputs = 0
+      state.queuedItems = []
       for (let i = state.items.length - 1; i >= 0; i -= 1) {
         const item = state.items[i]
         if (
