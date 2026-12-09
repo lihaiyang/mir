@@ -17,9 +17,12 @@
  */
 
 import { ClientSideConnection, ndJsonStream, PROTOCOL_VERSION } from '@agentclientprotocol/sdk'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { Readable, Writable } from 'node:stream'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const startedAt = Date.now()
 
@@ -457,7 +460,74 @@ async function main() {
       ok('setSessionMode resolves', mode !== undefined && mode !== null, JSON.stringify(mode))
     })
 
-    // 8 --------------------------------------------------------- clean shutdown path
+    // 8 --------------------------------------------------------- title normalization
+    await step('normalizeGeneratedTitle rejects dirty JSON and extracts valid title', async () => {
+      const workDir = mkdtempSync(join(tmpdir(), 'mir-title-gen-test-'))
+      try {
+        const esbuild = join(repoRoot, 'node_modules', '.bin', 'esbuild')
+        const out = join(workDir, 'titleGenerator.mjs')
+        execFileSync(
+          esbuild,
+          [
+            join(repoRoot, 'src/main/acp/titleGenerator.ts'),
+            '--bundle',
+            '--format=esm',
+            '--platform=node',
+            '--target=node20',
+            `--outfile=${out}`,
+            '--log-level=warning'
+          ],
+          { stdio: 'pipe' }
+        )
+        const { normalizeGeneratedTitle, isCorruptedJsonTitle } = await import(pathToFileURL(out).href)
+
+        const extracted = normalizeGeneratedTitle('{"isNewTopic":true,"title":"排查日志"}')
+        ok(
+          'normalizeGeneratedTitle extracts title from JSON object',
+          extracted === '排查日志',
+          `got=${JSON.stringify(extracted)}`
+        )
+
+        const rejected = normalizeGeneratedTitle('{"isNewTopic":false}')
+        ok(
+          'normalizeGeneratedTitle rejects JSON without title field',
+          rejected === '',
+          `got=${JSON.stringify(rejected)}`
+        )
+
+        const fencedExtracted = normalizeGeneratedTitle('```json\n{"isNewTopic":true,"title":"优化侧栏拖拽"}\n```')
+        ok(
+          'normalizeGeneratedTitle extracts title from markdown json code fence',
+          fencedExtracted === '优化侧栏拖拽',
+          `got=${JSON.stringify(fencedExtracted)}`
+        )
+
+        const fencedRejected = normalizeGeneratedTitle('```json\n{"isNewTopic":false}\n```')
+        ok(
+          'normalizeGeneratedTitle rejects markdown json code fence without title',
+          fencedRejected === '',
+          `got=${JSON.stringify(fencedRejected)}`
+        )
+
+        const truncatedRejected = normalizeGeneratedTitle('{"isNewTopic":tr')
+        ok(
+          'normalizeGeneratedTitle rejects truncated JSON fragment',
+          truncatedRejected === '',
+          `got=${JSON.stringify(truncatedRejected)}`
+        )
+
+        ok(
+          'isCorruptedJsonTitle flags historical dirty JSON titles',
+          isCorruptedJsonTitle('{"isNewTopic":tr') === true &&
+            isCorruptedJsonTitle('{"isNewTopic":fa') === true &&
+            isCorruptedJsonTitle('排查登录异常') === false
+        )
+      } finally {
+        rmSync(workDir, { recursive: true, force: true })
+      }
+    })
+
+    // 9 --------------------------------------------------------- clean shutdown path
     child.stdin.end()
     childExit = await waitForExit(2000)
     ok(

@@ -131,12 +131,20 @@ export type AcpSessionStatus = 'active' | 'loading' | 'interrupted' | 'closed'
  */
 export type AcpSessionRole = 'assistant-main' | 'assistant-branch' | 'worker'
 
+/**
+ * 会话创建来源：
+ * - `user`: 用户手动新建的会话
+ * - `assistant`: Mir 助理派出的 Worker / Agent 会话
+ */
+export type AcpSessionOrigin = 'user' | 'assistant'
+
 export interface AcpSessionSummary {
   sessionId: string
   agentId: string
   agentName: string
   cwd: string
   role?: AcpSessionRole
+  origin?: AcpSessionOrigin
   title?: string
   titleCustomized?: boolean
   firstPrompt?: string
@@ -183,6 +191,7 @@ export interface AcpHistoryEntry {
   sessionId: string
   cwd: string
   role?: AcpSessionRole
+  origin?: AcpSessionOrigin
   title?: string
   titleCustomized?: boolean
   firstPrompt?: string

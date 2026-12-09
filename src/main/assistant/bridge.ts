@@ -1686,7 +1686,7 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
         const cwd = strArg(args, 'cwd')
         if (!agentId) return errText('缺少 agentId')
         if (!cwd || !existsSync(cwd)) return errText(`目录不存在：${cwd}`)
-        const detail = await createAcpSession(agentId, cwd)
+        const detail = await createAcpSession(agentId, cwd, { origin: 'assistant' })
         return okText({ sessionId: detail.sessionId, agentId: detail.agentId, cwd: detail.cwd })
       }
       case 'mir_ask_agent': {

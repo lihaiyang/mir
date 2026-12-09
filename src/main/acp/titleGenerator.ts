@@ -92,12 +92,97 @@ function chatCompletionsUrl(apiBase: string): string {
   return trimmed.endsWith('/chat/completions') ? trimmed : `${trimmed}/chat/completions`
 }
 
-/** 清洗模型输出的标题：去掉引号、前缀标签、换行、句尾标点，并限制在合适长度 */
-export function normalizeGeneratedTitle(raw: string): string {
-  let title = raw
-    .replace(/<think>[\s\S]*?<\/think>/gi, ' ')
-    .replace(/[\r\n]+/g, ' ')
-    .trim()
+/** 判断标题是否为明显的脏 JSON 片段（如未闭合或结构化 JSON 字符串） */
+export function isCorruptedJsonTitle(title: string | undefined | null): boolean {
+  if (!title) return false
+  const trimmed = title.trim()
+  if (!trimmed) return false
+  if (/^[\[{]\s*"/.test(trimmed) || /^\{[^}]*$/.test(trimmed)) return true
+  if (/"isNewTopic"\s*:/.test(trimmed) || /"[a-zA-Z0-9_-]+"\s*:/.test(trimmed)) return true
+  return false
+}
+
+const JSON_TITLE_KEYS = ['title', 'summary', 'topic', 'name'] as const
+
+function extractTitleFromJsonValue(value: unknown, depth: number): string | null {
+  if (depth > 3 || !value) return null
+  if (typeof value === 'string') {
+    const cleaned = normalizeGeneratedTitleInner(value, depth + 1)
+    return cleaned || null
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const extracted = extractTitleFromJsonValue(item, depth + 1)
+      if (extracted) return extracted
+    }
+    return null
+  }
+  if (typeof value === 'object') {
+    const record = value as Record<string, unknown>
+    for (const key of JSON_TITLE_KEYS) {
+      const candidate = record[key]
+      if (typeof candidate === 'string' && candidate.trim()) {
+        const cleaned = normalizeGeneratedTitleInner(candidate, depth + 1)
+        if (cleaned) return cleaned
+      }
+    }
+  }
+  return null
+}
+
+function stripMarkdownCodeFence(text: string): string {
+  const trimmed = text.trim()
+  const fenced = trimmed.match(/^```(?:[a-zA-Z0-9_-]+)?\s*\n?([\s\S]*?)\n?\s*```$/)
+  if (fenced) return fenced[1].trim()
+  // 去掉残留的孤立 code fence 标记
+  return trimmed.replace(/^```(?:[a-zA-Z0-9_-]+)?\s*/i, '').replace(/\s*```$/, '').trim()
+}
+
+function looksLikeStructuredJson(text: string): boolean {
+  const trimmed = text.trim()
+  if (!trimmed) return false
+  if (
+    (trimmed.startsWith('{') && (trimmed.endsWith('}') || /"\s*:/.test(trimmed) || /isNewTopic/i.test(trimmed))) ||
+    (trimmed.startsWith('[') && (trimmed.endsWith(']') || /"\s*:/.test(trimmed)))
+  ) {
+    return true
+  }
+  if (/^\s*[\[{]/.test(trimmed) && (/"[^"]+"\s*:/.test(trimmed) || !/[}\]]\s*$/.test(trimmed))) {
+    return true
+  }
+  if (/"isNewTopic"\s*:/.test(trimmed) || /"(?:title|summary|topic|name)"\s*:/.test(trimmed)) {
+    return true
+  }
+  return false
+}
+
+function normalizeGeneratedTitleInner(raw: string, depth: number): string {
+  if (!raw || depth > 3) return ''
+  let title = raw.replace(/<think>[\s\S]*?<\/think>/gi, ' ').trim()
+  title = stripMarkdownCodeFence(title)
+  if (!title) return ''
+
+  // 若看起来是 JSON 对象/数组或典型 JSON 键值片段，尝试解析并仅提取有效标题字段，否则拒绝
+  if (looksLikeStructuredJson(title)) {
+    const candidates = [title]
+    const firstBrace = title.indexOf('{')
+    const lastBrace = title.lastIndexOf('}')
+    if (firstBrace >= 0 && lastBrace > firstBrace) {
+      candidates.push(title.slice(firstBrace, lastBrace + 1))
+    }
+    for (const candidate of candidates) {
+      try {
+        const parsed: unknown = JSON.parse(candidate)
+        const extracted = extractTitleFromJsonValue(parsed, depth + 1)
+        if (extracted) return extracted
+      } catch {
+        // 解析失败，继续尝试或最终拒绝
+      }
+    }
+    return ''
+  }
+
+  title = title.replace(/[\r\n]+/g, ' ').trim()
 
   // 去掉常见前缀
   title = title.replace(/^(?:标题|会话标题|主题|Title)\s*[:：]\s*/i, '').trim()
@@ -110,6 +195,11 @@ export function normalizeGeneratedTitle(raw: string): string {
       .replace(/^["'“”‘’「」『』《》【】\[\]()（）]+/, '')
       .replace(/["'“”‘’「」『』《》【】\[\]()（）]+$/, '')
       .trim()
+  }
+
+  // 拒绝残留未闭合 { / " 键值对等明显非法 JSON 片段
+  if (isCorruptedJsonTitle(title) || /^[{[]/.test(title) || /"\s*:/.test(title)) {
+    return ''
   }
 
   // 去掉末尾句号等标点
@@ -125,6 +215,11 @@ export function normalizeGeneratedTitle(raw: string): string {
     return Array.from(sliced).length >= AI_TITLE_MIN_CHARS ? sliced : chars.slice(0, AI_TITLE_MAX_CHARS).join('').trim()
   }
   return title
+}
+
+/** 清洗模型输出的标题：剥离 code fence、拒绝脏 JSON、去掉引号/前缀/换行/句尾标点，并限制在合适长度 */
+export function normalizeGeneratedTitle(raw: string): string {
+  return normalizeGeneratedTitleInner(raw, 0)
 }
 
 export interface GenerateSessionTitleInput {
@@ -167,7 +262,7 @@ export async function generateSessionTitleWithLlm(
     {
       role: 'system',
       content:
-        '你是一个会话标题提炼助手。根据用户的首条提问和助手回复摘要，生成一个 6 到 16 个字的中文主题标题。只输出标题本身，不要加引号、句号、标点或任何前缀说明。'
+        '你是一个会话标题提炼助手。根据用户的首条提问和助手回复摘要，生成一个 6 到 16 个字的中文主题标题。只输出纯文本标题本身，不要输出 JSON、引号、解释或前后缀，也不要加句号或其他句尾标点。'
     },
     {
       role: 'user',

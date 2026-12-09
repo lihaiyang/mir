@@ -382,7 +382,7 @@ async function createBranchSession(): Promise<string> {
   }
 
   const cwd = getAssistantWorkspace()
-  const created = await createSession(targetAgent, cwd, { role: 'assistant-branch' })
+  const created = await createSession(targetAgent, cwd, { role: 'assistant-branch', origin: 'user' })
   saveBinding({
     sessionId: created.sessionId,
     primarySessionId: activeBinding.primarySessionId || created.sessionId,

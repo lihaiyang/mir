@@ -7,7 +7,7 @@
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { getStore } from '../store'
-import type { AcpHistoryEntry, AcpRemoteSession, AcpSessionRole } from '../../shared/acp'
+import type { AcpHistoryEntry, AcpRemoteSession, AcpSessionOrigin, AcpSessionRole } from '../../shared/acp'
 
 const STORE_KEY = 'acp-history'
 const MAX_PER_AGENT = 50
@@ -15,6 +15,7 @@ const MAX_PER_AGENT = 50
 let cache: AcpHistoryEntry[] | null = null
 
 const VALID_ROLES: readonly AcpSessionRole[] = ['assistant-main', 'assistant-branch', 'worker']
+const VALID_ORIGINS: readonly AcpSessionOrigin[] = ['user', 'assistant']
 
 /** 兼容存量历史：根据 agentId 与 cwd 推断默认角色 */
 export function inferSessionRole(agentId: string, cwd: string): AcpSessionRole {
@@ -57,6 +58,9 @@ function normalizeEntry(raw: unknown): AcpHistoryEntry | null {
     role: normalizeRole(raw.role, agentId, cwd),
     createdAt,
     lastActiveAt
+  }
+  if (typeof raw.origin === 'string' && (VALID_ORIGINS as readonly string[]).includes(raw.origin)) {
+    entry.origin = raw.origin as AcpSessionOrigin
   }
   if (typeof raw.title === 'string' && raw.title) entry.title = raw.title
   if (raw.titleCustomized === true) entry.titleCustomized = true
@@ -113,6 +117,9 @@ export function upsertHistory(entry: AcpHistoryEntry): AcpHistoryEntry {
   }
   if (!next.role) {
     next.role = previous?.role ?? inferSessionRole(next.agentId, next.cwd)
+  }
+  if (!next.origin && previous?.origin) {
+    next.origin = previous.origin
   }
   if (previous?.titleCustomized && next.titleCustomized === undefined) {
     next.titleCustomized = true
