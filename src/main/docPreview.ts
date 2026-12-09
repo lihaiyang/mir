@@ -23,31 +23,30 @@ export interface DocumentPreviewResult {
   error?: string
 }
 
-const DOC_PREVIEW_SCHEME = 'mir-file'
+export const DOC_PREVIEW_SCHEME = {
+  scheme: 'mir-file',
+  privileges: {
+    standard: true,
+    secure: true,
+    supportFetchAPI: true,
+    corsEnabled: true,
+    stream: true
+  }
+}
+
 let schemeRegistered = false
 let protocolRegistered = false
 
 export function registerDocPreviewScheme(): void {
   if (schemeRegistered) return
   schemeRegistered = true
-  protocol.registerSchemesAsPrivileged([
-    {
-      scheme: DOC_PREVIEW_SCHEME,
-      privileges: {
-        standard: true,
-        secure: true,
-        supportFetchAPI: true,
-        corsEnabled: true,
-        stream: true
-      }
-    }
-  ])
+  protocol.registerSchemesAsPrivileged([DOC_PREVIEW_SCHEME])
 }
 
 export function registerDocPreviewProtocol(): void {
   if (protocolRegistered) return
   protocolRegistered = true
-  protocol.handle(DOC_PREVIEW_SCHEME, async (request) => {
+  protocol.handle(DOC_PREVIEW_SCHEME.scheme, async (request) => {
     try {
       const url = new URL(request.url)
       const rawPath = url.searchParams.get('path')

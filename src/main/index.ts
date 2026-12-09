@@ -1,4 +1,4 @@
-import { app, BrowserWindow, session, nativeImage, Menu, MenuItemConstructorOptions, clipboard } from 'electron'
+import { app, BrowserWindow, session, nativeImage, Menu, MenuItemConstructorOptions, clipboard, protocol } from 'electron'
 import { join } from 'path'
 import { existsSync } from 'fs'
 
@@ -28,8 +28,8 @@ import { shutdownAcp } from './acp'
 import { initScheduler, shutdownAssistantBridge, stopScheduler } from './assistant'
 import { shutdownRemote } from './remote'
 import { initUpdater, checkForUpdateNow, setUpdaterStateListener, performPendingUpdate, hasPendingUpdate, openReleasesPage, UpdaterEvent } from './updater'
-import { registerPluginScheme, registerPluginProtocol, initMainPlugins } from './plugins'
-import { registerDocPreviewScheme, registerDocPreviewProtocol } from './docPreview'
+import { registerPluginProtocol, initMainPlugins, PLUGIN_SCHEME } from './plugins'
+import { registerDocPreviewProtocol, DOC_PREVIEW_SCHEME } from './docPreview'
 import {
   getRestoredWindowBounds,
   applyWindowState,
@@ -71,9 +71,12 @@ app.commandLine.appendSwitch('disable-backgrounding-occluded-windows')
 app.commandLine.appendSwitch('disable-renderer-backgrounding')
 app.commandLine.appendSwitch('disable-background-timer-throttling')
 
-// Register custom schemes before app ready so the protocols are available
-registerPluginScheme()
-registerDocPreviewScheme()
+// Register all custom schemes in a single registerSchemesAsPrivileged() call
+// before app ready (Electron replaces rather than merges across multiple calls).
+protocol.registerSchemesAsPrivileged([
+  PLUGIN_SCHEME,
+  DOC_PREVIEW_SCHEME
+])
 
 function setupBrowserSession(): void {
   // Pre-create the partition session to ensure service worker storage works

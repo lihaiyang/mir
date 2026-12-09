@@ -858,18 +858,18 @@ export function registerPluginProtocol(): void {
   })
 }
 
+export const PLUGIN_SCHEME = {
+  scheme: 'mir-plugin',
+  privileges: {
+    standard: true,
+    secure: true,
+    supportFetchAPI: true,
+    corsEnabled: true
+  }
+}
+
 export function registerPluginScheme(): void {
-  protocol.registerSchemesAsPrivileged([
-    {
-      scheme: 'mir-plugin',
-      privileges: {
-        standard: true,
-        secure: true,
-        supportFetchAPI: true,
-        corsEnabled: true
-      }
-    }
-  ])
+  protocol.registerSchemesAsPrivileged([PLUGIN_SCHEME])
 }
 
 export function getLoadedPlugins(): string[] {
