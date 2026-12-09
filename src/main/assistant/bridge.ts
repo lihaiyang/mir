@@ -130,12 +130,134 @@ import {
   shutdownBrowserInspector
 } from './browserInspector'
 
-const MAIN_DISALLOWED_TOOLS = new Set([
+/**
+ * 主会话（assistant-main）工具白名单 —— 默认拒绝（default-deny）。
+ *
+ * 为什么用白名单而不是黑名单：
+ * 黑名单制下，任何人新增一个 `mir_*` 桥工具却忘记登记，主会话会**立刻默认获得**该能力——
+ * 这是结构性回归风险，而不是一次性配置疏漏。白名单制把默认值反过来：新增工具忘记分类，
+ * 只会让主会话「少一个能力」，绝不会「多泄漏一个能力」；必须显式登记才会放行。
+ *
+ * 只作用于 assistant-main；分支 / Worker 会话仍按 WORKER_DISALLOWED_TOOLS 过滤，能力完全不变。
+ */
+const MAIN_ALLOWED_TOOLS = new Set([
+  // 只读自省 / 环境感知
+  'mir_app_info',
+  'mir_architecture',
+  'mir_docs',
+  'mir_settings_get',
+  // IDE 只读感知与导航（仅切换视图，不写任何持久化数据）
+  'mir_get_state',
+  'mir_get_editor_context',
+  'mir_open_file',
+  'mir_open_diff',
+  'mir_terminal_list',
+  // ACP 只读查询 + Worker 编排（调研 / 设计 / 派发 / 验收）
+  'mir_list_agents',
+  'mir_acp_history',
+  'mir_agent_monitor',
+  'mir_read_agent',
+  'mir_task',
+  'mir_task_dispatch',
+  // 长期记忆（主会话本职）
+  'mir_remember',
+  'mir_recall',
+  'mir_forget',
+  'mir_memory_archive',
+  // 低风险告知（无持久化、无外部暴露）
+  'mir_notify',
+  // 浏览器只读观察（不执行 JS、不抓凭据）
+  'mir_browser_targets',
+  'mir_browser_read'
+])
+
+/**
+ * 「读 + 写」混合工具的 action 级白名单。
+ *
+ * 这类工具整体保留对主会话可见（否则主会话会丢掉编排必需能力），但只有列出的 action 可调用；
+ * `/tools` 下发给主会话的 inputSchema 会同步收窄 enum，被禁用的 action 对模型**不可见**，
+ * `/call` 侧再做一次服务端强校验，防止模型幻觉出未授权 action。
+ */
+const MAIN_ALLOWED_TOOL_ACTIONS = new Map<string, ReadonlySet<string>>([
+  // 并行编排必需（系统提示词与 release 收口引导都显式要求主会话使用）：
+  // create 只在 /tmp 下新增隔离 worktree + feat/* 分支（纯增量，目录已存在即报错）；
+  // remove 属破坏性操作，故配合 MAIN_ARG_OVERRIDES 强制 force=false——worktree 内有未提交改动时
+  // git 会自行拒绝删除，避免主会话静默丢弃 Worker 成果。
+  ['mir_worktree', new Set(['create', 'list', 'remove'])],
+  // 只允许查看挂起审批；resolve（代用户批准高风险操作）必须由用户本人决定。
+  ['mir_acp_permissions', new Set(['list'])],
+  // 定时任务只读；create/update/delete/trigger 属配置修改，且 webhook 会暴露外部 HTTP 回调。
+  ['mir_schedule', new Set(['list', 'webhook_info'])],
+  // 更新器只读；check 会下载、apply 会重启应用、set_auto_update 属配置修改。
+  ['mir_updater', new Set(['status', 'list_releases'])],
+  // 远程控制只读；start_*/stop_* 属网络服务启停（含公网隧道）。
+  ['mir_remote_control', new Set(['status'])]
+])
+
+/**
+ * 主会话调用时强制覆写的参数（安全收口）。
+ *
+ * 适用于「该 action 必须放行（否则破坏既有编排流程），但模型可传的参数能把风险放大」的场景：
+ * 不管模型传了什么，服务端一律以这里的值为准。
+ */
+const MAIN_ARG_OVERRIDES = new Map<string, Record<string, unknown>>([
+  // 禁止主会话强制删除 worktree：未合并/未提交的成果会被 git 自行拦下，不会静默丢失。
+  ['mir_worktree', { force: false }]
+])
+
+/**
+ * 已审计确认「主会话必须禁止」的工具清单。
+ *
+ * ⚠️ 仅用于防回归审计与文档，**运行时判定完全不依赖它**：
+ * 主会话能否调用某个工具，永远只看上面两个白名单（默认拒绝）。
+ * 它的唯一作用是让「新增工具忘记分类」变成可检测事件：
+ * 既不在白名单、也不在本清单里的工具，会在桥启动时告警，并让自测脚本失败。
+ */
+const MAIN_REVIEWED_DENIED_TOOLS = new Set([
+  // 配置 / 系统级写操作
+  'mir_settings_set',
+  'mir_open_external',
+  'mir_default_browser',
+  'mir_add_project',
+  'mir_manage_project',
+  // IDE 视图与会话状态变更（非编排必需，按白名单最小化原则不放行）
+  'mir_switch_project',
+  'mir_tab_manage',
+  'mir_set_layout',
+  'mir_ui',
+  'mir_window',
+  'mir_webpage_list',
+  'mir_webpage_open',
+  // 命令执行与仓库写操作
   'mir_terminal_exec',
   'mir_terminal_close',
   'mir_git',
+  // 直接拉起 / 同步驱动子 Agent（主会话必须走 mir_task_dispatch 异步编排）
   'mir_spawn_agent',
-  'mir_ask_agent'
+  'mir_ask_agent',
+  // 会话生命周期破坏性操作（mir_agent_monitor 的 cancel 已足够）
+  'mir_acp_session_control',
+  // 读取会连同 API Key 明文一起返回给模型
+  'mir_acp_config',
+  // 浏览器写操作 / 页面内执行 JS / 抓取凭据与流量
+  'mir_browser_open',
+  'mir_browser_attach',
+  'mir_browser_eval',
+  'mir_browser_network_list',
+  'mir_browser_network_detail',
+  'mir_browser_ws_frames',
+  'mir_browser_cookies',
+  'mir_browser_set_headers',
+  'mir_browser_screenshot',
+  'mir_browser_show',
+  'mir_browser_close',
+  'mir_browser_tabs',
+  // 文件写入（截图落盘）与剪贴板（读侧同样可能带出密码 / Token）
+  'mir_capture_screenshot',
+  'mir_clipboard',
+  // 插件 / 油猴脚本装卸 = 任意代码执行入口
+  'mir_plugins',
+  'mir_userscripts'
 ])
 
 const WORKER_DISALLOWED_TOOLS = new Set([
@@ -143,14 +265,127 @@ const WORKER_DISALLOWED_TOOLS = new Set([
   'mir_worktree'
 ])
 
+/** 混合工具统一用 `action` 字段区分子操作 */
+const ACTION_ARG_KEY = 'action'
+
+function mainAllowedActions(toolName: string): ReadonlySet<string> | undefined {
+  return MAIN_ALLOWED_TOOL_ACTIONS.get(toolName)
+}
+
+/** 主会话是否能看到该工具（工具级可见性，不含 action 细粒度） */
+function isMainVisibleTool(toolName: string): boolean {
+  return MAIN_ALLOWED_TOOLS.has(toolName) || MAIN_ALLOWED_TOOL_ACTIONS.has(toolName)
+}
+
+/**
+ * 主会话工具调用准入判定（/call 服务端强校验用）。
+ * 返回 null 表示允许；否则返回可读拒绝原因。
+ */
+function mainToolDenialReason(toolName: string, args: Record<string, unknown>): string | null {
+  if (!isMainVisibleTool(toolName)) {
+    return `工具 ${toolName} 未对 Mir 主会话开放（白名单制 · 默认拒绝）。主会话只负责调研 / 设计 / 派发 / 验收；工程性工作请通过 mir_task_dispatch 派发给分支 Worker 会话执行。`
+  }
+  const allowedActions = mainAllowedActions(toolName)
+  if (allowedActions) {
+    const action = strArg(args, ACTION_ARG_KEY)
+    if (!allowedActions.has(action)) {
+      return `工具 ${toolName} 的 action="${action || '(空)'}" 未对 Mir 主会话开放（主会话仅允许：${[...allowedActions].join(' / ')}）。如需该操作，请转呈用户确认或派发给分支 Worker 会话。`
+    }
+  }
+  return null
+}
+
+/** 主会话调用时把高风险参数强制收口（见 MAIN_ARG_OVERRIDES） */
+function applyMainArgOverrides(toolName: string, args: Record<string, unknown>): Record<string, unknown> {
+  const overrides = MAIN_ARG_OVERRIDES.get(toolName)
+  return overrides ? { ...args, ...overrides } : args
+}
+
+/** 收窄混合工具下发给主会话的 inputSchema：被禁用的 action 对模型不可见 */
+function narrowDescriptorForMain(tool: ToolDescriptor): ToolDescriptor {
+  const allowedActions = mainAllowedActions(tool.name)
+  if (!allowedActions) return tool
+  const schema = tool.inputSchema
+  const properties = (schema.properties && typeof schema.properties === 'object' ? schema.properties : {}) as Record<
+    string,
+    unknown
+  >
+  const actionProp = properties[ACTION_ARG_KEY]
+  const actionSchema =
+    actionProp && typeof actionProp === 'object' ? (actionProp as Record<string, unknown>) : undefined
+  const narrowedActionSchema = actionSchema
+    ? {
+        ...actionSchema,
+        ...(Array.isArray(actionSchema.enum)
+          ? { enum: actionSchema.enum.filter((v) => typeof v === 'string' && allowedActions.has(v)) }
+          : {})
+      }
+    : undefined
+  const overrides = MAIN_ARG_OVERRIDES.get(tool.name)
+  const overrideNote = overrides
+    ? `\n【主会话参数收口】${Object.keys(overrides)
+        .map((key) => `${key}=${JSON.stringify(overrides[key])}（强制，忽略传入值）`)
+        .join('；')}`
+    : ''
+  return {
+    ...tool,
+    description: `${tool.description}\n\n【主会话可用 action】仅 ${[...allowedActions].join(' / ')}；其余 action 已被安全策略禁用。${overrideNote}`,
+    inputSchema: {
+      ...schema,
+      properties: {
+        ...properties,
+        ...(narrowedActionSchema ? { [ACTION_ARG_KEY]: narrowedActionSchema } : {})
+      }
+    }
+  }
+}
+
 function toolsForRole(role: string): ToolDescriptor[] {
   if (role === 'assistant-main') {
-    return TOOLS.filter((t) => !MAIN_DISALLOWED_TOOLS.has(t.name))
+    return TOOLS.filter((t) => isMainVisibleTool(t.name)).map((t) => narrowDescriptorForMain(t))
   }
   if (role === 'assistant-branch' || role === 'worker') {
     return TOOLS.filter((t) => !WORKER_DISALLOWED_TOOLS.has(t.name))
   }
   return TOOLS
+}
+
+/**
+ * 防回归审计：检查每个已注册桥工具是否都被显式分类。
+ * - unclassified：既不在主会话白名单、也未登记为「已审计禁止」的新增工具（必须补分类）
+ * - staleTools：白名单 / 禁止清单里引用了已不存在的工具名（应清理）
+ * - unknownActions：action 白名单里写了 schema 中不存在的 action（拼写错误）
+ */
+export function auditMainToolClassification(): {
+  unclassified: string[]
+  staleTools: string[]
+  unknownActions: string[]
+} {
+  const registered = new Set(TOOLS.map((t) => t.name))
+  const classified = new Set<string>([...MAIN_ALLOWED_TOOLS, ...MAIN_ALLOWED_TOOL_ACTIONS.keys()])
+  const unclassified = TOOLS.map((t) => t.name).filter(
+    (name) => !classified.has(name) && !MAIN_REVIEWED_DENIED_TOOLS.has(name)
+  )
+  const staleTools = [...classified, ...MAIN_REVIEWED_DENIED_TOOLS].filter((name) => !registered.has(name))
+  const unknownActions: string[] = []
+  for (const [toolName, actions] of MAIN_ALLOWED_TOOL_ACTIONS) {
+    const tool = TOOLS.find((t) => t.name === toolName)
+    if (!tool) continue
+    const properties = (tool.inputSchema.properties ?? {}) as Record<string, unknown>
+    const actionProp = properties[ACTION_ARG_KEY]
+    const enumValues =
+      actionProp && typeof actionProp === 'object' && Array.isArray((actionProp as Record<string, unknown>).enum)
+        ? ((actionProp as Record<string, unknown>).enum as unknown[])
+        : undefined
+    if (!enumValues) {
+      unknownActions.push(`${toolName}: inputSchema 未声明 action enum`)
+      continue
+    }
+    for (const action of actions) {
+      if (!enumValues.includes(action)) unknownActions.push(`${toolName}: ${action}`)
+    }
+  }
+  return { unclassified, staleTools, unknownActions }
 }
 
 interface ToolDescriptor {
@@ -2015,6 +2250,21 @@ export async function ensureAssistantBridge(): Promise<void> {
   if (server) return
   token = randomBytes(24).toString('hex')
 
+  // 防回归告警：新增桥工具若忘记做主会话分类（既不在白名单、也未登记为已审计禁止），
+  // 默认已被拒绝（安全），但必须显式提醒开发者补分类，避免主会话静默缺失能力。
+  const audit = auditMainToolClassification()
+  if (audit.unclassified.length) {
+    console.warn(
+      `[assistant-bridge] 以下桥工具未做主会话白名单分类（当前默认拒绝，请补 MAIN_ALLOWED_TOOLS / MAIN_ALLOWED_TOOL_ACTIONS / MAIN_REVIEWED_DENIED_TOOLS）：${audit.unclassified.join(', ')}`
+    )
+  }
+  if (audit.staleTools.length) {
+    console.warn(`[assistant-bridge] 分类清单里存在已下线的工具名，请清理：${audit.staleTools.join(', ')}`)
+  }
+  if (audit.unknownActions.length) {
+    console.warn(`[assistant-bridge] action 白名单与 inputSchema 不一致：${audit.unknownActions.join(', ')}`)
+  }
+
   await new Promise<void>((resolve, reject) => {
     const srv = http.createServer(async (req, res) => {
       const provided = String(req.headers['x-mir-token'] || '')
@@ -2039,22 +2289,31 @@ export async function ensureAssistantBridge(): Promise<void> {
             arguments?: Record<string, unknown>
           }
           const toolName = body.name || ''
-          const allowed = toolsForRole(callerRole).some((t) => t.name === toolName)
-          if (!allowed && callerRole) {
-            res.writeHead(200, { 'content-type': 'application/json' })
-            res.end(
-              JSON.stringify({
-                ok: true,
-                data: errText(
-                  callerRole === 'assistant-main'
-                    ? `工具 ${toolName} 已在 Mir 主会话禁用。主会话只负责调研/设计/派发/验收，请通过 mir_task_dispatch 派发给分支 Worker 会话执行，或使用 mir_worktree 管理隔离工作区。`
-                    : `工具 ${toolName} 仅限 Mir 主会话编排使用，当前分支/Worker 会话不可调用。`
-                )
-              })
-            )
-            return
+          const callArgs = body.arguments || {}
+          // 服务端二次强校验：不管模型是幻觉出未注册的工具名，还是绕过 /tools 清单直接打 /call，
+          // 一律以白名单为准（默认拒绝）。callerRole 为空时保持历史宽松行为。
+          if (callerRole) {
+            const mainDenial = callerRole === 'assistant-main' ? mainToolDenialReason(toolName, callArgs) : null
+            const workerDenied =
+              callerRole !== 'assistant-main' && WORKER_DISALLOWED_TOOLS.has(toolName)
+            if (mainDenial || workerDenied) {
+              res.writeHead(200, { 'content-type': 'application/json' })
+              res.end(
+                JSON.stringify({
+                  ok: true,
+                  data: errText(
+                    mainDenial ??
+                      `工具 ${toolName} 仅限 Mir 主会话编排使用，当前分支/Worker 会话不可调用。`
+                  )
+                })
+              )
+              return
+            }
           }
-          const result = await executeTool(toolName, body.arguments || {})
+          const result = await executeTool(
+            toolName,
+            callerRole === 'assistant-main' ? applyMainArgOverrides(toolName, callArgs) : callArgs
+          )
           res.writeHead(200, { 'content-type': 'application/json' })
           res.end(JSON.stringify({ ok: true, data: result }))
         } catch (err) {

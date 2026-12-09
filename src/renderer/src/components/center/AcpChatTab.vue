@@ -100,6 +100,49 @@
                   </template>
                 </div>
               </div>
+              <div
+                v-else-if="block.kind === 'background'"
+                :data-steps-key="block.key"
+                class="bg-turn"
+                :class="{
+                  'is-expanded': isStepGroupExpanded(block.key),
+                  'is-alert': isBackgroundAlert(block)
+                }"
+              >
+                <div class="bg-turn-header">
+                  <button
+                    type="button"
+                    class="steps-toggle"
+                    :aria-expanded="isStepGroupExpanded(block.key)"
+                    @click="toggleStepGroup(block.key)"
+                  >
+                    <span class="steps-chevron" :class="{ 'is-open': isStepGroupExpanded(block.key) }">
+                      <Icon name="chevron-right" :size="11" />
+                    </span>
+                    <span v-if="block.active" class="steps-working-fx" aria-hidden="true">
+                      <span class="steps-orbit" />
+                      <span class="steps-core" />
+                    </span>
+                    <span class="bg-turn-tag">{{ t('acp.chat.backgroundTag', '后台调度') }}</span>
+                    <span class="steps-summary" :class="{ 'is-active': block.active }">{{ backgroundSummary(block) }}</span>
+                    <span v-if="backgroundDurationMs(block) > 0" class="steps-duration" :class="{ 'is-active': block.active }">
+                      · {{ formatDuration(backgroundDurationMs(block)) }}
+                    </span>
+                  </button>
+                </div>
+                <div v-if="isStepGroupExpanded(block.key)" class="steps-items">
+                  <pre v-if="block.trigger.wakeMeta?.detail" class="bg-turn-detail">{{ block.trigger.wakeMeta.detail }}</pre>
+                  <template v-for="item in block.items" :key="item.id">
+                    <PlanCard v-if="item.kind === 'plan'" :entries="item.entries" />
+                    <ToolCallCard
+                      v-else-if="item.kind === 'tool'"
+                      :tool-call="item.toolCall"
+                      :duration-ms="item.durationMs"
+                    />
+                    <ChatMessage v-else :item="item" show-agent-duration />
+                  </template>
+                </div>
+              </div>
               <PlanCard v-else-if="block.item.kind === 'plan'" :entries="block.item.entries" />
               <ToolCallCard
                 v-else-if="block.item.kind === 'tool'"
@@ -187,7 +230,7 @@ import PlanCard from './acp/PlanCard.vue'
 import PermissionCard from './acp/PermissionCard.vue'
 import ChatComposer from './acp/ChatComposer.vue'
 import SessionHeader from './acp/SessionHeader.vue'
-import { useAcpStore, type ChatItem } from '../../stores/acp'
+import { useAcpStore, type ChatItem, type NoticeChatItem } from '../../stores/acp'
 import { useProjectStore } from '../../stores/projects'
 import { useTabStore } from '../../stores/tabs'
 import { openSettings } from '../../composables/useGlobalActions'
@@ -257,6 +300,23 @@ type StepRenderRow =
 type DisplayBlock =
   | { kind: 'item'; key: string; item: ChatItem }
   | {
+      /**
+       * 主会话（assistant-main）里由后台唤醒触发的整轮「主会话 ↔ Worker」协调过程。
+       * 默认折叠成一行，不刷消息流；用户点开才看得到完整思考/工具/回复。
+       */
+      kind: 'background'
+      key: string
+      trigger: NoticeChatItem
+      items: ChatItem[]
+      thoughtCount: number
+      toolCount: number
+      planCount: number
+      messageCount: number
+      durationMs: number
+      startedAt: number
+      active: boolean
+    }
+  | {
       kind: 'steps'
       key: string
       items: ChatItem[]
@@ -270,6 +330,24 @@ type DisplayBlock =
     }
 
 const stepGroupExpanded = ref<Record<string, boolean>>({})
+
+/** 需要用户留意的后台事件类型：折叠行用告警样式，但仍默认折叠 */
+const BACKGROUND_ALERT_KINDS = new Set([
+  'worker_error',
+  'dispatch_failed',
+  'dispatch_unconfirmed',
+  'queue_blocked',
+  'worker_cancelled',
+  'startup_recovery'
+])
+
+/**
+ * 是否属于「主会话 ↔ Worker」的后台协调轮次：
+ * 仅在主会话里，由系统唤醒（wakeMeta）触发的轮次算后台；用户亲自发起的轮次始终正常展示。
+ */
+function isBackgroundTrigger(item: ChatItem): boolean {
+  return isMainAssistant.value && item.kind === 'notice' && Boolean(item.wakeMeta)
+}
 
 function isStepItem(item: ChatItem): boolean {
   return item.kind === 'thought' || item.kind === 'tool' || item.kind === 'plan'
@@ -430,9 +508,50 @@ const displayBlocks = computed<DisplayBlock[]>(() => {
   // 按用户消息（或 notice）切分轮次：同一轮次内的所有思考、工具、计划以及中间过程文本统一收进一个折叠组
   let turnStart = 0
   let turnTriggerItem: Extract<ChatItem, { kind: 'user' | 'notice' }> | undefined
+  let turnBackground = false
   const flushTurn = (end: number, isLatestTurn: boolean) => {
     if (turnStart >= end) return
     const slice = list.slice(turnStart, end)
+
+    // 主会话后台协调轮次：整轮（含唤醒通知本身）折叠成一行，默认不刷消息流
+    if (turnBackground && turnTriggerItem?.kind === 'notice') {
+      const trigger = turnTriggerItem
+      const body = slice.filter((item) => item !== trigger && !isEmptyAgentItem(item))
+      let thoughtCount = 0
+      let toolCount = 0
+      let planCount = 0
+      let messageCount = 0
+      let lastEnd = 0
+      for (const item of body) {
+        if (item.kind === 'thought') thoughtCount += 1
+        else if (item.kind === 'tool') toolCount += 1
+        else if (item.kind === 'plan') planCount += 1
+        else if (item.kind === 'agent') messageCount += 1
+        lastEnd = Math.max(lastEnd, itemEndTimestamp(item))
+      }
+      const startedAt = trigger.turnStartedAt || trigger.at || 0
+      const endedAt =
+        trigger.turnEndedAt && trigger.turnEndedAt > 0
+          ? trigger.turnEndedAt
+          : lastEnd > 0
+            ? lastEnd
+            : undefined
+      result.push({
+        kind: 'background',
+        key: `bg:${trigger.id}`,
+        trigger,
+        items: body,
+        thoughtCount,
+        toolCount,
+        planCount,
+        messageCount,
+        durationMs: startedAt > 0 && endedAt && endedAt > startedAt ? endedAt - startedAt : 0,
+        startedAt,
+        active: isLatestTurn && isTurnInFlight
+      })
+      return
+    }
+
     let firstStepIdx = -1
     let lastStepIdx = -1
     for (let i = 0; i < slice.length; i += 1) {
@@ -510,10 +629,13 @@ const displayBlocks = computed<DisplayBlock[]>(() => {
     const item = list[i]
     if (item.kind === 'user' || item.kind === 'notice') {
       flushTurn(i, false)
-      result.push({ kind: 'item', key: item.id, item })
-      turnStart = i + 1
+      const background = isBackgroundTrigger(item)
       turnTriggerItem =
         item.kind === 'user' || (item.kind === 'notice' && item.wakeMeta) ? item : undefined
+      turnBackground = background
+      // 后台轮次的触发通知并入折叠块，不单独占一行
+      turnStart = background ? i : i + 1
+      if (!background) result.push({ kind: 'item', key: item.id, item })
     }
   }
   flushTurn(list.length, true)
@@ -625,6 +747,33 @@ function stepsSummary(block: Extract<DisplayBlock, { kind: 'steps' }>): string {
   return parts.join(' · ') || t('acp.chat.stepsDefault', '执行过程')
 }
 
+function backgroundSummary(block: Extract<DisplayBlock, { kind: 'background' }>): string {
+  const base = block.trigger.wakeMeta?.summary || block.trigger.text || t('acp.chat.backgroundDefault', '后台调度')
+  const parts: string[] = []
+  if (block.toolCount > 0) {
+    parts.push(t('acp.chat.stepsTools', { count: block.toolCount }, `调用 ${block.toolCount} 个工具`))
+  }
+  if (block.thoughtCount > 0) {
+    parts.push(t('acp.chat.stepsThought', { count: block.thoughtCount }, `思考 ${block.thoughtCount} 次`))
+  }
+  if (block.messageCount > 0) {
+    parts.push(t('acp.chat.backgroundReplies', { count: block.messageCount }, `${block.messageCount} 条回复`))
+  }
+  return parts.length ? `${base} · ${parts.join(' · ')}` : base
+}
+
+function isBackgroundAlert(block: Extract<DisplayBlock, { kind: 'background' }>): boolean {
+  const kind = block.trigger.wakeMeta?.kind
+  return Boolean(kind && BACKGROUND_ALERT_KINDS.has(kind))
+}
+
+function backgroundDurationMs(block: Extract<DisplayBlock, { kind: 'background' }>): number {
+  if (block.active && block.startedAt > 0) {
+    return Math.max(block.durationMs, liveNow.value - block.startedAt)
+  }
+  return block.durationMs
+}
+
 const loading = computed(() => {
   const id = sessionId.value
   if (!id) return false
@@ -717,6 +866,8 @@ watch(loading, (value) => {
 watch(sessionId, () => {
   stick.value = true
   showJump.value = false
+  // 后台调度轮次默认折叠：切换会话时清掉上一个会话的展开状态，避免新会话里意外展开
+  stepGroupExpanded.value = {}
   scrollToBottom()
 })
 
@@ -749,7 +900,7 @@ const liveNow = ref(Date.now())
 let liveTimer: number | null = null
 
 const hasActiveSteps = computed(() =>
-  displayBlocks.value.some((b) => b.kind === 'steps' && b.active)
+  displayBlocks.value.some((b) => (b.kind === 'steps' || b.kind === 'background') && b.active)
 )
 
 watch(
@@ -914,9 +1065,11 @@ function openAcpSettings(): void {
   display: flex;
   align-items: center;
 }
+/* sticky 偏移相对滚动视口（padding box）计算，会忽略 .chat-list 自身的 padding-top，
+   因此必须用 top: 0；若用负值去抵消 padding，浮动行会被推到可视区上方而被裁掉。 */
 .steps-header.is-sticky {
   position: sticky;
-  top: calc(-1 * var(--space-5));
+  top: 0;
   z-index: 4;
   margin: 0 -10px;
   padding: 6px 10px;
@@ -997,6 +1150,43 @@ function openAcpSettings(): void {
   color: var(--text-accent);
   opacity: 0.95;
 }
+/* ── 主会话后台协调轮次：默认折叠成一行，不刷消息流 ── */
+.bg-turn {
+  margin: 2px 0 6px;
+}
+.bg-turn-header {
+  display: flex;
+  align-items: center;
+}
+.bg-turn-tag {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-secondary);
+  color: var(--text-faint);
+  font-size: 10px;
+  letter-spacing: 0.02em;
+}
+.bg-turn.is-alert .bg-turn-tag {
+  border-color: color-mix(in srgb, var(--text-warning) 45%, transparent);
+  color: var(--text-warning);
+}
+.bg-turn.is-alert .steps-summary {
+  color: var(--text-warning);
+}
+.bg-turn-detail {
+  margin: 0 0 6px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-secondary);
+  color: var(--text-faint);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 .steps-items {
   margin-top: 6px;
   padding-left: var(--space-3);

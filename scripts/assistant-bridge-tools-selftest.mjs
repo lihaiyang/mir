@@ -1,0 +1,337 @@
+#!/usr/bin/env node
+/**
+ * Mir 控制桥「主会话工具白名单（默认拒绝）」防回归自测。
+ *
+ * 背景：主会话（assistant-main）的工具过滤最初是黑名单制（MAIN_DISALLOWED_TOOLS），
+ * 新增桥工具忘记登记会让主会话立刻获得该能力 —— 结构性回归风险。
+ * 现已反转为白名单制（MAIN_ALLOWED_TOOLS + MAIN_ALLOWED_TOOL_ACTIONS + MAIN_ARG_OVERRIDES），
+ * 默认拒绝。本自测锁死三件事：
+ *
+ * 1. 主会话只能看到 / 调用白名单内工具（含 action 细粒度收窄与参数强制收口）；
+ * 2. 白名单外工具对主会话既不可见也不可调用（哪怕模型幻觉出工具名）；
+ * 3. Worker / 分支会话能力完全不受影响（最关键的回归项）。
+ *
+ * 另含「新增工具必须显式分类」审计：新增桥工具若忘记分类，本自测直接失败。
+ *
+ * 做法：esbuild 把 src/main/assistant/bridge.ts 打包成 CJS（electron 用内置 stub），
+ * 调 ensureAssistantBridge() 起真实本地 HTTP 控制桥，再用真实 x-mir-token / x-mir-role
+ * 打 /tools 与 /call，逐条断言并打印原始响应。
+ *
+ * 运行：node scripts/assistant-bridge-tools-selftest.mjs（无需先 build）
+ * 退出码：全部通过 0，否则 1。
+ */
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const work = mkdtempSync(join(tmpdir(), 'mir-bridge-tools-selftest-'))
+const require = createRequire(import.meta.url)
+
+/* ------------------------------ 最小 electron stub ------------------------------ */
+const stubPath = join(work, 'stub-electron.cjs')
+writeFileSync(
+  stubPath,
+  `const { mkdtempSync } = require('node:fs')
+const { tmpdir } = require('node:os')
+const { join } = require('node:path')
+const userData = mkdtempSync(join(tmpdir(), 'mir-bridge-stub-'))
+const app = {
+  getName: () => 'mir-selftest',
+  getVersion: () => '0.0.0-selftest',
+  getAppPath: () => process.cwd(),
+  getPath: (n) => (n === 'userData' ? userData : join(userData, n)),
+  isDefaultProtocolClient: () => false,
+  setAsDefaultProtocolClient: () => true,
+  on: () => {},
+  whenReady: () => Promise.resolve()
+}
+const noop = () => {}
+module.exports = {
+  app,
+  BrowserWindow: { getFocusedWindow: () => null, getAllWindows: () => [] },
+  clipboard: { readText: () => '', writeText: noop },
+  ipcMain: { handle: noop, on: noop, removeHandler: noop },
+  ipcRenderer: { on: noop, sendSync: () => ({}), invoke: async () => ({}) },
+  shell: { openPath: async () => '', showItemInFolder: noop },
+  webContents: { getAllWebContents: () => [] },
+  protocol: { handle: noop, registerSchemesAsPrivileged: noop },
+  dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) },
+  screen: { getPrimaryDisplay: () => ({ workAreaSize: { width: 1, height: 1 } }) },
+  net: { fetch: async () => ({ ok: false, status: 0, json: async () => ({}) }) },
+  Notification: class { constructor() {} show() {} on() {} static isSupported() { return false } },
+  session: {
+    defaultSession: { webRequest: { onBeforeRequest: noop } },
+    fromPartition: () => ({ webRequest: { onBeforeRequest: noop }, cookies: { get: async () => [] } })
+  },
+  Menu: { setApplicationMenu: noop, buildFromTemplate: () => ({ popup: noop }) },
+  nativeImage: { createFromPath: () => ({ isEmpty: () => true }) },
+  powerMonitor: { on: noop },
+  globalShortcut: { register: () => true, unregisterAll: noop }
+}
+`
+)
+
+const bundlePath = join(work, 'bridge.cjs')
+execFileSync(
+  join(root, 'node_modules/.bin/esbuild'),
+  [
+    join(root, 'src/main/assistant/bridge.ts'),
+    '--bundle',
+    '--format=cjs',
+    '--platform=node',
+    '--target=node20',
+    `--alias:electron=${stubPath}`,
+    `--outfile=${bundlePath}`,
+    '--log-level=warning'
+  ],
+  { stdio: 'inherit' }
+)
+
+const mod = require(bundlePath)
+const audit = mod.auditMainToolClassification()
+
+/* 交叉校验：直接从源码扫出全部已注册工具名，避免自测与实现脱节 */
+const src = readFileSync(join(root, 'src/main/assistant/bridge.ts'), 'utf8')
+const declared = [...src.matchAll(/name: '(mir_[a-z_]+)'/g)].map((m) => m[1])
+
+await mod.ensureAssistantBridge()
+const server = await mod.getMirControlMcpServer('assistant-main')
+const env = Object.fromEntries(server.env.map((e) => [e.name, e.value]))
+const base = env.MIR_CONTROL_URL
+const token = env.MIR_CONTROL_TOKEN
+
+let pass = 0
+let fail = 0
+function check(name, cond, detail) {
+  if (cond) {
+    pass++
+    console.log(`PASS  ${name}`)
+  } else {
+    fail++
+    console.log(`FAIL  ${name}${detail ? `\n      ${detail}` : ''}`)
+  }
+}
+async function getTools(role) {
+  const res = await fetch(`${base}/tools`, { headers: { 'x-mir-token': token, 'x-mir-role': role } })
+  return (await res.json()).data
+}
+async function callTool(role, name, args = {}) {
+  const res = await fetch(`${base}/call`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-mir-token': token, 'x-mir-role': role },
+    body: JSON.stringify({ name, arguments: args })
+  })
+  return (await res.json()).data
+}
+const POLICY_MARK = '未对 Mir 主会话开放'
+
+console.log('================ 0. 防回归审计（新增工具必须显式分类） ================')
+console.log(JSON.stringify(audit, null, 2))
+check('审计：无未分类工具', audit.unclassified.length === 0, JSON.stringify(audit.unclassified))
+check('审计：无失效工具名', audit.staleTools.length === 0, JSON.stringify(audit.staleTools))
+check('审计：action 白名单与 schema 一致', audit.unknownActions.length === 0, JSON.stringify(audit.unknownActions))
+
+console.log('\n================ 1. 清单规模 ================')
+const mainTools = await getTools('assistant-main')
+const workerTools = await getTools('worker')
+const branchTools = await getTools('assistant-branch')
+const fullTools = await getTools('')
+const mainNames = mainTools.map((t) => t.name)
+const workerNames = workerTools.map((t) => t.name)
+console.log(`已注册桥工具: ${declared.length}`)
+console.log(`主会话可见: ${mainNames.length}\n  ${mainNames.join('\n  ')}`)
+console.log(`Worker 可见: ${workerNames.length} / 分支可见: ${branchTools.length} / 无角色: ${fullTools.length}`)
+check('主会话可见数 < 已注册总数（默认拒绝生效）', mainNames.length < declared.length)
+check('主会话清单无重复', new Set(mainNames).size === mainNames.length)
+check('可见 + 隐藏 = 已注册', mainNames.length + declared.filter((n) => !mainNames.includes(n)).length === declared.length)
+
+console.log('\n================ 2. 主会话：白名单外工具不可见 ================')
+const mustBeInvisible = [
+  'mir_plugins', 'mir_userscripts', 'mir_settings_set', 'mir_clipboard', 'mir_browser_eval',
+  'mir_browser_open', 'mir_browser_cookies', 'mir_browser_set_headers', 'mir_browser_attach',
+  'mir_browser_network_list', 'mir_browser_network_detail', 'mir_browser_ws_frames',
+  'mir_browser_screenshot', 'mir_browser_show', 'mir_browser_close', 'mir_browser_tabs',
+  'mir_git', 'mir_terminal_exec', 'mir_terminal_close', 'mir_spawn_agent', 'mir_ask_agent',
+  'mir_acp_config', 'mir_acp_session_control', 'mir_capture_screenshot', 'mir_open_external',
+  'mir_default_browser', 'mir_add_project', 'mir_manage_project', 'mir_switch_project',
+  'mir_tab_manage', 'mir_set_layout', 'mir_ui', 'mir_window', 'mir_webpage_list', 'mir_webpage_open'
+]
+for (const n of mustBeInvisible) check(`/tools 主会话不出现 ${n}`, !mainNames.includes(n))
+console.log(`主会话被隐藏（共 ${declared.length - mainNames.length} 个）:\n  ${declared.filter((n) => !mainNames.includes(n)).join('\n  ')}`)
+
+console.log('\n================ 3. 主会话：白名单内可见且可调用 ================')
+const mustBeVisible = [
+  'mir_app_info', 'mir_architecture', 'mir_docs', 'mir_settings_get', 'mir_get_state',
+  'mir_get_editor_context', 'mir_open_file', 'mir_open_diff', 'mir_terminal_list',
+  'mir_list_agents', 'mir_acp_history', 'mir_agent_monitor', 'mir_read_agent',
+  'mir_task', 'mir_task_dispatch', 'mir_remember', 'mir_recall', 'mir_forget',
+  'mir_memory_archive', 'mir_notify', 'mir_browser_targets', 'mir_browser_read',
+  'mir_worktree', 'mir_acp_permissions', 'mir_schedule', 'mir_updater', 'mir_remote_control'
+]
+for (const n of mustBeVisible) check(`/tools 主会话可见 ${n}`, mainNames.includes(n))
+
+for (const [n, args] of [
+  ['mir_app_info', {}],
+  ['mir_architecture', { topic: 'overview' }],
+  ['mir_list_agents', {}],
+  ['mir_agent_monitor', { action: 'list' }],
+  ['mir_acp_history', { query: 'x' }],
+  ['mir_task', { action: 'list' }],
+  ['mir_recall', {}],
+  ['mir_remote_control', { action: 'status' }],
+  ['mir_updater', { action: 'status' }],
+  ['mir_schedule', { action: 'list' }],
+  ['mir_acp_permissions', { action: 'list' }],
+  ['mir_browser_targets', {}]
+]) {
+  const r = await callTool('assistant-main', n, args)
+  check(`主会话 /call ${n} ${JSON.stringify(args)} 成功`, !r.isError, String(r.text).slice(0, 200))
+  console.log(`      -> ${String(r.text).slice(0, 110).replace(/\n/g, ' ')}`)
+}
+/* 需要渲染进程主窗口的只读工具：stub 环境必然报「MIR 主窗口未打开」，
+   关键是错误文案不含策略拒绝标记，证明已通过白名单准入 */
+for (const n of ['mir_settings_get', 'mir_get_state', 'mir_get_editor_context', 'mir_terminal_list']) {
+  const r = await callTool('assistant-main', n, {})
+  check(`主会话 /call ${n} 通过白名单准入（未被策略拦截）`, !String(r.text).includes(POLICY_MARK), String(r.text).slice(0, 200))
+  console.log(`      -> ${String(r.text).slice(0, 110).replace(/\n/g, ' ')}`)
+}
+
+console.log('\n================ 4. 主会话：action 细粒度收窄 ================')
+const mainByName = new Map(mainTools.map((t) => [t.name, t]))
+/* mir_worktree 的 action 三个全部保留（编排必需），其风险由 MAIN_ARG_OVERRIDES 的 force=false 收口 */
+const enumNarrowedTools = ['mir_schedule', 'mir_updater', 'mir_remote_control', 'mir_acp_permissions']
+const narrowedTools = [...enumNarrowedTools, 'mir_worktree']
+for (const name of enumNarrowedTools) {
+  const m = mainByName.get(name)
+  const f = fullTools.find((t) => t.name === name)
+  console.log(`${name}: 全量=${JSON.stringify(f.inputSchema.properties.action.enum)} 主会话=${JSON.stringify(m.inputSchema.properties.action.enum)}`)
+  check(`${name} 主会话 action enum 已被收窄`, m.inputSchema.properties.action.enum.length < f.inputSchema.properties.action.enum.length)
+  check(`${name} 描述含主会话可用 action 说明`, m.description.includes('【主会话可用 action】'))
+}
+const fWt = fullTools.find((t) => t.name === 'mir_worktree')
+console.log(`mir_worktree: 全量=${JSON.stringify(fWt.inputSchema.properties.action.enum)} 主会话=${JSON.stringify(mainByName.get('mir_worktree').inputSchema.properties.action.enum)}`)
+check('mir_worktree 保留 create/list/remove（release 收口编排必需）', JSON.stringify(mainByName.get('mir_worktree').inputSchema.properties.action.enum) === JSON.stringify(['create', 'list', 'remove']))
+check('mir_worktree 描述含主会话可用 action 说明', mainByName.get('mir_worktree').description.includes('【主会话可用 action】'))
+check('mir_worktree 描述含 force=false 强制收口说明', mainByName.get('mir_worktree').description.includes('force=false'))
+
+for (const [n, args] of [
+  ['mir_schedule', { action: 'delete', id: 'x' }],
+  ['mir_schedule', { action: 'create', name: 'x', kind: 'interval', intervalMs: 1000, prompt: 'x' }],
+  ['mir_schedule', { action: 'update', id: 'x' }],
+  ['mir_schedule', { action: 'trigger', id: 'x' }],
+  ['mir_updater', { action: 'apply' }],
+  ['mir_updater', { action: 'check' }],
+  ['mir_updater', { action: 'set_auto_update', enabled: false }],
+  ['mir_updater', { action: 'open_releases' }],
+  ['mir_remote_control', { action: 'start_web' }],
+  ['mir_remote_control', { action: 'stop_feishu' }],
+  ['mir_remote_control', { action: 'start_wechat' }],
+  ['mir_acp_permissions', { action: 'resolve', requestId: 'x', optionId: 'y' }],
+  ['mir_worktree', { action: 'purge', repoPath: tmpdir() }]
+]) {
+  const r = await callTool('assistant-main', n, args)
+  check(`主会话 /call ${n} action=${args.action} 被拒绝`, r.isError === true && String(r.text).includes(POLICY_MARK))
+  console.log(`      -> ${String(r.text).slice(0, 150)}`)
+}
+
+console.log('\n================ 5. 主会话：幻觉调用白名单外工具一律拒绝 ================')
+for (const n of [...mustBeInvisible, 'mir_not_exist_tool']) {
+  const r = await callTool('assistant-main', n, {})
+  check(`主会话 /call ${n} 被拒绝`, r.isError === true && String(r.text).includes(POLICY_MARK))
+  console.log(`      -> ${String(r.text).slice(0, 130)}`)
+}
+
+console.log('\n================ 6. 回归：Worker / 分支会话能力不受影响 ================')
+check('Worker 可见数 = 已注册 - 2', workerNames.length === declared.length - 2, `实际 ${workerNames.length}`)
+check('分支会话可见数 = 已注册 - 2', branchTools.length === declared.length - 2, `实际 ${branchTools.length}`)
+for (const n of [...mustBeInvisible, 'mir_schedule', 'mir_updater', 'mir_remote_control', 'mir_acp_permissions']) {
+  check(`Worker 仍可见 ${n}`, workerNames.includes(n))
+}
+check('Worker 不可见 mir_task_dispatch（编排工具仅主会话）', !workerNames.includes('mir_task_dispatch'))
+check('Worker 不可见 mir_worktree（编排工具仅主会话）', !workerNames.includes('mir_worktree'))
+
+/* Worker 侧 schema / 描述必须与全量逐字一致（收窄绝不能外溢） */
+const narrowedSet = new Set(narrowedTools)
+const workerDiff = workerTools.filter((t) => {
+  const f = fullTools.find((x) => x.name === t.name)
+  return !f || JSON.stringify(f) !== JSON.stringify(t)
+})
+check('Worker 清单与全量逐字一致（收窄未外溢）', workerDiff.length === 0, JSON.stringify(workerDiff.map((t) => t.name)))
+for (const name of narrowedTools.filter((n) => workerNames.includes(n))) {
+  const w = workerTools.find((t) => t.name === name)
+  const f = fullTools.find((t) => t.name === name)
+  check(`Worker ${name} action enum 未收窄`, JSON.stringify(w.inputSchema.properties.action.enum) === JSON.stringify(f.inputSchema.properties.action.enum))
+  check(`Worker ${name} description 未被追加主会话限制`, w.description === f.description)
+}
+check('全量 mir_worktree 保持 3 个 action 且无主会话限制说明', fWt.inputSchema.properties.action.enum.length === 3 && !fWt.description.includes('【主会话可用 action】'))
+
+/* 真实 git 验证 force 收口：worktree 内有未提交改动时 remove 必须被 git 拒绝，成果不丢 */
+console.log('\n— worktree remove 参数收口实测（真实 git） —')
+const repo = join(work, 'repo')
+const wtSlug = `selftest-${process.pid}`
+execFileSync('git', ['init', '-q', repo])
+for (const [k, v] of [['user.email', 'selftest@local'], ['user.name', 'selftest']]) {
+  execFileSync('git', ['-C', repo, 'config', k, v])
+}
+writeFileSync(join(repo, 'a.txt'), 'a\n')
+execFileSync('git', ['-C', repo, 'add', '-A'])
+execFileSync('git', ['-C', repo, 'commit', '-qm', 'init'])
+const created = await callTool('assistant-main', 'mir_worktree', { action: 'create', repoPath: repo, slug: wtSlug })
+let wtPath = ''
+try {
+  wtPath = JSON.parse(created.text).worktreePath
+} catch {
+  fail++
+  console.log(`FAIL  创建 worktree 失败\n      ${String(created.text).slice(0, 200)}`)
+}
+if (wtPath) {
+  writeFileSync(join(wtPath, 'dirty.txt'), 'dirty\n')
+  const removed = await callTool('assistant-main', 'mir_worktree', {
+    action: 'remove', repoPath: repo, worktreePath: wtPath, force: true, deleteBranch: true
+  })
+  console.log(`remove(传入 force=true) -> ${String(removed.text).replace(/\n/g, ' ').slice(0, 200)}`)
+  check('worktree 含未提交改动时 remove 被拒绝（force 已被服务端收口为 false）', removed.isError === true)
+  check('worktree 目录未被删除（Worker 成果未静默丢失）', existsSync(wtPath))
+}
+
+for (const [n, args] of [
+  ['mir_app_info', {}],
+  ['mir_recall', {}],
+  ['mir_task', { action: 'list' }],
+  ['mir_list_agents', {}],
+  ['mir_acp_config', {}],
+  ['mir_remote_control', { action: 'status' }],
+  ['mir_updater', { action: 'status' }],
+  ['mir_plugins', { action: 'list' }],
+  ['mir_userscripts', { action: 'list' }],
+  ['mir_schedule', { action: 'list' }]
+]) {
+  const r = await callTool('worker', n, args)
+  check(`Worker /call ${n} 未被策略拦截`, !String(r.text).includes(POLICY_MARK) && !String(r.text).includes('仅限 Mir 主会话'), String(r.text).slice(0, 200))
+}
+const wd = await callTool('worker', 'mir_task_dispatch', { prompt: 'x' })
+check('Worker /call mir_task_dispatch 仍被拒绝（原有编排隔离保持）', wd.isError === true)
+console.log(`      -> ${String(wd.text).slice(0, 120)}`)
+const ww = await callTool('worker', 'mir_worktree', { action: 'list', repoPath: tmpdir() })
+check('Worker /call mir_worktree 仍被拒绝（原有编排隔离保持）', ww.isError === true)
+
+console.log('\n================ 7. 无角色（历史宽松行为保持） ================')
+check('无 x-mir-role 时 /tools 返回全量', fullTools.length === declared.length, `实际 ${fullTools.length}`)
+
+console.log(`\n================ 结果: ${pass} PASS / ${fail} FAIL ================`)
+mod.shutdownAssistantBridge()
+/* 自清理：worktree 落在 /tmp/mir-wt-*，不属于 mkdtemp 目录，需单独移除 */
+if (wtPath && existsSync(wtPath)) {
+  execFileSync('git', ['-C', repo, 'worktree', 'remove', '--force', wtPath], { stdio: 'ignore' })
+  try {
+    execFileSync('git', ['-C', repo, 'branch', '-D', `feat/${wtSlug}`], { stdio: 'ignore' })
+  } catch {
+    // 分支可能已随 worktree 清理
+  }
+}
+rmSync(work, { recursive: true, force: true })
+process.exit(fail === 0 ? 0 : 1)
