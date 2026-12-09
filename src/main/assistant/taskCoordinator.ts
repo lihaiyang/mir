@@ -560,27 +560,27 @@ function buildWorkerIdleText(
   lines.push('请先调用 mir_read_agent 查看该 Worker 完整输出与过程记录，切勿只凭摘要做判断：')
   if (stage === 'research') {
     lines.push(
-      '- 【调研阶段（research）收口引导】：核实调研报告是否给出精确文件路径、行号/符号、根因与影响面。若信息仍不足可继续追问或续派调研；调研充分则先将本调研任务标为 done（勾选 checklist），随后由你基于调研结论做方案设计与任务拆解（简单明确直接派发 implement；复杂/多方案/高风险先向用户汇报调研结论与方案请用户确认，或派发 design 任务）。'
+      '- 【调研阶段（research）收口引导】：核实调研报告是否给出精确文件路径、行号/符号、根因与影响面。若信息仍不足则静默续派补充；调研充分则先将本调研任务标为 done（勾选 checklist）。若后续方案明确无歧义，直接静默后台派发下一步（design 或 implement）并结束本轮，不必向用户汇报过程结论；仅当存在多方案取舍/高风险需用户拍板、调研本身即全部目标且已收口、或用户明确要求逐步汇报时，再面向用户正式汇报。'
     )
   } else if (stage === 'design') {
     lines.push(
-      '- 【设计阶段（design）收口引导】：审阅设计方案是否可执行、文件边界是否清晰、风险是否评估到位。方案完备则先将本设计任务标为 done，再视复杂度向用户汇报方案拍板，或拆解为并行/串行的 implement 任务派发出去。'
+      '- 【设计阶段（design）收口引导】：审阅设计方案是否可执行、文件边界是否清晰、风险是否评估到位。方案完备则先将本设计任务标为 done；若存在关键取舍或高风险再向用户汇报请示拍板，否则直接静默后台拆解派发 implement 任务并结束本轮，不必向用户汇报中间安排。'
     )
   } else if (stage === 'verify') {
     lines.push(
-      '- 【独立验收阶段（verify）收口引导】：核对验收 Worker 的逐项检查结果与实际测试/构建输出。若全部通过，将对应 implement 任务与本 verify 任务逐项勾选 checklist 并标为 done，然后向用户汇报改动要点与验证证据；若发现缺陷/未通过项，保持或回退对应实现任务并整理问题清单续派修复，不要强行关单。'
+      '- 【独立验收阶段（verify）收口引导】：核对验收 Worker 的逐项检查结果与实际测试/构建输出。若全部通过，将对应 implement 任务与本 verify 任务逐项勾选 checklist 并标为 done：若后续还需合流发布则静默派发 release 任务，若整个需求已全部收口则面向用户正式汇报最终改动要点与验证证据；若发现缺陷/未通过项，保持或回退对应实现任务并整理问题清单静默续派修复，不要强行关单。'
     )
   } else if (stage === 'release') {
     lines.push(
-      '- 【合流发布阶段（release）收口引导】：核对分支合并结果、全量构建/测试输出与工作区状态。确认无误后将本任务标为 done，并调用 mir_worktree(action="remove") 清理临时 worktree，最后向用户汇报总验收结果。'
+      '- 【合流发布阶段（release）收口引导】：核对分支合并结果、全量构建/测试输出与工作区状态。确认无误后将本任务标为 done，并调用 mir_worktree(action="remove") 清理临时 worktree；确认整条任务链全部收口后，面向用户正式汇报最终结果与验证证据。'
     )
   } else {
     lines.push(
-      '- 【实现阶段（implement）收口引导】：对照 acceptance 与 targetFiles 核查 Worker 真实产出与自测证据。若改动涉及多文件/核心逻辑/未充分自测，建议新派一个只读独立验收任务（stage="verify"）做交叉审查与回归测试；若属明确小改动且自测证据充分，可直接逐项 check 后标为 done；若有遗漏或失败，直接续派当前 Worker 返工（连续返工 >= 2 次仍卡住时标为 blocked 请用户拍板）。'
+      '- 【实现阶段（implement）收口引导】：对照 acceptance 与 targetFiles 核查 Worker 真实产出与自测证据。若改动涉及多文件/核心逻辑/未充分自测，建议直接静默新派一个只读独立验收任务（stage="verify"）做交叉审查与回归测试；若有遗漏或失败，直接静默续派当前 Worker 返工（连续返工 >= 2 次仍卡住时标为 blocked 并向用户呈报拍板）；若属明确小改动且自测证据充分且整个需求已收口，逐项 check 后标为 done 再面向用户正式汇报最终结果与验证证据（若还有并行/下游任务未完成则保持静默推进）。'
     )
   }
   lines.push(
-    '注意：准备将任务标为 done 前，仅当确实暴露了新的长期偏好、用户纠偏、避坑经验或可复用规范时，才顺手静默写入记忆/规则，无新增则直接结单。'
+    '注意：中间阶段继续派发下一步或返工时默认静默后台推进，不必向用户展开汇报过程结论；仅全部收口完成、需要用户拍板决策或用户明示逐步汇报时再面向用户正式回复。准备将任务标为 done 前，仅当确实暴露了新的长期偏好、用户纠偏、避坑经验或可复用规范时，才顺手静默写入记忆/规则，无新增则直接结单。'
   )
   return lines.join('\n')
 }
@@ -814,7 +814,7 @@ export async function dispatchAssistantTask(params: DispatchTaskParams): Promise
   sessionId?: string
   requestId?: string
 }> {
-  const { store: s, outbox: o } = ensureTaskCoordinator()
+  const { store: s } = ensureTaskCoordinator()
   const assistantId = getActiveAssistantSessionId()
 
   const promptText = params.prompt.trim()
@@ -960,22 +960,14 @@ export async function dispatchAssistantTask(params: DispatchTaskParams): Promise
     }
   })
 
-  // 5. 副作用通知入队（仅桌面 Toast，不向 QQ/飞书/微信等远程通道广播内部派发回执）
-  const note = params.note?.trim() || `已派发给 ${targetAgentId}（${targetSessionId.slice(0, 10)}）：${updated.goal}`
-  o.enqueue({
-    kind: 'desktop_toast',
-    dedupeKey: `toast:${taskId}:${requestId}`,
-    payload: { text: note, level: 'info' }
-  })
-  void pumpOutbox('dispatch')
-
+  // 5. 普通派发保持静默，不再弹出桌面 Toast 或广播远程通道（仅异常/告警才提醒用户）
   return {
     ok: true,
     dispatched: true,
     task: s.toView(updated),
     sessionId: targetSessionId,
     requestId,
-    message: `已异步派发任务 ${taskId}（stage=${updated.stage ?? 'implement'}）至 ${targetAgentId}（会话 ${targetSessionId}）。请简明向用户说明阶段安排并结束当前轮次，系统会在 Worker 完成后自动唤醒你。`
+    message: `已异步派发任务 ${taskId}（stage=${updated.stage ?? 'implement'}）至 ${targetAgentId}（会话 ${targetSessionId}）。若属中间推进且无需用户决策，请保持静默直接结束当前轮次等待系统唤醒；仅当需要用户拍板或用户明确要求逐步汇报时再向用户回复。`
   }
 }
 

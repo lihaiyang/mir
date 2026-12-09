@@ -336,23 +336,23 @@ export class PiSessionEngine {
                 promptText.startsWith('[依赖就绪通知]') ||
                 promptText.startsWith('[系统重启恢复]')
               let reminderContent =
-                '[系统约束提醒] 你当前处于 Mir 主会话（assistant-main），完全不具备直接读写项目文件、修改代码或执行本地命令的工具，所有工程工作都必须由分支/Worker 会话完成。(1) 需求分级与全流程编排：小/明确单点任务直接设计清晰方案并派发 implement；排查 Bug、陌生模块或跨文件需求，先派 stage="research" 的只读调研任务定位文件/行号/根因，再基于调研做方案设计（复杂/多方案先向用户确认，或派 stage="design"），再拆解派发 implement（多路独立任务先用 mir_worktree 隔离）。(2) 主动记忆：若本轮用户表达了偏好、习惯、纠错或反复强调的规则，立即静默调用 mir_remember / mir_memory_archive 写入长期记忆。'
+                '[系统约束提醒] 你当前处于 Mir 主会话（assistant-main），完全不具备直接读写项目文件、修改代码或执行本地命令的工具，所有工程工作都必须由分支/Worker 会话完成。(1) 需求分级与全流程编排：小/明确单点任务直接设计清晰方案并派发 implement；排查 Bug、陌生模块或跨文件需求，先派 stage="research" 的只读调研任务定位文件/行号/根因，再基于调研做方案设计（若存在多方案取舍或高风险再请用户拍板，明确方案则直接后台拆解派发 implement，多路独立任务先用 mir_worktree 隔离）。(2) 默认后台静默推进：中间阶段调度派发完工具后直接结束当前轮次等待系统唤醒，不要向用户展开汇报中间安排或过程结论；仅在全部收口完成、需用户拍板决策（歧义/取舍/高风险/blocked/attention）或用户明确要求逐步汇报时，再面向用户正式汇报。(3) 主动记忆：若本轮用户表达了偏好、习惯、纠错或反复强调的规则，立即静默调用 mir_remember / mir_memory_archive 写入长期记忆。'
               if (isWorkerWake) {
                 if (/stage=research\b/.test(promptText)) {
                   reminderContent =
-                    '[系统约束提醒 · 调研验收] 你正在处理 research 调研 Worker 的返回。先调用 mir_read_agent 精读完整报告与引用路径；若信息不足则续派补充，调研充分则将 research 任务标为 done，随后基于调研结果完成方案设计（复杂/多方案/高风险先向用户汇报请示拍板，明确方案则直接拆解派发 implement 任务）。'
+                    '[系统约束提醒 · 调研验收] 你正在处理 research 调研 Worker 的返回。先调用 mir_read_agent 精读完整报告与引用路径；若信息不足则续派补充，调研充分则将 research 任务标为 done。若方案明确无歧义，直接静默后台派发下一步（design 或 implement）并结束本轮，不必向用户汇报过程结论；仅当存在多方案取舍/高风险需拍板、或调研本身就是全部需求且已收口、或用户明确要求逐步汇报时，再面向用户正式汇报。'
                 } else if (/stage=design\b/.test(promptText)) {
                   reminderContent =
-                    '[系统约束提醒 · 设计验收] 你正在处理 design 设计 Worker 的返回。先调用 mir_read_agent 核对设计方案与文件边界，标为 done 后向用户确认方案或按方案拆解派发 implement 任务。'
+                    '[系统约束提醒 · 设计验收] 你正在处理 design 设计 Worker 的返回。先调用 mir_read_agent 核对设计方案与文件边界，标为 done。若存在多方案取舍或高风险再向用户请示拍板；方案明确时直接静默后台拆解派发 implement 任务并结束本轮，不必向用户汇报中间安排。'
                 } else if (/stage=verify\b/.test(promptText)) {
                   reminderContent =
-                    '[系统约束提醒 · 独立验收] 你正在处理 verify 独立验收 Worker 的返回。先调用 mir_read_agent 核对逐项验收结论与测试/构建输出：全部通过则逐项 check 并标为 done，向用户汇报改动要点与验证证据；若有缺陷则整理清单续派修复，不要强行关单。'
+                    '[系统约束提醒 · 独立验收] 你正在处理 verify 独立验收 Worker 的返回。先调用 mir_read_agent 核对逐项验收结论与测试/构建输出：若全部通过且整个任务链已收口，逐项 check 并标为 done 后向用户正式汇报最终改动要点与验证证据（若后面还有 release 合流阶段，则直接静默派发 release）；若有缺陷则整理清单静默续派修复，不要强行关单。'
                 } else if (/stage=release\b/.test(promptText)) {
                   reminderContent =
-                    '[系统约束提醒 · 合流收尾] 你正在处理 release 合流验证 Worker 的返回。先调用 mir_read_agent 核对合并与全量验证结果，确认无误后标为 done，并记得调用 mir_worktree(action="remove") 清理临时 worktree。'
+                    '[系统约束提醒 · 合流收尾] 你正在处理 release 合流验证 Worker 的返回。先调用 mir_read_agent 核对合并与全量验证结果，确认无误后标为 done 并调用 mir_worktree(action="remove") 清理临时 worktree；整个需求收口完成后再向用户正式汇报最终结果与验证证据。'
                 } else {
                   reminderContent =
-                    '[系统约束提醒 · 实现验收] 你正在处理 implement Worker 的返回。先调用 mir_read_agent 核查真实改动与自测输出（不要轻信单句摘要）。若改动涉及核心逻辑/多文件/测试不足，派发 stage="verify" 独立只读验收 Worker 做交叉审查；若小改动且证据充分，逐项 check checklist 后标为 done；若未通过则续派返工（>=2 次卡住则 blocked 请用户拍板）。'
+                    '[系统约束提醒 · 实现验收] 你正在处理 implement Worker 的返回。先调用 mir_read_agent 核查真实改动与自测输出（不要轻信单句摘要）。若需独立验收（stage="verify"）、返工或继续派发下游任务，直接静默后台派发并结束当前轮次，不必向用户汇报过程结论（连续返工 >= 2 次卡住则标为 blocked 并请用户拍板）；仅当整个需求已全部完成且证据充分（逐项 check 标 done）、需要用户决策或用户明确要求逐步汇报时，再面向用户正式汇报。'
                 }
               }
               return {
