@@ -39,6 +39,46 @@ async function loadPi(): Promise<PiModule> {
   return cachedPi
 }
 
+/** L2 跨分钟阶梯退避序列（ms）：30s -> 60s -> 2min -> 5min */
+export const L2_RETRY_DELAYS_MS = [30_000, 60_000, 120_000, 300_000] as const
+
+export interface PiRetryState {
+  attempt: number
+  maxAttempts: number
+  delayMs: number
+  nextRetryAt: number
+  error: string
+}
+
+/**
+ * 可恢复模型调用错误分级：
+ * - 先拦截不可恢复错误（400/401/403/404/invalid_api_key/context_length/maximum context/aborted）；
+ * - 再匹配瞬态网络/网关/限流/超时/空响应等可恢复错误。
+ */
+export function isRetryableLlmError(msg: string): boolean {
+  const text = (msg ?? '').trim()
+  if (!text) return false
+
+  // 不可恢复：认证、参数错误、上下文超限、用户主动取消
+  if (
+    /\b(400|401|403|404)\b/.test(text) ||
+    /invalid_api_key|incorrect api key|authentication_error|unauthorized|forbidden/i.test(text) ||
+    /context_length|maximum context|context window|max_tokens|too many tokens|request too large/i.test(text) ||
+    /\baborted\b|cancelled by user|用户拒绝/i.test(text)
+  ) {
+    return false
+  }
+
+  // 可恢复：瞬态 HTTP 5xx / 429、网络断连、超时、限流、过载、空响应
+  return (
+    /\b(429|500|502|503|504)\b/.test(text) ||
+    /502\s*Bad\s*Gateway|Bad\s*Gateway|Service\s*Unavailable|Gateway\s*Timeout/i.test(text) ||
+    /ECONNRESET|ETIMEDOUT|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EPIPE|fetch failed|network|socket hang up|premature close|terminated|rate\s*limit|too many requests|overloaded|timeout|timed out|空响应|empty response/i.test(
+      text
+    )
+  )
+}
+
 export interface PiEngineCallbacks {
   onTextDelta: (text: string) => void
   onThinkingDelta: (text: string) => void
@@ -51,6 +91,8 @@ export interface PiEngineCallbacks {
   onQueueChange?: (pending: number) => void
   /** 内核触发上下文压缩完成时通知外层同步摘要与持久化 */
   onCompacted?: (summary: string) => void
+  /** L2 退避重试状态变更（进入等待时传入详情，恢复/结束/取消时传入 null） */
+  onRetryState?: (state: PiRetryState | null) => void
 }
 
 export interface PiTurnResult {
@@ -180,6 +222,10 @@ export class PiSessionEngine {
   private compactingPromise: Promise<string> | null = null
   /** 最近一次已知上下文占用（在消息刚结束但内核尚未刷新或压缩后同步） */
   private lastKnownContextTokens = 0
+  /** 当前轮次是否被取消（用于打断 L2 重试等待） */
+  private turnAborted = false
+  /** 跳过当前 L2 重试等待的唤醒器 */
+  private skipRetryWaitResolver: (() => void) | null = null
 
   constructor(params: {
     cwd: string
@@ -544,6 +590,7 @@ export class PiSessionEngine {
     sessionModelId: string
     thoughtLevel: 'high' | 'max'
     systemPrompt: string
+    signal?: AbortSignal
   }): Promise<PiTurnResult> {
     const session = await this.ensureSession(
       params.config,
@@ -559,6 +606,15 @@ export class PiSessionEngine {
     let errorMessage: string | undefined
     let aborted = false
     let compactedThisTurn = false
+    let hasProgress = false
+    let retryStateActive = false
+    this.turnAborted = Boolean(params.signal?.aborted)
+
+    const onExternalAbort = (): void => {
+      this.turnAborted = true
+      this.skipRetryWait()
+    }
+    params.signal?.addEventListener('abort', onExternalAbort, { once: true })
 
     const unsubscribe = session.subscribe((event: AgentSessionEvent) => {
       if (event.type === 'compaction_end' && !event.aborted && event.result?.summary) {
@@ -570,6 +626,7 @@ export class PiSessionEngine {
         const ae = event.assistantMessageEvent
         if (ae.type === 'text_delta' && ae.delta) {
           fullText += ae.delta
+          if (ae.delta.trim()) hasProgress = true
           this.callbacks.onTextDelta(ae.delta)
         } else if (ae.type === 'thinking_delta' && ae.delta) {
           fullReasoning += ae.delta
@@ -622,6 +679,7 @@ export class PiSessionEngine {
       }
 
       if (event.type === 'tool_execution_start') {
+        hasProgress = true
         const args = (event.args && typeof event.args === 'object' ? event.args : {}) as Record<string, unknown>
         this.callbacks.onToolStart(event.toolCallId, event.toolName, args)
         return
@@ -650,7 +708,74 @@ export class PiSessionEngine {
 
     try {
       const piImages = toPiImages(params.images)
-      await session.prompt(params.text, piImages.length > 0 ? { images: piImages } : undefined)
+      const maxL2Attempts = L2_RETRY_DELAYS_MS.length
+      let l2Attempt = 0
+
+      for (;;) {
+        errorMessage = undefined
+        aborted = false
+
+        const promptText =
+          l2Attempt > 0 && hasProgress
+            ? '模型调用刚才因网络或接口异常中断，请从刚才中断处继续完成剩余任务。'
+            : params.text
+        const promptOptions =
+          l2Attempt > 0 && hasProgress
+            ? undefined
+            : piImages.length > 0
+              ? { images: piImages }
+              : undefined
+
+        try {
+          await session.prompt(promptText, promptOptions)
+        } catch (err) {
+          if (this.turnAborted || params.signal?.aborted) {
+            aborted = true
+          } else {
+            errorMessage = err instanceof Error ? err.message : String(err)
+          }
+        }
+
+        if (aborted || this.turnAborted || params.signal?.aborted) {
+          aborted = true
+          break
+        }
+
+        if (!errorMessage) {
+          if (retryStateActive) {
+            retryStateActive = false
+            this.callbacks.onRetryState?.(null)
+          }
+          break
+        }
+
+        if (!isRetryableLlmError(errorMessage) || l2Attempt >= maxL2Attempts) {
+          break
+        }
+
+        const delayMs = L2_RETRY_DELAYS_MS[l2Attempt]
+        l2Attempt += 1
+        const nextRetryAt = Date.now() + delayMs
+        retryStateActive = true
+        this.callbacks.onRetryState?.({
+          attempt: l2Attempt,
+          maxAttempts: maxL2Attempts,
+          delayMs,
+          nextRetryAt,
+          error: errorMessage
+        })
+
+        const cancelledDuringWait = await this.waitForRetryWindow(delayMs, params.signal)
+        if (cancelledDuringWait) {
+          aborted = true
+          break
+        }
+      }
+
+      if (retryStateActive) {
+        retryStateActive = false
+        this.callbacks.onRetryState?.(null)
+      }
 
       // 兜底检查：若本轮未触发内核自动压缩（例如在单轮或消息数变化后达到 >= 65% 阈值），
       // 在本轮正常结束、且当前非流式/非压缩状态时按 65% 阈值静默触发一次压缩
@@ -673,8 +798,54 @@ export class PiSessionEngine {
         errorMessage
       }
     } finally {
+      params.signal?.removeEventListener('abort', onExternalAbort)
+      this.skipRetryWaitResolver = null
+      if (retryStateActive) {
+        this.callbacks.onRetryState?.(null)
+      }
       unsubscribe()
     }
+  }
+
+  /**
+   * 跳过当前 L2 重试退避等待并立即重试。
+   * 返回 true 表示当时确实有正在等待的重试被提前唤醒。
+   */
+  skipRetryWait(): boolean {
+    if (!this.skipRetryWaitResolver) return false
+    const resolver = this.skipRetryWaitResolver
+    this.skipRetryWaitResolver = null
+    resolver()
+    return true
+  }
+
+  /** 在退避等待期间每 1s 检查一次取消信号，支持随时打断或提前唤醒 */
+  private async waitForRetryWindow(delayMs: number, signal?: AbortSignal): Promise<boolean> {
+    const deadline = Date.now() + delayMs
+    while (Date.now() < deadline) {
+      if (this.turnAborted || signal?.aborted) return true
+      const remaining = deadline - Date.now()
+      const step = Math.min(1000, Math.max(10, remaining))
+      let wokenEarly = false
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(() => {
+          if (this.skipRetryWaitResolver === wake) {
+            this.skipRetryWaitResolver = null
+          }
+          resolve()
+        }, step)
+        if (typeof timer.unref === 'function') timer.unref()
+        const wake = (): void => {
+          wokenEarly = true
+          clearTimeout(timer)
+          resolve()
+        }
+        this.skipRetryWaitResolver = wake
+      })
+      if (this.turnAborted || signal?.aborted) return true
+      if (wokenEarly) return false
+    }
+    return this.turnAborted || Boolean(signal?.aborted)
   }
 
   /**
@@ -723,6 +894,8 @@ export class PiSessionEngine {
   }
 
   async abort(): Promise<void> {
+    this.turnAborted = true
+    this.skipRetryWait()
     if (this.session) {
       await this.session.abort()
     }

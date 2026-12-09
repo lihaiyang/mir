@@ -29,6 +29,8 @@ import type {
   AcpTrafficEntry,
   AcpAgentRuntimeInfo,
   AcpAuthMethod,
+  AgentMonitorEntry,
+  AgentRetryNowResult,
   SessionConfigOption
 } from '@shared/acp'
 import type { HarnessConfig, HarnessConfigSnapshot } from '@shared/harness'
@@ -59,6 +61,7 @@ import type {
   ScheduleWebhookInfo
 } from '@shared/schedules'
 import type { ListPathMentionsParams, PathMentionEntry } from '../main/pathMention'
+import type { DocumentPreviewResult } from '../main/docPreview'
 
 
 contextBridge.exposeInMainWorld('electronAPI', {
@@ -83,6 +86,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   stat: (p: string) => ipcRenderer.invoke('fs:stat', p),
   listPathMentions: (params: ListPathMentionsParams): Promise<PathMentionEntry[]> =>
     ipcRenderer.invoke('fs:listPathMentions', params),
+  previewDocument: (filePath: string): Promise<DocumentPreviewResult> =>
+    ipcRenderer.invoke('fs:previewDocument', filePath),
   showItemInFolder: (p: string) => ipcRenderer.invoke('shell:showItemInFolder', p),
   openPath: (p: string) => ipcRenderer.invoke('shell:openPath', p),
 
@@ -263,6 +268,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('acp:forget-session', { agentId, sessionId }),
   acpArchiveSession: (agentId: string, sessionId: string, archived: boolean): Promise<AcpHistoryEntry | undefined> =>
     ipcRenderer.invoke('acp:archive-session', { agentId, sessionId, archived }),
+  acpRenameSession: (agentId: string, sessionId: string, title: string): Promise<AcpHistoryEntry | undefined> =>
+    ipcRenderer.invoke('acp:rename-session', { agentId, sessionId, title }),
   acpAuthenticate: (agentId: string, methodId: string): Promise<AcpAuthMethod[]> =>
     ipcRenderer.invoke('acp:authenticate', { agentId, methodId }),
   acpRespondPermission: (requestId: string, optionId: string | null): Promise<void> =>
@@ -303,6 +310,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('acp:clear-token-stats'),
   acpReadProjectAgents: (projectPath: string): Promise<{ agents?: unknown[]; mcpServers?: unknown[] } | null> =>
     ipcRenderer.invoke('acp:read-project-agents', projectPath),
+  acpAgentMonitorList: (): Promise<AgentMonitorEntry[]> =>
+    ipcRenderer.invoke('acp:agent-monitor-list'),
+  acpAgentRetryNow: (sessionId: string): Promise<AgentRetryNowResult> =>
+    ipcRenderer.invoke('acp:agent-retry-now', sessionId),
+  onAcpAgentMonitor: (cb: (entries: AgentMonitorEntry[]) => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, entries: AgentMonitorEntry[]) => cb(entries)
+    ipcRenderer.on('acp:agent-monitor', listener)
+    return () => ipcRenderer.removeListener('acp:agent-monitor', listener)
+  },
   onAcpEvent: (cb: (event: AcpEvent) => void) => {
     const listener = (_e: Electron.IpcRendererEvent, event: AcpEvent) => cb(event)
     ipcRenderer.on('acp:event', listener)

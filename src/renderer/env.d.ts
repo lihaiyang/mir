@@ -39,6 +39,7 @@ interface ElectronAPI {
     query?: string
     limit?: number
   }) => Promise<PathMentionEntry[]>
+  previewDocument: (filePath: string) => Promise<DocumentPreviewResult>
   showItemInFolder: (p: string) => void
   openPath: (p: string) => Promise<void>
   ptyCreate: (id: string, cwd: string, shell?: string) => Promise<void>
@@ -138,6 +139,7 @@ interface ElectronAPI {
   acpListHistory: () => Promise<import('@shared/acp').AcpHistoryEntry[]>
   acpForgetSession: (agentId: string, sessionId: string) => Promise<void>
   acpArchiveSession: (agentId: string, sessionId: string, archived: boolean) => Promise<import('@shared/acp').AcpHistoryEntry | undefined>
+  acpRenameSession: (agentId: string, sessionId: string, title: string) => Promise<import('@shared/acp').AcpHistoryEntry | undefined>
   acpAuthenticate: (agentId: string, methodId: string) => Promise<import('@shared/acp').AcpAuthMethod[]>
   acpRespondPermission: (requestId: string, optionId: string | null) => Promise<void>
   acpGetHarnessConfig: () => Promise<import('@shared/harness').HarnessConfigSnapshot>
@@ -172,6 +174,9 @@ interface ElectronAPI {
   acpGetTokenStats: () => Promise<import('@shared/acp').AcpTokenStatsSummary>
   acpClearTokenStats: () => Promise<void>
   acpReadProjectAgents: (projectPath: string) => Promise<{ agents?: unknown[]; mcpServers?: unknown[] } | null>
+  acpAgentMonitorList: () => Promise<import('@shared/acp').AgentMonitorEntry[]>
+  acpAgentRetryNow: (sessionId: string) => Promise<import('@shared/acp').AgentRetryNowResult>
+  onAcpAgentMonitor: (cb: (entries: import('@shared/acp').AgentMonitorEntry[]) => void) => () => void
   onAcpEvent: (cb: (event: import('@shared/acp').AcpEvent) => void) => () => void
 
   // Userscripts（油猴脚本）— see src/shared/userscripts.ts
@@ -269,6 +274,15 @@ interface PathMentionEntry {
   insertPath: string
   hint: string
   kind: 'directory' | 'file'
+}
+
+interface DocumentPreviewResult {
+  kind: 'pdf' | 'docx' | 'doc'
+  filePath: string
+  pdfUrl?: string
+  html?: string
+  warnings?: string[]
+  error?: string
 }
 
 interface PluginManifest {

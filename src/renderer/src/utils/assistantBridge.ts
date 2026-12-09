@@ -178,7 +178,15 @@ async function runAction(req: AssistantCommandRequest): Promise<unknown> {
       browserStore.deactivate()
       webPageStore.selectWebPage(null)
       await projectStore.setActiveProject(proj.id)
+      const existing = tabStore.getAllTabs(proj.id).find((t) => t.type === 'file' && t.filePath === filePath)
+      if (existing) {
+        if (line) await tabStore.updateTab(proj.id, existing.id, { fileLine: line })
+        await tabStore.setActiveTab(proj.id, existing.id)
+        return { tabId: existing.id, projectId: proj.id, filePath, line }
+      }
+      const fileName = filePath.split(/[/\\]/).pop() || filePath
       const tab = await tabStore.addTab(proj.id, 'file', {
+        title: fileName,
         filePath,
         ...(line ? { fileLine: line } : {})
       })

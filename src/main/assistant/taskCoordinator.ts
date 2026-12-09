@@ -13,7 +13,7 @@ import { app, BrowserWindow } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { accessSync, constants as fsConstants, existsSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import type { AcpEvent, AcpPromptMeta } from '../../shared/acp'
+import type { AcpEvent, AcpPromptMeta, AgentMonitorEntry } from '../../shared/acp'
 import type {
   AssistantAttention,
   AssistantTasksSnapshot,
@@ -24,8 +24,11 @@ import { addAcpEventListener } from '../acp/events'
 import { loadChatItems } from '../acp/chatStore'
 import { getPendingPermissions } from '../acp/handlers/permission'
 import {
+  addAgentMonitorListener,
+  archiveSession,
   cancelPrompt,
   createSession as createAcpSession,
+  getHistory as getAcpHistory,
   getSessionDetail,
   getState as getAcpState,
   isSessionPrompting,
@@ -41,6 +44,7 @@ const DISPATCH_CONFIRM_TIMEOUT_MS = 60_000
 let store: TaskStore | null = null
 let outbox: AssistantOutbox | null = null
 let disposeAcp: (() => void) | null = null
+let disposeMonitor: (() => void) | null = null
 let tickTimer: ReturnType<typeof setInterval> | null = null
 let pumping: Promise<void> | null = null
 let pumpAgain = false
@@ -50,6 +54,8 @@ let initialized = false
 const workerReplyBuffer = new Map<string, string>()
 /** 节流记录：sessionId|taskId -> lastWakeAt */
 const lastWakeAt = new Map<string, number>()
+/** 上一次观测到的会话监控状态，用于识别进入 error 状态的跳变 */
+const prevMonitorRunState = new Map<string, string>()
 
 function stateDir(): string {
   return join(app.getPath('userData'), 'assistant-tasks')
@@ -87,8 +93,39 @@ export function getTasksSnapshot(): AssistantTasksSnapshot {
   }
 }
 
+function autoArchiveTaskSession(task: AssistantTaskView | { status: AssistantTaskStatus; executorSessionId: string | null; executorAgentId: string }): void {
+  try {
+    if (task.status !== 'done' && task.status !== 'cancelled') return
+    const sessionId = task.executorSessionId
+    if (!sessionId) return
+    const assistantId = getActiveAssistantSessionId()
+    if (assistantId && sessionId === assistantId) return
+
+    const detail = getSessionDetail(sessionId)
+    if (detail?.role === 'assistant-main') return
+    if (isSessionPrompting(sessionId)) return
+
+    const histEntry = getAcpHistory().find((h) => h.sessionId === sessionId)
+    if (histEntry?.role === 'assistant-main') return
+    if (histEntry?.archived) return
+
+    const agentId = detail?.agentId || histEntry?.agentId || task.executorAgentId || 'mir-harness'
+    archiveSession(agentId, sessionId, true)
+  } catch {
+    // 静默执行，不阻塞任务关单
+  }
+}
+
 function broadcastTasksSnapshot(): void {
   const snap = getTasksSnapshot()
+  // 任务状态流转落盘后会触发 onCommitted -> broadcastTasksSnapshot；
+  // 此时顺带检查最近完结（done/cancelled）任务关联的 Worker 分支会话并自动归档，
+  // 且先完成归档再向渲染进程推送 assistant:tasks-updated（渲染端收到后会同步 refreshHistory）。
+  for (const task of snap.tasks) {
+    if (task.status === 'done' || task.status === 'cancelled') {
+      autoArchiveTaskSession(task)
+    }
+  }
   for (const win of BrowserWindow.getAllWindows()) {
     if (win.isDestroyed()) continue
     win.webContents.send('assistant:tasks-updated', snap)
@@ -135,6 +172,10 @@ export function initTaskCoordinator(): void {
     void onAcpEvent(event)
   })
 
+  disposeMonitor = addAgentMonitorListener((entries) => {
+    onAgentMonitorUpdate(entries)
+  })
+
   if (!tickTimer) {
     tickTimer = setInterval(() => {
       void pumpOutbox('tick')
@@ -152,11 +193,70 @@ export function initTaskCoordinator(): void {
 export function shutdownTaskCoordinator(): void {
   disposeAcp?.()
   disposeAcp = null
+  disposeMonitor?.()
+  disposeMonitor = null
+  prevMonitorRunState.clear()
   if (tickTimer) {
     clearInterval(tickTimer)
     tickTimer = null
   }
   initialized = false
+}
+
+function onAgentMonitorUpdate(entries: AgentMonitorEntry[]): void {
+  const { store: s, outbox: o } = ensureTaskCoordinator()
+  const assistantId = getActiveAssistantSessionId()
+  const liveIds = new Set(entries.map((e) => e.sessionId))
+  for (const existingId of [...prevMonitorRunState.keys()]) {
+    if (!liveIds.has(existingId)) prevMonitorRunState.delete(existingId)
+  }
+
+  let hasAlert = false
+  for (const entry of entries) {
+    const prev = prevMonitorRunState.get(entry.sessionId)
+    prevMonitorRunState.set(entry.sessionId, entry.runState)
+    const isWorker = entry.role === 'assistant-branch' || entry.role === 'worker'
+    if (!isWorker || entry.sessionId === assistantId) continue
+    if (entry.runState !== 'error' || prev === 'error') continue
+
+    const errText = (entry.error || '未知错误').replace(/\s+/g, ' ').trim().slice(0, 240)
+    const linkedTask =
+      (entry.taskId ? s.getTask(entry.taskId) : undefined) ??
+      s.activeTasks().find((t) => t.executorSessionId === entry.sessionId)
+
+    o.enqueue({
+      kind: 'desktop_toast',
+      dedupeKey: `worker_err_toast:${entry.sessionId}:${Math.floor(entry.lastActivityAt / 1000)}`,
+      payload: {
+        level: 'error',
+        text: `Worker「${entry.title || entry.agentName}」执行异常：${errText}`
+      }
+    })
+
+    // 若没有绑定到活跃 working 任务（由 prompt-end 负责唤醒），也通过 outbox 告警让 Mir 本体感知
+    if (!linkedTask || linkedTask.status !== 'working') {
+      o.enqueue({
+        kind: 'assistant_wake',
+        dedupeKey: `worker_error:${entry.sessionId}:${Math.floor(entry.lastActivityAt / 1000)}`,
+        payload: {
+          kind: 'worker_error',
+          ...(linkedTask ? { taskId: linkedTask.taskId } : {}),
+          workerSessionId: entry.sessionId,
+          text: [
+            '[Worker 异常告警]',
+            `workerSessionId=${entry.sessionId} | agent=${entry.agentId} | cwd=${entry.cwd}`,
+            ...(linkedTask ? [`taskId=${linkedTask.taskId} | 目标=${linkedTask.goal}`] : []),
+            `错误详情：${errText}`,
+            '请调用 mir_agent_monitor 或 mir_read_agent 核查现场，决定是否触发重试（retry_now）或向用户汇报。'
+          ].join('\n')
+        }
+      })
+    }
+    hasAlert = true
+  }
+  if (hasAlert) {
+    void pumpOutbox('worker-error-monitor')
+  }
 }
 
 function startupReconcile(): void {
@@ -590,6 +690,7 @@ async function deliverEntry(entry: OutboxEntry, s: TaskStore): Promise<'ok' | 'd
     else if (kind === 'worker_closed') wakeLabel = `子任务会话已关闭${goalSnippet}`
     else if (kind === 'dispatch_failed') wakeLabel = `子任务派发失败${goalSnippet}`
     else if (kind === 'dispatch_unconfirmed') wakeLabel = `子任务派发超时${goalSnippet}`
+    else if (kind === 'worker_error') wakeLabel = `Worker 执行异常${goalSnippet}`
     else if (kind === 'startup_recovery') wakeLabel = '重启恢复 · 待核查未完成任务'
     wakeMeta = {
       source: 'assistant-wake',

@@ -11,7 +11,6 @@ import GitPanel from '../components/right/GitPanel.vue'
 import SearchPanel from '../components/right/SearchPanel.vue'
 import AcpChatTab from '../components/center/AcpChatTab.vue'
 import WorkflowTab from '../components/center/WorkflowTab.vue'
-import AcpAgentsPanel from '../components/right/AcpAgentsPanel.vue'
 import { registerTabType, registerRightPanel } from './registries'
 
 let registered = false
@@ -99,11 +98,5 @@ export function registerBuiltin(): void {
     label: () => t('rightPane.search'),
     icon: 'search',
     component: SearchPanel
-  })
-  registerRightPanel({
-    id: 'acp-agents',
-    label: () => t('rightPane.acpAgents'),
-    icon: 'robot',
-    component: AcpAgentsPanel
   })
 }

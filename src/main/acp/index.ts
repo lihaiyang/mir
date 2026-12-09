@@ -25,6 +25,8 @@ import type {
   AcpSubmitInputResult,
   AcpTokenStatsSummary,
   AcpTrafficEntry,
+  AgentMonitorEntry,
+  AgentRetryNowResult,
   SessionConfigOption
 } from '../../shared/acp'
 import type { HarnessConfigSnapshot } from '../../shared/harness'
@@ -39,6 +41,7 @@ import { setAcpEventSink } from './events'
 import { getPendingPermissions, respondPermission as settlePermission } from './handlers/permission'
 import { getRegistry } from './registry'
 import {
+  addAgentMonitorListener,
   authenticate,
   cancelPrompt,
   closeSession,
@@ -46,12 +49,15 @@ import {
   disconnectAgent,
   forgetSession,
   archiveSession,
+  renameSession,
+  getAgentMonitorSnapshot,
   getAgents,
   getHistory,
   getState,
   listSessions,
   loadSession,
   resumeSession,
+  retrySessionNow,
   sendPrompt,
   submitInput,
   withdrawInputs,
@@ -62,6 +68,7 @@ import {
 } from './sessionManager'
 
 let registered = false
+let disposeMonitorListener: (() => void) | null = null
 
 /** 把事件推给所有窗口；窗口销毁 / 关闭中直接跳过 */
 function broadcast(event: AcpEvent): void {
@@ -69,6 +76,14 @@ function broadcast(event: AcpEvent): void {
     const contents = window.webContents
     if (contents.isDestroyed()) continue
     contents.send('acp:event', event)
+  }
+}
+
+function broadcastAgentMonitor(snapshot: AgentMonitorEntry[]): void {
+  for (const window of BrowserWindow.getAllWindows()) {
+    const contents = window.webContents
+    if (contents.isDestroyed()) continue
+    contents.send('acp:agent-monitor', snapshot)
   }
 }
 
@@ -89,6 +104,8 @@ export function registerAcpIpc(): void {
   registered = true
 
   setAcpEventSink(broadcast)
+  disposeMonitorListener?.()
+  disposeMonitorListener = addAgentMonitorListener(broadcastAgentMonitor)
 
   /* ---------------------------- 配置 / 状态 ---------------------------- */
 
@@ -250,6 +267,18 @@ export function registerAcpIpc(): void {
       archiveSession(requireAgentId(params), requireSessionId(params), params?.archived !== false)
   )
 
+  ipcMain.handle(
+    'acp:rename-session',
+    (
+      _event,
+      params: { agentId?: string; sessionId?: string; title?: string } | undefined
+    ): AcpHistoryEntry | undefined => {
+      const title = typeof params?.title === 'string' ? params.title : ''
+      if (!title.trim()) throw new Error('缺少会话标题')
+      return renameSession(requireAgentId(params), requireSessionId(params), title)
+    }
+  )
+
   /* ------------------------------ 认证 ------------------------------- */
 
   ipcMain.handle(
@@ -314,6 +343,14 @@ export function registerAcpIpc(): void {
   ipcMain.handle('acp:get-token-stats', (): AcpTokenStatsSummary => getTokenStatsSummary())
   ipcMain.handle('acp:clear-token-stats', (): void => clearTokenStats())
 
+  /* ---------------------------- Agent 监控 ---------------------------- */
+
+  ipcMain.handle('acp:agent-monitor-list', (): AgentMonitorEntry[] => getAgentMonitorSnapshot())
+  ipcMain.handle(
+    'acp:agent-retry-now',
+    (_event, sessionId: string): Promise<AgentRetryNowResult> => retrySessionNow(sessionId)
+  )
+
   /* ----------------------- 项目级 .mir/agents.json ----------------------- */
 
   ipcMain.handle(
@@ -338,5 +375,7 @@ export function registerAcpIpc(): void {
 export function shutdownAcp(): void {
   // 先摘掉事件出口：退出过程中渲染进程可能已经在销毁，避免 send 到已销毁窗口
   setAcpEventSink(null)
+  disposeMonitorListener?.()
+  disposeMonitorListener = null
   shutdownAcpState()
 }

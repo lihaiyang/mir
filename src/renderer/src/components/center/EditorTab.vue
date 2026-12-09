@@ -1,17 +1,20 @@
 <template>
   <div class="editor-tab">
-    <div class="editor-split" :class="{ 'show-preview': isMarkdown && showPreview }">
-      <div ref="monacoEl" class="monaco-container" />
-      <div v-if="isMarkdown && showPreview" class="md-preview-pane">
-        <MarkdownPreview :content="previewContent" />
+    <DocumentPreview v-if="isDocPreview && currentFilePath" :file-path="currentFilePath" />
+    <template v-else>
+      <div class="editor-split" :class="{ 'show-preview': isMarkdown && showPreview }">
+        <div ref="monacoEl" class="monaco-container" />
+        <div v-if="isMarkdown && showPreview" class="md-preview-pane">
+          <MarkdownPreview :content="previewContent" />
+        </div>
       </div>
-    </div>
-    <button
-      v-if="isMarkdown"
-      class="preview-toggle-btn"
-      :title="showPreview ? t('editor.hidePreview') : t('editor.showPreview')"
-      @click="togglePreview"
-     :aria-label="showPreview ? t('editor.hidePreview') : t('editor.showPreview')">{{ showPreview ? '📊' : '📖' }}</button>
+      <button
+        v-if="isMarkdown"
+        class="preview-toggle-btn"
+        :title="showPreview ? t('editor.hidePreview') : t('editor.showPreview')"
+        @click="togglePreview"
+       :aria-label="showPreview ? t('editor.hidePreview') : t('editor.showPreview')">{{ showPreview ? '📊' : '📖' }}</button>
+    </template>
   </div>
 </template>
 
@@ -30,7 +33,9 @@ import { useRecentStore } from '../../stores/recent'
 import { useFileMetaStore } from '../../stores/fileMeta'
 import type { Tab } from '../../stores/tabs'
 import { acquireModel, releaseModel } from '../../utils/monacoModels'
+import { isPreviewableDocument } from '../../utils/docPreview'
 import MarkdownPreview from './MarkdownPreview.vue'
+import DocumentPreview from './DocumentPreview.vue'
 
 const { t } = useI18n()
 const props = defineProps<{ tab: Tab }>()
@@ -47,6 +52,7 @@ const modified = ref(false)
 const previewContent = ref('')
 const showPreview = ref(true)
 
+const isDocPreview = computed(() => isPreviewableDocument(currentFilePath.value || ''))
 const isMarkdown = computed(() => {
   const fp = currentFilePath.value || ''
   return fp.endsWith('.md') || fp.endsWith('.markdown') || fp.endsWith('.mdx')
@@ -82,20 +88,26 @@ onMounted(async () => {
   const active = props.tab.editorActiveFile || null
   if (saved.length > 0) {
     const fp = active || saved[0]
-    try {
-      const encoding = props.tab.encoding || fileMetaStore.get(fp)?.encoding
-      const { content, encoding: detectedEncoding } = await window.electronAPI.readFile(fp, encoding)
-      if (!props.tab.encoding && detectedEncoding) {
-        tabStore.updateTab(props.tab.projectId, props.tab.id, { encoding: detectedEncoding })
-      }
-      initMonaco(fp, content)
+    if (isPreviewableDocument(fp)) {
       currentFilePath.value = fp
-      if (isMarkdown.value && showPreview.value && model) {
-        previewContent.value = model.getValue()
-      }
-      window.dispatchEvent(new CustomEvent('statusbar-editor', { detail: { active: true, language: detectLanguage(fp), encoding: detectedEncoding } }))
       initialized = true
-    } catch { createScratch() }
+      window.dispatchEvent(new CustomEvent('statusbar-editor', { detail: { active: false } }))
+    } else {
+      try {
+        const encoding = props.tab.encoding || fileMetaStore.get(fp)?.encoding
+        const { content, encoding: detectedEncoding } = await window.electronAPI.readFile(fp, encoding)
+        if (!props.tab.encoding && detectedEncoding) {
+          tabStore.updateTab(props.tab.projectId, props.tab.id, { encoding: detectedEncoding })
+        }
+        initMonaco(fp, content)
+        currentFilePath.value = fp
+        if (isMarkdown.value && showPreview.value && model) {
+          previewContent.value = model.getValue()
+        }
+        window.dispatchEvent(new CustomEvent('statusbar-editor', { detail: { active: true, language: detectLanguage(fp), encoding: detectedEncoding } }))
+        initialized = true
+      } catch { createScratch() }
+    }
   } else {
     createScratch()
     window.dispatchEvent(new CustomEvent('statusbar-editor', { detail: { active: true, language: '', encoding: 'utf-8' } }))
@@ -349,21 +361,47 @@ function detectLanguage(fp: string): string {
 }
 
 async function openFile(fp: string) {
-  if (!monacoEl.value || !initialized) return
+  if (!initialized) return
+  if (isPreviewableDocument(fp)) {
+    if (editor) {
+      resizeObs?.disconnect()
+      resizeObs = null
+      editor.dispose()
+      editor = null
+    }
+    if (acquiredPath) {
+      releaseModel(acquiredPath)
+      acquiredPath = null
+    }
+    model = null
+    currentFilePath.value = fp
+    modified.value = false
+    tabStore.updateTab(props.tab.projectId, props.tab.id, { modified: false })
+    persistTabState()
+    try { useRecentStore().touchFile(fp, props.tab.projectId) } catch { /* ignore */ }
+    window.dispatchEvent(new CustomEvent('statusbar-editor', { detail: { active: false } }))
+    return
+  }
+  await nextTick()
+  if (!monacoEl.value) return
   try {
     const encoding = props.tab.encoding || fileMetaStore.get(fp)?.encoding
     const { content, encoding: detectedEncoding } = await window.electronAPI.readFile(fp, encoding)
     if (!props.tab.encoding && detectedEncoding) {
       tabStore.updateTab(props.tab.projectId, props.tab.id, { encoding: detectedEncoding })
     }
-    const newModel = acquireModel(fp, content, detectLanguage(fp))
-    if (newModel.getValue() !== content) newModel.setValue(content)
-    editor?.setModel(newModel)
-    if (model !== newModel && acquiredPath && acquiredPath !== fp) releaseModel(acquiredPath)
-    model = newModel
-    acquiredPath = fp
+    if (!editor) {
+      initMonaco(fp, content)
+    } else {
+      const newModel = acquireModel(fp, content, detectLanguage(fp))
+      if (newModel.getValue() !== content) newModel.setValue(content)
+      editor.setModel(newModel)
+      if (model !== newModel && acquiredPath && acquiredPath !== fp) releaseModel(acquiredPath)
+      model = newModel
+      acquiredPath = fp
+    }
     currentFilePath.value = fp
-    cleanContent = model.getValue()
+    cleanContent = model?.getValue() ?? content
     modified.value = false
     tabStore.updateTab(props.tab.projectId, props.tab.id, { modified: false })
     persistTabState()
@@ -460,6 +498,10 @@ function onToggleWordWrapEvent() {
 }
 
 onActivated(() => {
+  if (isDocPreview.value) {
+    window.dispatchEvent(new CustomEvent('statusbar-editor', { detail: { active: false } }))
+    return
+  }
   editor?.focus()
   window.dispatchEvent(new CustomEvent('statusbar-editor', { detail: { active: true, language: detectLanguage(currentFilePath.value || '') } }))
 })

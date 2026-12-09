@@ -120,7 +120,10 @@
       <div v-else-if="!paneTree" class="no-tabs-hint">
         <div class="empty-icon"><Icon name="terminal" :size="28" /></div>
         <p>{{ $t('centerPane.noTabs') }}</p>
-        <button class="btn-primary" @click="createTab('terminal')" :aria-label="$t('centerPane.newTab')"><Icon name="plus" :size="13" /> {{ $t('centerPane.newTab') }}</button>
+        <div class="no-tabs-actions">
+          <button class="btn-primary" @click="createTab('terminal')" :aria-label="$t('centerPane.newTab')"><Icon name="plus" :size="13" /> {{ $t('centerPane.newTab') }}</button>
+          <button class="btn-secondary" @click="createAgentSession" :aria-label="$t('tab.newAgentSession')"><Icon name="robot" :size="13" /> {{ $t('tab.newAgentSession') }}</button>
+        </div>
       </div>
     </template>
   </div>
@@ -135,6 +138,8 @@ import { useBrowserStore } from '../../stores/browser'
 import { useRemoteStore } from '../../stores/remote'
 import { useSettingsStore } from '../../stores/settings'
 import { useTabStore, type TabType, type TreeNode } from '../../stores/tabs'
+import { useAcpStore } from '../../stores/acp'
+import { openSettings } from '../../composables/useGlobalActions'
 import { matchesShortcut } from '../../utils'
 import { startDragShield, endDragShield } from '../../utils/dragShield'
 import { getTabType, getActiveGlobalViewId, getMountedGlobalViews, setActiveGlobalViewId } from '../../plugins/registries'
@@ -151,6 +156,7 @@ const browserStore = useBrowserStore()
 const remoteStore = useRemoteStore()
 const settingsStore = useSettingsStore()
 const tabStore = useTabStore()
+const acpStore = useAcpStore()
 
 const activeGlobalViewId = computed(() => getActiveGlobalViewId())
 const mountedGlobalViews = computed(() => getMountedGlobalViews())
@@ -225,6 +231,13 @@ watch(() => webPageStore.webPages, (pages) => {
         id: `standalone-browser-${wp.id}`,
         projectId: '',
         type: 'browser',
+        title: wp.title,
+        browserUrl: wp.url
+      }
+      changed = true
+    } else if (next[wp.id].browserUrl !== wp.url || next[wp.id].title !== wp.title) {
+      next[wp.id] = {
+        ...next[wp.id],
         title: wp.title,
         browserUrl: wp.url
       }
@@ -517,6 +530,26 @@ async function createTab(type: TabType) {
   await tabStore.addTab(activeProject.value.id, type)
 }
 
+async function createAgentSession() {
+  if (!activeProject.value) return
+  try {
+    const detail = await acpStore.startQuickSession(activeProject.value.path)
+    if (!detail) {
+      openSettings()
+      setTimeout(() => {
+        window.dispatchEvent(new CustomEvent('mir-settings-section', { detail: 'acp' }))
+      }, 30)
+      window.dispatchEvent(new CustomEvent('mir-notification', {
+        detail: { type: 'info', text: t('acp.noAgentConfigured') }
+      }))
+    }
+  } catch (err) {
+    window.dispatchEvent(new CustomEvent('mir-notification', {
+      detail: { type: 'error', text: err instanceof Error ? err.message : String(err) }
+    }))
+  }
+}
+
 async function openFolder() {
   const path = await window.electronAPI.openFolder()
   if (path) {
@@ -607,6 +640,17 @@ async function openFolder() {
   justify-content: center;
   color: var(--text-faint);
   margin-bottom: 4px;
+}
+
+.no-tabs-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.no-tabs-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 
 .standalone-browser {

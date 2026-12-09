@@ -49,7 +49,6 @@ export interface PluginMarketSource {
   name: string
   /**
    * 市场源地址：
-   * - `builtin://default`：内置默认市场清单
    * - `https://...` / `http://...`：远程 market.json 索引
    * - `git+https://...` 或 `.git` 结尾的 Git 仓库（自动从仓库内读取 `market.json` / `plugins.json`）
    * - 本地目录或本地 `market.json` 文件路径（支持 `~/` 展开）
@@ -92,14 +91,21 @@ export interface PluginMarketSourceResult {
   sourceName: string
   sourceUrl: string
   ok: boolean
-  usedFallback?: boolean
   error?: string
   count: number
+}
+
+export interface PluginMarketError {
+  sourceId: string
+  sourceName: string
+  sourceUrl: string
+  error: string
 }
 
 export interface PluginMarketListResult {
   entries: PluginMarketEntry[]
   sources: PluginMarketSourceResult[]
+  errors?: PluginMarketError[]
   fetchedAt: number
 }
 

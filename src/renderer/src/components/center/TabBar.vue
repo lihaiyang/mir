@@ -67,6 +67,7 @@
     <div class="tab-toolbar" ref="toolbarRef">
       <template v-if="!toolbarOverflow">
         <button class="tab-action-btn" :title="t('tab.terminal')" @click.stop="createTab('terminal')" :aria-label="t('tab.terminal')"><Icon name="terminal" :size="17" /></button>
+        <button class="tab-action-btn" :title="t('tab.newAgentSession')" @click.stop="createAgentSessionTab" :aria-label="t('tab.newAgentSession')"><Icon name="robot" :size="17" /></button>
         <button class="tab-action-btn" :title="t('tab.fileEditor')" @click.stop="createTab('editor')" :aria-label="t('tab.fileEditor')"><Icon name="file-text" :size="17" /></button>
         <button class="tab-action-btn" :title="t('tab.browser')" @click.stop="createTab('browser')" :aria-label="t('tab.browser')"><Icon name="globe" :size="17" /></button>
         <button class="tab-action-btn" :title="t('tab.splitDown')" @click.stop="splitPane('vertical')" :aria-label="t('tab.splitDown')"><Icon name="rows" :size="17" /></button>
@@ -88,6 +89,10 @@
       <div class="tab-dropdown-item" @click="createTab('terminal'); showMoreDropdown = false">
         <span class="tab-dropdown-icon"><Icon name="terminal" :size="16" /></span>
         <div class="tab-dropdown-name">{{ t('tab.terminal') }}</div>
+      </div>
+      <div class="tab-dropdown-item" @click="createAgentSessionTab(); showMoreDropdown = false">
+        <span class="tab-dropdown-icon"><Icon name="robot" :size="16" /></span>
+        <div class="tab-dropdown-name">{{ t('tab.newAgentSession') }}</div>
       </div>
       <div class="tab-dropdown-item" @click="createTab('editor'); showMoreDropdown = false">
         <span class="tab-dropdown-icon"><Icon name="file-text" :size="16" /></span>
@@ -119,7 +124,9 @@ import { ref, computed, nextTick, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useTabStore, type Tab, type TabType } from '../../stores/tabs'
 import { useProjectStore } from '../../stores/projects'
+import { useAcpStore } from '../../stores/acp'
 import { useContextMenu } from '../../composables/useContextMenu'
+import { openSettings } from '../../composables/useGlobalActions'
 import { resolveTabIcon, resolveTabTitle } from '../../plugins/registries'
 import Icon from '../ui/Icon.vue'
 
@@ -131,6 +138,7 @@ const props = defineProps<{
 const { t } = useI18n()
 const tabStore = useTabStore()
 const projectStore = useProjectStore()
+const acpStore = useAcpStore()
 const { show: showMenu } = useContextMenu()
 
 const tabs = computed(() => tabStore.getGroupTabs(props.projectId, props.groupId))
@@ -150,7 +158,7 @@ function checkOverflow() {
     tabsWidth += (tab as HTMLElement).offsetWidth
   })
   const padding = 24
-  const toolbarNeeded = 195
+  const toolbarNeeded = 228
   toolbarOverflow.value = tabsWidth > 0 && (barWidth - tabsWidth - padding) < toolbarNeeded
 }
 
@@ -428,6 +436,26 @@ async function createTab(type: TabType) {
   if (type === 'browser') extra.browserUrl = 'https://www.google.com'
   extra.title = resolveTabTitle(type)
   await tabStore.addTab(props.projectId, type, extra)
+}
+
+async function createAgentSessionTab() {
+  const project = projectStore.projects.find((p) => p.id === props.projectId) ?? projectStore.activeProject
+  try {
+    const detail = await acpStore.startQuickSession(project?.path, props.groupId)
+    if (!detail) {
+      openSettings()
+      setTimeout(() => {
+        window.dispatchEvent(new CustomEvent('mir-settings-section', { detail: 'acp' }))
+      }, 30)
+      window.dispatchEvent(new CustomEvent('mir-notification', {
+        detail: { type: 'info', text: t('acp.noAgentConfigured') }
+      }))
+    }
+  } catch (err) {
+    window.dispatchEvent(new CustomEvent('mir-notification', {
+      detail: { type: 'error', text: err instanceof Error ? err.message : String(err) }
+    }))
+  }
 }
 
 function splitPane(direction: 'horizontal' | 'vertical') {

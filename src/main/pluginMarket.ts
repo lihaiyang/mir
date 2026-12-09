@@ -1,12 +1,11 @@
 /**
  * MIR 插件市场（Plugin Market）：
  *
- * 1. 市场源管理：内置官方默认市场源（远程 GitHub 索引 + 开箱即用的内置兜底清单），
+ * 1. 市场源管理：默认官方远程市场源（GitHub `market.json` 索引），
  *    同时支持用户自定义添加/编辑/启停/删除/恢复默认市场源，持久化到 electron-store。
  * 2. 索引拉取与解析：
- *    - `builtin://default`：直接返回内置精选插件清单
  *    - HTTP/HTTPS JSON：支持 Node fetch / Electron net.fetch，自动尊重 HTTPS_PROXY / HTTP_PROXY
- *      及全局代理配置，并带有内置官方源失败时的离线兜底
+ *      及全局代理配置；拉取失败时如实记录错误，绝不使用硬编码离线清单掩盖错误
  *    - Git 仓库索引（`git+https://...` 或 `.git` 结尾）：浅克隆读取仓库内的 `market.json` / `plugins.json`
  *    - 本地文件或目录（`/path/to/market.json` 或 `~/...`）：便于本地开发调试插件市场
  * 3. 一键安装与升级：对比本地已安装插件版本号（semver 比较），复用 `installPluginFromGit`
@@ -38,9 +37,9 @@ const execAsync = promisify(execFile)
 
 export const DEFAULT_MARKET_URL = 'https://raw.githubusercontent.com/lihaiyang/mir-market/main/market.json'
 const LEGACY_DEFAULT_MARKET_URLS = new Set([
-  'https://raw.githubusercontent.com/lihaiyang/mir-plugins/main/market.json'
+  'https://raw.githubusercontent.com/lihaiyang/mir-plugins/main/market.json',
+  'builtin://default'
 ])
-export const BUILTIN_MARKET_URL = 'builtin://default'
 const STORE_KEY = 'pluginMarketSources'
 const REQUEST_TIMEOUT_MS = 12_000
 const CACHE_TTL_MS = 3 * 60 * 1000
@@ -54,25 +53,6 @@ const KNOWN_CAPABILITIES = new Set<PluginCapability>([
   'tab',
   'mainProcess'
 ])
-
-/**
- * 内置默认官方插件清单（作为 `builtin://default` 或官方默认源不可达时的离线兜底）。
- */
-export const BUILTIN_MARKET_ENTRIES: PluginMarketEntry[] = [
-  {
-    id: 'mir-mail',
-    name: 'Mail',
-    version: '0.1.0',
-    description:
-      '多邮箱收发与 AI 邮件助手插件：支持 QQ/163/Gmail/自定义 IMAP+SMTP、三栏邮件工作台、HTML 安全渲染、附件查看与内置 MCP Server。',
-    author: 'MIR Community',
-    homepage: 'https://github.com/lihaiyang/mir-mail',
-    gitUrl: 'https://github.com/lihaiyang/mir-mail.git',
-    tags: ['email', 'productivity', 'mcp', 'ai'],
-    capabilities: ['mcpServers', 'skills', 'rules', 'globalPanel', 'mainProcess'],
-    engines: { mir: '>=0.3.33' }
-  }
-]
 
 export function getDefaultMarketSources(): PluginMarketSource[] {
   return [
@@ -224,7 +204,7 @@ export function getMarketSources(): PluginMarketSource[] {
     if (seen.has(id)) continue
     seen.add(id)
     const isBuiltin = item.builtin === true
-    if ((id === 'official-default' || isBuiltin) && LEGACY_DEFAULT_MARKET_URLS.has(url)) {
+    if (LEGACY_DEFAULT_MARKET_URLS.has(url)) {
       url = DEFAULT_MARKET_URL
       migrated = true
     }
@@ -361,69 +341,41 @@ function fetchFromLocalPath(rawPath: string): PluginMarketEntry[] {
   throw new Error(`Unsupported local market path: ${resolved}`)
 }
 
-async function loadEntriesForSource(source: PluginMarketSource, forceRefresh: boolean): Promise<{
-  entries: PluginMarketEntry[]
-  usedFallback?: boolean
-  error?: string
-}> {
+async function loadEntriesForSource(source: PluginMarketSource, forceRefresh: boolean): Promise<PluginMarketEntry[]> {
   const url = source.url.trim()
-  if (url === BUILTIN_MARKET_URL) {
-    return { entries: BUILTIN_MARKET_ENTRIES.map((e) => ({ ...e })) }
-  }
 
   if (!forceRefresh) {
     const cached = sourceCache.get(url)
     if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
-      return { entries: cached.entries.map((e) => ({ ...e })) }
+      return cached.entries.map((e) => ({ ...e }))
     }
   }
 
-  try {
-    let entries: PluginMarketEntry[]
-    if (url.startsWith('git+') || (/^https?:\/\/.+\.git$/i.test(url))) {
-      entries = await fetchFromGitSource(url)
-    } else if (/^https?:\/\//i.test(url)) {
-      try {
-        const payload = await fetchJsonWithTimeout(url)
-        entries = parseMarketPayload(payload)
-      } catch (fetchErr: any) {
-        if (fetchErr?.message === 'NON_JSON_HTML_GIT_CANDIDATE') {
-          try {
-            entries = await fetchFromGitSource(url)
-          } catch (gitErr: any) {
-            throw new Error(
-              `URL returned HTML instead of market.json, and cloning as Git repo failed: ${gitErr?.message ? String(gitErr.message) : String(gitErr)}`
-            )
-          }
-        } else {
-          throw fetchErr
+  let entries: PluginMarketEntry[]
+  if (url.startsWith('git+') || (/^https?:\/\/.+\.git$/i.test(url))) {
+    entries = await fetchFromGitSource(url)
+  } else if (/^https?:\/\//i.test(url)) {
+    try {
+      const payload = await fetchJsonWithTimeout(url)
+      entries = parseMarketPayload(payload)
+    } catch (fetchErr: any) {
+      if (fetchErr?.message === 'NON_JSON_HTML_GIT_CANDIDATE') {
+        try {
+          entries = await fetchFromGitSource(url)
+        } catch (gitErr: any) {
+          throw new Error(
+            `URL returned HTML instead of market.json, and cloning as Git repo failed: ${gitErr?.message ? String(gitErr.message) : String(gitErr)}`
+          )
         }
-      }
-    } else {
-      entries = fetchFromLocalPath(url)
-    }
-    sourceCache.set(url, { fetchedAt: Date.now(), entries })
-    return { entries: entries.map((e) => ({ ...e })) }
-  } catch (err: any) {
-    const msg = err?.message ? String(err.message) : String(err)
-    // 如果是内置官方默认源失败，优先使用上次缓存，其次降级到内置精选兜底清单
-    if (source.builtin || url === DEFAULT_MARKET_URL) {
-      const stale = sourceCache.get(url)
-      if (stale) {
-        return {
-          entries: stale.entries.map((e) => ({ ...e })),
-          usedFallback: true,
-          error: msg
-        }
-      }
-      return {
-        entries: BUILTIN_MARKET_ENTRIES.map((e) => ({ ...e })),
-        usedFallback: true,
-        error: msg
+      } else {
+        throw fetchErr
       }
     }
-    throw new Error(msg)
+  } else {
+    entries = fetchFromLocalPath(url)
   }
+  sourceCache.set(url, { fetchedAt: Date.now(), entries })
+  return entries.map((e) => ({ ...e }))
 }
 
 function notifyPluginsChanged(): void {
@@ -445,18 +397,17 @@ export async function listMarketPlugins(options?: {
   const installedById = new Map(installedList.map((r) => [r.manifest.id, r]))
 
   const sourceResults: PluginMarketSourceResult[] = []
+  const errors: Array<{ sourceId: string; sourceName: string; sourceUrl: string; error: string }> = []
   const merged = new Map<string, PluginMarketEntry>()
 
   for (const src of sources) {
     try {
-      const { entries, usedFallback, error } = await loadEntriesForSource(src, forceRefresh)
+      const entries = await loadEntriesForSource(src, forceRefresh)
       sourceResults.push({
         sourceId: src.id,
         sourceName: src.name,
         sourceUrl: src.url,
-        ok: !error,
-        ...(usedFallback ? { usedFallback: true } : {}),
-        ...(error ? { error } : {}),
+        ok: true,
         count: entries.length
       })
       for (const entry of entries) {
@@ -475,13 +426,20 @@ export async function listMarketPlugins(options?: {
         })
       }
     } catch (err: any) {
+      const errorMsg = err?.message ? String(err.message) : String(err)
       sourceResults.push({
         sourceId: src.id,
         sourceName: src.name,
         sourceUrl: src.url,
         ok: false,
-        error: err?.message ? String(err.message) : String(err),
+        error: errorMsg,
         count: 0
+      })
+      errors.push({
+        sourceId: src.id,
+        sourceName: src.name,
+        sourceUrl: src.url,
+        error: errorMsg
       })
     }
   }
@@ -507,6 +465,7 @@ export async function listMarketPlugins(options?: {
   return {
     entries,
     sources: sourceResults,
+    ...(errors.length > 0 ? { errors } : {}),
     fetchedAt: Date.now()
   }
 }
@@ -518,9 +477,6 @@ export async function installFromMarket(pluginIdOrEntry: string | PluginMarketEn
     if (!id) return { success: false, error: 'Missing pluginId' }
     const market = await listMarketPlugins({ forceRefresh: false })
     entry = market.entries.find((e) => e.id === id)
-    if (!entry) {
-      entry = BUILTIN_MARKET_ENTRIES.find((e) => e.id === id)
-    }
     if (!entry) {
       return { success: false, error: `Plugin "${id}" not found in enabled market sources` }
     }

@@ -123,6 +123,7 @@
         :cwd="session.cwd || projectStore.activeProject?.path"
         :disabled="composerDisabled"
         :busy="busy"
+        :is-main-assistant="isMainAssistant"
         :queued="queuedInputs"
         :available-commands="availableCommands"
         :seed="composerSeed"
@@ -158,8 +159,8 @@
           <Icon name="plus" :size="12" />
           <span>{{ creating ? t('acp.chat.creating', 'Starting…') : t('acp.chat.startSession', 'Start session') }}</span>
         </button>
-        <button class="btn-secondary chat-secondary-btn" type="button" @click="openAgentsPanel">
-          {{ t('acp.chat.openAgents', 'Agent panel') }}
+        <button class="btn-secondary chat-secondary-btn" type="button" @click="openAcpSettings">
+          {{ t('acp.openSettings', 'ACP settings') }}
         </button>
       </div>
 
@@ -180,8 +181,8 @@ import ChatComposer from './acp/ChatComposer.vue'
 import SessionHeader from './acp/SessionHeader.vue'
 import { useAcpStore, type ChatItem } from '../../stores/acp'
 import { useProjectStore } from '../../stores/projects'
-import { useLayoutStore } from '../../stores/layout'
 import { useTabStore } from '../../stores/tabs'
+import { openSettings } from '../../composables/useGlobalActions'
 import type { Tab } from '../../stores/tabs'
 import type { AcpAgentConfig, AcpPermissionRequest, AcpSessionMetrics } from '@shared/acp'
 
@@ -190,7 +191,6 @@ const props = defineProps<{ tab: Tab; hideHeaderActions?: boolean }>()
 const { t } = useI18n()
 const acpStore = useAcpStore()
 const projectStore = useProjectStore()
-const layout = useLayoutStore()
 const tabStore = useTabStore()
 
 /** Only stick to the bottom while the user is within this distance of it. */
@@ -212,6 +212,8 @@ const session = computed(() => {
   if (!id) return null
   return acpStore.sessions[id]?.session ?? null
 })
+
+const isMainAssistant = computed(() => session.value?.role === 'assistant-main')
 
 const items = computed(() => {
   const id = sessionId.value
@@ -834,10 +836,11 @@ async function startSession(): Promise<void> {
   }
 }
 
-function openAgentsPanel(): void {
-  layout.rightActivePanel = 'acp-agents'
-  layout.rightCollapsed = false
-  layout.persist()
+function openAcpSettings(): void {
+  openSettings()
+  setTimeout(() => {
+    window.dispatchEvent(new CustomEvent('mir-settings-section', { detail: 'acp' }))
+  }, 30)
 }
 </script>
 

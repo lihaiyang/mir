@@ -125,9 +125,9 @@ const receiptText = computed(() => {
       : disposition === 'preempted'
         ? '已打断'
         : disposition === 'deferred'
-          ? '做完再看'
+          ? '已排队，做完本轮接着看'
           : disposition === 'queued'
-            ? '已排队'
+            ? '已排队，做完本轮接着看'
             : '已开始'
   return ackNote || t(key, fallback)
 })

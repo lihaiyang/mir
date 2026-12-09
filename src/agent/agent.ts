@@ -157,8 +157,10 @@ function clipToolOutput(output: string): string {
 /** ACP 扩展方法：MIR 在对话进行中又投来一条用户消息 */
 const EXT_SUBMIT_INPUT = 'mir/session/submit_input'
 const EXT_WITHDRAW_INPUT = 'mir/session/withdraw_input'
+const EXT_RETRY_NOW = 'mir/session/retry_now'
 const EXT_INPUT_DELIVERED = 'mir/session/input_delivered'
 const EXT_INPUT_QUEUE = 'mir/session/input_queue'
+const EXT_RETRY_STATUS = 'mir/retry_status'
 
 /** 明确叫停：命中即硬打断（零成本，不调模型） */
 const PREEMPT_PATTERNS: readonly RegExp[] = [
@@ -739,6 +741,12 @@ export class HarnessAgent implements Agent {
     if (method === EXT_WITHDRAW_INPUT) {
       return await this.withdrawInputs(params)
     }
+    if (method === EXT_RETRY_NOW) {
+      const sessionId = typeof params.sessionId === 'string' ? params.sessionId : ''
+      const session = this.requireSession(sessionId)
+      const skipped = session.pi?.skipRetryWait() ?? false
+      return { skipped }
+    }
     throw new RequestError(-32601, `未知的扩展方法：${method}`)
   }
 
@@ -798,7 +806,7 @@ export class HarnessAgent implements Agent {
       return {
         inputId,
         disposition: 'deferred',
-        note: '收到，我做完手头这个再看。'
+        note: '已排队，做完本轮接着看'
       }
     }
 
@@ -927,7 +935,8 @@ export class HarnessAgent implements Agent {
           config,
           sessionModelId: session.config.model,
           thoughtLevel: session.config.thoughtLevel,
-          systemPrompt: sysPrompt
+          systemPrompt: sysPrompt,
+          signal
         }),
         abortPromise
       ])
@@ -1918,6 +1927,40 @@ export class HarnessAgent implements Agent {
                 session.pendingInputs.delete(delivered.value)
                 void this.emitInputDelivered(session, delivered.value)
               }
+            }
+          },
+          onRetryState: (retryState) => {
+            if (retryState) {
+              const delaySec = Math.max(1, Math.round(retryState.delayMs / 1000))
+              const delayLabel =
+                delaySec >= 60
+                  ? `${Math.floor(delaySec / 60)}m${delaySec % 60 ? `${delaySec % 60}s` : ''}`
+                  : `${delaySec}s`
+              const briefError = retryState.error.replace(/\s+/g, ' ').trim().slice(0, 80)
+              const thoughtText = `\n⏳ 模型接口异常（${briefError}），${delayLabel} 后自动第 ${retryState.attempt}/${retryState.maxAttempts} 次重试…\n`
+              void this.emitQuiet(session, {
+                sessionUpdate: 'agent_thought_chunk',
+                messageId: session.turnContext?.messageId,
+                content: { type: 'text', text: thoughtText }
+              })
+              void this.connection
+                .extNotification(EXT_RETRY_STATUS, {
+                  sessionId: session.sessionId,
+                  retrying: true,
+                  attempt: retryState.attempt,
+                  maxAttempts: retryState.maxAttempts,
+                  delayMs: retryState.delayMs,
+                  nextRetryAt: retryState.nextRetryAt,
+                  lastError: retryState.error
+                })
+                .catch(() => undefined)
+            } else {
+              void this.connection
+                .extNotification(EXT_RETRY_STATUS, {
+                  sessionId: session.sessionId,
+                  retrying: false
+                })
+                .catch(() => undefined)
             }
           },
           onUsage: (input, output, contextTokens) => {

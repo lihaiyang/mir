@@ -56,10 +56,18 @@
         <button
           class="icon-btn"
           type="button"
-          :title="t('acp.header.openPanel', 'Open agent panel')"
-          @click="openAgentsPanel"
-         :aria-label="t('acp.header.openPanel', 'Open agent panel')">
-          <Icon name="panel-right" :size="14" />
+          :title="t('acp.header.newSession', 'New session')"
+          @click="newSession"
+         :aria-label="t('acp.header.newSession', 'New session')">
+          <Icon name="plus" :size="14" />
+        </button>
+        <button
+          class="icon-btn"
+          type="button"
+          :title="t('acp.openSettings', 'ACP settings')"
+          @click="openAcpSettings"
+         :aria-label="t('acp.openSettings', 'ACP settings')">
+          <Icon name="settings" :size="14" />
         </button>
         <button
           class="icon-btn"
@@ -146,7 +154,7 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '../../ui/Icon.vue'
 import { useAcpStore } from '../../../stores/acp'
-import { useLayoutStore } from '../../../stores/layout'
+import { openSettings } from '../../../composables/useGlobalActions'
 import type { AcpSessionDetail, AcpSessionMetrics, SessionConfigOption } from '@shared/acp'
 
 type SelectOption = Extract<SessionConfigOption, { type: 'select' }>
@@ -170,7 +178,6 @@ const emit = defineEmits<{ cancel: [] }>()
 
 const { t } = useI18n()
 const acpStore = useAcpStore()
-const layout = useLayoutStore()
 
 const numberFormat = new Intl.NumberFormat()
 const moreOpen = ref(false)
@@ -451,10 +458,15 @@ function disconnect(): void {
   acpStore.disconnectAgent(props.session.agentId).catch(() => undefined)
 }
 
-function openAgentsPanel(): void {
-  layout.rightActivePanel = 'acp-agents'
-  layout.rightCollapsed = false
-  layout.persist()
+function newSession(): void {
+  acpStore.createSession(props.session.agentId, props.session.cwd).catch(() => undefined)
+}
+
+function openAcpSettings(): void {
+  openSettings()
+  setTimeout(() => {
+    window.dispatchEvent(new CustomEvent('mir-settings-section', { detail: 'acp' }))
+  }, 30)
 }
 </script>
 

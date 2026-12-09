@@ -48,6 +48,7 @@
     "removeProjectHint": "不会删除文件。",
     "removeWebPageHint": "该页面将从列表中移除。",
     "agentCommands": "AI Agent 命令",
+    "newAgentSession": "新建 Agent 会话",
     "newFolder": "新建文件夹",
     "newFolderTitle": "新建文件夹",
     "parentDirectory": "父目录",
@@ -102,6 +103,7 @@
     "noTabs": "暂无打开的标签",
     "newTab": "+ 新建标签",
     "acpChat": "ACP",
+    "newAgentSession": "新建 Agent 会话",
     "more": "更多标签页",
     "tabList": "编辑器标签页"
   },
@@ -240,6 +242,9 @@
     "bookmark": "收藏当前页",
     "bookmarks": "收藏夹",
     "home": "主页",
+    "loadFailedTitle": "页面加载失败",
+    "loadFailedFallback": "无法加载该网页，请检查网络或链接后重试",
+    "retryLoad": "重试 / 重新加载",
     "devTools": "开发者工具",
     "back": "后退",
     "forward": "前进",
@@ -257,6 +262,8 @@
     "searchBookmarks": "搜索收藏夹...",
     "openInNewTab": "在新标签页打开",
     "customizeHomepage": "设置自定义首页",
+    "frequentVisited": "常访问网站",
+    "removeFromFrequent": "从首页移除",
     "startPagePlaceholder": "搜索或输入网址...",
     "newTab": "新建标签",
     "noTabs": "暂无标签",
@@ -293,6 +300,14 @@
     "removeFromList": "从列表移除",
     "copyUrl": "复制 URL",
     "markAsRead": "标记为已读"
+  },
+  "docPreview": {
+    "emptyContent": "文档内容为空",
+    "failedTitle": "文档预览失败",
+    "legacyDocUnsupported": "当前平台不支持内置预览旧版 .doc 格式（仅 macOS 可通过系统 textutil 转换），请使用系统默认应用打开。",
+    "missingPath": "未提供有效的文件路径",
+    "openExternal": "用系统默认应用打开",
+    "reload": "重新加载预览"
   },
   "editor": {
     "unsavedCloseConfirm": "「{name}」有未保存的修改，确定关闭吗？",
@@ -338,7 +353,29 @@
     "uncommittedChanges": "存在未提交更改",
     "uncommittedChangesMessage": "当前有未提交的修改，切换到 {branch} 前如何处理？",
     "stashAndSwitch": "Stash 后切换",
-    "discardAndSwitch": "放弃修改并切换"
+    "discardAndSwitch": "放弃修改并切换",
+    "agentMonitor": {
+      "tooltip": "查看所有运行中或异常的 Agent 会话",
+      "title": "Agent 运行监控",
+      "empty": "当前暂无活跃的 Agent 会话",
+      "badgeRunning": "{count} 运行",
+      "badgeRetrying": "{count} 重试",
+      "badgeError": "{count} 异常",
+      "badgeIdle": "Agents: {count} 空闲",
+      "roleMain": "主会话",
+      "roleBranch": "分支",
+      "roleWorker": "Worker",
+      "stateRunning": "运行中",
+      "stateRetrying": "重试等待中",
+      "stateRetryingCountdown": "重试 {countdown}",
+      "statePermission": "等待授权",
+      "stateError": "异常",
+      "stateIdle": "空闲",
+      "retryDetail": "第 {attempt}/{max} 次重试（{countdown} 后）",
+      "retryNow": "立即重试",
+      "cancel": "中止",
+      "inspect": "查看"
+    }
   },
   "updater": {
     "ready": "新版本 {version} 已就绪。点击立即重启生效，或退出时自动更新。",
@@ -374,9 +411,9 @@
     "reloaded": "已重新加载插件",
     "market": {
       "allTags": "全部",
-      "builtinSourceName": "MIR 内置清单",
       "builtinTag": "官方",
       "empty": "当前筛选条件下没有可用的插件。",
+      "fetchFailed": "插件市场索引拉取失败，请检查网络或市场源配置后重试。",
       "gitCustomHint": "正在为「{name}」指定内网/自定义 Git 仓库地址（支持 http:// / https://，安装时将自动安装依赖并构建）。",
       "homepage": "主页",
       "install": "安装",
@@ -390,7 +427,6 @@
       "newSourceNamePlaceholder": "源名称（如：团队私有市场）",
       "newSourceUrlPlaceholder": "https://.../market.json、git+https://... 或本地路径",
       "noActiveSource": "未启用任何市场源",
-      "offlineFallback": "已启用离线内置清单",
       "quickGitInstall": "直接安装",
       "quickGitLabel": "从 Git HTTP 地址直接安装（支持内网 http:// / https://，自动安装依赖与构建）",
       "quickGitPlaceholder": "输入 Git 仓库 HTTP/HTTPS 地址，如 http://git.company.com/org/my-plugin.git",
@@ -405,8 +441,7 @@
       "sourceUrlPlaceholder": "市场源地址",
       "update": "升级",
       "updateBadge": "可升级（当前 v{version}）",
-      "updating": "升级中…",
-      "useBuiltin": "仅用内置源"
+      "updating": "升级中…"
     },
     "versions": {
       "current": "当前启用：v{version}",
@@ -452,6 +487,7 @@
     "restart": "重启",
     "authenticate": "登录",
     "openSettings": "ACP 设置",
+    "noAgentConfigured": "尚未配置或启用任何 ACP Agent，请在设置中配置。",
     "settingsLink": "ACP 设置",
     "browseRegistry": "浏览注册表",
     "loadFromAgent": "从智能体加载会话",
@@ -632,12 +668,14 @@
       "atMentionLoading": "正在检索路径…",
       "atMentionNavHint": "↑↓ 选择 · Enter / Tab 插入 · Esc 关闭",
       "busyHint": "正在干活，随时可以再发消息 · ⌘Enter 强制打断",
+      "busyHintMain": "正在干活，发送将排队等待本轮结束 · ⌘Enter 强制打断",
       "hint": "Enter 发送 · Shift+Enter 换行",
       "placeholder": "向 agent 提问…",
       "send": "发送",
       "stop": "停止",
       "attachImage": "添加图片",
       "sendWhileBusy": "发给他（由他决定是否打断当前任务）",
+      "sendWhileBusyMain": "发送（将排队等待本轮结束）",
       "queued": "已交给他 {count} 条，还没送达",
       "withdraw": "撤回",
       "withdrawn": "已撤回"
@@ -648,6 +686,7 @@
       "model": "模型",
       "more": "更多选项",
       "openPanel": "打开 Agent 面板",
+      "newSession": "新建会话",
       "context": "上下文",
       "cumulative": "累计",
       "cumulativeTitle": "历史累计消耗：{total} tokens（输入 {in} · 输出 {out}）",
@@ -692,8 +731,8 @@
       "started": "已开始",
       "steered": "已插入当前任务",
       "preempted": "已打断",
-      "deferred": "做完再看",
-      "queued": "已排队"
+      "deferred": "已排队，做完本轮接着看",
+      "queued": "已排队，做完本轮接着看"
     },
     "tokenStats": {
       "subtitle": "统计所有 ACP 会话累计消耗的 Token 与耗时（按本地对话轮次记录）",

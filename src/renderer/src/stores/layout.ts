@@ -18,7 +18,9 @@ export const useLayoutStore = defineStore('layout', () => {
       if (typeof l.rightWidth === 'number') rightWidth.value = l.rightWidth
       if (typeof l.leftCollapsed === 'boolean') leftCollapsed.value = l.leftCollapsed
       if (typeof l.rightCollapsed === 'boolean') rightCollapsed.value = l.rightCollapsed
-      if (typeof l.rightActivePanel === 'string') rightActivePanel.value = l.rightActivePanel
+      if (typeof l.rightActivePanel === 'string') {
+        rightActivePanel.value = l.rightActivePanel === 'acp-agents' ? 'files' : l.rightActivePanel
+      }
       if (l.rightFileTreeExpanded) rightFileTreeExpanded.value = l.rightFileTreeExpanded as Record<string, Record<string, boolean>>
     }
   }

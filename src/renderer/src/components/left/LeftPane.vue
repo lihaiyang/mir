@@ -143,6 +143,16 @@
           :title="$t('leftPane.openTabsCount', { count: tabCountOf(row.item) })"
         >{{ tabCountOf(row.item) }}</span>
         <button
+          v-if="row.item.type === 'project'"
+          class="item-agent-btn"
+          type="button"
+          :title="$t('leftPane.newAgentSession')"
+          :aria-label="$t('leftPane.newAgentSession')"
+          @click.stop="startAgentForProject(row.item.data as Project)"
+        >
+          <Icon name="robot" :size="12" />
+        </button>
+        <button
           class="item-pin-btn"
           :class="{ pinned: projectStore.isPinned(row.item.orderKey) }"
           :title="projectStore.isPinned(row.item.orderKey) ? $t('leftPane.unpin') : $t('leftPane.pinToTop')"
@@ -233,6 +243,7 @@ import { useBrowserStore, type BrowserProject, PINNED_BROWSER_PROJECT_ID } from 
 import { useRemoteStore } from '../../stores/remote'
 import { useLayoutStore } from '../../stores/layout'
 import { useTabStore } from '../../stores/tabs'
+import { useAcpStore } from '../../stores/acp'
 import { useContextMenu } from '../../composables/useContextMenu'
 import { openSettings } from '../../composables/useGlobalActions'
 import {
@@ -253,6 +264,7 @@ const layout = useLayoutStore()
 let rightCollapsedSnapshot = false
 const tabStore = useTabStore()
 const remoteStore = useRemoteStore()
+const acpStore = useAcpStore()
 const { show: showMenu } = useContextMenu()
 
 const remoteDotClass = computed(() => {
@@ -770,6 +782,32 @@ function pinLabel(item: OrderedItem): string {
     : t('leftPane.pinToTop')
 }
 
+async function startAgentForProject(project: Project) {
+  remoteStore.deactivate()
+  setActiveGlobalViewId(null)
+  layout.rightCollapsed = rightCollapsedSnapshot
+  browserStore.deactivate()
+  await projectStore.setActiveProject(project.id)
+  webPageStore.selectWebPage(null)
+  layout.persist()
+  try {
+    const detail = await acpStore.startQuickSession(project.path)
+    if (!detail) {
+      openSettings()
+      setTimeout(() => {
+        window.dispatchEvent(new CustomEvent('mir-settings-section', { detail: 'acp' }))
+      }, 30)
+      window.dispatchEvent(new CustomEvent('mir-notification', {
+        detail: { type: 'info', text: t('acp.noAgentConfigured') }
+      }))
+    }
+  } catch (err) {
+    window.dispatchEvent(new CustomEvent('mir-notification', {
+      detail: { type: 'error', text: err instanceof Error ? err.message : String(err) }
+    }))
+  }
+}
+
 function showItemMenu(e: MouseEvent, row: DisplayItem) {
   const item = row.item
   onItemClick(item)
@@ -777,9 +815,10 @@ function showItemMenu(e: MouseEvent, row: DisplayItem) {
   if (item.type === 'project') {
     const project = item.data as Project
     showMenu(e, [
+      { label: t('leftPane.newAgentSession'), icon: 'robot', action: () => { void startAgentForProject(project) } },
       { label: t('common.rename'), icon: 'file-text', action: () => startEdit(item) },
       { label: pinLabel(item), icon: 'pin', action: () => projectStore.togglePin(item.orderKey) },
-      { label: t('leftPane.agentCommands'), icon: 'robot', action: () => { agentProject.value = project } },
+      { label: t('leftPane.agentCommands'), icon: 'terminal', action: () => { agentProject.value = project } },
       { label: t('common.moveUp'), icon: 'arrow-up', disabled: row.idx === 0, action: () => moveWithinGroup(row, -1) },
       { label: t('common.moveDown'), icon: 'arrow-down', disabled: row.idx === groupSize - 1, action: () => moveWithinGroup(row, 1) },
       { separator: true },
@@ -1035,8 +1074,9 @@ function cancelEdit() { editing.value = false }
   padding-top: 4px;
 }
 
-/* Pin toggle. Always in the DOM (only opacity changes) so revealing it on
-   hover never shifts the row; pinned rows keep it visible as a state cue. */
+/* Pin & quick-agent toggles. Always in the DOM (only opacity changes) so revealing
+   on hover never shifts the row; pinned rows keep pin visible as a state cue. */
+.item-agent-btn,
 .item-pin-btn {
   display: inline-flex;
   align-items: center;
@@ -1053,11 +1093,15 @@ function cancelEdit() { editing.value = false }
   flex-shrink: 0;
   transition: opacity var(--transition-fast) ease, color var(--transition-fast) ease, background var(--transition-fast) ease;
 }
+.left-item:hover .item-agent-btn,
+.left-item:focus-within .item-agent-btn,
 .left-item:hover .item-pin-btn,
 .left-item:focus-within .item-pin-btn,
 .item-pin-btn.pinned { opacity: 1; }
 .item-pin-btn.pinned { color: var(--accent-strong); }
+.item-agent-btn:hover,
 .item-pin-btn:hover { background: var(--bg-tertiary); color: var(--text-primary); }
+.item-agent-btn:hover { color: var(--accent-strong); }
 .item-pin-btn.pinned:hover { color: var(--accent-strong); }
 
 .item-icon {

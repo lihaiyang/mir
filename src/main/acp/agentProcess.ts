@@ -11,6 +11,7 @@ import { existsSync } from 'node:fs'
 import { basename } from 'node:path'
 import { app } from 'electron'
 import type { AcpAgentConfig } from '../../shared/acp'
+import { buildAugmentedPathEnv, getShellPath } from '../../shared/commandPath'
 
 /** 仓库内脚本（如内置 Agent bundle）不在会话 cwd 下，用该占位符展开成 app path */
 export const APP_PATH_TOKEN = '{{APP_PATH}}'
@@ -105,6 +106,14 @@ function buildEnv(agent: AcpAgentConfig): NodeJS.ProcessEnv {
       // ignore if app path unavailable
     }
   }
+  // 打包版 Electron 从 Finder / Dock 启动时未继承 .zshrc 中的 nvm / homebrew PATH；
+  // 并且 `zsh -l -c` 不加载交互式 `.zshrc`。在主进程侧先注入完整用户 shell PATH + 常见 bin 目录，
+  // 确保 Agent 及其派生的子进程（如 MCP Server）开箱即用找到 node / npx / uvx。
+  const shellPath = getShellPath()
+  const basePath = [env.PATH, shellPath].filter(Boolean).join(process.platform === 'win32' ? ';' : ':')
+  const augmentedPath = buildAugmentedPathEnv({ ...env, PATH: basePath })
+  if (augmentedPath) env.PATH = augmentedPath
+
   for (const [key, value] of Object.entries(agent.env ?? {})) {
     env[key] = expandPlaceholders(value)
   }

@@ -59,6 +59,7 @@ function normalizeEntry(raw: unknown): AcpHistoryEntry | null {
     lastActiveAt
   }
   if (typeof raw.title === 'string' && raw.title) entry.title = raw.title
+  if (raw.titleCustomized === true) entry.titleCustomized = true
   if (typeof raw.firstPrompt === 'string' && raw.firstPrompt) entry.firstPrompt = raw.firstPrompt
   if (raw.archived === true) entry.archived = true
   return entry
@@ -112,6 +113,12 @@ export function upsertHistory(entry: AcpHistoryEntry): AcpHistoryEntry {
   }
   if (!next.role) {
     next.role = previous?.role ?? inferSessionRole(next.agentId, next.cwd)
+  }
+  if (previous?.titleCustomized && next.titleCustomized === undefined) {
+    next.titleCustomized = true
+  }
+  if (previous?.archived !== undefined && next.archived === undefined) {
+    next.archived = previous.archived
   }
   filtered.push(next)
   save(trimPerAgent(filtered))
@@ -177,7 +184,7 @@ export function reconcile(agentId: string, remote: AcpRemoteSession[]): AcpHisto
 
     existing.lastActiveAt = Math.max(existing.lastActiveAt, remoteUpdatedAt)
     if (session.cwd) existing.cwd = session.cwd
-    if (session.title) existing.title = session.title
+    if (session.title && !existing.titleCustomized) existing.title = session.title
   }
 
   save(trimPerAgent(entries))

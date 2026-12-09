@@ -7,7 +7,9 @@
  */
 import { spawn } from 'node:child_process'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
+import { dirname } from 'node:path'
 import type { McpServer } from '@agentclientprotocol/sdk'
+import { buildAugmentedPathEnv, resolveExecutable } from '../shared/commandPath'
 import { TOOL_OUTPUT_LIMIT } from './types'
 import type { ToolContext, ToolDefinition, ToolResult, ToolSpec } from './types'
 
@@ -41,6 +43,42 @@ function truncateOutput(text: string): string {
   return `${text.slice(0, TOOL_OUTPUT_LIMIT)}\n\n... [output truncated at ${TOOL_OUTPUT_LIMIT} chars]`
 }
 
+function resolveMcpLaunch(
+  rawCommand: string,
+  args: string[],
+  mergedEnv: NodeJS.ProcessEnv
+): { command: string; args: string[]; env: NodeJS.ProcessEnv; windowsVerbatimArguments?: boolean } {
+  const trimmed = rawCommand.trim()
+  const env: NodeJS.ProcessEnv = { ...mergedEnv }
+  const augmentedPath = buildAugmentedPathEnv(env)
+  if (augmentedPath) env.PATH = augmentedPath
+
+  // 先尝试按 env.PATH + process.env.PATH + 常见 bin 目录（homebrew / nvm / fnm / volta / .local/bin）查找
+  const resolved = resolveExecutable(trimmed, env)
+  if (resolved) {
+    // 若解析出的命令位于某个不在 env.PATH 首部的目录（例如 nvm bin），把该 bin 目录加到 PATH 前面，
+    // 让 MCP server 内部再次 spawn `node` / `npm` / `python` 时也能找到同源二进制。
+    const binDir = dirname(resolved)
+    const sep = process.platform === 'win32' ? ';' : ':'
+    const currentParts = (env.PATH ?? '').split(sep).filter(Boolean)
+    if (!currentParts.includes(binDir)) {
+      env.PATH = [binDir, ...currentParts].join(sep)
+    }
+    return { command: resolved, args, env }
+  }
+
+  // 若是裸命令 `node` / `node.exe` 且系统中未安装外部 Node（常见于 macOS/Windows GUI 启动或纯用户环境），
+  // mir-harness 本身就是由 Electron 以 ELECTRON_RUN_AS_NODE=1 启动的 Node 运行时，可直接回退到 process.execPath。
+  const normalizedName = trimmed.toLowerCase()
+  if (normalizedName === 'node' || (process.platform === 'win32' && normalizedName === 'node.exe')) {
+    env.ELECTRON_RUN_AS_NODE = '1'
+    return { command: process.execPath, args, env }
+  }
+
+  // 未能预解析时仍交回 spawn，保留完整异常上下文
+  return { command: trimmed, args, env }
+}
+
 class StdioMcpConnection {
   readonly serverName: string
   private proc: ChildProcessWithoutNullStreams | null = null
@@ -54,10 +92,16 @@ class StdioMcpConnection {
   }
 
   async connect(cwd: string): Promise<McpToolDescriptor[]> {
-    const proc = spawn(this.spec.command, this.spec.args, {
+    const mergedEnv: NodeJS.ProcessEnv = { ...process.env, ...this.spec.env }
+    const launch = resolveMcpLaunch(this.spec.command, this.spec.args, mergedEnv)
+    const isWinCmd = process.platform === 'win32' && /\.(cmd|bat)$/i.test(launch.command)
+    const spawnCommand = isWinCmd ? `"${launch.command}"` : launch.command
+    const proc = spawn(spawnCommand, launch.args, {
       cwd,
-      env: { ...process.env, ...this.spec.env },
-      stdio: ['pipe', 'pipe', 'pipe']
+      env: launch.env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      ...(isWinCmd ? { shell: true } : {}),
+      windowsHide: true
     })
     this.proc = proc
 

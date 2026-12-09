@@ -18,6 +18,8 @@ import type {
   AcpSessionMetrics,
   AcpSessionSummary,
   AcpTurnMetrics,
+  AgentMonitorEntry,
+  AgentRetryNowResult,
   PlanEntry,
   SessionConfigOption,
   SessionModeState,
@@ -195,6 +197,7 @@ export const useAcpStore = defineStore('acp', () => {
   })
   const agents = ref<AcpAgentRuntimeInfo[]>([])
   const sessions = ref<Record<string, AcpSessionState>>({})
+  const monitorEntries = ref<AgentMonitorEntry[]>([])
   const history = ref<AcpHistoryEntry[]>([])
   const registry = ref<AcpRegistryAgent[]>([])
   const initialized = ref(false)
@@ -203,6 +206,7 @@ export const useAcpStore = defineStore('acp', () => {
   const agentModifiedFiles = ref<Record<string, number>>({})
 
   let unsubscribe: (() => void) | null = null
+  let unsubscribeMonitor: (() => void) | null = null
 
   /* ----------------------------- getters ----------------------------- */
 
@@ -350,15 +354,20 @@ export const useAcpStore = defineStore('acp', () => {
     if (initializing.value) return initializing.value
     initializing.value = (async () => {
       unsubscribe = window.electronAPI.onAcpEvent(handleEvent)
+      unsubscribeMonitor = window.electronAPI.onAcpAgentMonitor((entries) => {
+        monitorEntries.value = entries
+      })
       try {
-        const [cfg, snapshot, hist] = await Promise.all([
+        const [cfg, snapshot, hist, monitorSnap] = await Promise.all([
           window.electronAPI.acpGetConfig(),
           window.electronAPI.acpGetState(),
-          window.electronAPI.acpListHistory()
+          window.electronAPI.acpListHistory(),
+          window.electronAPI.acpAgentMonitorList().catch(() => [] as AgentMonitorEntry[])
         ])
         config.value = cfg
         agents.value = snapshot.agents
         history.value = hist
+        monitorEntries.value = monitorSnap
         for (const detail of snapshot.sessions) ensureSessionState(detail)
         for (const perm of snapshot.permissions) attachPermission(perm)
       } catch (e) {
@@ -374,6 +383,8 @@ export const useAcpStore = defineStore('acp', () => {
   function dispose(): void {
     unsubscribe?.()
     unsubscribe = null
+    unsubscribeMonitor?.()
+    unsubscribeMonitor = null
     initialized.value = false
   }
 
@@ -601,6 +612,10 @@ export const useAcpStore = defineStore('acp', () => {
           })
           scheduleSaveChat(event.sessionId!)
         }
+        break
+      }
+      case 'history-updated': {
+        void refreshHistory()
         break
       }
     }
@@ -1052,13 +1067,33 @@ export const useAcpStore = defineStore('acp', () => {
     return useProjectStore().activeProject?.path
   }
 
-  async function createSession(agentId: string, cwd?: string): Promise<AcpSessionDetail> {
+  async function createSession(agentId: string, cwd?: string, targetGroupId?: string): Promise<AcpSessionDetail> {
     const detail = await window.electronAPI.acpCreateSession(agentId, cwd ?? defaultCwd())
     ensureSessionState(detail)
     await refreshAgents()
     void refreshHistory()
-    await openChatTab(detail.sessionId)
+    await openChatTab(detail.sessionId, targetGroupId)
     return detail
+  }
+
+  /** 解析首选/默认启用的 Agent ID */
+  function resolveDefaultAgentId(): string | null {
+    if (!config.value.agents.length) return null
+    const enabled = config.value.agents.filter((a) => a.enabled)
+    const pool = enabled.length > 0 ? enabled : config.value.agents
+    const preferred =
+      pool.find((a) => runtimeFor(a.id)?.status === 'ready') ??
+      pool.find((a) => a.id === 'mir-harness') ??
+      pool[0]
+    return preferred?.id ?? null
+  }
+
+  /** 在指定目录（默认当前激活项目）一键用默认 Agent 新建会话并打开聊天 Tab */
+  async function startQuickSession(cwd?: string, targetGroupId?: string): Promise<AcpSessionDetail | null> {
+    if (!initialized.value) await init()
+    const agentId = resolveDefaultAgentId()
+    if (!agentId) return null
+    return createSession(agentId, cwd, targetGroupId)
   }
 
   async function loadSession(agentId: string, sessionId: string, cwd?: string): Promise<AcpSessionDetail> {
@@ -1299,6 +1334,18 @@ export const useAcpStore = defineStore('acp', () => {
     await window.electronAPI.acpCancelPrompt(sessionId)
   }
 
+  async function refreshAgentMonitor(): Promise<AgentMonitorEntry[]> {
+    const entries = await window.electronAPI.acpAgentMonitorList()
+    monitorEntries.value = entries
+    return entries
+  }
+
+  async function retryAgentNow(sessionId: string): Promise<AgentRetryNowResult> {
+    const res = await window.electronAPI.acpAgentRetryNow(sessionId)
+    void refreshAgentMonitor().catch(() => undefined)
+    return res
+  }
+
   async function respondPermission(requestId: string, optionId: string | null): Promise<void> {
     await window.electronAPI.acpRespondPermission(requestId, optionId)
     for (const state of Object.values(sessions.value)) {
@@ -1346,10 +1393,17 @@ export const useAcpStore = defineStore('acp', () => {
   /* ------------------------------ Tab 关联 ---------------------------- */
 
   /** 打开（或激活）某会话对应的聊天 Tab。返回被打开的 Tab。 */
-  async function openChatTab(sessionId: string) {
+  async function openChatTab(sessionId: string, targetGroupId?: string) {
     const tabStore = useTabStore()
     const projectStore = useProjectStore()
-    const project = projectStore.activeProject ?? projectStore.projects[0]
+    const state = sessions.value[sessionId]
+    const sessionCwd = state?.session.cwd
+    const project =
+      (sessionCwd
+        ? projectStore.projects.find((p) => sessionCwd === p.path || sessionCwd.startsWith(`${p.path}/`))
+        : undefined) ??
+      projectStore.activeProject ??
+      projectStore.projects[0]
     if (!project) return null
 
     for (const tab of tabStore.getAllTabs(project.id)) {
@@ -1359,13 +1413,17 @@ export const useAcpStore = defineStore('acp', () => {
       }
     }
 
-    const state = sessions.value[sessionId]
     const agentId = state?.session.agentId
     const agent = agentId ? config.value.agents.find((a) => a.id === agentId) : undefined
-    const tab = await tabStore.addTab(project.id, 'acp-chat', {
-      acpSessionId: sessionId,
-      title: state?.session.title || agent?.name || 'ACP'
-    })
+    if (targetGroupId) tabStore.focusPane(project.id, targetGroupId)
+    const tab = await tabStore.addTab(
+      project.id,
+      'acp-chat',
+      {
+        acpSessionId: sessionId,
+        title: state?.session.title || agent?.name || 'ACP'
+      }
+    )
     return tab
   }
 
@@ -1386,6 +1444,7 @@ export const useAcpStore = defineStore('acp', () => {
     config,
     agents,
     sessions,
+    monitorEntries,
     history,
     projectHistory,
     registry,
@@ -1412,9 +1471,12 @@ export const useAcpStore = defineStore('acp', () => {
     saveConfig,
     refreshAgents,
     refreshHistory,
+    refreshAgentMonitor,
     fetchRegistry,
     listRemoteSessions,
     // sessions
+    resolveDefaultAgentId,
+    startQuickSession,
     createSession,
     loadSession,
     resumeSession,
@@ -1429,6 +1491,7 @@ export const useAcpStore = defineStore('acp', () => {
     sendPrompt,
     withdrawInputs,
     cancelPrompt,
+    retryAgentNow,
     respondPermission,
     setConfigOption,
     setMode,

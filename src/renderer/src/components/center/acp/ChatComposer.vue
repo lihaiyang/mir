@@ -162,6 +162,8 @@ const props = withDefaults(
     cwd?: string
     disabled?: boolean
     busy?: boolean
+    /** 是否属于 Mir 全局主会话（忙碌时默认排队而非插话） */
+    isMainAssistant?: boolean
     /** 已交给 Agent 但还没送达的插话条数（可撤回） */
     queued?: number
     availableCommands?: AvailableCommand[]
@@ -174,6 +176,7 @@ const props = withDefaults(
     cwd: '',
     disabled: false,
     busy: false,
+    isMainAssistant: false,
     queued: 0,
     availableCommands: () => [],
     placeholder: '',
@@ -233,7 +236,9 @@ const placeholderText = computed(
 
 const hintText = computed(() =>
   props.busy
-    ? t('acp.composer.busyHint', '正在干活，随时可以再发消息 · ⌘Enter 强制打断')
+    ? props.isMainAssistant
+      ? t('acp.composer.busyHintMain', '正在干活，发送将排队等待本轮结束 · ⌘Enter 强制打断')
+      : t('acp.composer.busyHint', '正在干活，随时可以再发消息 · ⌘Enter 强制打断')
     : t('acp.composer.hint', 'Enter 发送 · Shift+Enter 换行')
 )
 
@@ -244,7 +249,9 @@ const canSend = computed(
 
 const sendTitle = computed(() =>
   props.busy
-    ? t('acp.composer.sendWhileBusy', '发给他（由他决定是否打断当前任务）')
+    ? props.isMainAssistant
+      ? t('acp.composer.sendWhileBusyMain', '发送（将排队等待本轮结束）')
+      : t('acp.composer.sendWhileBusy', '发给他（由他决定是否打断当前任务）')
     : t('acp.composer.send', '发送')
 )
 

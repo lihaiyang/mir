@@ -87,14 +87,60 @@
         :title="activeState.isLoading ? $t('browser.stop') : $t('browser.reload')"
        :aria-label="activeState.isLoading ? $t('browser.stop') : $t('browser.reload')"><Icon :name="activeState.isLoading ? 'x' : 'refresh'" :size="13" /></button>
       <button class="icon-btn" @click="goHome" :title="$t('browser.home')" :aria-label="$t('browser.home')"><Icon name="home" :size="13" /></button>
-      <input
-        ref="addrInput"
-        v-model="addrBar"
-        class="bp-url-input"
-        :placeholder="$t('browser.placeholder')"
-        @keydown.enter="navigateTo"
-        @focus="($event.target as HTMLInputElement).select()"
-      />
+      <div class="bp-addr-wrap">
+        <input
+          ref="addrInput"
+          v-model="addrBar"
+          class="bp-url-input"
+          :placeholder="$t('browser.placeholder')"
+          @focus="onAddrFocus"
+          @blur="onAddrBlur"
+          @input="onAddrInput"
+          @keydown="onAddrKeydown"
+        />
+        <div
+          v-if="addrDropdownOpen && addrSuggestions.length > 0"
+          class="bp-addr-dropdown"
+          @mousedown.prevent
+        >
+          <div
+            v-for="(item, idx) in addrSuggestions"
+            :key="item.url"
+            class="bp-addr-option"
+            :class="{ highlighted: idx === addrHighlightIdx }"
+            @mouseenter="addrHighlightIdx = idx"
+            @click="selectAddrSuggestion(item)"
+          >
+            <img
+              v-if="item.favicon"
+              :src="item.favicon"
+              class="bp-addr-opt-favicon"
+              alt=""
+              @error="($event.target as HTMLImageElement).style.display = 'none'"
+            />
+            <span
+              v-else
+              class="bp-addr-opt-badge"
+              :style="{ backgroundColor: monogramColor(item.hostname || item.url) }"
+            >{{ urlMonogram(item.title, item.url) }}</span>
+            <div class="bp-addr-opt-main">
+              <div class="bp-addr-opt-top">
+                <span class="bp-addr-opt-title">{{ item.title || item.hostname }}</span>
+                <Icon v-if="item.isBookmarked" name="star" :size="11" class="bp-addr-opt-star" />
+              </div>
+              <div class="bp-addr-opt-url">{{ item.url }}</div>
+            </div>
+            <div class="bp-addr-opt-meta">
+              <span v-if="item.pickedCount > 0" class="bp-addr-opt-count" :title="$t('browser.frequentVisited')">
+                {{ item.pickedCount }}
+              </span>
+              <span v-else-if="item.visitCount > 1" class="bp-addr-opt-visits">
+                {{ item.visitCount }}
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
       <button
         v-if="Math.round(activeState.zoomFactor * 100) !== 100"
         class="bp-zoom-pill"
@@ -277,7 +323,7 @@
           class="bp-webview"
           :src="getInitialSrc(tab.id)"
           allowpopups
-          webpreferences="contextIsolation=yes"
+          webpreferences="contextIsolation=yes,backgroundThrottling=no"
           partition="persist:browser"
           @will-navigate="(e: WillNavigateEvent) => onWillNavigate(tab.id, e)"
           @did-redirect-navigation="(e: DidRedirectNavigationEvent) => onRedirectNavigation(tab.id, e)"
@@ -286,13 +332,34 @@
           @did-start-loading="() => onStartLoading(tab.id)"
           @did-stop-loading="() => onStopLoading(tab.id)"
           @dom-ready="() => onDomReady(tab.id)"
+          @did-fail-load="(e: DidFailLoadEvent) => onFailLoad(tab.id, e)"
           @page-title-updated="(e: PageTitleUpdatedEvent) => onTitleUpdated(tab.id, e)"
           @page-favicon-updated="(e: PageFaviconUpdatedEvent) => onFaviconUpdated(tab.id, e)"
           @found-in-page="(e: FoundInPageEvent) => onFoundInPage(tab.id, e)"
           @update-target-url="(e: UpdateTargetUrlEvent) => onUpdateTargetUrl(tab.id, e)"
           @ipc-message="(e: any) => onIpcMessage(tab.id, e)"
         />
-        <div v-else class="bp-newtab">
+        <div
+          v-if="tab.url !== NEWTAB_URL && state(tab.id).loadError"
+          class="bp-error-overlay"
+        >
+          <div class="bp-error-card">
+            <div class="bp-error-icon"><Icon name="alert-triangle" :size="24" /></div>
+            <div class="bp-error-title">{{ $t('browser.loadFailedTitle') }}</div>
+            <div class="bp-error-desc">
+              {{ state(tab.id).loadError?.description || $t('browser.loadFailedFallback') }}
+              <span v-if="state(tab.id).loadError?.code" class="bp-error-code">({{ state(tab.id).loadError?.code }})</span>
+            </div>
+            <div v-if="state(tab.id).loadError?.url" class="bp-error-url">{{ state(tab.id).loadError?.url }}</div>
+            <div class="bp-error-actions">
+              <button class="btn-primary bp-error-retry" @click="retryTabLoad(tab.id)">
+                <Icon name="refresh" :size="13" />
+                <span>{{ $t('browser.retryLoad') }}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+        <div v-if="tab.url === NEWTAB_URL" class="bp-newtab">
           <div class="bp-newtab-inner">
             <div class="bp-newtab-brand">MIR</div>
             <div class="bp-newtab-search">
@@ -304,6 +371,46 @@
                 @keydown.enter="submitStartPageSearch(tab.id)"
               />
             </div>
+
+            <template v-if="frequentlyVisitedList.length > 0">
+              <div class="bp-newtab-section-head">
+                <span>{{ $t('browser.frequentVisited') }}</span>
+              </div>
+              <div class="bp-frequent-grid">
+                <div
+                  v-for="site in frequentlyVisitedList"
+                  :key="site.url"
+                  class="bp-freq-card"
+                  :title="`${site.title}\n${site.url}`"
+                  @click="openFrequentSite(site.url, tab.id)"
+                  @mousedown.middle.prevent="openFrequentSiteInNewTab(site.url)"
+                >
+                  <button
+                    class="bp-freq-remove"
+                    :title="$t('browser.removeFromFrequent')"
+                    :aria-label="$t('browser.removeFromFrequent')"
+                    @click.stop="hideFrequentSite(site.url)"
+                  ><Icon name="x" :size="11" /></button>
+                  <div class="bp-freq-icon">
+                    <img
+                      v-if="site.favicon"
+                      :src="site.favicon"
+                      class="bp-dial-favicon"
+                      alt=""
+                      @error="onFrequentFaviconError(site.url)"
+                    />
+                    <span
+                      v-else
+                      class="bp-freq-badge"
+                      :style="{ backgroundColor: monogramColor(extractHostname(site.url)) }"
+                    >{{ urlMonogram(site.title, site.url) }}</span>
+                  </div>
+                  <div class="bp-freq-title">{{ site.title || extractHostname(site.url) }}</div>
+                  <div class="bp-freq-host">{{ extractHostname(site.url) }}</div>
+                </div>
+              </div>
+            </template>
+
             <div class="bp-newtab-section-head">
               <span>{{ $t('browser.bookmarks') }}</span>
             </div>
@@ -313,7 +420,7 @@
                 :key="bm.id"
                 class="bp-dial-item"
                 @click="openBookmark(bm.url, tab.id)"
-                @mousedown.middle.prevent="browserStore.openTab(bm.url, projectId)"
+                @mousedown.middle.prevent="openBookmarkInNewTab(bm.url)"
                 @contextmenu.prevent="showBmMenu($event, bm)"
               >
                 <div class="bp-dial-icon">
@@ -446,6 +553,7 @@ import { useBrowserStore, browserReloadBus, browserActionBus, PINNED_BROWSER_PRO
 import { useWebPageStore, parseUnreadCount } from '../../stores/webPages'
 import { useProjectStore } from '../../stores/projects'
 import { useBookmarkStore, type BookmarkItem } from '../../stores/bookmarks'
+import { useBrowserHistoryStore, extractHostname, type BrowserSuggestionItem } from '../../stores/browserHistory'
 import { useSettingsStore } from '../../stores/settings'
 import { openSettings, openPluginManager } from '../../composables/useGlobalActions'
 import type {
@@ -454,6 +562,7 @@ import type {
   DidRedirectNavigationEvent,
   DidNavigateEvent,
   DidNavigateInPageEvent,
+  DidFailLoadEvent,
   PageTitleUpdatedEvent,
   PageFaviconUpdatedEvent,
   FoundInPageEvent,
@@ -477,6 +586,7 @@ const browserStore = useBrowserStore()
 const webPageStore = useWebPageStore()
 const projectStore = useProjectStore()
 const bookmarkStore = useBookmarkStore()
+const browserHistoryStore = useBrowserHistoryStore()
 const settingsStore = useSettingsStore()
 
 const browserProject = computed(() => browserStore.getProject(props.projectId))
@@ -572,9 +682,26 @@ function getInitialSrc(id: string): string {
 }
 
 // Transient per-tab state (not persisted)
-const tabState = reactive<Record<string, { canGoBack: boolean; canGoForward: boolean; isLoading: boolean; zoomFactor: number }>>({})
-function state(id: string) {
-  if (!tabState[id]) tabState[id] = { canGoBack: false, canGoForward: false, isLoading: false, zoomFactor: 1 }
+interface TabRuntimeState {
+  canGoBack: boolean
+  canGoForward: boolean
+  isLoading: boolean
+  zoomFactor: number
+  domReadyOnce: boolean
+  loadError: { code: number; description: string; url: string } | null
+}
+const tabState = reactive<Record<string, TabRuntimeState>>({})
+function state(id: string): TabRuntimeState {
+  if (!tabState[id]) {
+    tabState[id] = {
+      canGoBack: false,
+      canGoForward: false,
+      isLoading: false,
+      zoomFactor: 1,
+      domReadyOnce: false,
+      loadError: null
+    }
+  }
   return tabState[id]
 }
 // Prune per-tab bookkeeping when browser tabs close, so long panel lifetimes
@@ -596,14 +723,133 @@ const activeState = computed(() => activeTab.value ? state(activeTab.value.id) :
 const addrInput = ref<HTMLInputElement | null>(null)
 const addrBar = ref('')
 const startPageQuery = ref('')
+const addrFocused = ref(false)
+const addrDropdownOpen = ref(false)
+const addrHighlightIdx = ref(-1)
+const addrSuggestions = computed<BrowserSuggestionItem[]>(() => {
+  if (!addrDropdownOpen.value) return []
+  return browserHistoryStore.getSuggestions(addrBar.value, 8)
+})
+const frequentlyVisitedList = computed(() => browserHistoryStore.frequentlyVisited)
+
+watch(addrSuggestions, (list) => {
+  if (list.length === 0) {
+    addrHighlightIdx.value = -1
+  } else if (addrHighlightIdx.value >= list.length) {
+    addrHighlightIdx.value = list.length - 1
+  }
+})
+
+function onAddrFocus(e: FocusEvent) {
+  addrFocused.value = true
+  addrDropdownOpen.value = true
+  addrHighlightIdx.value = -1
+  ;(e.target as HTMLInputElement).select()
+}
+
+function onAddrBlur() {
+  addrFocused.value = false
+  addrDropdownOpen.value = false
+  addrHighlightIdx.value = -1
+}
+
+function onAddrInput() {
+  addrDropdownOpen.value = true
+  addrHighlightIdx.value = -1
+}
+
+function selectAddrSuggestion(item: BrowserSuggestionItem) {
+  addrDropdownOpen.value = false
+  addrHighlightIdx.value = -1
+  addrBar.value = item.url
+  browserHistoryStore.recordPicked(item.url, { title: item.title, favicon: item.favicon })
+  navigateActive(item.url)
+  addrInput.value?.blur()
+}
+
+function onAddrKeydown(e: KeyboardEvent) {
+  const list = addrSuggestions.value
+  if (e.key === 'ArrowDown') {
+    if (!addrDropdownOpen.value) {
+      addrDropdownOpen.value = true
+    }
+    if (list.length > 0) {
+      e.preventDefault()
+      addrHighlightIdx.value = (addrHighlightIdx.value + 1) % list.length
+    }
+    return
+  }
+  if (e.key === 'ArrowUp') {
+    if (addrDropdownOpen.value && list.length > 0) {
+      e.preventDefault()
+      addrHighlightIdx.value = addrHighlightIdx.value <= 0 ? list.length - 1 : addrHighlightIdx.value - 1
+    }
+    return
+  }
+  if (e.key === 'Escape') {
+    if (addrDropdownOpen.value) {
+      e.preventDefault()
+      addrDropdownOpen.value = false
+      addrHighlightIdx.value = -1
+    }
+    return
+  }
+  if (e.key === 'Enter') {
+    e.preventDefault()
+    if (addrDropdownOpen.value && addrHighlightIdx.value >= 0 && addrHighlightIdx.value < list.length) {
+      selectAddrSuggestion(list[addrHighlightIdx.value])
+    } else {
+      navigateTo()
+    }
+  }
+}
+
 watch(() => activeTab.value?.url, (u) => {
   addrBar.value = u && u !== NEWTAB_URL ? u : ''
 }, { immediate: true })
-watch(activeTabId, () => {
-  hoverUrl.value = ''
-  popoverOpen.value = false
-  if (findOpen.value) closeFind()
-})
+function ensureTabLoadedOnActivate(tabId: string) {
+  const tab = tabs.value.find(t => t.id === tabId)
+  if (!tab || !tab.url || tab.url === NEWTAB_URL) return
+  const wv = webviews[tabId]
+  if (!wv) return
+  const st = state(tabId)
+  let currentUrl = ''
+  if (st.domReadyOnce) {
+    try {
+      currentUrl = wv.getURL() || ''
+    } catch {
+      currentUrl = ''
+    }
+  }
+  const isBlankOrEmpty = !currentUrl || currentUrl === 'about:blank'
+  if (st.loadError || (st.domReadyOnce && isBlankOrEmpty && !st.isLoading)) {
+    retryTabLoad(tabId)
+    return
+  }
+  if (!st.domReadyOnce && !st.isLoading) {
+    try {
+      const liveUrl = wv.getURL?.() || ''
+      if (!liveUrl || liveUrl === 'about:blank') {
+        void wv.loadURL?.(normalizeUrl(tab.url))?.catch(() => {})
+      }
+    } catch {
+      // Guest not attached yet; onDomReady will verify.
+    }
+  }
+}
+
+watch(
+  [activeTabId, () => browserStore.activeProjectId === props.projectId],
+  ([tabId, isPanelActive]) => {
+    hoverUrl.value = ''
+    popoverOpen.value = false
+    if (findOpen.value) closeFind()
+    if (isPanelActive && tabId) {
+      ensureTabLoadedOnActivate(tabId)
+    }
+  },
+  { flush: 'post' }
+)
 
 // Bookmarks
 const canBookmarkActive = computed(() => {
@@ -618,6 +864,7 @@ const rootBookmarks = computed(() => bookmarkStore.bookmarks.filter(b => !b.fold
 
 onMounted(async () => {
   await bookmarkStore.load()
+  await browserHistoryStore.load()
 })
 
 // Bookmark edit popover (star click / Cmd+D)
@@ -756,6 +1003,7 @@ function onBmDrop(targetId: string) {
 }
 
 function openBookmark(url: string, targetTabId?: string) {
+  browserHistoryStore.recordPicked(url)
   if (settingsStore.settings.openBookmarksInNewTab) {
     browserStore.openTab(url, props.projectId)
   } else if (targetTabId) {
@@ -763,6 +1011,35 @@ function openBookmark(url: string, targetTabId?: string) {
   } else {
     navigateActive(url)
   }
+}
+
+function openBookmarkInNewTab(url: string) {
+  browserHistoryStore.recordPicked(url)
+  browserStore.openTab(url, props.projectId)
+}
+
+function openFrequentSite(url: string, targetTabId?: string) {
+  const entry = frequentlyVisitedList.value.find(e => e.url === url)
+  browserHistoryStore.recordPicked(url, { title: entry?.title, favicon: entry?.favicon })
+  if (targetTabId) {
+    navigate(targetTabId, url)
+  } else {
+    navigateActive(url)
+  }
+}
+
+function openFrequentSiteInNewTab(url: string) {
+  const entry = frequentlyVisitedList.value.find(e => e.url === url)
+  browserHistoryStore.recordPicked(url, { title: entry?.title, favicon: entry?.favicon })
+  browserStore.openTab(url, props.projectId)
+}
+
+function hideFrequentSite(url: string) {
+  browserHistoryStore.hideFromHome(url)
+}
+
+function onFrequentFaviconError(url: string) {
+  browserHistoryStore.updateMetadata(url, { favicon: '' })
 }
 
 function openFolderMenu(e: MouseEvent, folder: string) {
@@ -793,11 +1070,32 @@ function bookmarkMonogram(bm: BookmarkItem): string {
   return s.charAt(0).toUpperCase()
 }
 
+const BADGE_PALETTE = [
+  '#4f6ef7', '#0ea5e9', '#10b981', '#f59e0b',
+  '#ef4444', '#8b5cf6', '#ec4899', '#14b8a6'
+]
+
+function monogramColor(seed: string): string {
+  let hash = 0
+  for (let i = 0; i < seed.length; i++) {
+    hash = ((hash << 5) - hash + seed.charCodeAt(i)) | 0
+  }
+  return BADGE_PALETTE[Math.abs(hash) % BADGE_PALETTE.length]
+}
+
+function urlMonogram(title: string | undefined, url: string): string {
+  const host = extractHostname(url)
+  const src = (title && title !== url ? title : host || url).trim()
+  return (src.charAt(0) || '?').toUpperCase()
+}
+
 function submitStartPageSearch(tabId: string) {
   const q = startPageQuery.value.trim()
   if (!q) return
   startPageQuery.value = ''
-  navigate(tabId, q)
+  const resolved = normalizeUrl(q)
+  browserHistoryStore.recordPicked(resolved)
+  navigate(tabId, resolved)
 }
 
 // Pointer-based drag-to-reorder tabs (works smoothly inside frameless titlebar
@@ -1081,7 +1379,7 @@ function openNewTabAndFocus() {
 
 // Tabs currently mid server-redirect: their `did-navigate` must NOT overwrite the
 // intended (pre-redirect) URL — otherwise SSO/host wrappers like
-// oa.neixin.cn/task-new?hostdomain=… would hijack the address bar.
+// sso.example.com/task-new?hostdomain=… would hijack the address bar.
 const redirecting = new Set<string>()
 
 function normalizeUrl(raw: string): string {
@@ -1096,10 +1394,12 @@ function normalizeUrl(raw: string): string {
 function navigate(tabId: string, url: string) {
   const trimmed = url.trim()
   if (trimmed === NEWTAB_URL) {
+    state(tabId).loadError = null
     browserStore.updateTab(tabId, { url: NEWTAB_URL, title: '' }, props.projectId)
     return
   }
   const u = normalizeUrl(url)
+  state(tabId).loadError = null
   const curTab = tabs.value.find(t => t.id === tabId)
   // If transitioning out of the built-in Start Page, seed initialSrcs before
   // updating tab.url so the newly mounted <webview> loads `u` immediately.
@@ -1109,7 +1409,33 @@ function navigate(tabId: string, url: string) {
   // Record the URL the user asked for as the display/persisted URL before loading;
   // redirects will not overwrite it.
   browserStore.updateTab(tabId, { url: u }, props.projectId)
-  webviews[tabId]?.loadURL(u)
+  void webviews[tabId]?.loadURL(u)?.catch((err: unknown) => {
+    const msg = err instanceof Error ? err.message : String(err)
+    if (/ERR_ABORTED|-3/.test(msg)) return
+  })
+}
+
+function retryTabLoad(tabId: string) {
+  const st = state(tabId)
+  st.loadError = null
+  const t = tabs.value.find(tab => tab.id === tabId)
+  const wv = webviews[tabId]
+  let currentUrl = ''
+  if (wv && st.domReadyOnce) {
+    try {
+      currentUrl = wv.getURL() || ''
+    } catch {
+      currentUrl = ''
+    }
+  }
+  const targetUrl = (!currentUrl || currentUrl === 'about:blank')
+    ? (t?.url && t.url !== NEWTAB_URL ? t.url : '')
+    : (t?.url && t.url !== NEWTAB_URL ? t.url : currentUrl)
+  if (targetUrl && wv) {
+    void wv.loadURL(normalizeUrl(targetUrl))?.catch(() => {})
+  } else {
+    wv?.reload()
+  }
 }
 
 function goHome() {
@@ -1119,7 +1445,14 @@ function goHome() {
 
 function navigateTo() {
   if (!activeTab.value) return
-  navigate(activeTab.value.id, addrBar.value)
+  const raw = addrBar.value.trim()
+  if (!raw) return
+  addrDropdownOpen.value = false
+  addrHighlightIdx.value = -1
+  const resolved = normalizeUrl(raw)
+  browserHistoryStore.recordPicked(resolved)
+  navigate(activeTab.value.id, resolved)
+  addrInput.value?.blur()
 }
 
 function navigateActive(url: string) {
@@ -1247,31 +1580,67 @@ function onStartLoading(id: string) {
   userScriptCommandsByTab[id] = []
 }
 function onStopLoading(id: string) { state(id).isLoading = false }
-function onDomReady(id: string) { injectSlimScrollbar(webviews[id]) }
+function onDomReady(id: string) {
+  const st = state(id)
+  st.domReadyOnce = true
+  injectSlimScrollbar(webviews[id])
+  const tab = tabs.value.find(t => t.id === id)
+  if (tab && tab.url && tab.url !== NEWTAB_URL && !st.loadError) {
+    try {
+      const currentUrl = webviews[id]?.getURL() || ''
+      if (!currentUrl || currentUrl === 'about:blank') {
+        void webviews[id]?.loadURL(normalizeUrl(tab.url))?.catch(() => {})
+      }
+    } catch {
+      // Ignore if guest is not ready
+    }
+  }
+}
+
+function onFailLoad(id: string, e: DidFailLoadEvent) {
+  if (!e.isMainFrame || e.errorCode === -3) return
+  const st = state(id)
+  st.isLoading = false
+  st.loadError = {
+    code: Number(e.errorCode) || 0,
+    description: String(e.errorDescription || ''),
+    url: String(e.validatedURL || tabs.value.find(t => t.id === id)?.url || '')
+  }
+}
 
 // Link click / location.href change — this is the user-visible intended URL.
 function onWillNavigate(id: string, e: WillNavigateEvent) {
   const url = e?.url
-  if (url) browserStore.updateTab(id, { url }, props.projectId)
+  if (url && url !== 'about:blank') {
+    state(id).loadError = null
+    browserStore.updateTab(id, { url }, props.projectId)
+  }
 }
 
 // A server-side redirect happened; mark the tab so did-navigate keeps the URL.
 function onRedirectNavigation(id: string, e: DidRedirectNavigationEvent) {
-  if (e?.isMainFrame) redirecting.add(id)
+  if (e?.isMainFrame) {
+    redirecting.add(id)
+    state(id).loadError = null
+  }
 }
 
 function onNavigated(id: string, e: DidNavigateEvent) {
   const url = e?.url
-  if (url) {
+  const st = state(id)
+  if (url && url !== 'about:blank') {
+    st.loadError = null
     if (redirecting.has(id)) {
       redirecting.delete(id)
       // Intended URL already recorded (via navigate/will-navigate); do not
       // overwrite it with the redirect target.
+      const intended = tabs.value.find(t => t.id === id)?.url || url
+      browserHistoryStore.recordVisit(intended, { tabId: id })
     } else {
       browserStore.updateTab(id, { url }, props.projectId)
+      browserHistoryStore.recordVisit(url, { tabId: id })
     }
   }
-  const st = state(id)
   st.canGoBack = webviews[id]?.canGoBack() ?? false
   st.canGoForward = webviews[id]?.canGoForward() ?? false
 }
@@ -1279,13 +1648,21 @@ function onNavigated(id: string, e: DidNavigateEvent) {
 // In-page navigation (hash change / history.pushState) — keep address bar in sync.
 function onNavigatedInPage(id: string, e: DidNavigateInPageEvent) {
   const url = e?.url
-  if (url && e?.isMainFrame) browserStore.updateTab(id, { url }, props.projectId)
+  if (url && url !== 'about:blank' && e?.isMainFrame) {
+    state(id).loadError = null
+    browserStore.updateTab(id, { url }, props.projectId)
+    browserHistoryStore.recordVisit(url, { tabId: id })
+  }
 }
 
 function onTitleUpdated(id: string, e: PageTitleUpdatedEvent) {
   const title = e?.title
   if (!title) return
   browserStore.updateTab(id, { title }, props.projectId)
+  const tab = tabs.value.find(t => t.id === id)
+  if (tab?.url && tab.url !== NEWTAB_URL) {
+    browserHistoryStore.updateMetadata(tab.url, { title })
+  }
   const parsed = parseUnreadCount(title)
   if (parsed !== null && parsed > 0) {
     browserStore.setTabUnread(id, parsed)
@@ -1296,7 +1673,13 @@ function onTitleUpdated(id: string, e: PageTitleUpdatedEvent) {
 
 function onFaviconUpdated(id: string, e: PageFaviconUpdatedEvent) {
   const favicon = e?.favicons?.[0]
-  if (favicon) browserStore.updateTab(id, { favicon }, props.projectId)
+  if (favicon) {
+    browserStore.updateTab(id, { favicon }, props.projectId)
+    const tab = tabs.value.find(t => t.id === id)
+    if (tab?.url && tab.url !== NEWTAB_URL) {
+      browserHistoryStore.updateMetadata(tab.url, { favicon })
+    }
+  }
 }
 
 // Ctrl/Cmd+R / F5 → reload the active tab only (signal from main process).
@@ -1544,8 +1927,15 @@ onUnmounted(() => {
 .icon-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
 .icon-btn:disabled { opacity: 0.35; cursor: default; }
 .icon-btn:disabled:hover { background: none; }
-.bp-url-input {
+.bp-addr-wrap {
+  position: relative;
   flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+.bp-url-input {
+  width: 100%;
   min-width: 0;
   height: 28px;
   font-size: var(--text-sm);
@@ -1561,6 +1951,109 @@ onUnmounted(() => {
   background: var(--bg-secondary);
   border-color: var(--accent);
   box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.bp-addr-dropdown {
+  position: absolute;
+  top: calc(100% + 5px);
+  left: 0;
+  right: 0;
+  z-index: 40;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-panel);
+  padding: 4px;
+  max-height: 360px;
+  overflow-y: auto;
+}
+.bp-addr-option {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 9px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: background var(--transition-fast) ease;
+}
+.bp-addr-option:hover,
+.bp-addr-option.highlighted {
+  background: var(--bg-hover);
+}
+.bp-addr-option.highlighted {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.bp-addr-opt-favicon {
+  width: 16px;
+  height: 16px;
+  border-radius: 3px;
+  flex-shrink: 0;
+  object-fit: contain;
+}
+.bp-addr-opt-badge {
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 600;
+}
+.bp-addr-opt-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.bp-addr-opt-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.bp-addr-opt-title {
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bp-addr-opt-star {
+  color: var(--text-warning);
+  flex-shrink: 0;
+}
+.bp-addr-opt-url {
+  font-size: var(--text-2xs);
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bp-addr-opt-meta {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.bp-addr-opt-count,
+.bp-addr-opt-visits {
+  font-size: var(--text-3xs);
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  font-variant-numeric: tabular-nums;
+}
+.bp-addr-opt-count {
+  background: var(--accent-soft);
+  color: var(--text-accent);
+  font-weight: 600;
+}
+.bp-addr-opt-visits {
+  background: var(--bg-tertiary);
+  color: var(--text-faint);
 }
 .bp-zoom-pill {
   font-size: var(--text-xs);
@@ -1720,6 +2213,93 @@ onUnmounted(() => {
   color: var(--text-faint);
   text-transform: uppercase;
   letter-spacing: 0.06em;
+}
+.bp-frequent-grid {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: 10px;
+}
+.bp-freq-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 12px 10px 10px;
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-hairline);
+  cursor: pointer;
+  transition: background var(--transition-fast) ease, border-color var(--transition-fast) ease, transform var(--transition-fast) ease, box-shadow var(--transition-fast) ease;
+}
+.bp-freq-card:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-color);
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-1);
+}
+.bp-freq-remove {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 18px;
+  height: 18px;
+  border-radius: var(--radius-xs);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-faint);
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity var(--transition-fast) ease, background var(--transition-fast) ease, color var(--transition-fast) ease;
+}
+.bp-freq-card:hover .bp-freq-remove {
+  opacity: 1;
+}
+.bp-freq-remove:hover {
+  background: var(--bg-tertiary);
+  color: var(--text-danger);
+}
+.bp-freq-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.bp-freq-badge {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+.bp-freq-title {
+  width: 100%;
+  text-align: center;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bp-freq-host {
+  width: 100%;
+  text-align: center;
+  font-size: var(--text-3xs);
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .bp-speed-dial {
   width: 100%;
@@ -2149,6 +2729,66 @@ onUnmounted(() => {
 }
 .bp-webview-slot.hidden { visibility: hidden; pointer-events: none; }
 .bp-webview { width: 100%; height: 100%; }
+.bp-error-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--bg-primary);
+  z-index: 5;
+}
+.bp-error-card {
+  max-width: 420px;
+  width: 100%;
+  padding: 24px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  box-shadow: var(--shadow-2);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+}
+.bp-error-icon {
+  color: var(--text-warning);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.bp-error-title {
+  font-size: var(--text-md);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.bp-error-desc {
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  word-break: break-word;
+}
+.bp-error-code {
+  color: var(--text-faint);
+  margin-left: 4px;
+}
+.bp-error-url {
+  max-width: 100%;
+  font-size: var(--text-xs);
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bp-error-actions {
+  margin-top: 6px;
+}
+.bp-error-retry {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
 .bp-empty {
   position: absolute;
   inset: 0;

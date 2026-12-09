@@ -26,9 +26,11 @@ import {
   cancelPrompt as cancelAcpPrompt,
   closeSession as closeAcpSession,
   createSession as createAcpSession,
+  getAgentMonitorSnapshot,
   getAgents as getAcpAgents,
   getHistory as getAcpHistory,
   getState as getAcpState,
+  retrySessionNow,
   sendPrompt as sendAcpPrompt
 } from '../acp/sessionManager'
 import { runGitCommand } from '../git'
@@ -503,6 +505,19 @@ const TOOLS: ToolDescriptor[] = [
   },
 
   // 4. ACP、多 Agent 调度、历史与权限
+  {
+    name: 'mir_agent_monitor',
+    description:
+      '全局监控与干预所有运行中/重试中/等待权限/异常的 ACP Agent 会话（list 查看实时状态、重试倒计时、当前工具与无响应时长；retry_now 跳过退避等待或重跑错误会话；cancel 中止指定会话）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'retry_now', 'cancel'] },
+        sessionId: { type: 'string', description: 'action=retry_now 或 cancel 时必填的目标会话 ID' }
+      },
+      required: ['action']
+    }
+  },
   {
     name: 'mir_list_agents',
     description: '列出 MIR 已配置的所有 ACP Agent（如 mir-harness、pi、deepseek-harness）及当前活跃会话。',
@@ -1302,6 +1317,33 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
       }
 
       // 4. ACP、多 Agent、历史与权限
+      case 'mir_agent_monitor': {
+        const action = strArg(args, 'action') || 'list'
+        if (action === 'list') {
+          const now = Date.now()
+          const entries = getAgentMonitorSnapshot().map((entry) => ({
+            ...entry,
+            idleMs: Math.max(0, now - entry.lastActivityAt),
+            ...(entry.startedAt ? { runningMs: Math.max(0, now - entry.startedAt) } : {}),
+            ...(entry.retryInfo
+              ? {
+                  retryCountdownMs: Math.max(0, entry.retryInfo.nextRetryAt - now)
+                }
+              : {})
+          }))
+          return okText({ count: entries.length, entries })
+        }
+        const sessionId = strArg(args, 'sessionId')
+        if (!sessionId) return errText(`action=${action} 需要传 sessionId`)
+        if (action === 'retry_now') {
+          return okText(await retrySessionNow(sessionId))
+        }
+        if (action === 'cancel') {
+          await cancelAcpPrompt(sessionId)
+          return okText({ ok: true, cancelled: sessionId })
+        }
+        return errText(`未知 mir_agent_monitor 操作：${action}`)
+      }
       case 'mir_list_agents': {
         const cfg = getAcpConfig()
         return okText({

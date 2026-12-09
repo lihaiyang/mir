@@ -109,17 +109,17 @@
               type="button"
               class="history-tab"
               :class="{ active: historyTab === 'active' }"
-              @click="historyTab = 'active'"
+              @click="setHistoryTab('active')"
             >
-              进行中 ({{ remoteStore.activeHistory.length }})
+              进行中
             </button>
             <button
               type="button"
               class="history-tab"
               :class="{ active: historyTab === 'archived' }"
-              @click="historyTab = 'archived'"
+              @click="setHistoryTab('archived')"
             >
-              已归档 ({{ remoteStore.archivedHistory.length }})
+              已归档
             </button>
           </div>
           <button type="button" class="pop-refresh" title="刷新会话列表" @click="remoteStore.refreshHistory()">刷新</button>
@@ -176,7 +176,7 @@
                   :class="{ active: sectionTab === 'branches' }"
                   @click="setSectionTab('branches')"
                 >
-                  <span>{{ historyTab === 'archived' ? '已归档' : '分支会话' }}</span>
+                  <span>分支会话</span>
                   <span class="subtab-count">{{ displayedBranches.length }}</span>
                 </button>
                 <button
@@ -196,6 +196,7 @@
                   />
                 </button>
                 <button
+                  v-if="historyTab === 'active'"
                   type="button"
                   role="tab"
                   class="subtab-btn"
@@ -227,7 +228,7 @@
                 刷新
               </button>
               <button
-                v-else-if="sectionTab === 'schedules'"
+                v-else-if="sectionTab === 'schedules' && historyTab === 'active'"
                 type="button"
                 class="sidebar-new-btn"
                 :title="t('schedules.newBtnTitle')"
@@ -549,8 +550,8 @@ const displayedTasks = computed<AssistantTaskView[]>(() => {
   const all = tasksSnapshot.value.tasks
   const filtered =
     historyTab.value === 'archived'
-      ? all.filter((t) => t.status === 'done' || t.status === 'failed' || t.status === 'cancelled')
-      : all.filter((t) => t.status === 'open' || t.status === 'working' || t.status === 'blocked')
+      ? all.filter((t) => t.status === 'done' || t.status === 'cancelled')
+      : all.filter((t) => t.status === 'open' || t.status === 'working' || t.status === 'blocked' || t.status === 'failed')
   return [...filtered].sort((a, b) => {
     const pa = TASK_STATUS_PRIORITY[a.status] ?? 9
     const pb = TASK_STATUS_PRIORITY[b.status] ?? 9
@@ -562,7 +563,7 @@ const displayedTasks = computed<AssistantTaskView[]>(() => {
 const bgTargets = computed(() => targets.value.filter((t) => t.kind === 'background'))
 const displayedBranches = computed(() =>
   historyTab.value === 'archived'
-    ? remoteStore.archivedHistory
+    ? remoteStore.archivedBranchHistory
     : remoteStore.activeBranchHistory
 )
 
@@ -751,6 +752,13 @@ async function openMemoryFile(): Promise<void> {
 
 async function refreshTasks(): Promise<void> {
   await remoteStore.refreshTasks()
+}
+
+function setHistoryTab(tab: 'active' | 'archived'): void {
+  historyTab.value = tab
+  if (tab === 'archived' && sectionTab.value === 'schedules') {
+    setSectionTab('branches')
+  }
 }
 
 function setSectionTab(tab: 'branches' | 'tasks' | 'schedules'): void {
@@ -1080,6 +1088,7 @@ onUnmounted(() => {
 }
 
 .session-item {
+  position: relative;
   width: 100%;
   text-align: left;
   padding: 5px 8px;
@@ -1313,16 +1322,28 @@ onUnmounted(() => {
 }
 
 .history-actions {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 2;
   display: flex;
   align-items: center;
-  gap: 1px;
-  flex-shrink: 0;
+  gap: 2px;
+  padding: 2px 3px;
+  border-radius: 6px;
+  background: var(--bg-elevated, var(--bg-secondary));
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.1));
+  box-shadow: var(--shadow-1, 0 2px 8px rgba(0, 0, 0, 0.28));
   opacity: 0;
+  pointer-events: none;
   transition: opacity 0.12s ease;
 }
 
-.session-item:hover .history-actions {
+.session-item:hover .history-actions,
+.session-item:focus-within .history-actions {
   opacity: 1;
+  pointer-events: auto;
 }
 
 .history-icon-btn {

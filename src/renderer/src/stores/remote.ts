@@ -250,7 +250,8 @@ export const useRemoteStore = defineStore('remote', () => {
       if (
         event.type === 'session-created' ||
         event.type === 'session-updated' ||
-        event.type === 'session-removed'
+        event.type === 'session-removed' ||
+        event.type === 'history-updated'
       ) {
         void refreshHistory()
       }

@@ -29,6 +29,7 @@ import { initScheduler, shutdownAssistantBridge, stopScheduler } from './assista
 import { shutdownRemote } from './remote'
 import { initUpdater, checkForUpdateNow, setUpdaterStateListener, performPendingUpdate, hasPendingUpdate, openReleasesPage, UpdaterEvent } from './updater'
 import { registerPluginScheme, registerPluginProtocol, initMainPlugins } from './plugins'
+import { registerDocPreviewScheme, registerDocPreviewProtocol } from './docPreview'
 import {
   getRestoredWindowBounds,
   applyWindowState,
@@ -63,8 +64,16 @@ if (process.platform === 'linux') {
   app.commandLine.appendSwitch('no-sandbox')
 }
 
-// Register the mir-plugin:// scheme before app ready so the protocol is available
+// Prevent Chromium from throttling or suspending backgrounded/occluded/hidden
+// renderers and embedded <webview> guests (e.g. IM, mail, dashboards) when the
+// main window is minimized/occluded or a tab slot is hidden via CSS visibility.
+app.commandLine.appendSwitch('disable-backgrounding-occluded-windows')
+app.commandLine.appendSwitch('disable-renderer-backgrounding')
+app.commandLine.appendSwitch('disable-background-timer-throttling')
+
+// Register custom schemes before app ready so the protocols are available
 registerPluginScheme()
+registerDocPreviewScheme()
 
 function setupBrowserSession(): void {
   // Pre-create the partition session to ensure service worker storage works
@@ -369,7 +378,8 @@ function createWindow(): void {
       preload: join(__dirname, '../preload/index.js'),
       nodeIntegration: false,
       contextIsolation: true,
-      webviewTag: true
+      webviewTag: true,
+      backgroundThrottling: false
     }
   })
   mainWindow = win
@@ -412,6 +422,14 @@ function createWindow(): void {
   win.webContents.on('will-attach-webview', (_event, webPreferences) => {
     webPreferences.preload = join(__dirname, '../preload/webview.js')
     webPreferences.backgroundThrottling = false
+  })
+
+  // Belt-and-suspenders: also ensure backgroundThrottling is disabled right
+  // after the guest WebContents is attached to the embedder.
+  win.webContents.on('did-attach-webview', (_event, wc) => {
+    if (!wc.isDestroyed()) {
+      wc.setBackgroundThrottling(false)
+    }
   })
 
   if (process.env.ELECTRON_RENDERER_URL) {
@@ -490,6 +508,8 @@ function shouldOpenAsPopupWindow(details: Electron.HandlerDetails): boolean {
   // Real popups (e.g. OAuth / Google Sign-In) rely on window.opener and
   // window.close() to pass credentials back to the opener page. Denying them
   // and opening a disconnected <webview> tab breaks the return redirect/callback.
+  // Note: some SSO flows pass `about:blank` as the initial URL with features or
+  // disposition=new-window and then navigate the returned window via JS.
   if (details.disposition === 'new-window') return true
   if (details.features && details.features.trim().length > 0) return true
   if (!details.url || details.url === 'about:blank') return true
@@ -498,6 +518,7 @@ function shouldOpenAsPopupWindow(details: Electron.HandlerDetails): boolean {
 
 function configurePopupWindow(childWindow: BrowserWindow, hostWebContents: Electron.WebContents | null): void {
   childWindow.setMenuBarVisibility(false)
+  childWindow.webContents.setBackgroundThrottling(false)
   childWindow.webContents.on('context-menu', (_e, params) => {
     buildWebviewContextMenu(childWindow.webContents, params).popup()
   })
@@ -509,7 +530,8 @@ function configurePopupWindow(childWindow: BrowserWindow, hostWebContents: Elect
           autoHideMenuBar: true,
           webPreferences: {
             nodeIntegration: false,
-            contextIsolation: true
+            contextIsolation: true,
+            backgroundThrottling: false
           }
         }
       }
@@ -559,10 +581,16 @@ app.on('web-contents-created', (_event, webContents) => {
             autoHideMenuBar: true,
             webPreferences: {
               nodeIntegration: false,
-              contextIsolation: true
+              contextIsolation: true,
+              backgroundThrottling: false
             }
           }
         }
+      }
+      // If a page uses target=_blank / window.open without features to navigate
+      // to an empty/about:blank URL or invalid scheme, don't leave a blank tab.
+      if (!details.url || details.url === 'about:blank') {
+        return { action: 'deny' }
       }
       const host = webContents.hostWebContents
       if (host && !host.isDestroyed()) host.send('webview:new-window', details.url)
@@ -570,6 +598,11 @@ app.on('web-contents-created', (_event, webContents) => {
     })
     webContents.on('did-create-window', (childWindow) => {
       configurePopupWindow(childWindow, webContents.hostWebContents)
+    })
+    // Re-assert backgroundThrottling=false after navigations/crashes in case a
+    // renderer swap resets WebContents throttling state.
+    webContents.on('did-finish-load', () => {
+      if (!webContents.isDestroyed()) webContents.setBackgroundThrottling(false)
     })
   }
 })
@@ -588,6 +621,7 @@ app.whenReady().then(async () => {
     console.warn('[scheduler] initScheduler failed:', err)
   })
   registerPluginProtocol()
+  registerDocPreviewProtocol()
   await initMainPlugins()
   createWindow()
   initUpdater(() => mainWindow)

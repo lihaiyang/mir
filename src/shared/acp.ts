@@ -138,6 +138,7 @@ export interface AcpSessionSummary {
   cwd: string
   role?: AcpSessionRole
   title?: string
+  titleCustomized?: boolean
   firstPrompt?: string
   createdAt: number
   updatedAt: number
@@ -183,6 +184,7 @@ export interface AcpHistoryEntry {
   cwd: string
   role?: AcpSessionRole
   title?: string
+  titleCustomized?: boolean
   firstPrompt?: string
   archived?: boolean
   createdAt: number
@@ -408,11 +410,48 @@ export type AcpEvent =
   | { type: 'file-written'; sessionId?: string; path: string }
   | { type: 'agent-stderr'; agentId: string; chunk: string }
   | { type: 'notice'; level: 'info' | 'warn' | 'error'; message: string; sessionId?: string }
+  | { type: 'history-updated'; entry: AcpHistoryEntry }
 
 export interface AcpStateSnapshot {
   agents: AcpAgentRuntimeInfo[]
   sessions: AcpSessionDetail[]
   permissions: AcpPermissionRequest[]
+}
+
+/* -------------------------------------------------------------------------- */
+/* 全局 Agent 运行态监控                                                        */
+/* -------------------------------------------------------------------------- */
+
+export type AgentRunState = 'idle' | 'running' | 'retrying' | 'waiting_permission' | 'error'
+
+export interface AgentMonitorRetryInfo {
+  attempt: number
+  maxAttempts: number
+  nextRetryAt: number
+  lastError: string
+}
+
+export interface AgentMonitorEntry {
+  sessionId: string
+  agentId: string
+  agentName: string
+  title?: string
+  cwd: string
+  role?: AcpSessionRole
+  taskId?: string
+  runState: AgentRunState
+  retryInfo?: AgentMonitorRetryInfo
+  currentTool?: string
+  lastActivityAt: number
+  startedAt?: number
+  error?: string
+}
+
+export interface AgentRetryNowResult {
+  ok: boolean
+  sessionId: string
+  action: 'skipped_wait' | 'restarted' | 'noop'
+  message: string
 }
 
 /* -------------------------------------------------------------------------- */

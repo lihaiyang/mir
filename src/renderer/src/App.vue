@@ -39,6 +39,7 @@
      <QuickOpenModal v-if="showQuickOpen" @close="showQuickOpen = false" @open="openQuickOpenFile" />
      <WorkspaceModal v-if="showWorkspaces" @close="showWorkspaces = false" />
      <SettingsOverlay v-if="uiStore.overlayMode" :mode="uiStore.overlayMode" @close="uiStore.closeOverlay()" />
+     <StatusBar />
   </div>
 </template>
 
@@ -55,6 +56,7 @@ import { useUIStore } from './stores/ui'
 import { useWebPageStore } from './stores/webPages'
 import { useBrowserStore, browserReloadBus, browserActionBus, PINNED_BROWSER_PROJECT_ID } from './stores/browser'
 import { useBookmarkStore } from './stores/bookmarks'
+import { useBrowserHistoryStore } from './stores/browserHistory'
 import { useTerminalStore } from './stores/terminal'
 import { useWorkspaceStore } from './stores/workspaces'
 import { useRecentStore } from './stores/recent'
@@ -69,6 +71,7 @@ import RightPane from './components/right/RightPane.vue'
 import ContextMenuHost from './components/ContextMenuHost.vue'
 import CommandPalette from './components/CommandPalette.vue'
 import UpdateToast from './components/UpdateToast.vue'
+import StatusBar from './components/StatusBar.vue'
 import NotificationToast from './components/NotificationToast.vue'
 import ToastHost from './components/ui/ToastHost.vue'
 import QuickOpenModal from './components/QuickOpenModal.vue'
@@ -88,6 +91,7 @@ const tabStore = useTabStore()
 const webPageStore = useWebPageStore()
 const browserStore = useBrowserStore()
 const bookmarkStore = useBookmarkStore()
+const browserHistoryStore = useBrowserHistoryStore()
 const uiStore = useUIStore()
 const terminalStore = useTerminalStore()
 const workspaceStore = useWorkspaceStore()
@@ -108,6 +112,7 @@ function onBeforeUnload() {
   layout.doPersist()
   tabStore.doPersist()
   terminalStore.persistNow()
+  void browserHistoryStore.persistNow()
 }
 
 function onWindowFocus() {
@@ -141,6 +146,7 @@ onMounted(async () => {
   await webPageStore.load()
   await browserStore.load()
   await bookmarkStore.load()
+  await browserHistoryStore.load()
   syncBrowserProjectsToOrder()
   await terminalStore.load()
   await workspaceStore.load()

@@ -3,6 +3,7 @@ import * as fs from 'fs'
 import * as iconv from 'iconv-lite'
 import * as jschardet from 'jschardet'
 import { createPtyProcess, closePtyProcess, writePtyProcess, resizePtyProcess } from './pty'
+import { loadDocumentPreview } from './docPreview'
 import { listPathMentions, type ListPathMentionsParams } from './pathMention'
 import { runGitCommand } from './git'
 import { startSearch, cancelSearch } from './search'
@@ -151,6 +152,10 @@ export function setupIpcHandlers(): void {
 
   ipcMain.handle('fs:listPathMentions', async (_e, params: ListPathMentionsParams) => {
     return listPathMentions(params ?? {})
+  })
+
+  ipcMain.handle('fs:previewDocument', async (_e, filePath: string) => {
+    return loadDocumentPreview(filePath)
   })
 
   ipcMain.handle('shell:openPath', async (_e, p: string) => {

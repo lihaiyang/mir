@@ -1,17 +1,20 @@
 <template>
   <div class="file-tab">
-    <div class="editor-split" :class="{ 'show-preview': isMarkdown && showPreview }">
-      <div ref="monacoEl" class="monaco-container" />
-      <div v-if="isMarkdown && showPreview" class="md-preview-pane">
-        <MarkdownPreview :content="previewContent" />
+    <DocumentPreview v-if="isDocPreview" :file-path="filePath" />
+    <template v-else>
+      <div class="editor-split" :class="{ 'show-preview': isMarkdown && showPreview }">
+        <div ref="monacoEl" class="monaco-container" />
+        <div v-if="isMarkdown && showPreview" class="md-preview-pane">
+          <MarkdownPreview :content="previewContent" />
+        </div>
       </div>
-    </div>
-    <button
-      v-if="isMarkdown"
-      class="preview-toggle-btn"
-      :title="showPreview ? t('editor.hidePreview') : t('editor.showPreview')"
-      @click="togglePreview"
-     :aria-label="showPreview ? t('editor.hidePreview') : t('editor.showPreview')">{{ showPreview ? '📊' : '📖' }}</button>
+      <button
+        v-if="isMarkdown"
+        class="preview-toggle-btn"
+        :title="showPreview ? t('editor.hidePreview') : t('editor.showPreview')"
+        @click="togglePreview"
+       :aria-label="showPreview ? t('editor.hidePreview') : t('editor.showPreview')">{{ showPreview ? '📊' : '📖' }}</button>
+    </template>
   </div>
 </template>
 
@@ -26,7 +29,9 @@ import { useRecentStore } from '../../stores/recent'
 import { useFileMetaStore } from '../../stores/fileMeta'
 import type { Tab } from '../../stores/tabs'
 import { acquireModel, releaseModel } from '../../utils/monacoModels'
+import { isPreviewableDocument } from '../../utils/docPreview'
 import MarkdownPreview from './MarkdownPreview.vue'
+import DocumentPreview from './DocumentPreview.vue'
 
 const { t } = useI18n()
 const props = defineProps<{ tab: Tab }>()
@@ -43,6 +48,7 @@ const previewContent = ref('')
 
 const filePath = props.tab.filePath || ''
 const fileName = filePath.split('/').pop() || filePath
+const isDocPreview = computed(() => isPreviewableDocument(filePath))
 const isMarkdown = computed(() => filePath.endsWith('.md') || filePath.endsWith('.markdown') || filePath.endsWith('.mdx'))
 
 let editor: monaco.editor.IStandaloneCodeEditor | null = null
@@ -57,6 +63,11 @@ let currentWordWrap: 'off' | 'on' | 'wordWrapColumn' | 'bounded' = 'on'
 
 onMounted(async () => {
   if (!filePath) return
+  if (isDocPreview.value) {
+    try { useRecentStore().touchFile(filePath, props.tab.projectId) } catch { /* ignore */ }
+    window.dispatchEvent(new CustomEvent('statusbar-editor', { detail: { active: false } }))
+    return
+  }
   try {
     const encoding = props.tab.encoding || fileMetaStore.get(filePath)?.encoding
     const { content, encoding: detectedEncoding } = await window.electronAPI.readFile(filePath, encoding)
@@ -335,6 +346,10 @@ watch(() => props.tab.fileLine, (line) => {
 })
 
 onActivated(() => {
+  if (isDocPreview.value) {
+    window.dispatchEvent(new CustomEvent('statusbar-editor', { detail: { active: false } }))
+    return
+  }
   editor?.focus()
   window.dispatchEvent(new CustomEvent('statusbar-editor', { detail: { active: true, language: detectLanguage(filePath) } }))
 })

@@ -213,13 +213,6 @@
           <span class="pm-market-source-active" :title="activeSourceSummary">
             {{ activeSourceSummary }}
           </span>
-          <span
-            v-if="marketFallbackNotice"
-            class="pm-market-fallback-pill"
-            :title="marketFallbackNotice"
-          >
-            {{ t('plugins.market.offlineFallback') }}
-          </span>
         </div>
         <div class="pm-market-source-actions">
           <button class="pm-btn pm-btn-sm" @click="toggleSourceEditor">
@@ -284,9 +277,6 @@
         <div class="pm-source-footer">
           <span class="pm-source-hint">{{ t('plugins.market.sourceHint') }}</span>
           <div class="pm-source-footer-actions">
-            <button class="pm-btn pm-btn-sm" @click="useBuiltinOfflineSource">
-              {{ t('plugins.market.useBuiltin') }}
-            </button>
             <button class="pm-btn pm-btn-sm pm-btn-primary" @click="saveSourceDrafts">
               {{ t('common.save') }}
             </button>
@@ -332,11 +322,18 @@
         </div>
       </div>
 
-      <!-- Source errors (for custom sources) -->
+      <!-- Source errors -->
       <div v-if="sourceErrors.length > 0" class="pm-source-errors">
         <div v-for="err in sourceErrors" :key="err.sourceId" class="pm-source-error-item">
           <Icon name="alert-triangle" :size="13" />
-          <span>{{ err.sourceName }}: {{ err.error }}</span>
+          <span class="pm-source-error-text">{{ err.sourceName }}: {{ err.error }}</span>
+          <button
+            class="pm-btn pm-btn-sm"
+            :disabled="marketLoading"
+            @click="loadMarket(true)"
+          >
+            {{ t('common.retry') }}
+          </button>
         </div>
       </div>
 
@@ -381,7 +378,15 @@
         {{ t('common.loading') }}
       </div>
       <div v-else-if="filteredMarketEntries.length === 0" class="pm-empty">
-        {{ t('plugins.market.empty') }}
+        <div>{{ sourceErrors.length > 0 && marketEntries.length === 0 ? t('plugins.market.fetchFailed') : t('plugins.market.empty') }}</div>
+        <button
+          v-if="sourceErrors.length > 0 && marketEntries.length === 0"
+          class="pm-btn pm-btn-sm pm-market-retry-btn"
+          :disabled="marketLoading"
+          @click="loadMarket(true)"
+        >
+          <Icon name="refresh" :size="12" /> {{ t('common.retry') }}
+        </button>
       </div>
 
       <div
@@ -588,13 +593,8 @@ const activeSourceSummary = computed(() => {
   return t('plugins.market.multipleSources', { count: enabled.length, first: enabled[0].name })
 })
 
-const marketFallbackNotice = computed(() => {
-  const fb = sourceResults.value.find((s) => s.usedFallback && s.error)
-  return fb ? `${fb.sourceName}: ${fb.error}` : ''
-})
-
 const sourceErrors = computed(() =>
-  sourceResults.value.filter((s) => !s.ok && !s.usedFallback && s.error)
+  sourceResults.value.filter((s) => !s.ok && s.error)
 )
 
 const availableTags = computed(() => {
@@ -741,7 +741,19 @@ async function loadMarket(forceRefresh = false) {
     sourceResults.value = res.sources
     marketLoaded.value = true
   } catch (err: any) {
-    showFeedback(false, err?.message ? String(err.message) : String(err))
+    const msg = err?.message ? String(err.message) : String(err)
+    marketEntries.value = []
+    sourceResults.value = [
+      {
+        sourceId: 'market-fetch',
+        sourceName: t('plugins.tabMarket'),
+        sourceUrl: '',
+        ok: false,
+        error: msg,
+        count: 0
+      }
+    ]
+    showFeedback(false, msg)
   } finally {
     marketLoading.value = false
   }
@@ -832,23 +844,6 @@ async function saveSourceDrafts() {
       ...(s.builtin ? { builtin: true } : {})
     }))
   )
-  marketSources.value = saved
-  sourceDrafts.value = saved.map((s) => ({ ...s }))
-  showSourceEditor.value = false
-  await loadMarket(true)
-}
-
-async function useBuiltinOfflineSource() {
-  const updated = [
-    {
-      id: 'official-builtin',
-      name: t('plugins.market.builtinSourceName'),
-      url: 'builtin://default',
-      enabled: true,
-      builtin: true
-    }
-  ]
-  const saved = await window.electronAPI.pluginMarketSourcesSave(updated)
   marketSources.value = saved
   sourceDrafts.value = saved.map((s) => ({ ...s }))
   showSourceEditor.value = false
@@ -1284,12 +1279,23 @@ onUnmounted(() => {
   white-space: nowrap;
   max-width: 480px;
 }
-.pm-market-fallback-pill {
-  padding: 1px 7px;
-  border-radius: 999px;
+.pm-source-error-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--danger-soft);
+  color: var(--text-danger);
   font-size: var(--text-xs);
-  background: var(--warning-soft);
-  color: var(--text-warning);
+}
+.pm-source-error-text {
+  flex: 1;
+  min-width: 0;
+  word-break: break-word;
+}
+.pm-market-retry-btn {
+  margin-top: 10px;
 }
 .pm-market-source-actions {
   display: flex;
@@ -1361,16 +1367,6 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 6px;
-}
-.pm-source-error-item {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 8px 12px;
-  border-radius: var(--radius-sm);
-  background: var(--danger-soft);
-  color: var(--text-danger);
-  font-size: var(--text-xs);
 }
 
 /* Quick Git HTTP install bar */

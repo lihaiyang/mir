@@ -1,6 +1,6 @@
 {
   "name": "mir",
-  "version": "0.3.36",
+  "version": "0.3.37",
   "description": "Multi-pane IDE for AI agent management",
   "main": "out/main/index.js",
   "scripts": {
@@ -68,6 +68,7 @@
     "iconv-lite": "^0.7.2",
     "ignore": "^7.0.5",
     "jschardet": "^3.1.4",
+    "mammoth": "^1.13.1",
     "markdown-it": "^14.3.0",
     "monaco-editor": "^0.55.0",
     "node-pty": "^1.1.0",

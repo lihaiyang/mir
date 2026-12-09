@@ -41,10 +41,12 @@
       class="browser-webview"
       :src="initialUrl"
       allowpopups
-      webpreferences="contextIsolation=yes"
+      webpreferences="contextIsolation=yes,backgroundThrottling=no"
       partition="persist:browser"
+      @will-navigate="onWillNavigate"
+      @did-redirect-navigation="onRedirectNavigation"
       @did-navigate="onNavigated"
-      @did-navigate-in-page="onNavigated"
+      @did-navigate-in-page="onNavigatedInPage"
       @did-start-loading="onStartLoading"
       @did-stop-loading="onStopLoading"
       @dom-ready="onDomReady"
@@ -52,6 +54,25 @@
       @page-title-updated="onTitleUpdate"
       @ipc-message="onIpcMessage"
     />
+
+    <!-- Load failure overlay (replaces silent blank page) -->
+    <div v-if="loadError" class="browser-error-overlay">
+      <div class="browser-error-card">
+        <div class="browser-error-icon"><Icon name="alert-triangle" :size="24" /></div>
+        <div class="browser-error-title">{{ $t('browser.loadFailedTitle') }}</div>
+        <div class="browser-error-desc">
+          {{ loadError.description || $t('browser.loadFailedFallback') }}
+          <span v-if="loadError.code" class="browser-error-code">({{ loadError.code }})</span>
+        </div>
+        <div v-if="loadError.url" class="browser-error-url">{{ loadError.url }}</div>
+        <div class="browser-error-actions">
+          <button class="btn-primary browser-error-retry" @click="retryLoad">
+            <Icon name="refresh" :size="13" />
+            <span>{{ $t('browser.retryLoad') }}</span>
+          </button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -63,6 +84,7 @@ import { useProjectStore } from '../../stores/projects'
 import { useWebPageStore, standaloneNavBus } from '../../stores/webPages'
 import { browserReloadBus, browserActionBus, useBrowserStore, PINNED_BROWSER_PROJECT_ID } from '../../stores/browser'
 import { useBookmarkStore, type BookmarkItem } from '../../stores/bookmarks'
+import { useBrowserHistoryStore } from '../../stores/browserHistory'
 import { useSettingsStore } from '../../stores/settings'
 import { useContextMenu } from '../../composables/useContextMenu'
 import { openPluginManager } from '../../composables/useGlobalActions'
@@ -86,6 +108,7 @@ const webPageStore = useWebPageStore()
 const settingsStore = useSettingsStore()
 const browserStore = useBrowserStore()
 const bookmarkStore = useBookmarkStore()
+const browserHistoryStore = useBrowserHistoryStore()
 const { show: showMenu } = useContextMenu()
 
 // Standalone = this tab is a left-panel webpage browser (tab IDs start with "standalone-browser-")
@@ -100,6 +123,10 @@ const urlBar = ref(props.tab.browserUrl || 'https://www.google.com')
 const initialUrl = ref(props.tab.browserUrl || 'https://www.google.com')
 const canGoBack = ref(false)
 const canGoForward = ref(false)
+const domReadyOnce = ref(false)
+const isLoading = ref(false)
+const redirecting = ref(false)
+const loadError = ref<{ code: number; description: string; url: string } | null>(null)
 
 /** 当前页面里脚本通过 GM_registerMenuCommand 注册的菜单项（由 preload 通过 ipc-message 下发） */
 const userScriptCommands = ref<UserScriptMenuCommand[]>([])
@@ -108,6 +135,7 @@ const isBookmarked = computed(() => bookmarkStore.isBookmarked(urlBar.value))
 
 onMounted(async () => {
   await bookmarkStore.load()
+  await browserHistoryStore.load()
 
   // Sync initial state to navBus for standalone mode
   if (isStandalone.value) {
@@ -133,12 +161,80 @@ watch(() => props.tab.browserUrl, (newUrl) => {
   }
 })
 
-// Watch navBus commands (TitleBar → BrowserTab)
+function safeGetWebviewUrl(): string {
+  if (!wv.value || !domReadyOnce.value) return ''
+  try {
+    return wv.value.getURL() || ''
+  } catch {
+    return ''
+  }
+}
+
+function syncStandaloneNavBus() {
+  if (!isStandalone.value || !isActiveBrowserTab()) return
+  const currentUrl = safeGetWebviewUrl()
+  standaloneNavBus.url = currentUrl && currentUrl !== 'about:blank' ? currentUrl : urlBar.value
+  standaloneNavBus.canGoBack = canGoBack.value
+  standaloneNavBus.canGoForward = canGoForward.value
+  standaloneNavBus.isLoading = isLoading.value
+}
+
+function ensureLoadedOnActivate() {
+  const targetUrl = props.tab.browserUrl || urlBar.value || initialUrl.value
+  if (!targetUrl) return
+  if (!wv.value) return
+
+  // If the webview hasn't attached/finished dom-ready yet, or ended up on
+  // about:blank / empty URL / previous load failure, kick off a clean loadURL.
+  const currentUrl = safeGetWebviewUrl()
+  const isBlankOrEmpty = !currentUrl || currentUrl === 'about:blank'
+  if (loadError.value || (domReadyOnce.value && isBlankOrEmpty && !isLoading.value)) {
+    loadError.value = null
+    navigate(targetUrl)
+    return
+  }
+
+  // Edge case: webview was mounted in a hidden slot and never fired dom-ready
+  // (or navigation was dropped pre-attach). Try loading once dom-ready fires or
+  // immediately if already attached.
+  if (!domReadyOnce.value && !isLoading.value) {
+    try {
+      const liveUrl = wv.value.getURL?.() || ''
+      if (!liveUrl || liveUrl === 'about:blank') {
+        void wv.value.loadURL?.(normalizeUrl(targetUrl))?.catch(() => {})
+      }
+    } catch {
+      // Guest not attached yet; dom-ready / did-attach will verify below.
+    }
+  }
+}
+
+// Watch activation of this standalone web page (or browser tab inside a project)
+watch(
+  () => isStandalone.value
+    ? webPageStore.selectedWebPageId === standaloneWebPageId.value && !browserStore.active && !projectStore.activeProjectId
+    : isActiveBrowserTab(),
+  (active) => {
+    if (!active) return
+    ensureLoadedOnActivate()
+    syncStandaloneNavBus()
+  },
+  { flush: 'post' }
+)
+
+// Watch navBus commands (TitleBar → BrowserTab) — only handle when this standalone tab is active!
 watch(() => standaloneNavBus.cmd, (cmd) => {
   if (!isStandalone.value || !cmd) return
+  if (webPageStore.selectedWebPageId !== standaloneWebPageId.value) return
   if (cmd === 'back') { wv.value?.goBack() }
   else if (cmd === 'forward') { wv.value?.goForward() }
-  else if (cmd === 'reload') { wv.value?.reload() }
+  else if (cmd === 'reload') {
+    if (isLoading.value) {
+      wv.value?.stop()
+    } else {
+      retryLoad()
+    }
+  }
   else if (cmd === 'navigate') { navigate(standaloneNavBus.cmdUrl) }
   else if (cmd === 'devtools') { wv.value?.openDevTools() }
   // Clear command after handling
@@ -176,19 +272,51 @@ function showUserScriptMenu(e: MouseEvent) {
   showMenu(e, items)
 }
 
-function navigate(url: string) {
+function normalizeUrl(url: string): string {
   let u = url.trim()
   if (!u.startsWith('http://') && !u.startsWith('https://') && !u.startsWith('file://')) {
     if (u.includes('.') && !u.includes(' ')) u = 'https://' + u
     else u = settingsStore.settings.defaultSearchEngine + encodeURIComponent(u)
   }
-  wv.value?.loadURL(u)
+  return u
 }
 
-function navigateTo() { navigate(urlBar.value) }
+function navigate(url: string) {
+  const u = normalizeUrl(url)
+  loadError.value = null
+  urlBar.value = u
+  if (!wv.value) return
+  void wv.value.loadURL(u).catch((err: unknown) => {
+    const msg = err instanceof Error ? err.message : String(err)
+    // ERR_ABORTED (-3) is normal when superseded by a redirect or another navigation.
+    if (/ERR_ABORTED|-3/.test(msg)) return
+    log('loadURL rejected', msg)
+  })
+}
+
+function retryLoad() {
+  loadError.value = null
+  const currentUrl = safeGetWebviewUrl()
+  const targetUrl = (!currentUrl || currentUrl === 'about:blank')
+    ? (props.tab.browserUrl || urlBar.value || initialUrl.value)
+    : currentUrl
+  if (targetUrl) {
+    navigate(targetUrl)
+  } else {
+    wv.value?.reload()
+  }
+}
+
+function navigateTo() {
+  const raw = urlBar.value.trim()
+  if (!raw) return
+  const resolved = normalizeUrl(raw)
+  browserHistoryStore.recordPicked(resolved)
+  navigate(resolved)
+}
 function goBack() { wv.value?.goBack() }
 function goForward() { wv.value?.goForward() }
-function reload() { wv.value?.reload() }
+function reload() { retryLoad() }
 function openDevTools() { wv.value?.openDevTools() }
 
 // Ctrl/Cmd+R / F5 → reload only the active browser tab (signal from main process).
@@ -249,46 +377,114 @@ function log(msg: string, ...args: any[]) {
 
 function onStartLoading() {
   log('start-loading')
+  isLoading.value = true
   // 新文档开始加载：上一页的脚本菜单作废，等本页脚本重新注册
   userScriptCommands.value = []
-  if (isStandalone.value) standaloneNavBus.isLoading = true
+  if (isStandalone.value && isActiveBrowserTab()) standaloneNavBus.isLoading = true
 }
 
 function onStopLoading() {
-  log('stop-loading', wv.value?.getURL())
-  if (isStandalone.value) standaloneNavBus.isLoading = false
+  const currentUrl = safeGetWebviewUrl()
+  log('stop-loading', currentUrl)
+  isLoading.value = false
+  if (isStandalone.value && isActiveBrowserTab()) standaloneNavBus.isLoading = false
 }
 
 function onDomReady() {
+  domReadyOnce.value = true
   // Service worker registration is patched via the webview preload
   // (src/preload/webview.ts) which runs before any page script.
   injectSlimScrollbar(wv.value)
+
+  // If the guest landed on about:blank (e.g. a startup race or cancelled
+  // navigation before attach) and we have a real target URL, recover now.
+  const currentUrl = safeGetWebviewUrl()
+  const targetUrl = props.tab.browserUrl || initialUrl.value
+  if ((!currentUrl || currentUrl === 'about:blank') && targetUrl && targetUrl !== 'about:blank' && !loadError.value) {
+    navigate(targetUrl)
+  }
 }
 
 function onFailLoad(e: any) {
   if (!e.isMainFrame || e.errorCode === -3) return
   log('fail-load', {
-    url: wv.value?.getURL(),
+    url: safeGetWebviewUrl(),
     errorCode: e.errorCode,
     errorDescription: e.errorDescription,
     validatedURL: e.validatedURL,
     isMainFrame: e.isMainFrame
   })
+  loadError.value = {
+    code: Number(e.errorCode) || 0,
+    description: String(e.errorDescription || ''),
+    url: String(e.validatedURL || props.tab.browserUrl || urlBar.value || '')
+  }
+  isLoading.value = false
+  if (isStandalone.value && isActiveBrowserTab()) standaloneNavBus.isLoading = false
+}
+
+function onWillNavigate(e: any) {
+  const url = e?.url || e?.detail?.url
+  if (url && url !== 'about:blank') {
+    loadError.value = null
+    urlBar.value = url
+    if (isStandalone.value && isActiveBrowserTab()) {
+      standaloneNavBus.url = url
+    }
+  }
+}
+
+function onRedirectNavigation(e: any) {
+  if (e?.isMainFrame) {
+    redirecting.value = true
+    loadError.value = null
+  }
 }
 
 function onNavigated(e: any) {
-  const url = e.url || e.detail?.url
-  if (url) {
-    urlBar.value = url
-    updateTabState(url)
-    // Push to navBus so TitleBar address bar stays in sync
-    if (isStandalone.value) {
-      standaloneNavBus.url = url
+  const url = e?.url || e?.detail?.url
+  if (url && url !== 'about:blank') {
+    loadError.value = null
+    if (redirecting.value) {
+      redirecting.value = false
+      // Keep urlBar / tab.browserUrl at the intended URL during server redirects,
+      // while still syncing navBus for the address bar if needed.
+      if (isStandalone.value && isActiveBrowserTab()) {
+        standaloneNavBus.url = url
+      }
+      browserHistoryStore.recordVisit(props.tab.browserUrl || url, { tabId: props.tab.id })
+    } else {
+      urlBar.value = url
+      updateTabState(url)
+      if (isStandalone.value && isActiveBrowserTab()) {
+        standaloneNavBus.url = url
+      }
+      browserHistoryStore.recordVisit(url, { tabId: props.tab.id })
     }
   }
   canGoBack.value = wv.value?.canGoBack() ?? false
   canGoForward.value = wv.value?.canGoForward() ?? false
-  if (isStandalone.value) {
+  if (isStandalone.value && isActiveBrowserTab()) {
+    standaloneNavBus.canGoBack = canGoBack.value
+    standaloneNavBus.canGoForward = canGoForward.value
+  }
+}
+
+function onNavigatedInPage(e: any) {
+  if (e && e.isMainFrame === false) return
+  const url = e?.url || e?.detail?.url
+  if (url && url !== 'about:blank') {
+    loadError.value = null
+    urlBar.value = url
+    updateTabState(url)
+    if (isStandalone.value && isActiveBrowserTab()) {
+      standaloneNavBus.url = url
+    }
+    browserHistoryStore.recordVisit(url, { tabId: props.tab.id })
+  }
+  canGoBack.value = wv.value?.canGoBack() ?? false
+  canGoForward.value = wv.value?.canGoForward() ?? false
+  if (isStandalone.value && isActiveBrowserTab()) {
     standaloneNavBus.canGoBack = canGoBack.value
     standaloneNavBus.canGoForward = canGoForward.value
   }
@@ -297,6 +493,11 @@ function onNavigated(e: any) {
 function onTitleUpdate(e: any) {
   const title = e.title || e.detail?.title
   if (!title) return
+
+  const activeUrl = safeGetWebviewUrl() || urlBar.value
+  if (activeUrl) {
+    browserHistoryStore.updateMetadata(activeUrl, { title })
+  }
 
   if (projectStore.activeProject) {
     tabStore.renameTab(projectStore.activeProject.id, props.tab.id, title)
@@ -330,6 +531,7 @@ function updateTabState(url: string) {
 }
 
 function openBookmark(url: string) {
+  browserHistoryStore.recordPicked(url)
   if (!settingsStore.settings.openBookmarksInNewTab) {
     navigate(url)
     return
@@ -414,5 +616,65 @@ function showBmMenu(e: MouseEvent, bm: BookmarkItem) {
 .browser-webview {
   flex: 1;
   min-height: 0;
+}
+.browser-error-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--bg-primary);
+  z-index: 5;
+}
+.browser-error-card {
+  max-width: 420px;
+  width: 100%;
+  padding: 24px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  box-shadow: var(--shadow-2);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+}
+.browser-error-icon {
+  color: var(--text-warning);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.browser-error-title {
+  font-size: var(--text-md);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.browser-error-desc {
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  word-break: break-word;
+}
+.browser-error-code {
+  color: var(--text-faint);
+  margin-left: 4px;
+}
+.browser-error-url {
+  max-width: 100%;
+  font-size: var(--text-xs);
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.browser-error-actions {
+  margin-top: 6px;
+}
+.browser-error-retry {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 </style>

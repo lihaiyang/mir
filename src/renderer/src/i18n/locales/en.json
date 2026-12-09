@@ -48,6 +48,7 @@
     "removeProjectHint": "Files will not be deleted.",
     "removeWebPageHint": "This page will be removed from the list.",
     "agentCommands": "AI Agent Commands",
+    "newAgentSession": "New Agent Session",
     "newFolder": "New Folder",
     "newFolderTitle": "New Folder",
     "parentDirectory": "Parent Directory",
@@ -102,6 +103,7 @@
     "noTabs": "No tabs open",
     "newTab": "+ New Tab",
     "acpChat": "ACP",
+    "newAgentSession": "New Agent Session",
     "more": "More tabs",
     "tabList": "Editor tabs"
   },
@@ -240,6 +242,9 @@
     "bookmark": "Bookmark this page",
     "bookmarks": "Bookmarks",
     "home": "Home",
+    "loadFailedTitle": "Page failed to load",
+    "loadFailedFallback": "Unable to load this page. Please check your network or URL and try again.",
+    "retryLoad": "Retry / Reload",
     "devTools": "DevTools",
     "back": "Back",
     "forward": "Forward",
@@ -257,6 +262,8 @@
     "searchBookmarks": "Search bookmarks...",
     "openInNewTab": "Open in New Tab",
     "customizeHomepage": "Customize Homepage",
+    "frequentVisited": "Frequently Visited",
+    "removeFromFrequent": "Remove from homepage",
     "startPagePlaceholder": "Search or enter URL...",
     "newTab": "New Tab",
     "noTabs": "No tabs",
@@ -293,6 +300,14 @@
     "removeFromList": "Remove from list",
     "copyUrl": "Copy URL",
     "markAsRead": "Mark as Read"
+  },
+  "docPreview": {
+    "emptyContent": "Document has no displayable content",
+    "failedTitle": "Failed to preview document",
+    "legacyDocUnsupported": "Built-in preview for legacy .doc files is only supported on macOS via textutil. Please open with the system default application.",
+    "missingPath": "No valid file path provided",
+    "openExternal": "Open with Default App",
+    "reload": "Reload Preview"
   },
   "editor": {
     "unsavedCloseConfirm": "\"{name}\" has unsaved changes. Close anyway?",
@@ -338,7 +353,29 @@
     "uncommittedChanges": "Uncommitted Changes",
     "uncommittedChangesMessage": "You have uncommitted changes. What would you like to do before switching to {branch}?",
     "stashAndSwitch": "Stash and switch",
-    "discardAndSwitch": "Discard changes and switch"
+    "discardAndSwitch": "Discard changes and switch",
+    "agentMonitor": {
+      "tooltip": "Inspect active or failing Agent sessions",
+      "title": "Agent Monitor",
+      "empty": "No active Agent sessions",
+      "badgeRunning": "{count} running",
+      "badgeRetrying": "{count} retrying",
+      "badgeError": "{count} error",
+      "badgeIdle": "Agents: {count} idle",
+      "roleMain": "Main",
+      "roleBranch": "Branch",
+      "roleWorker": "Worker",
+      "stateRunning": "Running",
+      "stateRetrying": "Retrying",
+      "stateRetryingCountdown": "Retry in {countdown}",
+      "statePermission": "Permission",
+      "stateError": "Error",
+      "stateIdle": "Idle",
+      "retryDetail": "Attempt {attempt}/{max} (in {countdown})",
+      "retryNow": "Retry Now",
+      "cancel": "Cancel",
+      "inspect": "Inspect"
+    }
   },
   "updater": {
     "ready": "Version {version} is ready. Restart to apply, or it will update automatically when you quit.",
@@ -374,9 +411,9 @@
     "reloaded": "Plugins reloaded",
     "market": {
       "allTags": "All",
-      "builtinSourceName": "MIR Built-in Catalog",
       "builtinTag": "Official",
       "empty": "No matching plugins found.",
+      "fetchFailed": "Failed to fetch plugin market index. Please check your network or market source settings and retry.",
       "gitCustomHint": "Enter the intranet or custom Git repository URL for \"{name}\" (supports http:// and https://; dependencies and build run automatically).",
       "homepage": "Homepage",
       "install": "Install",
@@ -390,7 +427,6 @@
       "newSourceNamePlaceholder": "Source name (e.g. Team Market)",
       "newSourceUrlPlaceholder": "https://.../market.json, git+https://... or local path",
       "noActiveSource": "No market source enabled",
-      "offlineFallback": "Using built-in offline catalog",
       "quickGitInstall": "Install",
       "quickGitLabel": "Install directly from Git HTTP/HTTPS URL (supports intranet repos; auto-installs deps & builds)",
       "quickGitPlaceholder": "Enter Git HTTP/HTTPS URL, e.g. http://git.company.com/org/my-plugin.git",
@@ -405,8 +441,7 @@
       "sourceUrlPlaceholder": "Source URL",
       "update": "Update",
       "updateBadge": "Update available (v{version})",
-      "updating": "Updating…",
-      "useBuiltin": "Built-in Only"
+      "updating": "Updating…"
     },
     "versions": {
       "current": "Active: v{version}",
@@ -452,6 +487,7 @@
     "restart": "Restart",
     "authenticate": "Authenticate",
     "openSettings": "ACP settings",
+    "noAgentConfigured": "No ACP agent configured or enabled yet. Please configure one in Settings.",
     "settingsLink": "ACP settings",
     "browseRegistry": "Browse registry",
     "loadFromAgent": "Load sessions from agent",
@@ -632,12 +668,14 @@
       "atMentionLoading": "Searching paths…",
       "atMentionNavHint": "↑↓ Navigate · Enter / Tab Insert · Esc Close",
       "busyHint": "Working — you can keep sending · ⌘Enter to interrupt",
+      "busyHintMain": "Working — messages will queue until this turn finishes · ⌘Enter to interrupt",
       "hint": "Enter to send · Shift+Enter for newline",
       "placeholder": "Ask the agent…",
       "send": "Send",
       "stop": "Stop",
       "attachImage": "Attach image",
       "sendWhileBusy": "Send anyway (they decide whether to interrupt)",
+      "sendWhileBusyMain": "Send (will queue until this turn finishes)",
       "queued": "{count} sent to them, not delivered yet",
       "withdraw": "Withdraw",
       "withdrawn": "Withdrawn"
@@ -648,6 +686,7 @@
       "model": "Model",
       "more": "More options",
       "openPanel": "Open agent panel",
+      "newSession": "New session",
       "context": "Context",
       "cumulative": "Total",
       "cumulativeTitle": "Cumulative usage: {total} tokens (In {in} · Out {out})",
@@ -692,8 +731,8 @@
       "started": "Started",
       "steered": "Folded into the current task",
       "preempted": "Interrupted",
-      "deferred": "Will look after finishing",
-      "queued": "Queued"
+      "deferred": "Queued, will look after this turn",
+      "queued": "Queued, will look after this turn"
     },
     "tokenStats": {
       "subtitle": "Cumulative token usage and latency across all ACP sessions (recorded per turn locally)",

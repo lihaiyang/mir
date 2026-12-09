@@ -37,13 +37,19 @@ import type {
   AcpSessionRole,
   AcpSessionSummary,
   AcpStateSnapshot,
-  AcpSubmitInputResult
+  AcpSubmitInputResult,
+  AgentMonitorEntry,
+  AgentMonitorRetryInfo,
+  AgentRetryNowResult,
+  AgentRunState
 } from '../../shared/acp'
 import { getAcpConfig, getAgentConfig } from './config'
 import { getEnabledPluginMcpServers } from '../plugins'
+import { buildAugmentedPathEnv, getShellPath } from '../../shared/commandPath'
 import { recordTokenUsage } from './tokenStats'
 import { deleteChatItems } from './chatStore'
 import { inferSessionRole, listHistory, patchHistory, reconcile, removeHistory, upsertHistory } from './history'
+import { generateSessionTitleWithLlm, sanitizePromptForTitle } from './titleGenerator'
 import {
   getRememberedSessionConfig,
   isRememberedOption,
@@ -105,13 +111,33 @@ interface SessionRuntime {
   pendingRestart: QueuedPromptEntry | null
   /** 该 Agent 是否已经确认不支持 mir/session/submit_input 扩展（避免每次都试一次） */
   steeringUnsupported?: boolean
+  /** 最近一轮提示词（用于彻底 error 后的一键重跑） */
+  lastBlocks?: AcpPromptBlock[]
+  lastMeta?: AcpPromptMeta
+  /** 监控态字段 */
+  runState: AgentRunState
+  retryInfo?: AgentMonitorRetryInfo
+  currentTool?: string
+  lastActivityAt: number
+  startedAt?: number
+  error?: string
+  taskId?: string
+  waitingPermission?: boolean
+  /** 标题自动生成追踪：是否手动改名 / 是否已完成过首轮 AI 命名 / 首轮文本缓冲 */
+  titleCustomized: boolean
+  autoTitled: boolean
+  firstUserPromptRaw?: string
+  firstAssistantReplyBuffer: string
+  capturingFirstReply: boolean
 }
 
 /** ACP 扩展方法 / 通知名（与 mir-harness 约定一致） */
 const EXT_SUBMIT_INPUT = 'mir/session/submit_input'
 const EXT_WITHDRAW_INPUT = 'mir/session/withdraw_input'
+const EXT_RETRY_NOW = 'mir/session/retry_now'
 const EXT_INPUT_DELIVERED = 'mir/session/input_delivered'
 const EXT_INPUT_QUEUE = 'mir/session/input_queue'
+const EXT_RETRY_STATUS = 'mir/retry_status'
 
 function newInputId(): string {
   return `in_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
@@ -123,12 +149,106 @@ function newSessionRuntime(detail: AcpSessionDetail, agentId: string): SessionRu
     agentId,
     prompting: false,
     queuedInputs: [],
-    pendingRestart: null
+    pendingRestart: null,
+    runState: 'idle',
+    lastActivityAt: detail.updatedAt || Date.now(),
+    titleCustomized: Boolean(detail.titleCustomized),
+    autoTitled: Boolean(detail.titleCustomized || (detail.title && detail.firstPrompt && detail.title !== sanitizePromptForTitle(detail.firstPrompt))),
+    firstAssistantReplyBuffer: '',
+    capturingFirstReply: false
   }
 }
 
 const agents = new Map<string, AgentRuntime>()
 const sessions = new Map<string, SessionRuntime>()
+
+type AgentMonitorListener = (snapshot: AgentMonitorEntry[]) => void
+const monitorListeners = new Set<AgentMonitorListener>()
+let monitorTimer: NodeJS.Timeout | null = null
+const MONITOR_THROTTLE_MS = 300
+
+export function addAgentMonitorListener(listener: AgentMonitorListener): () => void {
+  monitorListeners.add(listener)
+  return () => {
+    monitorListeners.delete(listener)
+  }
+}
+
+function toMonitorEntry(s: SessionRuntime): AgentMonitorEntry {
+  const entry: AgentMonitorEntry = {
+    sessionId: s.detail.sessionId,
+    agentId: s.agentId,
+    agentName: s.detail.agentName,
+    cwd: s.detail.cwd,
+    runState: s.runState,
+    lastActivityAt: s.lastActivityAt
+  }
+  if (s.detail.title) entry.title = s.detail.title
+  if (s.detail.role) entry.role = s.detail.role
+  if (s.taskId) entry.taskId = s.taskId
+  if (s.retryInfo) entry.retryInfo = { ...s.retryInfo }
+  if (s.currentTool) entry.currentTool = s.currentTool
+  if (s.startedAt !== undefined) entry.startedAt = s.startedAt
+  if (s.error) entry.error = s.error
+  return entry
+}
+
+export function getAgentMonitorSnapshot(): AgentMonitorEntry[] {
+  return [...sessions.values()]
+    .map(toMonitorEntry)
+    .sort((a, b) => b.lastActivityAt - a.lastActivityAt)
+}
+
+function flushAgentMonitor(): void {
+  if (monitorTimer) {
+    clearTimeout(monitorTimer)
+    monitorTimer = null
+  }
+  const snap = getAgentMonitorSnapshot()
+  for (const listener of monitorListeners) {
+    try {
+      listener(snap)
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function scheduleAgentMonitorBroadcast(immediate = false): void {
+  if (monitorListeners.size === 0) return
+  if (immediate) {
+    flushAgentMonitor()
+    return
+  }
+  if (monitorTimer) return
+  monitorTimer = setTimeout(() => {
+    flushAgentMonitor()
+  }, MONITOR_THROTTLE_MS)
+  monitorTimer.unref?.()
+}
+
+function recomputeRunState(session: SessionRuntime): void {
+  if (session.waitingPermission) {
+    session.runState = 'waiting_permission'
+  } else if (session.retryInfo) {
+    session.runState = 'retrying'
+  } else if (session.prompting) {
+    session.runState = 'running'
+  } else if (session.error) {
+    session.runState = 'error'
+  } else {
+    session.runState = 'idle'
+  }
+}
+
+function setSessionWaitingPermission(sessionId: string, waiting: boolean): void {
+  const session = sessions.get(sessionId)
+  if (!session) return
+  session.waitingPermission = waiting
+  session.lastActivityAt = Date.now()
+  recomputeRunState(session)
+  scheduleAgentMonitorBroadcast(true)
+}
 
 /**
  * SDK 并发分发入站消息（不 await 处理），agent 有可能在 session/new 的响应到达
@@ -233,6 +353,7 @@ function historyEntryFromDetail(detail: AcpSessionDetail): AcpHistoryEntry {
     lastActiveAt: detail.updatedAt
   }
   if (detail.title) entry.title = detail.title
+  if (detail.titleCustomized) entry.titleCustomized = true
   if (detail.firstPrompt) entry.firstPrompt = detail.firstPrompt
   return entry
 }
@@ -294,6 +415,7 @@ function buildDetail(
     supportsResume: runtime.capabilities.resumeSession
   }
   if (previous?.title) detail.title = previous.title
+  if (previous?.titleCustomized) detail.titleCustomized = true
   if (previous?.firstPrompt) detail.firstPrompt = previous.firstPrompt
   if (source.modes) detail.modes = source.modes
   const configOptions = collectConfigOptions(source)
@@ -308,6 +430,7 @@ function summaryPatch(detail: AcpSessionDetail): Partial<AcpSessionSummary> {
     status: detail.status
   }
   if (detail.title !== undefined) patch.title = detail.title
+  if (detail.titleCustomized !== undefined) patch.titleCustomized = detail.titleCustomized
   if (detail.firstPrompt !== undefined) patch.firstPrompt = detail.firstPrompt
   return patch
 }
@@ -322,9 +445,7 @@ function deriveTitle(update: SessionUpdate): string | undefined {
   if (update.sessionUpdate !== 'user_message_chunk') return undefined
   const text = contentText(update.content)
   if (!text) return undefined
-  const line = text.replace(/\s+/g, ' ').trim()
-  if (!line) return undefined
-  return line.length > 80 ? `${line.slice(0, 80)}…` : line
+  return sanitizePromptForTitle(text) || undefined
 }
 
 function findSelectOption(
@@ -492,8 +613,16 @@ function handleAgentExit(runtime: AgentRuntime, exit: AgentExit): void {
     if (session.agentId !== runtime.agentId) continue
     const wasPrompting = session.prompting
     session.prompting = false
+    session.waitingPermission = false
+    session.retryInfo = undefined
+    session.currentTool = undefined
     session.detail.status = 'interrupted'
     session.detail.updatedAt = Date.now()
+    session.lastActivityAt = session.detail.updatedAt
+    if (!runtime.stopping) {
+      session.error = `agent 进程异常退出（code ${exit.code ?? exit.signal ?? 'unknown'}）`
+    }
+    recomputeRunState(session)
     emitAcpEvent({
       type: 'session-updated',
       sessionId: session.detail.sessionId,
@@ -508,6 +637,7 @@ function handleAgentExit(runtime: AgentRuntime, exit: AgentExit): void {
       })
     }
   }
+  scheduleAgentMonitorBroadcast(true)
 
   if (runtime.stopping) {
     runtime.status = 'closed'
@@ -548,7 +678,14 @@ async function connect(runtime: AgentRuntime): Promise<void> {
       },
       onExit: (exit) => handleAgentExit(runtime, exit),
       onSessionUpdate: (notification) => applySessionUpdate(notification),
-      requestPermission: (params) => requestPermission(params, runtime.agentId),
+      requestPermission: async (params) => {
+        setSessionWaitingPermission(params.sessionId, true)
+        try {
+          return await requestPermission(params, runtime.agentId)
+        } finally {
+          setSessionWaitingPermission(params.sessionId, false)
+        }
+      },
       onExtNotification: (method, params) => applyExtNotification(method, params)
     })
 
@@ -641,12 +778,27 @@ function configuredMcpServers(): McpServer[] {
     }))
 }
 
+function enrichMcpServerEnv(server: McpServer): McpServer {
+  if (!('command' in server) || typeof server.command !== 'string') return server
+  const envArr = Array.isArray(server.env) ? [...server.env] : []
+  const pathIndex = envArr.findIndex((item) => item && item.name === 'PATH')
+  const existingPath = pathIndex >= 0 ? envArr[pathIndex].value : process.env.PATH ?? ''
+  const shellPath = getShellPath()
+  const basePath = [existingPath, shellPath].filter(Boolean).join(process.platform === 'win32' ? ';' : ':')
+  const augmentedPath = buildAugmentedPathEnv({ ...process.env, PATH: basePath })
+  if (augmentedPath) {
+    if (pathIndex >= 0) envArr[pathIndex] = { name: 'PATH', value: augmentedPath }
+    else envArr.push({ name: 'PATH', value: augmentedPath })
+  }
+  return { ...server, env: envArr }
+}
+
 async function resolveSessionMcpServers(
   agentId: string,
   role: AcpSessionRole,
   extra?: McpServer[]
 ): Promise<McpServer[]> {
-  const servers = [...configuredMcpServers(), ...(extra ?? [])]
+  const servers = [...configuredMcpServers(), ...(extra ?? [])].map(enrichMcpServerEnv)
   if (agentId === 'mir-harness' && !servers.some((s) => s.name === 'mir-ide')) {
     try {
       servers.push(await getMirControlMcpServer(role))
@@ -688,6 +840,7 @@ export async function createSession(
     drainPendingUpdates(detail.sessionId)
     upsertHistory(historyEntryFromDetail(detail))
     emitStatus(runtime)
+    scheduleAgentMonitorBroadcast(true)
     return detail
   } catch (error) {
     if (isAuthRequired(error)) {
@@ -851,8 +1004,12 @@ export async function closeSession(sessionId: string): Promise<void> {
   }
 
   session.prompting = false
+  session.waitingPermission = false
+  session.retryInfo = undefined
+  session.currentTool = undefined
   sessions.delete(sessionId)
   emitAcpEvent({ type: 'session-removed', sessionId })
+  scheduleAgentMonitorBroadcast(true)
   if (runtime) emitStatus(runtime)
 }
 
@@ -866,9 +1023,13 @@ export async function disconnectAgent(agentId: string): Promise<void> {
   for (const [sessionId, session] of [...sessions.entries()]) {
     if (session.agentId !== agentId) continue
     session.prompting = false
+    session.waitingPermission = false
+    session.retryInfo = undefined
+    session.currentTool = undefined
     sessions.delete(sessionId)
     emitAcpEvent({ type: 'session-removed', sessionId })
   }
+  scheduleAgentMonitorBroadcast(true)
 
   runtime.proc?.kill()
   runtime.connection = null
@@ -905,28 +1066,94 @@ function ensureTitleFromPrompt(session: SessionRuntime, blocks: AcpPromptBlock[]
   const firstText = blocks.find((block) => block.type === 'text' && block.text.trim())
   if (!firstText || firstText.type !== 'text') return
 
-  const line = firstText.text.replace(/\s+/g, ' ').trim()
-  if (!line) return
+  const rawText = firstText.text.trim()
+  const compact = rawText.replace(/\s+/g, ' ').trim()
+  if (!compact) return
 
-  if (!session.detail.firstPrompt) session.detail.firstPrompt = line
-  if (!session.detail.title) {
-    session.detail.title = line.length > 80 ? `${line.slice(0, 80)}…` : line
+  if (!session.firstUserPromptRaw) session.firstUserPromptRaw = rawText
+  if (!session.detail.firstPrompt) session.detail.firstPrompt = compact
+
+  const sanitized = sanitizePromptForTitle(rawText) || (compact.length > 40 ? `${compact.slice(0, 40)}…` : compact)
+  let changed = false
+  if (!session.detail.title && !session.titleCustomized && sanitized) {
+    session.detail.title = sanitized
+    changed = true
   }
+
   session.detail.updatedAt = Date.now()
   emitAcpEvent({
     type: 'session-updated',
     sessionId: session.detail.sessionId,
     patch: {
-      title: session.detail.title,
+      ...(changed || session.detail.title ? { title: session.detail.title } : {}),
       firstPrompt: session.detail.firstPrompt,
       updatedAt: session.detail.updatedAt
     }
   })
-  patchHistory(session.agentId, session.detail.sessionId, {
-    title: session.detail.title,
+  const updatedEntry = patchHistory(session.agentId, session.detail.sessionId, {
+    ...(changed || session.detail.title ? { title: session.detail.title } : {}),
     firstPrompt: session.detail.firstPrompt,
     lastActiveAt: session.detail.updatedAt
   })
+  if (updatedEntry) {
+    emitAcpEvent({ type: 'history-updated', entry: updatedEntry })
+  }
+}
+
+function scheduleAutoTitleGeneration(
+  session: SessionRuntime,
+  userPrompt: string,
+  assistantReply: string
+): void {
+  if (session.titleCustomized || session.autoTitled) return
+  if (session.detail.role === 'assistant-main') return
+  if (!userPrompt.trim()) return
+
+  session.autoTitled = true
+  const sessionId = session.detail.sessionId
+  const agentId = session.agentId
+  const modelOption = session.detail.configOptions?.find(
+    (o): o is Extract<SessionConfigOption, { type: 'select' }> => o.type === 'select' && o.category === 'model'
+  )
+  const preferredModelId = modelOption?.currentValue
+
+  void generateSessionTitleWithLlm({
+    userPrompt,
+    assistantReply,
+    preferredModelId
+  })
+    .then((generatedTitle) => {
+      if (!generatedTitle) return
+      // 请求返回后再次校验：若期间已被手动重命名或被关闭/清理，则绝不覆盖
+      if (session.titleCustomized) return
+      const live = sessions.get(sessionId)
+      if (live && live.titleCustomized) return
+
+      const now = Date.now()
+      session.detail.title = generatedTitle
+      session.detail.updatedAt = now
+
+      emitAcpEvent({
+        type: 'session-updated',
+        sessionId,
+        patch: {
+          title: generatedTitle,
+          updatedAt: now
+        }
+      })
+
+      const updatedEntry = patchHistory(agentId, sessionId, {
+        title: generatedTitle,
+        lastActiveAt: now
+      })
+      if (updatedEntry) {
+        emitAcpEvent({ type: 'history-updated', entry: updatedEntry })
+      }
+      scheduleAgentMonitorBroadcast(true)
+    })
+    .catch(() => {
+      // 异步命名失败或超时静默保留临时兜底标题
+    })
 }
 
 /**
@@ -940,9 +1167,27 @@ async function startRun(
   meta?: AcpPromptMeta
 ): Promise<{ stopReason: StopReason }> {
   const sessionId = session.detail.sessionId
+  const hadAutoTitleEligibleTurn =
+    !session.titleCustomized &&
+    !session.autoTitled &&
+    session.detail.role !== 'assistant-main'
   ensureTitleFromPrompt(session, blocks)
+  session.capturingFirstReply = hadAutoTitleEligibleTurn
+  if (hadAutoTitleEligibleTurn) {
+    session.firstAssistantReplyBuffer = ''
+  }
   session.prompting = true
+  session.lastBlocks = blocks
+  session.lastMeta = meta
+  if (meta?.taskId) session.taskId = meta.taskId
+  session.error = undefined
+  session.retryInfo = undefined
+  session.currentTool = undefined
   const startedAt = Date.now()
+  session.startedAt = startedAt
+  session.lastActivityAt = startedAt
+  recomputeRunState(session)
+  scheduleAgentMonitorBroadcast(true)
   emitAcpEvent({
     type: 'prompt-start',
     sessionId,
@@ -978,6 +1223,21 @@ async function startRun(
     }
 
     session.detail.updatedAt = Date.now()
+    session.lastActivityAt = session.detail.updatedAt
+    session.prompting = false
+    session.retryInfo = undefined
+    session.currentTool = undefined
+    session.error = undefined
+    const shouldGenerateTitle =
+      session.capturingFirstReply &&
+      response.stopReason === 'end_turn' &&
+      !session.titleCustomized &&
+      !session.autoTitled
+    const firstUserPrompt = session.firstUserPromptRaw || session.detail.firstPrompt || ''
+    const firstAssistantReply = session.firstAssistantReplyBuffer
+    session.capturingFirstReply = false
+    recomputeRunState(session)
+    scheduleAgentMonitorBroadcast(true)
     patchHistory(session.agentId, sessionId, { lastActiveAt: session.detail.updatedAt })
     emitAcpEvent({
       type: 'prompt-end',
@@ -986,13 +1246,27 @@ async function startRun(
       durationMs,
       usage: rawUsage
     })
+    if (shouldGenerateTitle) {
+      scheduleAutoTitleGeneration(session, firstUserPrompt, firstAssistantReply)
+    }
     return { stopReason: response.stopReason }
   } catch (error) {
+    session.capturingFirstReply = false
     const durationMs = Math.max(0, Date.now() - startedAt)
-    emitAcpEvent({ type: 'prompt-end', sessionId, error: errorMessage(error), durationMs })
+    const errMsg = errorMessage(error)
+    session.prompting = false
+    session.retryInfo = undefined
+    session.currentTool = undefined
+    session.error = errMsg
+    session.lastActivityAt = Date.now()
+    recomputeRunState(session)
+    scheduleAgentMonitorBroadcast(true)
+    emitAcpEvent({ type: 'prompt-end', sessionId, error: errMsg, durationMs })
     throw error
   } finally {
     session.prompting = false
+    session.waitingPermission = false
+    recomputeRunState(session)
     // 本轮收尾后统一在这里续跑，任何调用点都不会漏。
     // 用微任务而不是同步：让调用方的 await 先返回，同时仍然早于任何新的 I/O 事件，
     // 因此不会与「用户紧接着又发一条」撞车。
@@ -1084,9 +1358,16 @@ export async function submitInput(
 
   ensureTitleFromPrompt(session, blocks)
 
-  // 显式要求打断但 Agent 不支持扩展：主进程代为 cancel + 重开
+  // Mir 全局主会话（assistant-main）在忙碌时默认采用严格 FIFO 排队（defer），
+  // 避免桌面端默认 mode='auto' 被下游 Agent 判定为 steer 而打断/插话当前轮次；
+  // 若调用方显式指定 'steer' 或 'preempt'，则尊重显式意图。
+  const effectiveMode: AcpInputMode =
+    session.detail.role === 'assistant-main' && mode === 'auto' ? 'defer' : mode
+
+  // 显式要求打断但 Agent 不支持扩展：主进程代为 cancel + 重开；
+  // 其余（包括 'defer'）均走 queuedInputs 严格排队，不打断当前轮次。
   if (session.steeringUnsupported) {
-    if (mode === 'preempt') {
+    if (effectiveMode === 'preempt') {
       session.pendingRestart = { inputId, blocks, meta }
       session.queuedInputs = []
       try {
@@ -1098,14 +1379,16 @@ export async function submitInput(
     }
     session.queuedInputs.push({ inputId, blocks, meta })
     emitAcpEvent({ type: 'input-queue', sessionId, pending: session.queuedInputs.length })
-    return { inputId, disposition: 'queued', note: '已收到，做完手头这一轮就接着看。' }
+    const note = '已排队，做完本轮接着看'
+    emitAcpEvent({ type: 'input-ack', sessionId, inputId, disposition: 'queued', note })
+    return { inputId, disposition: 'queued', note }
   }
 
   try {
     const raw = (await connection.extMethod(EXT_SUBMIT_INPUT, {
       sessionId,
       inputId,
-      mode,
+      mode: effectiveMode,
       prompt: blocks.map(toContentBlock)
     })) as { inputId?: string; disposition?: AcpInputDisposition; note?: string }
 
@@ -1134,7 +1417,7 @@ export async function submitInput(
     session.steeringUnsupported = true
     session.queuedInputs.push({ inputId, blocks, meta })
     emitAcpEvent({ type: 'input-queue', sessionId, pending: session.queuedInputs.length })
-    const note = '已收到，做完手头这一轮就接着看。'
+    const note = '已排队，做完本轮接着看'
     emitAcpEvent({ type: 'input-ack', sessionId, inputId, disposition: 'queued', note })
     debugOnce(`submit_input 降级排队: ${errorMessage(error)}`)
     return { inputId, disposition: 'queued', note }
@@ -1184,7 +1467,7 @@ function debugOnce(message: string): void {
   console.warn('[acp]', message)
 }
 
-/** Agent → 客户端的扩展通知（插话回执 / 送达 / 队列） */
+/** Agent → 客户端的扩展通知（插话回执 / 送达 / 队列 / 重试状态） */
 export function applyExtNotification(method: string, params: Record<string, unknown>): void {
   const sessionId = typeof params.sessionId === 'string' ? params.sessionId : ''
   if (!sessionId) return
@@ -1196,7 +1479,72 @@ export function applyExtNotification(method: string, params: Record<string, unkn
   if (method === EXT_INPUT_QUEUE) {
     const pending = typeof params.pending === 'number' ? params.pending : 0
     emitAcpEvent({ type: 'input-queue', sessionId, pending })
+    return
   }
+  if (method === EXT_RETRY_STATUS) {
+    const session = sessions.get(sessionId)
+    if (!session) return
+    const retrying = Boolean(params.retrying)
+    session.lastActivityAt = Date.now()
+    if (retrying) {
+      session.retryInfo = {
+        attempt: typeof params.attempt === 'number' ? params.attempt : 1,
+        maxAttempts: typeof params.maxAttempts === 'number' ? params.maxAttempts : 4,
+        nextRetryAt: typeof params.nextRetryAt === 'number' ? params.nextRetryAt : Date.now(),
+        lastError: typeof params.lastError === 'string' ? params.lastError : ''
+      }
+    } else {
+      session.retryInfo = undefined
+    }
+    recomputeRunState(session)
+    scheduleAgentMonitorBroadcast(true)
+  }
+}
+
+/**
+ * 立即重试：
+ * - 若会话正在等待 L2 退避，通知 Agent 立刻跳过等待开跑；
+ * - 若会话已因错误停止且保留了上一轮提示词，自动重跑续接。
+ */
+export async function retrySessionNow(sessionId: string): Promise<AgentRetryNowResult> {
+  const session = sessions.get(sessionId)
+  if (!session) {
+    throw new Error(`会话不存在: ${sessionId}`)
+  }
+  const runtime = agents.get(session.agentId)
+  const connection = runtime?.connection
+
+  if (session.prompting && session.retryInfo && connection) {
+    try {
+      const res = (await connection.extMethod(EXT_RETRY_NOW, { sessionId })) as { skipped?: boolean }
+      if (res?.skipped) {
+        session.retryInfo = undefined
+        session.lastActivityAt = Date.now()
+        recomputeRunState(session)
+        scheduleAgentMonitorBroadcast(true)
+        return { ok: true, sessionId, action: 'skipped_wait', message: '已跳过等待，立即开始重试' }
+      }
+    } catch {
+      // Agent 不支持扩展或已脱离等待，回落下面分支
+    }
+  }
+
+  if (!session.prompting && session.runState === 'error' && connection) {
+    const blocks: AcpPromptBlock[] =
+      session.lastBlocks && session.lastBlocks.length > 0
+        ? session.lastBlocks
+        : [{ type: 'text', text: '模型调用刚才因异常中断，请从刚才中断处继续完成剩余任务。' }]
+    session.error = undefined
+    session.retryInfo = undefined
+    recomputeRunState(session)
+    scheduleAgentMonitorBroadcast(true)
+    void startRun(session, connection, blocks, session.lastMeta).catch((err) => {
+      console.warn('[acp] retrySessionNow restart failed:', err)
+    })
+    return { ok: true, sessionId, action: 'restarted', message: '已重新发起中断轮次' }
+  }
+
+  return { ok: false, sessionId, action: 'noop', message: '当前会话未处于等待重试或异常状态' }
 }
 
 export async function cancelPrompt(sessionId: string): Promise<void> {
@@ -1340,8 +1688,46 @@ export function applySessionUpdate(notification: SessionNotification): void {
 
   const update = notification.update
   let patch: Partial<AcpSessionSummary> | undefined
+  let monitorChanged = false
+  let monitorImmediate = false
+
+  session.lastActivityAt = Date.now()
 
   switch (update.sessionUpdate) {
+    case 'agent_thought_chunk': {
+      monitorChanged = true
+      break
+    }
+    case 'agent_message_chunk': {
+      if (session.capturingFirstReply && update.content.type === 'text' && update.content.text) {
+        if (session.firstAssistantReplyBuffer.length < 1200) {
+          session.firstAssistantReplyBuffer += update.content.text
+        }
+      }
+      monitorChanged = true
+      break
+    }
+    case 'tool_call': {
+      const title = (update.title || update.toolCallId || '').trim()
+      if (update.status === 'completed' || update.status === 'failed') {
+        if (session.currentTool) session.currentTool = undefined
+      } else if (title) {
+        session.currentTool = title
+      }
+      monitorChanged = true
+      monitorImmediate = true
+      break
+    }
+    case 'tool_call_update': {
+      if (update.status === 'completed' || update.status === 'failed') {
+        session.currentTool = undefined
+        monitorImmediate = true
+      } else if (update.title) {
+        session.currentTool = update.title
+      }
+      monitorChanged = true
+      break
+    }
     case 'available_commands_update':
       session.detail.availableCommands = update.availableCommands
       break
@@ -1356,7 +1742,7 @@ export function applySessionUpdate(notification: SessionNotification): void {
     case 'session_info_update': {
       if (update.title !== undefined) {
         if (update.title === null || update.title === '') delete session.detail.title
-        else session.detail.title = update.title
+        else if (!session.titleCustomized) session.detail.title = update.title
       }
       if (update.updatedAt) {
         const parsed = Date.parse(update.updatedAt)
@@ -1423,6 +1809,9 @@ export function applySessionUpdate(notification: SessionNotification): void {
   }
 
   emitAcpEvent({ type: 'session-update', sessionId: notification.sessionId, update })
+  if (monitorChanged) {
+    scheduleAgentMonitorBroadcast(monitorImmediate)
+  }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1486,7 +1875,47 @@ export async function forgetSession(agentId: string, sessionId: string): Promise
 
 /** 归档或取消归档一条会话历史 */
 export function archiveSession(agentId: string, sessionId: string, archived: boolean): AcpHistoryEntry | undefined {
-  return patchHistory(agentId, sessionId, { archived })
+  const updated = patchHistory(agentId, sessionId, { archived })
+  if (updated) {
+    emitAcpEvent({ type: 'history-updated', entry: updated })
+  }
+  return updated
+}
+
+/** 手动重命名会话：标记 titleCustomized = true，防止自动命名覆盖用户自定义标题 */
+export function renameSession(agentId: string, sessionId: string, title: string): AcpHistoryEntry | undefined {
+  const trimmed = title.trim()
+  if (!trimmed) return undefined
+
+  const now = Date.now()
+  const session = sessions.get(sessionId)
+  if (session) {
+    session.titleCustomized = true
+    session.autoTitled = true
+    session.detail.title = trimmed
+    session.detail.titleCustomized = true
+    session.detail.updatedAt = now
+    emitAcpEvent({
+      type: 'session-updated',
+      sessionId,
+      patch: {
+        title: trimmed,
+        titleCustomized: true,
+        updatedAt: now
+      }
+    })
+    scheduleAgentMonitorBroadcast(true)
+  }
+
+  const updated = patchHistory(agentId, sessionId, {
+    title: trimmed,
+    titleCustomized: true,
+    lastActiveAt: now
+  })
+  if (updated) {
+    emitAcpEvent({ type: 'history-updated', entry: updated })
+  }
+  return updated
 }
 
 export function respondPermission(requestId: string, optionId: string | null): void {
@@ -1511,4 +1940,9 @@ export function shutdownAcpState(): void {
 
   agents.clear()
   sessions.clear()
+  if (monitorTimer) {
+    clearTimeout(monitorTimer)
+    monitorTimer = null
+  }
+  monitorListeners.clear()
 }
