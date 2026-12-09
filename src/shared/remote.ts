@@ -115,6 +115,8 @@ export interface RemoteConfig {
   sessionStartPolicy: RemoteSessionStartPolicy
   /** 启动 MIR 时默认进入 Mir 助理 */
   launchIntoMir: boolean
+  /** 在 QQ / 飞书 / 微信等 IM 通道回复开头引用桌面端用户消息 */
+  quoteDesktopPromptInIm: boolean
 }
 
 export const DEFAULT_REMOTE_CONFIG: RemoteConfig = {
@@ -123,7 +125,8 @@ export const DEFAULT_REMOTE_CONFIG: RemoteConfig = {
   autoConnect: true,
   ownerOnly: true,
   sessionStartPolicy: 'latest',
-  launchIntoMir: false
+  launchIntoMir: false,
+  quoteDesktopPromptInIm: true
 }
 
 export interface RemoteStateSnapshot {

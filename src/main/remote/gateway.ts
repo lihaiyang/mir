@@ -42,6 +42,7 @@ import {
   submitInput
 } from '../acp/sessionManager'
 import { FeishuBotService, type FeishuBotCreds, type FeishuInboundMessage } from './feishuBot'
+import { formatImReplyWithDesktopQuote } from './imFormat'
 import { QqBotService, type QqBotCreds, type QqInboundMessage } from './qqBot'
 import {
   isInternalWorkerCoordinationTurn,
@@ -112,7 +113,11 @@ function loadConfig(): RemoteConfig {
       raw?.sessionStartPolicy === 'new' || raw?.sessionStartPolicy === 'latest'
         ? raw.sessionStartPolicy
         : DEFAULT_REMOTE_CONFIG.sessionStartPolicy,
-    launchIntoMir: typeof raw?.launchIntoMir === 'boolean' ? raw.launchIntoMir : DEFAULT_REMOTE_CONFIG.launchIntoMir
+    launchIntoMir: typeof raw?.launchIntoMir === 'boolean' ? raw.launchIntoMir : DEFAULT_REMOTE_CONFIG.launchIntoMir,
+    quoteDesktopPromptInIm:
+      typeof raw?.quoteDesktopPromptInIm === 'boolean'
+        ? raw.quoteDesktopPromptInIm
+        : DEFAULT_REMOTE_CONFIG.quoteDesktopPromptInIm
   }
 }
 
@@ -130,7 +135,11 @@ function saveConfig(patch: Partial<RemoteConfig>): RemoteConfig {
       patch.sessionStartPolicy === 'new' || patch.sessionStartPolicy === 'latest'
         ? patch.sessionStartPolicy
         : current.sessionStartPolicy,
-    launchIntoMir: typeof patch.launchIntoMir === 'boolean' ? patch.launchIntoMir : current.launchIntoMir
+    launchIntoMir: typeof patch.launchIntoMir === 'boolean' ? patch.launchIntoMir : current.launchIntoMir,
+    quoteDesktopPromptInIm:
+      typeof patch.quoteDesktopPromptInIm === 'boolean'
+        ? patch.quoteDesktopPromptInIm
+        : current.quoteDesktopPromptInIm
   }
   getStore().set(STORE_CONFIG_KEY, next)
   emitRemoteEvent({ type: 'config-updated', config: next })
@@ -718,15 +727,17 @@ function onAcpEvent(event: AcpEvent): void {
       )
       return
     }
+    const quoteEnabled = loadConfig().quoteDesktopPromptInIm
     if (event.error) {
-      const errText = `❌ 本轮出错：${event.error}`
+      const errText = formatImReplyWithDesktopQuote(`❌ 本轮出错：${event.error}`, event, quoteEnabled)
       void qqBot.sendText(errText).catch((err) => logRemoteSendWarn('QQ', err))
       void feishuBot.sendText(errText).catch((err) => logRemoteSendWarn('飞书', err))
       void wechatClaw.sendText(errText).catch((err) => logRemoteSendWarn('微信', err))
     } else if (reply.trim()) {
-      void qqBot.sendText(reply).catch((err) => logRemoteSendWarn('QQ', err))
-      void feishuBot.sendText(reply).catch((err) => logRemoteSendWarn('飞书', err))
-      void wechatClaw.sendText(reply).catch((err) => logRemoteSendWarn('微信', err))
+      const imReply = formatImReplyWithDesktopQuote(reply, event, quoteEnabled)
+      void qqBot.sendText(imReply).catch((err) => logRemoteSendWarn('QQ', err))
+      void feishuBot.sendText(imReply).catch((err) => logRemoteSendWarn('飞书', err))
+      void wechatClaw.sendText(imReply).catch((err) => logRemoteSendWarn('微信', err))
     }
     return
   }
