@@ -980,6 +980,8 @@
     "statusError": "Error",
     "statusIdle": "Disconnected",
     "policyTitle": "Session & Security Policy",
+    "quoteDesktopPromptLabel": "Quote desktop prompt in IM replies",
+    "quoteDesktopPromptHint": "Prepend a brief quote of the desktop user prompt to replies pushed to QQ / Feishu / WeChat IM channels (does not affect desktop panel or Web console)",
     "cmdsTitle": "Remote Slash Commands",
     "sessionOriginUser": "Manual",
     "sessionOriginUserTitle": "Created manually by you"

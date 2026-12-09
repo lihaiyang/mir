@@ -493,6 +493,18 @@
           @change="updateConfig({ autoConnect: ($event.target as HTMLInputElement).checked })"
         />
       </div>
+
+      <div class="remote-row">
+        <div class="row-info">
+          <div class="row-label">{{ t('remote.quoteDesktopPromptLabel') }}</div>
+          <div class="row-hint">{{ t('remote.quoteDesktopPromptHint') }}</div>
+        </div>
+        <input
+          type="checkbox"
+          :checked="config.quoteDesktopPromptInIm"
+          @change="updateConfig({ quoteDesktopPromptInIm: ($event.target as HTMLInputElement).checked })"
+        />
+      </div>
     </div>
 
     <!-- 指令说明 -->

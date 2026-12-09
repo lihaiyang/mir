@@ -408,6 +408,7 @@ export type AcpEvent =
       wakeKind?: string
       taskId?: string
       hasRemoteInput?: boolean
+      desktopPromptPreview?: string
     }
   /** Agent 收到一条「对话中插话」并决定了怎么接 */
   | {

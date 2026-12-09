@@ -121,6 +121,8 @@ interface SessionRuntime {
   lastMeta?: AcpPromptMeta
   /** 当前活跃轮次是否混入过远程输入（例如忙时 steered/deferred 进来的远程用户输入） */
   activeTurnHasRemoteInput?: boolean
+  /** 当前活跃轮次收集到的桌面端用户提问摘要（用于在 IM 通道回复开头附加引用） */
+  activeTurnDesktopPrompts?: string[]
   /** 监控态字段 */
   runState: AgentRunState
   retryInfo?: AgentMonitorRetryInfo
@@ -638,8 +640,10 @@ function handleAgentExit(runtime: AgentRuntime, exit: AgentExit): void {
     const wasPrompting = session.prompting
     const turnMeta = session.lastMeta
     const turnHasRemoteInput = Boolean(session.activeTurnHasRemoteInput)
+    const desktopPromptPreview = mergeDesktopPromptPreviews(session.activeTurnDesktopPrompts)
     session.prompting = false
     session.activeTurnHasRemoteInput = false
+    session.activeTurnDesktopPrompts = []
     session.waitingPermission = false
     session.retryInfo = undefined
     session.currentTool = undefined
@@ -664,7 +668,8 @@ function handleAgentExit(runtime: AgentRuntime, exit: AgentExit): void {
         ...(turnMeta?.source ? { source: turnMeta.source } : {}),
         ...(turnMeta?.wakeKind ? { wakeKind: turnMeta.wakeKind } : {}),
         ...(turnMeta?.taskId ? { taskId: turnMeta.taskId } : {}),
-        ...(turnHasRemoteInput ? { hasRemoteInput: true } : {})
+        ...(turnHasRemoteInput ? { hasRemoteInput: true } : {}),
+        ...(desktopPromptPreview ? { desktopPromptPreview } : {})
       })
     }
   }
@@ -1261,6 +1266,12 @@ async function startRun(
   session.lastBlocks = blocks
   session.lastMeta = meta
   session.activeTurnHasRemoteInput = meta?.source === 'remote'
+  if (meta?.source === 'user') {
+    const preview = summarizeBlocksForQuote(blocks)
+    session.activeTurnDesktopPrompts = preview ? [preview] : []
+  } else {
+    session.activeTurnDesktopPrompts = []
+  }
   if (meta?.taskId) session.taskId = meta.taskId
   session.error = undefined
   session.retryInfo = undefined
@@ -1325,7 +1336,9 @@ async function startRun(
     scheduleAgentMonitorBroadcast(true)
     patchHistory(session.agentId, sessionId, { lastActiveAt: session.detail.updatedAt })
     const hasRemoteInput = Boolean(session.activeTurnHasRemoteInput)
+    const desktopPromptPreview = mergeDesktopPromptPreviews(session.activeTurnDesktopPrompts)
     session.activeTurnHasRemoteInput = false
+    session.activeTurnDesktopPrompts = []
     emitAcpEvent({
       type: 'prompt-end',
       sessionId,
@@ -1335,7 +1348,8 @@ async function startRun(
       ...(meta?.source ? { source: meta.source } : {}),
       ...(meta?.wakeKind ? { wakeKind: meta.wakeKind } : {}),
       ...(meta?.taskId ? { taskId: meta.taskId } : {}),
-      ...(hasRemoteInput ? { hasRemoteInput: true } : {})
+      ...(hasRemoteInput ? { hasRemoteInput: true } : {}),
+      ...(desktopPromptPreview ? { desktopPromptPreview } : {})
     })
     if (shouldGenerateTitle) {
       scheduleAutoTitleGeneration(session, firstUserPrompt, firstAssistantReply)
@@ -1346,7 +1360,9 @@ async function startRun(
     const durationMs = Math.max(0, Date.now() - startedAt)
     const errMsg = errorMessage(error)
     const hasRemoteInput = Boolean(session.activeTurnHasRemoteInput)
+    const desktopPromptPreview = mergeDesktopPromptPreviews(session.activeTurnDesktopPrompts)
     session.activeTurnHasRemoteInput = false
+    session.activeTurnDesktopPrompts = []
     session.prompting = false
     session.retryInfo = undefined
     session.currentTool = undefined
@@ -1362,12 +1378,14 @@ async function startRun(
       ...(meta?.source ? { source: meta.source } : {}),
       ...(meta?.wakeKind ? { wakeKind: meta.wakeKind } : {}),
       ...(meta?.taskId ? { taskId: meta.taskId } : {}),
-      ...(hasRemoteInput ? { hasRemoteInput: true } : {})
+      ...(hasRemoteInput ? { hasRemoteInput: true } : {}),
+      ...(desktopPromptPreview ? { desktopPromptPreview } : {})
     })
     throw error
   } finally {
     session.prompting = false
     session.activeTurnHasRemoteInput = false
+    session.activeTurnDesktopPrompts = []
     session.waitingPermission = false
     recomputeRunState(session)
     // 本轮收尾后统一在这里续跑，任何调用点都不会漏。
@@ -1506,6 +1524,15 @@ export async function submitInput(
     } else {
       if (meta?.source === 'remote') {
         session.activeTurnHasRemoteInput = true
+      } else if (
+        meta?.source === 'user' &&
+        (disposition === 'steered' || disposition === 'deferred' || disposition === 'queued')
+      ) {
+        const preview = summarizeBlocksForQuote(blocks)
+        if (preview) {
+          if (!session.activeTurnDesktopPrompts) session.activeTurnDesktopPrompts = []
+          session.activeTurnDesktopPrompts.push(preview)
+        }
       }
       if (meta?.source === 'assistant-wake' || meta?.source === 'worker-dispatch') {
         // 忙时被 steered/deferred 插入本轮时，仍发一个轻量 notice，让前端在当前/后续可见明确唤醒分隔，不致漏掉
@@ -1568,6 +1595,52 @@ function textOfBlocks(blocks: AcpPromptBlock[]): string {
     .map((b) => b.text)
     .join(' ')
     .trim()
+}
+
+const QUOTE_PREVIEW_MAX_CHARS = 120
+
+function truncateQuotePreview(str: string, maxChars = QUOTE_PREVIEW_MAX_CHARS): string {
+  const chars = Array.from(str)
+  if (chars.length <= maxChars) return str
+  return `${chars.slice(0, maxChars).join('')}…`
+}
+
+export function summarizeBlocksForQuote(blocks: AcpPromptBlock[]): string {
+  const text = blocks
+    .filter((b): b is Extract<AcpPromptBlock, { type: 'text' }> => b.type === 'text')
+    .map((b) => b.text)
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+
+  const imageCount = blocks.filter((b) => b.type === 'image').length
+  const imageTag = imageCount > 1 ? `[图片×${imageCount}]` : imageCount === 1 ? '[图片]' : ''
+
+  let summary = ''
+  if (text && imageTag) {
+    summary = `${text} ${imageTag}`
+  } else if (text) {
+    summary = text
+  } else if (imageTag) {
+    summary = imageTag
+  } else {
+    const resource = blocks.find(
+      (b): b is Extract<AcpPromptBlock, { type: 'resource_link' }> => b.type === 'resource_link'
+    )
+    if (resource) {
+      const name = resource.name?.trim()
+      summary = name ? `[文件: ${name}]` : '[附件]'
+    }
+  }
+
+  return summary ? truncateQuotePreview(summary) : ''
+}
+
+function mergeDesktopPromptPreviews(previews?: string[]): string {
+  if (!previews || previews.length === 0) return ''
+  const nonEmpty = previews.map((p) => p.trim()).filter(Boolean)
+  if (nonEmpty.length === 0) return ''
+  return truncateQuotePreview(nonEmpty.join(' / '))
 }
 
 const warnedOnce = new Set<string>()

@@ -520,6 +520,63 @@ async function run() {
     'maxChars below 200 should be clamped to 200'
   )
 
+  // 8. IM 回复引用桌面端用户消息格式化（formatImReplyWithDesktopQuote）
+  const imFormatMod = await import(pathToFileURL(bundle('src/main/remote/imFormat.ts', 'imFormat.mjs')).href)
+  const { formatImReplyWithDesktopQuote } = imFormatMod
+
+  assert(
+    formatImReplyWithDesktopQuote(
+      '好的，已帮你修复。',
+      { source: 'user', desktopPromptPreview: '帮我修一下登录页按钮样式' },
+      true
+    ) === '> [桌面端] 帮我修一下登录页按钮样式\n\n好的，已帮你修复。',
+    'enabled + user source + desktopPromptPreview should prepend desktop quote'
+  )
+  assert(
+    formatImReplyWithDesktopQuote(
+      '好的，已帮你修复。',
+      { source: 'user', desktopPromptPreview: '帮我修一下登录页按钮样式' },
+      false
+    ) === '好的，已帮你修复。',
+    'disabled should return body unchanged'
+  )
+  assert(
+    formatImReplyWithDesktopQuote(
+      '远程回复',
+      { source: 'remote', desktopPromptPreview: '不应附加' },
+      true
+    ) === '远程回复',
+    'source=remote should return body unchanged'
+  )
+  assert(
+    formatImReplyWithDesktopQuote(
+      '混合轮次回复',
+      { source: 'user', hasRemoteInput: true, desktopPromptPreview: '桌面消息' },
+      true
+    ) === '混合轮次回复',
+    'hasRemoteInput=true should return body unchanged'
+  )
+  assert(
+    formatImReplyWithDesktopQuote(
+      '唤醒回复',
+      { source: 'assistant-wake', desktopPromptPreview: '不应附加' },
+      true
+    ) === '唤醒回复',
+    'source=assistant-wake should return body unchanged'
+  )
+  assert(
+    formatImReplyWithDesktopQuote(
+      '派单回复',
+      { source: 'worker-dispatch', desktopPromptPreview: '不应附加' },
+      true
+    ) === '派单回复',
+    'source=worker-dispatch should return body unchanged'
+  )
+  assert(
+    formatImReplyWithDesktopQuote('无摘要回复', { source: 'user', desktopPromptPreview: '   ' }, true) === '无摘要回复',
+    'empty desktopPromptPreview should return body unchanged'
+  )
+
   console.log('✓ assistant-tasks-selftest passed all assertions!')
 }
 
