@@ -148,6 +148,8 @@ function pickScenario(messages) {
   }
   if (/authfail/i.test(text)) return 'authfail'
   if (/\bslow\b/i.test(text)) return 'slow'
+  if (/\bmax-tokens-test\b/i.test(text)) return 'max-tokens'
+  if (/\blong-replay-test\b/i.test(text)) return 'long-replay'
   if (/\bcompact-trigger\b/i.test(text)) return 'compact-trigger'
   if (/\btool\b/i.test(text)) return 'tool-first'
   return 'default'
@@ -230,6 +232,24 @@ async function playToolFollowup(writer) {
   await writer.frame(chunkFrame({}, 'stop'))
 }
 
+/** 长文本剧本：返回 >1500 字符的正文与推理，验证 session/load 回放不再截断到 800 */
+const LONG_REPLAY_BODY = `LONG_START_${'A'.repeat(1600)}_LONG_END`
+const LONG_REPLAY_REASONING = `REASON_START_${'R'.repeat(1200)}_REASON_END`
+
+async function playLongReplay(writer) {
+  await writer.frame(chunkFrame({ role: 'assistant', reasoning_content: LONG_REPLAY_REASONING }))
+  await writer.frame(chunkFrame({ content: LONG_REPLAY_BODY }))
+  await writer.frame(usageFrame(50, 400))
+  await writer.frame(chunkFrame({}, 'stop'))
+}
+
+/** 达到 max_tokens 剧本：finish_reason = 'length'，验证 agent 透传 stopReason: 'max_tokens' */
+async function playMaxTokens(writer) {
+  await writer.frame(chunkFrame({ role: 'assistant', content: 'Truncated output due to length limit.' }))
+  await writer.frame(usageFrame(40, 2048))
+  await writer.frame(chunkFrame({}, 'length'))
+}
+
 /** 慢剧本：40 帧 × 60ms，用于验证 cancel */
 async function playSlow(writer) {
   for (let index = 1; index <= SLOW_FRAME_COUNT; index += 1) {
@@ -291,6 +311,8 @@ async function startFakeLlmServer() {
       if (scenario === 'slow') await playSlow(writer)
       else if (scenario === 'tool-first') await playToolFirst(writer)
       else if (scenario === 'tool-followup') await playToolFollowup(writer)
+      else if (scenario === 'long-replay') await playLongReplay(writer)
+      else if (scenario === 'max-tokens') await playMaxTokens(writer)
       else if (scenario === 'compact-trigger') await playCompactTrigger(writer)
       else if (scenario === 'compact-summary') await playCompactSummary(writer)
       else await playDefault(writer)
@@ -678,6 +700,24 @@ async function main() {
     check('非法 thought_level 返回 JSON-RPC error', Boolean(invalidConfigError), '未抛错')
     checkEqual('非法 thought_level error.code === -32602', errorCode(invalidConfigError), -32602)
 
+    /* -------------------- 6.5 长文本回放 & max_tokens 透传 ---------- */
+    section('6.5 长文本 & max_tokens 透传')
+    agent.client.reset()
+    const longPromptResult = await withTimeout(
+      agent.connection.prompt({ sessionId, prompt: [{ type: 'text', text: `long-replay-test ${'U'.repeat(1200)}` }] }),
+      15_000,
+      'long-replay prompt'
+    )
+    checkEqual('长文本轮 stopReason === "end_turn"', longPromptResult?.stopReason, 'end_turn')
+
+    agent.client.reset()
+    const maxTokensResult = await withTimeout(
+      agent.connection.prompt({ sessionId, prompt: [{ type: 'text', text: 'please run max-tokens-test' }] }),
+      15_000,
+      'max-tokens prompt'
+    )
+    checkEqual('finish_reason=length 时透传 stopReason === "max_tokens"', maxTokensResult?.stopReason, 'max_tokens')
+
     /* -------------------- 7. session/list + session/load ------------ */
     section('7. session/list + session/load')
     const list = await withTimeout(agent.connection.listSessions({ cwd: repoRoot }), 10_000, 'listSessions')
@@ -697,6 +737,33 @@ async function main() {
     check('session/load 响应不含 sessionId（协议约定）', !('sessionId' in (loaded ?? {})))
     check('session/load 回放 user_message_chunk', agent.client.ofKind('user_message_chunk').length >= 1)
     check('session/load 回放 agent_message_chunk', agent.client.ofKind('agent_message_chunk').length >= 1)
+    const replayedUserTexts = agent.client
+      .ofKind('user_message_chunk')
+      .map((entry) => entry.update?.content?.text ?? '')
+      .join('\n')
+    const replayedAgentTexts = agent.client
+      .ofKind('agent_message_chunk')
+      .map((entry) => entry.update?.content?.text ?? '')
+      .join('\n')
+    const replayedThoughtTexts = agent.client
+      .ofKind('agent_thought_chunk')
+      .map((entry) => entry.update?.content?.text ?? '')
+      .join('\n')
+    check(
+      'session/load 回放完整保留 >800 字符 user 原文',
+      replayedUserTexts.includes('U'.repeat(1200)),
+      `user length=${replayedUserTexts.length}`
+    )
+    check(
+      'session/load 回放完整保留 >800 字符 assistant 原文',
+      replayedAgentTexts.includes(LONG_REPLAY_BODY),
+      `agent length=${replayedAgentTexts.length}`
+    )
+    check(
+      'session/load 回放完整保留 >800 字符 reasoning 原文',
+      replayedThoughtTexts.includes(LONG_REPLAY_REASONING),
+      `thought length=${replayedThoughtTexts.length}`
+    )
 
     // 回归：重启后工具调用卡片不能丢（Pi 内核的 tool 调用不进 messages，靠 toolHistory 回放）
     const replayedTools = agent.client.ofKind('tool_call')

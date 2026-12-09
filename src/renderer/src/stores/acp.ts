@@ -69,6 +69,8 @@ export interface AgentChatItem {
   streaming: boolean
   /** 来自 session/load 回放的消息：呈现层不要对它们播放入场动画 */
   replay?: boolean
+  /** 模型是否因达到 max_tokens / length 上限而截断本条回复 */
+  maxTokensTruncated?: boolean
 }
 export interface ThoughtChatItem {
   kind: 'thought'
@@ -403,6 +405,9 @@ export const useAcpStore = defineStore('acp', () => {
         if (event.session.status === 'loading') {
           replayingSessions.add(event.session.sessionId)
           state.loading = true
+          // 无论是由前端 loadSession 还是由主进程（如 switchRemoteSession / 助理恢复）触发的 load，
+          // 都提前异步读取本地持久化快照，确保回放完成后可比对并保留更完整的一方。
+          void ensureReplayLocalSnapshot(event.session.sessionId)
         }
         break
       }
@@ -416,6 +421,8 @@ export const useAcpStore = defineStore('acp', () => {
           replayingSessions.delete(event.sessionId)
           state.loading = false
           finishStreaming(state)
+          const replayedCount = state.items.length
+          void reconcileReplayedItemsWithLocal(event.sessionId, replayedCount)
         }
         break
       }
@@ -540,7 +547,21 @@ export const useAcpStore = defineStore('acp', () => {
             lastTurn: turnMetrics
           }
           if (event.error) pushNotice(state, 'error', event.error)
-          else if (event.stopReason && event.stopReason !== 'end_turn') {
+          else if (event.stopReason === 'max_tokens') {
+            let markedAgent = false
+            for (let i = state.items.length - 1; i >= 0; i -= 1) {
+              const item = state.items[i]
+              if (item.kind === 'agent') {
+                item.maxTokensTruncated = true
+                markedAgent = true
+                break
+              }
+              if (item.kind === 'user') break
+            }
+            if (!markedAgent) {
+              pushNotice(state, 'warn', i18n.global.t('acp.notice.maxTokensTruncated'))
+            }
+          } else if (event.stopReason && event.stopReason !== 'end_turn') {
             pushNotice(
               state,
               'info',
@@ -662,10 +683,13 @@ export const useAcpStore = defineStore('acp', () => {
   const saveTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
   function scheduleSaveChat(sessionId: string): void {
+    // 会话仍在 session/load 回放或本地快照对齐期间，绝不把半成品回放覆盖到本地 acp-chats 全文
+    if (replayingSessions.has(sessionId) || reconcilingReplaySessions.has(sessionId)) return
     const existing = saveTimers.get(sessionId)
     if (existing) clearTimeout(existing)
     const timer = setTimeout(() => {
       saveTimers.delete(sessionId)
+      if (replayingSessions.has(sessionId) || reconcilingReplaySessions.has(sessionId)) return
       const state = sessions.value[sessionId]
       if (!state || state.items.length === 0) return
       void window.electronAPI.acpSaveChatItems({
@@ -809,11 +833,108 @@ export const useAcpStore = defineStore('acp', () => {
 
   /** 正在做 session/load 回放的会话；回放产生的消息会打上 replay 标记 */
   const replayingSessions = new Set<string>()
+  /** 回放已结束、但正在等待本地快照对齐的会话（期间禁止 scheduleSaveChat 写盘） */
+  const reconcilingReplaySessions = new Set<string>()
+  /** 正在/刚完成回放的会话对应的本地全文快照读取 Promise（覆盖主进程直接触发 loadSession 的路径） */
+  const replayLocalSnapshots = new Map<string, Promise<ChatItem[] | null>>()
 
-  function countToolItems(items: ChatItem[]): number {
-    let count = 0
-    for (const item of items) if (item.kind === 'tool') count += 1
-    return count
+  interface ChatItemsCompleteness {
+    messageCount: number
+    toolCount: number
+    totalChars: number
+  }
+
+  function measureChatItems(items: ChatItem[]): ChatItemsCompleteness {
+    let messageCount = 0
+    let toolCount = 0
+    let totalChars = 0
+    for (const item of items) {
+      if (item.kind === 'user' || item.kind === 'agent' || item.kind === 'thought') {
+        messageCount += 1
+        totalChars += item.text.length
+      } else if (item.kind === 'tool') {
+        toolCount += 1
+        const content = item.toolCall?.content
+        if (Array.isArray(content)) {
+          for (const block of content) {
+            if (block && block.type === 'content' && block.content?.type === 'text' && typeof block.content.text === 'string') {
+              totalChars += block.content.text.length
+            }
+          }
+        }
+      }
+    }
+    return { messageCount, toolCount, totalChars }
+  }
+
+  /**
+   * 判断是否应优先保留本地 acp-chats 快照，避免用截断/残缺的 Agent 回放覆盖更完整的本地记录。
+   * 规则：本地快照非空，且工具数、消息数均未少于回放，且总字符数 >= 回放总字符数时，优先保留本地全文。
+   */
+  function shouldPreferLocalSnapshot(localSnapshot: ChatItem[], replayedItems: ChatItem[]): boolean {
+    if (localSnapshot.length === 0) return false
+    if (replayedItems.length === 0) return true
+    const local = measureChatItems(localSnapshot)
+    const replayed = measureChatItems(replayedItems)
+    if (local.toolCount > replayed.toolCount && local.messageCount >= replayed.messageCount) {
+      return true
+    }
+    return (
+      local.messageCount >= replayed.messageCount &&
+      local.toolCount >= replayed.toolCount &&
+      local.totalChars >= replayed.totalChars
+    )
+  }
+
+  function ensureReplayLocalSnapshot(sessionId: string): Promise<ChatItem[] | null> {
+    const existing = replayLocalSnapshots.get(sessionId)
+    if (existing) return existing
+    const promise = (async (): Promise<ChatItem[] | null> => {
+      try {
+        const saved = await window.electronAPI.acpLoadChatItems(sessionId)
+        if (saved && Array.isArray(saved.items) && saved.items.length > 0) {
+          return normalizeReplayedItems(
+            saved.items.map((item) => ({
+              ...(item as unknown as ChatItem),
+              replay: true
+            }))
+          )
+        }
+      } catch {
+        // 读不到就按 Agent 回放为准
+      }
+      return null
+    })()
+    replayLocalSnapshots.set(sessionId, promise)
+    return promise
+  }
+
+  async function reconcileReplayedItemsWithLocal(sessionId: string, replayedCount: number): Promise<void> {
+    const snapshotPromise = replayLocalSnapshots.get(sessionId) ?? ensureReplayLocalSnapshot(sessionId)
+    reconcilingReplaySessions.add(sessionId)
+    try {
+      const localSnapshot = await snapshotPromise
+      const state = sessions.value[sessionId]
+      if (!state) return
+      // 只把回放结束时已存在的回放前缀与本地快照比对，保留回放结束后新追加的非回放消息
+      const boundary = Math.min(replayedCount, state.items.length)
+      const replayedPrefix = state.items.slice(0, boundary)
+      const liveSuffix = state.items.slice(boundary)
+      if (localSnapshot && shouldPreferLocalSnapshot(localSnapshot, replayedPrefix)) {
+        state.items = liveSuffix.length > 0 ? [...localSnapshot, ...liveSuffix] : localSnapshot
+        finishStreaming(state)
+      }
+    } finally {
+      reconcilingReplaySessions.delete(sessionId)
+      if (replayLocalSnapshots.get(sessionId) === snapshotPromise) {
+        replayLocalSnapshots.delete(sessionId)
+      }
+      // 若对齐期间已有新消息产生，对齐完成后补一次持久化
+      const state = sessions.value[sessionId]
+      if (state && state.items.length > replayedCount) {
+        scheduleSaveChat(sessionId)
+      }
+    }
   }
 
   function applyUpdate(sessionId: string, update: SessionUpdate): void {
@@ -1109,21 +1230,8 @@ export const useAcpStore = defineStore('acp', () => {
     const placeholder = placeholderSession(sessionId)
     placeholder.loading = true
     replayingSessions.add(sessionId)
-    // 本地聊天记录可能比 Agent 回放更完整（老会话的磁盘历史里没有工具卡片），先留一份快照
-    let localSnapshot: ChatItem[] | null = null
-    try {
-      const saved = await window.electronAPI.acpLoadChatItems(sessionId)
-      if (saved && Array.isArray(saved.items) && saved.items.length > 0) {
-        localSnapshot = normalizeReplayedItems(
-          saved.items.map((item) => ({
-            ...(item as unknown as ChatItem),
-            replay: true
-          }))
-        )
-      }
-    } catch {
-      // 读不到就按 Agent 回放为准
-    }
+    // 本地聊天记录可能比 Agent 回放更完整（老会话无工具卡片、或历史曾被截断），先留一份快照
+    const localSnapshot = await ensureReplayLocalSnapshot(sessionId)
     const tab = await openChatTab(sessionId)
     try {
       const detail = await window.electronAPI.acpLoadSession(agentId, sessionId, cwd ?? defaultCwd())
@@ -1131,8 +1239,8 @@ export const useAcpStore = defineStore('acp', () => {
       placeholder.loading = false
       // 回放出来的消息不会收到 prompt-end，这里补一次收尾，避免最后一个气泡一直停在「输出中」
       finishStreaming(placeholder)
-      // Agent 回放丢了工具卡片（老会话 / 磁盘历史不完整）时，用本地完整记录顶上
-      if (localSnapshot && countToolItems(localSnapshot) > countToolItems(placeholder.items)) {
+      // 本地全文不逊于回放结果时优先保留本地全文，绝不用更短的回放覆盖本地记录
+      if (localSnapshot && shouldPreferLocalSnapshot(localSnapshot, placeholder.items)) {
         placeholder.items = localSnapshot
         finishStreaming(placeholder)
       }
@@ -1152,6 +1260,7 @@ export const useAcpStore = defineStore('acp', () => {
       throw e
     } finally {
       replayingSessions.delete(sessionId)
+      replayLocalSnapshots.delete(sessionId)
     }
   }
 

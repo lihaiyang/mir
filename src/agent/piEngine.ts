@@ -99,6 +99,8 @@ export interface PiTurnResult {
   text: string
   reasoning: string
   cancelled: boolean
+  /** 本轮最终回复是否因达到 max_tokens / length 上限而被截断 */
+  maxTokensTruncated?: boolean
   errorMessage?: string
 }
 
@@ -593,6 +595,7 @@ export class PiSessionEngine {
     let fullReasoning = ''
     let errorMessage: string | undefined
     let aborted = false
+    let maxTokensTruncated = false
     let compactedThisTurn = false
     let hasProgress = false
     let retryStateActive = false
@@ -655,6 +658,12 @@ export class PiSessionEngine {
           if (msg.stopReason === 'error' && msg.errorMessage) {
             errorMessage = msg.errorMessage
           }
+          if (msg.stopReason === 'length' || msg.stopReason === 'max_tokens') {
+            maxTokensTruncated = true
+          } else if (msg.stopReason === 'stop') {
+            // 后续 assistant turn（如 compact-and-retry 或工具续跑后）正常结束时清掉之前的截断标记
+            maxTokensTruncated = false
+          }
         }
         return
       }
@@ -702,6 +711,7 @@ export class PiSessionEngine {
       for (;;) {
         errorMessage = undefined
         aborted = false
+        maxTokensTruncated = false
 
         const promptText =
           l2Attempt > 0 && hasProgress
@@ -783,6 +793,7 @@ export class PiSessionEngine {
         text: fullText,
         reasoning: fullReasoning,
         cancelled: aborted,
+        maxTokensTruncated,
         errorMessage
       }
     } finally {

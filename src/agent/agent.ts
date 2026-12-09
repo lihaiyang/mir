@@ -486,10 +486,10 @@ function abortOutcome(signal: AbortSignal): Promise<null> {
   })
 }
 
-function replayText(value: string | undefined): string {
+function replayText(value: string | undefined, limit = REPLAY_MESSAGE_LIMIT): string {
   if (typeof value !== 'string') return ''
   if (!value.trim()) return ''
-  return value.length > REPLAY_MESSAGE_LIMIT ? `${value.slice(0, REPLAY_MESSAGE_LIMIT)}…` : value
+  return value.length > limit ? `${value.slice(0, limit)}…` : value
 }
 
 /* ------------------------------ HarnessAgent ---------------------------- */
@@ -921,7 +921,13 @@ export class HarnessAgent implements Agent {
       const engine = this.ensurePiEngine(session)
       await engine.setOneAtATime(true)
       const sysPrompt = String(this.systemMessage(session, config).content ?? '')
-      const abortPromise = new Promise<{ cancelled: true; text: string; reasoning: string; errorMessage?: string }>((resolve) => {
+      const abortPromise = new Promise<{
+        cancelled: true
+        text: string
+        reasoning: string
+        maxTokensTruncated?: boolean
+        errorMessage?: string
+      }>((resolve) => {
         if (signal.aborted) {
           resolve({ cancelled: true, text: '', reasoning: '' })
           return
@@ -962,7 +968,10 @@ export class HarnessAgent implements Agent {
       session.updatedAt = Date.now()
       await this.persist(session)
       await this.emitUsage(session, config)
-      return { stopReason: 'end_turn', usage: promptUsage(turnUsage) }
+      return {
+        stopReason: result.maxTokensTruncated ? 'max_tokens' : 'end_turn',
+        usage: promptUsage(turnUsage)
+      }
     } catch (error) {
       if (error instanceof RequestError) throw error
       if (isCancellation(error, signal)) {
@@ -1494,7 +1503,8 @@ export class HarnessAgent implements Agent {
 
   /**
    * 回放历史：user / assistant 文本 / 推理 / 工具卡片各发一条 chunk。
-   * 单条截断到 REPLAY_MESSAGE_LIMIT，避免一次 load 灌出几 MB 的 JSON 行。
+   * 普通消息保留完整原文（仅按 REPLAY_MESSAGE_LIMIT 做 OOM 安全兜底）；
+   * 工具输出按 TOOL_HISTORY_OUTPUT_LIMIT 做保护上限。
    *
    * 工具卡片（toolHistory）按 anchor 插回对应位置：anchor === i 的调用发生在
    * messages[i - 1] 之后，所以要先把它发完再发 messages[i]。
@@ -1516,7 +1526,7 @@ export class HarnessAgent implements Agent {
       if (!bucket) return
       for (const call of bucket) {
         toolIndex += 1
-        const output = replayText(call.output)
+        const output = replayText(call.output, TOOL_HISTORY_OUTPUT_LIMIT)
         await this.emit(session, {
           sessionUpdate: 'tool_call',
           toolCallId: `history-tool-${toolIndex}`,
@@ -1566,7 +1576,7 @@ export class HarnessAgent implements Agent {
         } else if (message.role === 'tool') {
           // 旧格式（未迁移到 Pi 内核前写入的会话）里的 tool 消息
           toolIndex += 1
-          const text = replayText(message.content)
+          const text = replayText(message.content, TOOL_HISTORY_OUTPUT_LIMIT)
           const toolName = (message.toolName ?? '').trim()
           await this.emit(session, {
             sessionUpdate: 'tool_call',

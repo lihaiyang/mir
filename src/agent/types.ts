@@ -223,8 +223,8 @@ export interface TurnUsage {
 /** 工具结果回传给模型时的最大字符数 */
 export const TOOL_OUTPUT_LIMIT = 20_000
 
-/** 单条消息展示前的截断长度（历史回放用） */
-export const REPLAY_MESSAGE_LIMIT = 800
+/** 单条普通消息（user / assistant / reasoning）历史回放时的安全兜底上限（与前端展示上限对齐，避免 OOM） */
+export const REPLAY_MESSAGE_LIMIT = 200_000
 
 /** 系统提示词里注入的工作目录说明 */
 export function workingDirectoryNote(cwd: string): string {
