@@ -43,6 +43,7 @@ import {
 } from '../acp/sessionManager'
 import { FeishuBotService, type FeishuBotCreds, type FeishuInboundMessage } from './feishuBot'
 import { QqBotService, type QqBotCreds, type QqInboundMessage } from './qqBot'
+import { isInternalWorkerCoordinationTurn } from './turnFilter'
 import { WebConsoleService } from './webConsole'
 import { WechatClawService, type WechatClawCreds, type WechatInboundMessage } from './wechatClaw'
 
@@ -585,7 +586,9 @@ async function handleRemoteInbound(rawText: string, channel: RemoteChannelAdapte
     channel.beginTyping?.()
 
     // 远程通道默认严格 FIFO 排队，绝不在半路强行插话/打断 Mir 本体当前轮次
-    const result = await submitInput(sessionId, [{ type: 'text', text }], 'defer')
+    const result = await submitInput(sessionId, [{ type: 'text', text }], 'defer', undefined, {
+      source: 'remote'
+    })
     if (result.disposition !== 'started') {
       const note = result.note ?? '已收到，Mir 正在处理手头任务，完成后按顺序处理你的消息。'
       void channel.reply(`⏳ ${note}`).catch(() => {})
@@ -651,6 +654,12 @@ function onAcpEvent(event: AcpEvent): void {
     qqBot.stopAllTyping()
     const reply = bufferedText.get(event.sessionId) ?? ''
     bufferedText.delete(event.sessionId)
+    if (isInternalWorkerCoordinationTurn(event)) {
+      console.debug(
+        `[remote] skip pushing internal worker turn to IM channels (source=${event.source}, wakeKind=${event.wakeKind ?? 'none'}, taskId=${event.taskId ?? 'none'})`
+      )
+      return
+    }
     if (event.error) {
       const errText = `❌ 本轮出错：${event.error}`
       void qqBot.sendText(errText).catch(() => {})

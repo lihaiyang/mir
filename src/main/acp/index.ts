@@ -18,6 +18,7 @@ import type {
   AcpPermissionRequest,
   AcpPersistedChatItem,
   AcpPromptBlock,
+  AcpPromptMeta,
   AcpRegistryAgent,
   AcpRemoteSession,
   AcpSessionDetail,
@@ -177,9 +178,12 @@ export function registerAcpIpc(): void {
     'acp:send-prompt',
     (
       _event,
-      params: { sessionId?: string, blocks?: AcpPromptBlock[] } | undefined
+      params: { sessionId?: string; blocks?: AcpPromptBlock[]; meta?: AcpPromptMeta } | undefined
     ): Promise<{ stopReason: string }> =>
-      sendPrompt(requireSessionId(params), params?.blocks ?? [])
+      sendPrompt(requireSessionId(params), params?.blocks ?? [], {
+        source: 'user',
+        ...params?.meta
+      })
   )
 
   ipcMain.handle('acp:cancel-prompt', (_event, sessionId: string): Promise<void> =>
@@ -193,9 +197,20 @@ export function registerAcpIpc(): void {
     'acp:submit-input',
     (
       _event,
-      params: { sessionId?: string; blocks?: AcpPromptBlock[]; mode?: AcpInputMode; inputId?: string } | undefined
+      params:
+        | { sessionId?: string; blocks?: AcpPromptBlock[]; mode?: AcpInputMode; inputId?: string; meta?: AcpPromptMeta }
+        | undefined
     ): Promise<AcpSubmitInputResult> =>
-      submitInput(requireSessionId(params), params?.blocks ?? [], params?.mode ?? 'auto', params?.inputId)
+      submitInput(
+        requireSessionId(params),
+        params?.blocks ?? [],
+        params?.mode ?? 'auto',
+        params?.inputId,
+        {
+          source: 'user',
+          ...params?.meta
+        }
+      )
   )
 
   ipcMain.handle(

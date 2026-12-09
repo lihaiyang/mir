@@ -35,7 +35,7 @@ import {
   isSessionPrompting,
   sendPrompt as sendAcpPrompt
 } from '../acp/sessionManager'
-import { ensurePrimaryAssistantSession, getActiveAssistantSessionId, sendRemoteNotice } from '../remote/gateway'
+import { ensurePrimaryAssistantSession, getActiveAssistantSessionId } from '../remote/gateway'
 import { AssistantOutbox, OUTBOX_TICK_MS, type OutboxEntry } from './outbox'
 import { isTerminalStatus, MAX_RECOVERY_ATTEMPTS, TaskStore, TaskStoreError } from './taskStore'
 
@@ -670,8 +670,7 @@ async function doPumpOutbox(): Promise<void> {
 
 async function deliverEntry(entry: OutboxEntry, s: TaskStore): Promise<'ok' | 'defer'> {
   if (entry.kind === 'remote_notice') {
-    const text = String(entry.payload.text ?? '')
-    if (text) sendRemoteNotice(text)
+    // 兼容历史遗留 outbox 记录：不再向远程通道广播内部任务通知，直接消费掉
     return 'ok'
   }
 
@@ -957,17 +956,12 @@ export async function dispatchAssistantTask(params: DispatchTaskParams): Promise
     }
   })
 
-  // 5. 副作用通知入队（桌面 Toast + 远程通道同步）
+  // 5. 副作用通知入队（仅桌面 Toast，不向 QQ/飞书/微信等远程通道广播内部派发回执）
   const note = params.note?.trim() || `已派发给 ${targetAgentId}（${targetSessionId.slice(0, 10)}）：${updated.goal}`
   o.enqueue({
     kind: 'desktop_toast',
     dedupeKey: `toast:${taskId}:${requestId}`,
     payload: { text: note, level: 'info' }
-  })
-  o.enqueue({
-    kind: 'remote_notice',
-    dedupeKey: `remote:${taskId}:${requestId}`,
-    payload: { text: `📌 ${note}` }
   })
   void pumpOutbox('dispatch')
 
