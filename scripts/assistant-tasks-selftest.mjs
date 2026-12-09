@@ -265,31 +265,93 @@ async function run() {
 
   // 8. 远程通道内部 Worker 协作过滤与派发回执 remote_notice 移除校验
   const turnFilterMod = await import(pathToFileURL(bundle('src/main/remote/turnFilter.ts', 'turnFilter.mjs')).href)
-  const { isInternalWorkerCoordinationTurn } = turnFilterMod
+  const { isInternalWorkerCoordinationTurn, matchesRemoteToolName, isUserDecisionToolCall } = turnFilterMod
 
-  // 8.1 Worker 内部协作唤醒轮次应被拦截（不推送 QQ/飞书/微信）
+  // 8.0 辅助函数：matchesRemoteToolName & isUserDecisionToolCall
   assert(
-    isInternalWorkerCoordinationTurn({ source: 'assistant-wake', wakeKind: 'worker_idle' }) === true,
-    'assistant-wake/worker_idle should be treated as internal worker coordination turn'
+    matchesRemoteToolName('mir_task_dispatch', 'mir_task_dispatch') === true &&
+      matchesRemoteToolName('mcp__mir-ide__mir_task_dispatch', 'mir_task_dispatch') === true &&
+      matchesRemoteToolName('mir_task_dispatch · 派发任务', 'mir_task_dispatch') === true &&
+      matchesRemoteToolName('mcp__mir-ide__mir_task_dispatch · 派发实现', 'mir_task_dispatch') === true &&
+      matchesRemoteToolName('mcp__mir-ide__mir_task', 'mir_task_dispatch') === false,
+    'matchesRemoteToolName should match tool name variants accurately'
   )
   assert(
-    isInternalWorkerCoordinationTurn({ source: 'assistant-wake', wakeKind: 'queue_wake' }) === true,
-    'assistant-wake/queue_wake should be treated as internal worker coordination turn'
+    isUserDecisionToolCall('mcp__mir-ide__mir_task', { status: 'blocked' }) === true &&
+      isUserDecisionToolCall('mir_task', { waitingOn: 'user' }) === true &&
+      isUserDecisionToolCall('mir_task · 更新状态', { waitingOn: 'approval' }) === true &&
+      isUserDecisionToolCall('mir_task', { attention: { kind: 'decision', question: '选方案 A？' } }) === true &&
+      isUserDecisionToolCall('mir_task', { status: 'working', waitingOn: 'worker' }) === false &&
+      isUserDecisionToolCall('mir_task_dispatch', { status: 'blocked' }) === false,
+    'isUserDecisionToolCall should detect user/approval/blocked/attention decisions'
+  )
+
+  // 8.1 纯后台中间调度（assistant-wake + calledTaskDispatch: true）与 worker-dispatch 应静音
+  assert(
+    isInternalWorkerCoordinationTurn(
+      { source: 'assistant-wake', wakeKind: 'worker_idle' },
+      { calledTaskDispatch: true }
+    ) === true,
+    'assistant-wake/worker_idle with calledTaskDispatch=true should be muted'
   )
   assert(
-    isInternalWorkerCoordinationTurn({ source: 'assistant-wake', wakeKind: 'dispatch_failed' }) === true,
-    'assistant-wake/dispatch_failed should be treated as internal worker coordination turn'
+    isInternalWorkerCoordinationTurn(
+      { source: 'assistant-wake', wakeKind: 'queue_wake' },
+      { calledTaskDispatch: true }
+    ) === true,
+    'assistant-wake/queue_wake with calledTaskDispatch=true should be muted'
   )
   assert(
-    isInternalWorkerCoordinationTurn({ source: 'assistant-wake' }) === true,
-    'assistant-wake without wakeKind should be treated as internal worker coordination turn'
+    isInternalWorkerCoordinationTurn(
+      { source: 'assistant-wake', wakeKind: 'dispatch_failed' },
+      { calledTaskDispatch: true }
+    ) === true,
+    'assistant-wake/dispatch_failed with calledTaskDispatch=true should be muted'
+  )
+  assert(
+    isInternalWorkerCoordinationTurn({ source: 'assistant-wake' }, { calledTaskDispatch: true }) === true,
+    'assistant-wake without wakeKind and calledTaskDispatch=true should be muted'
   )
   assert(
     isInternalWorkerCoordinationTurn({ source: 'worker-dispatch' }) === true,
     'worker-dispatch should be treated as internal worker coordination turn'
   )
 
-  // 8.2 用户直接对话、混入远程输入的轮次、定时任务/Webhook 唤醒必须放行
+  // 8.2 最终正式汇报（assistant-wake + calledTaskDispatch: false / 省略）、需用户决策、出错、queue_blocked 必须放行
+  assert(
+    isInternalWorkerCoordinationTurn(
+      { source: 'assistant-wake', wakeKind: 'worker_idle' },
+      { calledTaskDispatch: false }
+    ) === false,
+    'assistant-wake final report (calledTaskDispatch=false) must be pushed to IM channels'
+  )
+  assert(
+    isInternalWorkerCoordinationTurn({ source: 'assistant-wake', wakeKind: 'worker_idle' }) === false,
+    'assistant-wake without activity (no dispatch) must be pushed to IM channels'
+  )
+  assert(
+    isInternalWorkerCoordinationTurn(
+      { source: 'assistant-wake', wakeKind: 'worker_idle' },
+      { calledTaskDispatch: true, hasUserDecision: true }
+    ) === false,
+    'assistant-wake with calledTaskDispatch=true and hasUserDecision=true must be pushed'
+  )
+  assert(
+    isInternalWorkerCoordinationTurn(
+      { source: 'assistant-wake', wakeKind: 'worker_idle', error: 'API timeout' },
+      { calledTaskDispatch: true }
+    ) === false,
+    'assistant-wake with error must be pushed'
+  )
+  assert(
+    isInternalWorkerCoordinationTurn(
+      { source: 'assistant-wake', wakeKind: 'queue_blocked' },
+      { calledTaskDispatch: true }
+    ) === false,
+    'assistant-wake with wakeKind=queue_blocked must be pushed'
+  )
+
+  // 8.3 用户直接对话、混入远程输入的轮次、定时任务/Webhook 唤醒必须放行
   assert(
     isInternalWorkerCoordinationTurn({ source: 'user' }) === false,
     'user turn should not be filtered'
@@ -303,15 +365,24 @@ async function run() {
     'turn without source should not be filtered'
   )
   assert(
-    isInternalWorkerCoordinationTurn({ source: 'assistant-wake', wakeKind: 'worker_idle', hasRemoteInput: true }) === false,
+    isInternalWorkerCoordinationTurn(
+      { source: 'assistant-wake', wakeKind: 'worker_idle', hasRemoteInput: true },
+      { calledTaskDispatch: true }
+    ) === false,
     'worker wake turn with mixed-in remote input must not be filtered'
   )
   assert(
-    isInternalWorkerCoordinationTurn({ source: 'assistant-wake', wakeKind: 'schedule_trigger' }) === false,
+    isInternalWorkerCoordinationTurn(
+      { source: 'assistant-wake', wakeKind: 'schedule_trigger' },
+      { calledTaskDispatch: true }
+    ) === false,
     'schedule_trigger wake turn must not be filtered'
   )
   assert(
-    isInternalWorkerCoordinationTurn({ source: 'assistant-wake', wakeKind: 'schedule_webhook' }) === false,
+    isInternalWorkerCoordinationTurn(
+      { source: 'assistant-wake', wakeKind: 'schedule_webhook' },
+      { calledTaskDispatch: true }
+    ) === false,
     'schedule_webhook wake turn must not be filtered'
   )
 
