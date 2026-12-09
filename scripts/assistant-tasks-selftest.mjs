@@ -10,7 +10,7 @@
  * 5. 长期记忆预算守卫（字符/条数超限拒绝）
  */
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -18,7 +18,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const workDir = mkdtempSync(join(tmpdir(), 'mir-assistant-tasks-test-'))
 
-function bundle(relSrc, outName) {
+function bundle(relSrc, outName, extraArgs = []) {
   const esbuild = join(root, 'node_modules', '.bin', 'esbuild')
   const out = join(workDir, outName)
   execFileSync(
@@ -30,7 +30,8 @@ function bundle(relSrc, outName) {
       '--platform=node',
       '--target=node20',
       `--outfile=${out}`,
-      '--log-level=warning'
+      '--log-level=warning',
+      ...extraArgs
     ],
     { stdio: 'inherit' }
   )
@@ -319,6 +320,90 @@ async function run() {
   assert(
     !/kind:\s*['"]remote_notice['"]/.test(coordinatorSrc),
     'taskCoordinator should not enqueue remote_notice for worker dispatches'
+  )
+
+  // 9. readAgentConversation 长文本默认上限 8000 与截断标记校验
+  const mockUserData = join(workDir, 'electron-user-data')
+  const chatsDir = join(mockUserData, 'acp-chats')
+  mkdirSync(chatsDir, { recursive: true })
+  const electronStubPath = join(workDir, 'electron-stub.mjs')
+  writeFileSync(
+    electronStubPath,
+    `export const app = { getPath: () => ${JSON.stringify(mockUserData)}, isPackaged: false, getVersion: () => '0.0.0' };\n` +
+      `export const BrowserWindow = { getAllWindows: () => [] };\n` +
+      `export const Notification = class {};\n` +
+      `export const shell = {};\n` +
+      `export const ipcMain = { handle: () => {}, on: () => {} };\n` +
+      `export const protocol = {};\n` +
+      `export const dialog = {};\n` +
+      `export const net = {};\n` +
+      `export const session = {};\n` +
+      `export const webContents = { getAllWebContents: () => [] };\n` +
+      `export const clipboard = { readText: () => '', writeText: () => {} };\n` +
+      `export const safeStorage = { isEncryptionAvailable: () => false };\n` +
+      `export default { app, BrowserWindow, Notification, shell, ipcMain, protocol, dialog, net, session, webContents, clipboard, safeStorage };\n`,
+    'utf8'
+  )
+  const coordinatorMod = await import(
+    pathToFileURL(
+      bundle('src/main/assistant/taskCoordinator.ts', 'taskCoordinator.mjs', [
+        `--alias:electron=${electronStubPath}`,
+        '--banner:js=import { createRequire as __mirCreateRequire } from "node:module"; const require = __mirCreateRequire(import.meta.url);'
+      ])
+    ).href
+  )
+  const { readAgentConversation } = coordinatorMod
+
+  const testSessionId = 'selftest-read-agent-limit'
+  const midText = 'M'.repeat(4200) // >1500 且 <=8000，默认应完整返回
+  const longText = 'L'.repeat(9500) // >8000，默认应截断并附带 truncated: true + totalChars
+  writeFileSync(
+    join(chatsDir, `${testSessionId}.json`),
+    JSON.stringify({
+      sessionId: testSessionId,
+      agentId: 'mir-harness',
+      agentName: 'MIR Harness',
+      cwd: workDir,
+      updatedAt: Date.now(),
+      items: [
+        { id: 'm1', kind: 'agent', at: 1001, text: midText },
+        { id: 'm2', kind: 'agent', at: 1002, text: longText }
+      ]
+    }),
+    'utf8'
+  )
+
+  const defaultRead = readAgentConversation(testSessionId, 20)
+  assert(defaultRead.messages.length === 2, 'readAgentConversation should return 2 messages')
+  assert(
+    defaultRead.messages[0].text === midText &&
+      defaultRead.messages[0].text.length === 4200 &&
+      !defaultRead.messages[0].truncated &&
+      defaultRead.messages[0].totalChars === undefined,
+    'message >1500 and <=8000 should be returned completely without truncation'
+  )
+  assert(
+    defaultRead.messages[1].text === longText.slice(0, 8000) &&
+      defaultRead.messages[1].text.length === 8000 &&
+      defaultRead.messages[1].truncated === true &&
+      defaultRead.messages[1].totalChars === 9500,
+    'message >8000 should be truncated at 8000 with truncated=true and totalChars=9500'
+  )
+
+  // 自定义 maxChars（含下界 200 钳制与放宽至 12000）
+  const expandedRead = readAgentConversation(testSessionId, 20, 12000)
+  assert(
+    expandedRead.messages[1].text === longText &&
+      !expandedRead.messages[1].truncated &&
+      expandedRead.messages[1].totalChars === undefined,
+    'maxChars=12000 should return 9500-char message completely'
+  )
+  const clampedMinRead = readAgentConversation(testSessionId, 20, 50)
+  assert(
+    clampedMinRead.messages[0].text.length === 200 &&
+      clampedMinRead.messages[0].truncated === true &&
+      clampedMinRead.messages[0].totalChars === 4200,
+    'maxChars below 200 should be clamped to 200'
   )
 
   console.log('✓ assistant-tasks-selftest passed all assertions!')

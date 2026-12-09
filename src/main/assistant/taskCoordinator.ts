@@ -378,7 +378,11 @@ async function onAcpEvent(event: AcpEvent): Promise<void> {
       return
     }
 
-    const replySnippet = (workerReplyBuffer.get(event.sessionId) ?? '').trim().slice(0, 600)
+    const rawReply = (workerReplyBuffer.get(event.sessionId) ?? '').trim()
+    const replySnippet =
+      rawReply.length > 600
+        ? `${rawReply.slice(0, 600)}…（已截断，完整内容请调用 mir_read_agent 查看）`
+        : rawReply
     workerReplyBuffer.delete(event.sessionId)
 
     const workingTasks = s
@@ -546,7 +550,7 @@ function buildWorkerIdleText(
     `结束原因：${error ? `error (${error})` : stopReason ?? 'end_turn'}`
   ]
   if (replySnippet) {
-    lines.push(`输出摘要：${replySnippet}${replySnippet.length >= 600 ? '…' : ''}`)
+    lines.push(`输出摘要：${replySnippet}`)
   }
   if (stopReason === 'cancelled') {
     lines.push('用户手动中止了该 Worker 的执行。请先用 mir_read_agent 查看进度，向用户说明现状并等待指示，不要擅自重启或改派。')
@@ -975,19 +979,38 @@ export async function dispatchAssistantTask(params: DispatchTaskParams): Promise
   }
 }
 
-export function readAgentConversation(sessionId: string, limit = 20) {
+const READ_AGENT_DEFAULT_MAX_CHARS = 8000
+const READ_AGENT_MIN_MAX_CHARS = 200
+const READ_AGENT_MAX_MAX_CHARS = 50000
+
+export function readAgentConversation(sessionId: string, limit = 20, maxChars = READ_AGENT_DEFAULT_MAX_CHARS) {
+  const effectiveMaxChars = Math.max(
+    READ_AGENT_MIN_MAX_CHARS,
+    Math.min(READ_AGENT_MAX_MAX_CHARS, Math.floor(Number.isFinite(maxChars) ? maxChars : READ_AGENT_DEFAULT_MAX_CHARS))
+  )
   const detail = getSessionDetail(sessionId)
   const persisted = loadChatItems(sessionId)
   const rawItems = persisted?.items ?? []
   const messages = rawItems
     .filter((item) => item.kind === 'user' || item.kind === 'agent' || item.kind === 'tool')
     .slice(-Math.max(1, Math.min(80, limit)))
-    .map((item) => ({
-      kind: item.kind,
-      at: item.at,
-      ...(item.text ? { text: item.text.slice(0, 1500) } : {}),
-      ...(item.toolCall ? { toolTitle: item.toolCall.title, toolStatus: item.toolCall.status } : {})
-    }))
+    .map((item) => {
+      const textFields = item.text
+        ? item.text.length > effectiveMaxChars
+          ? {
+              text: item.text.slice(0, effectiveMaxChars),
+              truncated: true as const,
+              totalChars: item.text.length
+            }
+          : { text: item.text }
+        : {}
+      return {
+        kind: item.kind,
+        at: item.at,
+        ...textFields,
+        ...(item.toolCall ? { toolTitle: item.toolCall.title, toolStatus: item.toolCall.status } : {})
+      }
+    })
 
   const pendingPermissions = getPendingPermissions()
     .filter((p) => p.sessionId === sessionId)

@@ -959,7 +959,8 @@ const TOOLS: ToolDescriptor[] = [
       type: 'object',
       properties: {
         sessionId: { type: 'string', description: '目标会话 ID' },
-        limit: { type: 'number', description: '返回最近消息条数，默认 20' }
+        limit: { type: 'number', description: '返回最近消息条数，默认 20' },
+        maxChars: { type: 'number', description: '单条消息最大返回字符数，默认 8000，范围 200-50000' }
       },
       required: ['sessionId']
     }
@@ -1876,7 +1877,9 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
       case 'mir_read_agent': {
         const sessionId = strArg(args, 'sessionId')
         if (!sessionId) return errText('缺少 sessionId')
-        return okText(readAgentConversation(sessionId, numArg(args, 'limit') ?? 20))
+        return okText(
+          readAgentConversation(sessionId, numArg(args, 'limit') ?? 20, numArg(args, 'maxChars'))
+        )
       }
 
       // 5. 长期记忆
