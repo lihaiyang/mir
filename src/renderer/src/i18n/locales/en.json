@@ -663,7 +663,8 @@
       "waitingModelResponse": "Waiting for model response…",
       "waitFinalReply": "Waiting for reply",
       "generatingReply": "Generating reply",
-      "truncated": "Message truncated for display"
+      "truncated": "Message truncated for display",
+      "backgroundExpandedNote": "Background coordination between the main session and workers, not a reply to you"
     },
     "composer": {
       "atMentionEmpty": "No matching files or folders",

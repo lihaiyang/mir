@@ -130,7 +130,11 @@
                     </span>
                   </button>
                 </div>
-                <div v-if="isStepGroupExpanded(block.key)" class="steps-items">
+                <div v-if="isStepGroupExpanded(block.key)" class="steps-items bg-turn-items">
+                  <div class="bg-turn-expanded-note">
+                    <Icon name="layers" :size="11" />
+                    <span>{{ t('acp.chat.backgroundExpandedNote', '后台调度过程 · 主会话与 Worker 的协调，非对你的回复') }}</span>
+                  </div>
                   <pre v-if="block.trigger.wakeMeta?.detail" class="bg-turn-detail">{{ block.trigger.wakeMeta.detail }}</pre>
                   <template v-for="item in block.items" :key="item.id">
                     <PlanCard v-if="item.kind === 'plan'" :entries="item.entries" />
@@ -513,10 +517,17 @@ const displayBlocks = computed<DisplayBlock[]>(() => {
     if (turnStart >= end) return
     const slice = list.slice(turnStart, end)
 
-    // 主会话后台协调轮次：整轮（含唤醒通知本身）折叠成一行，默认不刷消息流
+    // 主会话后台协调轮次：唤醒通知 + 思考/工具/计划 + 中间过程叙述默认折叠成一行，不刷消息流；
+    // 但「最后一个步骤之后的最终回复」是主会话答复用户的内容，必须和普通轮次一样正常展示，不能一起折叠。
     if (turnBackground && turnTriggerItem?.kind === 'notice') {
       const trigger = turnTriggerItem
-      const body = slice.filter((item) => item !== trigger && !isEmptyAgentItem(item))
+      let lastStepIdx = -1
+      for (let i = 0; i < slice.length; i += 1) {
+        if (isStepItem(slice[i])) lastStepIdx = i
+      }
+      const foldEnd = lastStepIdx === -1 ? 0 : lastStepIdx + 1
+      const body = slice.slice(0, foldEnd).filter((item) => item !== trigger && !isEmptyAgentItem(item))
+      const trailing = slice.slice(foldEnd).filter((item) => !isEmptyAgentItem(item))
       let thoughtCount = 0
       let toolCount = 0
       let planCount = 0
@@ -529,13 +540,16 @@ const displayBlocks = computed<DisplayBlock[]>(() => {
         else if (item.kind === 'agent') messageCount += 1
         lastEnd = Math.max(lastEnd, itemEndTimestamp(item))
       }
+      const trailingReplyAt = trailing.length > 0 && trailing[0].at > 0 ? trailing[0].at : undefined
       const startedAt = trigger.turnStartedAt || trigger.at || 0
       const endedAt =
         trigger.turnEndedAt && trigger.turnEndedAt > 0
           ? trigger.turnEndedAt
-          : lastEnd > 0
-            ? lastEnd
-            : undefined
+          : trailingReplyAt !== undefined
+            ? trailingReplyAt
+            : lastEnd > 0
+              ? lastEnd
+              : undefined
       result.push({
         kind: 'background',
         key: `bg:${trigger.id}`,
@@ -547,8 +561,12 @@ const displayBlocks = computed<DisplayBlock[]>(() => {
         messageCount,
         durationMs: startedAt > 0 && endedAt && endedAt > startedAt ? endedAt - startedAt : 0,
         startedAt,
-        active: isLatestTurn && isTurnInFlight
+        active: isLatestTurn && isTurnInFlight && trailing.length === 0
       })
+      // 最终回复（答复用户）正常展示，不折叠
+      for (const item of trailing) {
+        result.push({ kind: 'item', key: item.id, item })
+      }
       return
     }
 
@@ -1196,6 +1214,46 @@ function openAcpSettings(): void {
 .steps-items :deep(.chat-message) {
   padding-left: 0;
   padding-right: 0;
+}
+/* ── 后台轮次展开态：与普通对话明显区分（灰底 + 虚线边框 + 顶部说明条） ── */
+.bg-turn-items {
+  margin-top: 6px;
+  margin-left: 0;
+  padding: 8px 10px 10px;
+  border-left: none;
+  border: 1px dashed color-mix(in srgb, var(--text-faint) 45%, transparent);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--bg-secondary) 70%, transparent);
+}
+.bg-turn-items :deep(.tool-card),
+.bg-turn-items :deep(.chat-message),
+.bg-turn-items :deep(.plan-card) {
+  padding-left: 0;
+  padding-right: 0;
+  opacity: 0.82;
+}
+.bg-turn-items :deep(.chat-message .agent-text),
+.bg-turn-items :deep(.chat-message .bubble) {
+  color: var(--text-secondary);
+}
+.bg-turn-expanded-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px dashed color-mix(in srgb, var(--text-faint) 35%, transparent);
+  color: var(--text-faint);
+  font-size: var(--text-xs);
+  letter-spacing: 0.01em;
+}
+.bg-turn.is-alert .bg-turn-items {
+  border-color: color-mix(in srgb, var(--text-warning) 45%, transparent);
+  background: color-mix(in srgb, var(--text-warning) 7%, var(--bg-secondary));
+}
+.bg-turn.is-alert .bg-turn-expanded-note {
+  color: var(--text-warning);
+  border-bottom-color: color-mix(in srgb, var(--text-warning) 30%, transparent);
 }
 .step-gap {
   display: flex;

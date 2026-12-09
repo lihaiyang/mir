@@ -663,7 +663,8 @@
       "waitingModelResponse": "正在等待模型响应…",
       "waitFinalReply": "等待生成回复",
       "generatingReply": "生成回复",
-      "truncated": "消息过长，已截断显示"
+      "truncated": "消息过长，已截断显示",
+      "backgroundExpandedNote": "后台调度过程 · 主会话与 Worker 的协调，非对你的回复"
     },
     "composer": {
       "atMentionEmpty": "未找到匹配的文件或目录",
