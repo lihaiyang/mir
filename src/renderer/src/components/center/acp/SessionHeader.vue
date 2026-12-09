@@ -85,6 +85,10 @@
       </template>
     </div>
 
+    <div v-if="sessionTitle" class="header-title-row">
+      <span class="header-session-title" :title="sessionTitle">{{ sessionTitle }}</span>
+    </div>
+
     <div v-if="hasControls" class="header-controls">
       <label v-if="modeChoices.length" class="control">
         <span class="control-label">{{ t('acp.header.mode', 'Mode') }}</span>
@@ -188,6 +192,11 @@ const numberFormat = new Intl.NumberFormat()
 const moreOpen = ref(false)
 
 const agentName = computed(() => props.agentName || t('acp.header.unknownAgent', 'Agent'))
+
+const sessionTitle = computed(() => {
+  if (props.session.role === 'assistant-main') return ''
+  return (props.session.title || '').trim()
+})
 
 const runtimeStatus = computed(() => {
   if (props.session.status === 'closed') return 'closed'
@@ -565,6 +574,22 @@ function openAcpSettings(): void {
 }
 .context-bar-fill.is-warn { background: var(--text-warning); }
 .context-bar-fill.is-high { background: var(--text-danger); }
+
+.header-title-row {
+  padding: 0 var(--space-3) var(--space-2);
+  min-width: 0;
+}
+
+.header-session-title {
+  display: block;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--text-secondary);
+  white-space: normal;
+  word-break: break-word;
+  user-select: text;
+}
 
 .header-controls {
   display: flex;

@@ -633,7 +633,9 @@
       "generatingReply": "Generating reply",
       "truncated": "Message truncated for display",
       "maxTokensTruncated": "Reply reached the maximum output length and was truncated",
-      "backgroundExpandedNote": "Background coordination between the main session and workers, not a reply to you"
+      "backgroundExpandedNote": "Background coordination between the main session and workers, not a reply to you",
+      "wakeExpandPrompt": "Click to expand full prompt",
+      "wakeCollapsePrompt": "Click to collapse full prompt"
     },
     "composer": {
       "atMentionEmpty": "No matching files or folders",

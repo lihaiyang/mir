@@ -396,7 +396,7 @@ export type AcpEvent =
   | { type: 'session-update'; sessionId: string; update: SessionUpdate }
   | { type: 'permission-request'; request: AcpPermissionRequest }
   | { type: 'permission-resolved'; requestId: string; optionId: string | null }
-  | { type: 'prompt-start'; sessionId: string; source?: AcpPromptSource; wakeLabel?: string; taskId?: string; wakeKind?: string }
+  | { type: 'prompt-start'; sessionId: string; source?: AcpPromptSource; wakeLabel?: string; wakeDetail?: string; taskId?: string; wakeKind?: string }
   | {
       type: 'prompt-end'
       sessionId: string
@@ -424,7 +424,7 @@ export type AcpEvent =
   | { type: 'auth-required'; agentId: string; sessionId?: string; methods: AcpAuthMethod[] }
   | { type: 'file-written'; sessionId?: string; path: string }
   | { type: 'agent-stderr'; agentId: string; chunk: string }
-  | { type: 'notice'; level: 'info' | 'warn' | 'error'; message: string; sessionId?: string }
+  | { type: 'notice'; level: 'info' | 'warn' | 'error'; message: string; sessionId?: string; wakeDetail?: string }
   | { type: 'history-updated'; entry: AcpHistoryEntry }
 
 export interface AcpStateSnapshot {

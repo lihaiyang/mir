@@ -463,6 +463,9 @@ export const useAcpStore = defineStore('acp', () => {
               last.wakeMeta.summary === summary
             if (duplicateTail) {
               if (!last.turnStartedAt) last.turnStartedAt = startedAt
+              if (event.wakeDetail && last.wakeMeta && !last.wakeMeta.detail) {
+                last.wakeMeta.detail = event.wakeDetail
+              }
             } else {
               state.items.push({
                 kind: 'notice',
@@ -473,7 +476,8 @@ export const useAcpStore = defineStore('acp', () => {
                 wakeMeta: {
                   kind: event.wakeKind,
                   taskId: event.taskId,
-                  summary
+                  summary,
+                  ...(event.wakeDetail ? { detail: event.wakeDetail } : {})
                 },
                 turnStartedAt: startedAt
               })
@@ -629,7 +633,10 @@ export const useAcpStore = defineStore('acp', () => {
             at: ts,
             level: event.level,
             text: event.message,
-            wakeMeta: { summary: event.message }
+            wakeMeta: {
+              summary: event.message,
+              ...(event.wakeDetail ? { detail: event.wakeDetail } : {})
+            }
           })
           scheduleSaveChat(event.sessionId!)
         }

@@ -1243,11 +1243,14 @@ async function startRun(
   session.lastActivityAt = startedAt
   recomputeRunState(session)
   scheduleAgentMonitorBroadcast(true)
+  const isWakeOrDispatch = meta?.source === 'worker-dispatch' || meta?.source === 'assistant-wake'
+  const wakeDetail = isWakeOrDispatch ? textOfBlocks(blocks) : ''
   emitAcpEvent({
     type: 'prompt-start',
     sessionId,
     ...(meta?.source ? { source: meta.source } : {}),
     ...(meta?.wakeLabel ? { wakeLabel: meta.wakeLabel } : {}),
+    ...(wakeDetail ? { wakeDetail } : {}),
     ...(meta?.taskId ? { taskId: meta.taskId } : {}),
     ...(meta?.wakeKind ? { wakeKind: meta.wakeKind } : {})
   })
@@ -1477,13 +1480,15 @@ export async function submitInput(
       if (meta?.source === 'remote') {
         session.activeTurnHasRemoteInput = true
       }
-      if (meta?.source === 'assistant-wake') {
+      if (meta?.source === 'assistant-wake' || meta?.source === 'worker-dispatch') {
         // 忙时被 steered/deferred 插入本轮时，仍发一个轻量 notice，让前端在当前/后续可见明确唤醒分隔，不致漏掉
+        const wakeDetail = textOfBlocks(blocks)
         emitAcpEvent({
           type: 'notice',
           level: 'info',
           sessionId,
-          message: meta.wakeLabel || '后台任务通知已排队等待本轮结束'
+          message: meta.wakeLabel || '后台任务通知已排队等待本轮结束',
+          ...(wakeDetail ? { wakeDetail } : {})
         })
       }
     }
