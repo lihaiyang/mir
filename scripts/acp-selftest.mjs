@@ -18,8 +18,8 @@
 
 import { ClientSideConnection, ndJsonStream, PROTOCOL_VERSION } from '@agentclientprotocol/sdk'
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable, Writable } from 'node:stream'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -521,6 +521,174 @@ async function main() {
           isCorruptedJsonTitle('{"isNewTopic":tr') === true &&
             isCorruptedJsonTitle('{"isNewTopic":fa') === true &&
             isCorruptedJsonTitle('排查登录异常') === false
+        )
+      } finally {
+        rmSync(workDir, { recursive: true, force: true })
+      }
+    })
+
+    // 8.5 ------------------------------------------------------ assistant-main has no title
+    await step('assistant-main never stores or inherits a title while branch/worker keep titles', async () => {
+      const workDir = mkdtempSync(join(tmpdir(), 'mir-main-title-test-'))
+      try {
+        const esbuild = join(repoRoot, 'node_modules', '.bin', 'esbuild')
+        const mockStorePath = join(workDir, 'mockStore.mjs')
+        const patchedHistorySrc = join(workDir, 'history-src.ts')
+        const out = join(workDir, 'history.mjs')
+        const assistantWs = join(homedir(), '.mir', 'assistant-workspace')
+
+        writeFileSync(
+          mockStorePath,
+          `
+const data = new Map();
+export function __setRawStore(key, value) { data.set(key, value); }
+export function __getRawStore(key) { return data.get(key); }
+export function getStore() {
+  return {
+    get: (key) => data.get(key),
+    set: (key, value) => { data.set(key, value); }
+  };
+}
+`
+        )
+
+        const historyRaw = readFileSync(join(repoRoot, 'src/main/acp/history.ts'), 'utf8')
+        writeFileSync(
+          patchedHistorySrc,
+          historyRaw
+            .replace("from '../store'", `from ${JSON.stringify(mockStorePath)}`)
+            .replace("from '../../shared/acp'", `from ${JSON.stringify(join(repoRoot, 'src/shared/acp'))}`)
+        )
+
+        execFileSync(
+          esbuild,
+          [
+            patchedHistorySrc,
+            '--bundle',
+            '--format=esm',
+            '--platform=node',
+            '--target=node20',
+            `--external:${mockStorePath}`,
+            `--outfile=${out}`,
+            '--log-level=warning'
+          ],
+          { stdio: 'pipe' }
+        )
+
+        const mockStore = await import(pathToFileURL(mockStorePath).href)
+        mockStore.__setRawStore('acp-history', [
+          {
+            agentId: 'mir-harness',
+            sessionId: 'legacy-main-1',
+            cwd: assistantWs,
+            role: 'assistant-main',
+            title: '历史遗留主会话标题',
+            titleCustomized: true,
+            firstPrompt: '帮我查一下今天的日志',
+            createdAt: 1000,
+            lastActiveAt: 2000
+          },
+          {
+            agentId: 'mir-harness',
+            sessionId: 'legacy-branch-1',
+            cwd: '/tmp/project-a',
+            role: 'assistant-branch',
+            title: '分支会话标题',
+            titleCustomized: true,
+            createdAt: 1000,
+            lastActiveAt: 1500
+          },
+          {
+            agentId: 'claude-code',
+            sessionId: 'legacy-worker-1',
+            cwd: '/tmp/project-b',
+            role: 'worker',
+            title: '普通项目会话标题',
+            createdAt: 1000,
+            lastActiveAt: 1200
+          }
+        ])
+
+        const history = await import(pathToFileURL(out).href)
+        const initial = history.listHistory()
+        const legacyMain = initial.find((e) => e.sessionId === 'legacy-main-1')
+        const legacyBranch = initial.find((e) => e.sessionId === 'legacy-branch-1')
+        const legacyWorker = initial.find((e) => e.sessionId === 'legacy-worker-1')
+
+        ok(
+          'normalizeEntry strips legacy title and titleCustomized from assistant-main',
+          legacyMain && legacyMain.title === undefined && legacyMain.titleCustomized === undefined,
+          JSON.stringify(legacyMain)
+        )
+        ok(
+          'normalizeEntry preserves title on assistant-branch and worker',
+          legacyBranch?.title === '分支会话标题' &&
+            legacyBranch?.titleCustomized === true &&
+            legacyWorker?.title === '普通项目会话标题',
+          JSON.stringify({ legacyBranch, legacyWorker })
+        )
+
+        const upsertedMain = history.upsertHistory({
+          agentId: 'mir-harness',
+          sessionId: 'main-new-1',
+          cwd: assistantWs,
+          role: 'assistant-main',
+          title: '不应被写入的标题',
+          titleCustomized: true,
+          createdAt: 3000,
+          lastActiveAt: 3000
+        })
+        ok(
+          'upsertHistory refuses to store title/titleCustomized for assistant-main',
+          upsertedMain.title === undefined && upsertedMain.titleCustomized === undefined,
+          JSON.stringify(upsertedMain)
+        )
+
+        const patchedMain = history.patchHistory('mir-harness', 'main-new-1', {
+          title: '补丁标题',
+          titleCustomized: true,
+          firstPrompt: '主会话第一条消息'
+        })
+        ok(
+          'patchHistory strips title/titleCustomized for assistant-main while keeping firstPrompt',
+          patchedMain?.title === undefined &&
+            patchedMain?.titleCustomized === undefined &&
+            patchedMain?.firstPrompt === '主会话第一条消息',
+          JSON.stringify(patchedMain)
+        )
+
+        const reconciled = history.reconcile('mir-harness', [
+          {
+            sessionId: 'main-new-1',
+            cwd: assistantWs,
+            title: '远端同步的主会话标题',
+            updatedAt: 4000
+          },
+          {
+            sessionId: 'remote-main-2',
+            cwd: assistantWs,
+            title: '新建远端主会话标题',
+            updatedAt: 4100
+          },
+          {
+            sessionId: 'remote-branch-2',
+            cwd: '/tmp/project-c',
+            title: '远端分支会话标题',
+            updatedAt: 4200
+          }
+        ])
+        const recMainExisting = reconciled.find((e) => e.sessionId === 'main-new-1')
+        const recMainNew = reconciled.find((e) => e.sessionId === 'remote-main-2')
+        const recBranchNew = reconciled.find((e) => e.sessionId === 'remote-branch-2')
+        ok(
+          'reconcile never sets title on assistant-main (existing or new)',
+          recMainExisting?.title === undefined && recMainNew?.title === undefined,
+          JSON.stringify({ recMainExisting, recMainNew })
+        )
+        ok(
+          'reconcile still sets title on assistant-branch',
+          recBranchNew?.role === 'assistant-branch' && recBranchNew?.title === '远端分支会话标题',
+          JSON.stringify(recBranchNew)
         )
       } finally {
         rmSync(workDir, { recursive: true, force: true })

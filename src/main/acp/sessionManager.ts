@@ -427,9 +427,10 @@ function buildDetail(
     supportsLoad: runtime.capabilities.loadSession,
     supportsResume: runtime.capabilities.resumeSession
   }
+  const isMain = role === 'assistant-main'
   if (origin) detail.origin = origin
-  if (previous?.title) detail.title = previous.title
-  if (previous?.titleCustomized) detail.titleCustomized = true
+  if (!isMain && previous?.title) detail.title = previous.title
+  if (!isMain && previous?.titleCustomized) detail.titleCustomized = true
   if (previous?.firstPrompt) detail.firstPrompt = previous.firstPrompt
   if (source.modes) detail.modes = source.modes
   const configOptions = collectConfigOptions(source)
@@ -1096,9 +1097,12 @@ function ensureTitleFromPrompt(session: SessionRuntime, blocks: AcpPromptBlock[]
   if (!session.firstUserPromptRaw) session.firstUserPromptRaw = rawText
   if (!session.detail.firstPrompt) session.detail.firstPrompt = compact
 
-  const sanitized = sanitizePromptForTitle(rawText) || (compact.length > 40 ? `${compact.slice(0, 40)}…` : compact)
+  const isMain = session.detail.role === 'assistant-main'
+  const sanitized = isMain
+    ? ''
+    : sanitizePromptForTitle(rawText) || (compact.length > 40 ? `${compact.slice(0, 40)}…` : compact)
   let changed = false
-  if ((!session.detail.title || isCorruptedJsonTitle(session.detail.title)) && !session.titleCustomized && sanitized) {
+  if (!isMain && (!session.detail.title || isCorruptedJsonTitle(session.detail.title)) && !session.titleCustomized && sanitized) {
     session.detail.title = sanitized
     changed = true
   }
@@ -1108,13 +1112,13 @@ function ensureTitleFromPrompt(session: SessionRuntime, blocks: AcpPromptBlock[]
     type: 'session-updated',
     sessionId: session.detail.sessionId,
     patch: {
-      ...(changed || session.detail.title ? { title: session.detail.title } : {}),
+      ...(!isMain && (changed || session.detail.title) ? { title: session.detail.title } : {}),
       firstPrompt: session.detail.firstPrompt,
       updatedAt: session.detail.updatedAt
     }
   })
   const updatedEntry = patchHistory(session.agentId, session.detail.sessionId, {
-    ...(changed || session.detail.title ? { title: session.detail.title } : {}),
+    ...(!isMain && (changed || session.detail.title) ? { title: session.detail.title } : {}),
     firstPrompt: session.detail.firstPrompt,
     lastActiveAt: session.detail.updatedAt
   })
@@ -1818,7 +1822,8 @@ export function applySessionUpdate(notification: SessionNotification): void {
       }
       break
     case 'session_info_update': {
-      if (update.title !== undefined) {
+      const isMain = session.detail.role === 'assistant-main'
+      if (!isMain && update.title !== undefined) {
         if (update.title === null || update.title === '') delete session.detail.title
         else if (!session.titleCustomized) session.detail.title = update.title
       }
@@ -1828,7 +1833,9 @@ export function applySessionUpdate(notification: SessionNotification): void {
       } else {
         session.detail.updatedAt = Date.now()
       }
-      patch = { title: session.detail.title, updatedAt: session.detail.updatedAt }
+      patch = isMain
+        ? { updatedAt: session.detail.updatedAt }
+        : { title: session.detail.title, updatedAt: session.detail.updatedAt }
       break
     }
     case 'usage_update': {
@@ -1863,15 +1870,17 @@ export function applySessionUpdate(notification: SessionNotification): void {
       break
     }
     default: {
-      const derived = deriveTitle(update)
-      if (derived && !session.detail.title) {
-        session.detail.title = derived
-        session.detail.firstPrompt = session.detail.firstPrompt ?? derived
-        session.detail.updatedAt = Date.now()
-        patch = {
-          title: session.detail.title,
-          firstPrompt: session.detail.firstPrompt,
-          updatedAt: session.detail.updatedAt
+      if (session.detail.role !== 'assistant-main') {
+        const derived = deriveTitle(update)
+        if (derived && !session.detail.title) {
+          session.detail.title = derived
+          session.detail.firstPrompt = session.detail.firstPrompt ?? derived
+          session.detail.updatedAt = Date.now()
+          patch = {
+            title: session.detail.title,
+            firstPrompt: session.detail.firstPrompt,
+            updatedAt: session.detail.updatedAt
+          }
         }
       }
       break
@@ -1881,7 +1890,7 @@ export function applySessionUpdate(notification: SessionNotification): void {
   if (patch) {
     emitAcpEvent({ type: 'session-updated', sessionId: notification.sessionId, patch })
     patchHistory(session.agentId, notification.sessionId, {
-      ...(patch.title ? { title: patch.title } : {}),
+      ...(session.detail.role !== 'assistant-main' && patch.title ? { title: patch.title } : {}),
       lastActiveAt: session.detail.updatedAt
     })
   }
@@ -1965,8 +1974,13 @@ export function renameSession(agentId: string, sessionId: string, title: string)
   const trimmed = title.trim()
   if (!trimmed) return undefined
 
-  const now = Date.now()
   const session = sessions.get(sessionId)
+  const historyEntry = listHistory().find((item) => item.agentId === agentId && item.sessionId === sessionId)
+  if (session?.detail.role === 'assistant-main' || historyEntry?.role === 'assistant-main') {
+    return historyEntry
+  }
+
+  const now = Date.now()
   if (session) {
     session.titleCustomized = true
     session.autoTitled = true
