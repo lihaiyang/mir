@@ -33,8 +33,10 @@ import {
   getSessionDetail,
   getState as getAcpState,
   isSessionPrompting,
-  sendPrompt as sendAcpPrompt
+  sendPrompt as sendAcpPrompt,
+  setSessionTaskTitle
 } from '../acp/sessionManager'
+import { sanitizePromptForTitle } from '../acp/titleGenerator'
 import { ensurePrimaryAssistantSession, getActiveAssistantSessionId } from '../remote/gateway'
 import { AssistantOutbox, OUTBOX_TICK_MS, type OutboxEntry } from './outbox'
 import { isTerminalStatus, MAX_RECOVERY_ATTEMPTS, TaskStore, TaskStoreError } from './taskStore'
@@ -876,6 +878,7 @@ export async function dispatchAssistantTask(params: DispatchTaskParams): Promise
   let targetSessionId = params.sessionId?.trim() || task.executorSessionId || ''
   let targetAgentId = params.agentId?.trim() || task.executorAgentId || 'mir-harness'
   let targetCwd = params.cwd?.trim() || task.executorCwd || ''
+  const taskTitle = sanitizePromptForTitle(task.goal) || undefined
 
   if (targetSessionId) {
     if (assistantId && targetSessionId === assistantId) {
@@ -895,6 +898,9 @@ export async function dispatchAssistantTask(params: DispatchTaskParams): Promise
         message: `目标 Worker 会话 ${targetSessionId} 正在执行任务中（prompting）。请改用 dependsOn 建立后续依赖，或等待其完成后再派发。`
       }
     }
+    if (taskTitle) {
+      setSessionTaskTitle(targetSessionId, taskTitle)
+    }
     targetAgentId = detail.agentId
     targetCwd = detail.cwd
   } else {
@@ -903,7 +909,12 @@ export async function dispatchAssistantTask(params: DispatchTaskParams): Promise
       return { ok: false, code: 'workspace_missing', message: `创建 Worker 会话失败：${cwdProblem}` }
     }
     const role = targetAgentId === 'mir-harness' ? 'assistant-branch' : 'worker'
-    const createdSession = await createAcpSession(targetAgentId, targetCwd, { role, origin: 'assistant' })
+    const createdSession = await createAcpSession(targetAgentId, targetCwd, {
+      role,
+      origin: 'assistant',
+      ...(taskTitle ? { title: taskTitle } : {}),
+      skipAutoTitle: true
+    })
     targetSessionId = createdSession.sessionId
     targetAgentId = createdSession.agentId
     targetCwd = createdSession.cwd

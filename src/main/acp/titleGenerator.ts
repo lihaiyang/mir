@@ -2,6 +2,7 @@
  * 会话标题生成与提示词清洗工具。
  *
  * - sanitizePromptForTitle：同步把用户首条提示词清洗成干净的兜底短标题（≤40 字）
+ * - cleanTextForTitlePrompt：清洗供标题模型阅读的对话片段（去代码块/系统噪声/长路径，不截成 40 字残句）
  * - generateSessionTitleWithLlm：首轮正常结束后，异步调轻量模型把首问 + 助手首轮回复摘要
  *   提炼成 6~16 字的中文主题短标题；8 秒超时，失败静默保留兜底标题。
  */
@@ -13,6 +14,63 @@ const TITLE_TIMEOUT_MS = 8_000
 const FALLBACK_MAX_CHARS = 40
 const AI_TITLE_MIN_CHARS = 6
 const AI_TITLE_MAX_CHARS = 16
+const AI_TITLE_SOFT_CLIP_MAX_CHARS = 24
+const AI_TITLE_REJECT_SENTENCE_CHARS = 32
+const PROMPT_USER_MAX_CHARS = 300
+const PROMPT_ASSISTANT_MAX_CHARS = 400
+
+const SYSTEM_PREFIX_RE =
+  /^\s*(?:\[(?:系统重启恢复|定时\/触发任务通知|定时任务|Worker 空闲通知|Worker 已取消|Worker 已关闭|派发失败|派发超时告警)\]\s*)+/g
+const NOTIFICATION_PREFIX_RE =
+  /^\s*(?:你收到了一封新邮件[:：]?\s*|新邮件通知[:：]?\s*|任务目标[:：]?\s*|执行指令[:：]?\s*|任务名称[:：]?\s*)/g
+const UNIX_ABS_PATH_RE = /(?:~|\/(?:Users|home|var|tmp|opt|etc|Volumes|private))\/[^\s'"`<>()\[\]{}，。；：、]+/g
+const WIN_ABS_PATH_RE = /[A-Za-z]:\\[^\s'"`<>()\[\]{}，。；：、]+/g
+
+/**
+ * 清洗供标题生成模型阅读的对话文本片段（不会做 40 字硬截断加 `…`）：
+ * - 去除代码块与系统/XML 噪声标签
+ * - 去除冗长本地绝对路径与常见系统通知前缀
+ * - 压缩多余空白，并按 `maxChars` 保留足够上下文
+ */
+export function cleanTextForTitlePrompt(raw: string, maxChars: number): string {
+  if (!raw || maxChars <= 0) return ''
+
+  let text = raw
+    // 去掉多行 fenced code block（避免整段代码淹没语义）
+    .replace(/```[\s\S]*?```/g, ' ')
+    // 去掉模型/系统注入的 XML 块噪声（如 <think>、<system-reminder>、<tool_call> 等）
+    .replace(
+      /<(?:think|system-reminder|system_instruction|system|instructions?|tool_call|tool_result|function_calls?)[^>]*>[\s\S]*?<\/(?:think|system-reminder|system_instruction|system|instructions?|tool_call|tool_result|function_calls?)>/gi,
+      ' '
+    )
+    // 去掉残留的孤立 XML 标签
+    .replace(/<\/?[a-zA-Z][a-zA-Z0-9:_-]*(?:\s+[^<>]{0,200})?>/g, ' ')
+    // 去掉行内反引号包裹符号（保留其中文字）
+    .replace(/`([^`\n]{1,120})`/g, '$1')
+    .replace(/`/g, '')
+
+  text = text
+    .replace(SYSTEM_PREFIX_RE, '')
+    .replace(NOTIFICATION_PREFIX_RE, '')
+    .replace(UNIX_ABS_PATH_RE, ' ')
+    .replace(WIN_ABS_PATH_RE, ' ')
+    .replace(/^[#>*\-\d.\s]+/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+
+  if (!text) {
+    text = raw
+      .replace(/```[\s\S]*?```/g, ' ')
+      .replace(/<\/?[a-zA-Z][a-zA-Z0-9:_-]*(?:\s+[^<>]{0,200})?>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+  }
+  if (!text) return ''
+
+  const chars = Array.from(text)
+  if (chars.length <= maxChars) return text
+  return chars.slice(0, maxChars).join('').trimEnd()
+}
 
 /**
  * 清洗用户输入首条消息，得到干净的临时兜底标题（最多 40 字）。
@@ -29,14 +87,11 @@ export function sanitizePromptForTitle(raw: string): string {
 
   // 去掉常见系统 / 调度 / 任务 / 邮件通知模板前缀
   text = text
-    .replace(
-      /^\s*(?:\[(?:系统重启恢复|定时\/触发任务通知|定时任务|Worker 空闲通知|Worker 已取消|Worker 已关闭|派发失败|派发超时告警)\]\s*)+/g,
-      ''
-    )
-    .replace(/^\s*(?:你收到了一封新邮件[:：]?\s*|新邮件通知[:：]?\s*|任务目标[:：]\s*|执行指令[:：]\s*|任务名称[:：]\s*)/g, '')
+    .replace(SYSTEM_PREFIX_RE, '')
+    .replace(NOTIFICATION_PREFIX_RE, '')
     // 去掉本地绝对路径（如 /Users/xxx/Documents/... 或 ~/xxx/... 或 Windows 盘符路径）
-    .replace(/(?:~|\/(?:Users|home|var|tmp|opt|etc|Volumes|private))\/[^\s'"`<>()\[\]{}，。；：、]+/g, ' ')
-    .replace(/[A-Za-z]:\\[^\s'"`<>()\[\]{}，。；：、]+/g, ' ')
+    .replace(UNIX_ABS_PATH_RE, ' ')
+    .replace(WIN_ABS_PATH_RE, ' ')
     // 去掉多余 Markdown 标题符 / 引用符 / 列表前缀
     .replace(/^[#>*\-\d.\s]+/gm, '')
     .replace(/\s+/g, ' ')
@@ -92,6 +147,14 @@ function chatCompletionsUrl(apiBase: string): string {
   return trimmed.endsWith('/chat/completions') ? trimmed : `${trimmed}/chat/completions`
 }
 
+const CONVERSATIONAL_PREFIX_RE =
+  /^(?:好的|收到|明白|了解|已了解|我已经|我已|抱歉|对不起|不好意思|您(?:发送|提供|输入|说|的)|你(?:发送|提供|输入|说|的)|看起来|这段(?:内容|文本|话)|请问|如果(?:您|你)|需要我|我可以|当然|没问题|很高兴|欢迎)/
+const CONVERSATIONAL_PREFIX_EN_RE =
+  /^(?:sure|okay|ok|got it|i understand|i see|sorry|apologies|it looks like|the content you|here is|here's|certainly|of course|no problem|glad to|happy to|please provide|how can i help)\b/i
+const META_COMMENT_RE =
+  /(?:被截断|不完整|无法理解|请提供更多|有什么可以帮|请问还有|为您服务|truncated|incomplete|more context|how can i assist)/i
+const MULTI_SENTENCE_SPLIT_RE = /[。！？!?]\s*\S/
+
 /** 判断标题是否为明显的脏 JSON 片段（如未闭合或结构化 JSON 字符串） */
 export function isCorruptedJsonTitle(title: string | undefined | null): boolean {
   if (!title) return false
@@ -99,6 +162,20 @@ export function isCorruptedJsonTitle(title: string | undefined | null): boolean 
   if (!trimmed) return false
   if (/^[\[{]\s*"/.test(trimmed) || /^\{[^}]*$/.test(trimmed)) return true
   if (/"isNewTopic"\s*:/.test(trimmed) || /"[a-zA-Z0-9_-]+"\s*:/.test(trimmed)) return true
+  return false
+}
+
+/**
+ * 判断标题是否为明显的低质量/被污染的生成标题（脏 JSON、对话式废话、元评论等）。
+ * 可用于识别历史遗留的异常标题并触发重新命名或安全回退。
+ */
+export function isLowQualityGeneratedTitle(title: string | undefined | null): boolean {
+  if (!title) return false
+  const trimmed = title.trim()
+  if (!trimmed) return false
+  if (isCorruptedJsonTitle(trimmed)) return true
+  if (CONVERSATIONAL_PREFIX_RE.test(trimmed) || CONVERSATIONAL_PREFIX_EN_RE.test(trimmed)) return true
+  if (META_COMMENT_RE.test(trimmed)) return true
   return false
 }
 
@@ -202,6 +279,18 @@ function normalizeGeneratedTitleInner(raw: string, depth: number): string {
     return ''
   }
 
+  // 在裁切长度之前，拒绝明显的聊天助手回复 / 礼貌确认 / 元评论输出
+  if (CONVERSATIONAL_PREFIX_RE.test(title) || CONVERSATIONAL_PREFIX_EN_RE.test(title)) {
+    return ''
+  }
+  if (META_COMMENT_RE.test(title)) {
+    return ''
+  }
+  // 多句内容（句末标点后仍有后续文本）直接拒绝，避免把一整段回复硬截成标题
+  if (MULTI_SENTENCE_SPLIT_RE.test(title)) {
+    return ''
+  }
+
   // 去掉末尾句号等标点
   title = title.replace(/[。．.！!？?；;：:，,、…]+$/g, '').trim()
   title = title.replace(/\s+/g, ' ').trim()
@@ -209,15 +298,19 @@ function normalizeGeneratedTitleInner(raw: string, depth: number): string {
   if (!title) return ''
   const chars = Array.from(title)
   if (chars.length < 2) return ''
+  // 明显过长（超过紧凑短语可平滑裁切上限 24 字，或超过 32 字整句阈值）直接拒绝回退
+  if (chars.length > AI_TITLE_REJECT_SENTENCE_CHARS || chars.length > AI_TITLE_SOFT_CLIP_MAX_CHARS) {
+    return ''
+  }
   if (chars.length > AI_TITLE_MAX_CHARS) {
-    // 若略超出 16 字，尽量裁到 AI_TITLE_MAX_CHARS 且不留末尾标点
+    // 仅对 17~24 字的紧凑短语平滑裁切到 AI_TITLE_MAX_CHARS 且不留末尾标点
     const sliced = chars.slice(0, AI_TITLE_MAX_CHARS).join('').replace(/[。．.！!？?；;：:，,、\s]+$/g, '').trim()
     return Array.from(sliced).length >= AI_TITLE_MIN_CHARS ? sliced : chars.slice(0, AI_TITLE_MAX_CHARS).join('').trim()
   }
   return title
 }
 
-/** 清洗模型输出的标题：剥离 code fence、拒绝脏 JSON、去掉引号/前缀/换行/句尾标点，并限制在合适长度 */
+/** 清洗模型输出的标题：剥离 code fence、拒绝脏 JSON/对话式废话/超长句子、去掉引号/前缀/换行/句尾标点，并限制在合适长度 */
 export function normalizeGeneratedTitle(raw: string): string {
   return normalizeGeneratedTitleInner(raw, 0)
 }
@@ -236,14 +329,10 @@ export interface GenerateSessionTitleInput {
 export async function generateSessionTitleWithLlm(
   input: GenerateSessionTitleInput
 ): Promise<string | null> {
-  const userSnippet = sanitizePromptForTitle(input.userPrompt) || input.userPrompt.replace(/\s+/g, ' ').trim()
+  const userSnippet = cleanTextForTitlePrompt(input.userPrompt, PROMPT_USER_MAX_CHARS)
   if (!userSnippet) return null
 
-  const assistantSnippet = input.assistantReply
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 500)
+  const assistantSnippet = cleanTextForTitlePrompt(input.assistantReply, PROMPT_ASSISTANT_MAX_CHARS)
 
   let snapshot
   try {
@@ -258,20 +347,35 @@ export async function generateSessionTitleWithLlm(
 
   const timeoutMs = Math.min(8_000, Math.max(1_000, input.timeoutMs ?? TITLE_TIMEOUT_MS))
 
+  const transcriptLines = [`用户：${userSnippet}`]
+  if (assistantSnippet) {
+    transcriptLines.push(`助手：${assistantSnippet}`)
+  }
+
+  const userMessage = [
+    '[任务]',
+    '阅读下方 <transcript> 中的对话片段，提炼一个简洁准确的会话主题标题。',
+    '',
+    '[严格要求]',
+    '1. 只输出一个 6–16 字的名词或动宾短语标题，不要输出其他任何内容。',
+    '2. 严禁回复、评价、解释或继续对话；严禁出现“已了解”“好的”“收到”“看起来像被截断”等对话用语或元评论。',
+    '3. 不要输出 JSON、代码块、引号、书名号、“标题：”等前后缀，也不要在结尾加句号或其他标点。',
+    '',
+    '<transcript>',
+    ...transcriptLines,
+    '</transcript>',
+    '',
+    '标题：'
+  ].join('\n')
+
   const messages = [
     {
       role: 'system',
-      content:
-        '你是一个会话标题提炼助手。根据用户的首条提问和助手回复摘要，生成一个 6 到 16 个字的中文主题标题。只输出纯文本标题本身，不要输出 JSON、引号、解释或前后缀，也不要加句号或其他句尾标点。'
+      content: '你是会话标题提取器。只输出 6–16 字的纯文本主题短语标题，严禁对话、解释、JSON 或多余标点。'
     },
     {
       role: 'user',
-      content: [
-        `用户提问：${Array.from(userSnippet).slice(0, 300).join('')}`,
-        assistantSnippet ? `助手回复摘要：${assistantSnippet}` : ''
-      ]
-        .filter(Boolean)
-        .join('\n')
+      content: userMessage
     }
   ]
 
@@ -285,8 +389,8 @@ export async function generateSessionTitleWithLlm(
       body: JSON.stringify({
         model: resolved.id,
         messages,
-        max_tokens: 64,
-        temperature: 0.2,
+        max_tokens: 96,
+        temperature: 0.15,
         stream: false
       }),
       signal: AbortSignal.timeout(timeoutMs)

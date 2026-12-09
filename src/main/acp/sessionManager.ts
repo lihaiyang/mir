@@ -50,7 +50,11 @@ import { buildAugmentedPathEnv, getShellPath } from '../../shared/commandPath'
 import { recordTokenUsage } from './tokenStats'
 import { deleteChatItems } from './chatStore'
 import { inferSessionRole, listHistory, patchHistory, reconcile, removeHistory, upsertHistory } from './history'
-import { generateSessionTitleWithLlm, isCorruptedJsonTitle, sanitizePromptForTitle } from './titleGenerator'
+import {
+  generateSessionTitleWithLlm,
+  isLowQualityGeneratedTitle,
+  sanitizePromptForTitle
+} from './titleGenerator'
 import {
   getRememberedSessionConfig,
   isRememberedOption,
@@ -146,8 +150,12 @@ function newInputId(): string {
   return `in_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
 }
 
-function newSessionRuntime(detail: AcpSessionDetail, agentId: string): SessionRuntime {
-  const corruptedTitle = isCorruptedJsonTitle(detail.title)
+function newSessionRuntime(
+  detail: AcpSessionDetail,
+  agentId: string,
+  options?: { skipAutoTitle?: boolean }
+): SessionRuntime {
+  const corruptedTitle = isLowQualityGeneratedTitle(detail.title)
   return {
     detail,
     agentId,
@@ -158,7 +166,8 @@ function newSessionRuntime(detail: AcpSessionDetail, agentId: string): SessionRu
     lastActivityAt: detail.updatedAt || Date.now(),
     titleCustomized: Boolean(detail.titleCustomized),
     autoTitled: Boolean(
-      detail.titleCustomized ||
+      options?.skipAutoTitle ||
+        detail.titleCustomized ||
         (!corruptedTitle &&
           detail.title &&
           detail.firstPrompt &&
@@ -834,12 +843,19 @@ async function resolveSessionMcpServers(
 export async function createSession(
   agentId: string,
   cwd?: string,
-  options?: { extraMcpServers?: McpServer[]; role?: AcpSessionRole; origin?: AcpSessionOrigin }
+  options?: {
+    extraMcpServers?: McpServer[]
+    role?: AcpSessionRole
+    origin?: AcpSessionOrigin
+    title?: string
+    skipAutoTitle?: boolean
+  }
 ): Promise<AcpSessionDetail> {
   const runtime = await ensureAgentConnected(agentId)
   const connection = requireConnection(runtime)
   const workingDirectory = resolveCwd(cwd)
   const role: AcpSessionRole = options?.role ?? inferSessionRole(agentId, workingDirectory)
+  const initialTitle = options?.title?.trim()
 
   try {
     const mcpServers = await resolveSessionMcpServers(agentId, role, options?.extraMcpServers)
@@ -852,11 +868,15 @@ export async function createSession(
       configOptions: response.configOptions ?? undefined
     }, undefined, role, options?.origin)
     if (response.modes) detail.modes = response.modes
+    if (initialTitle) detail.title = initialTitle
 
     // 新会话沿用上一次选择的模型 / 模式 / 推理强度（Agent 仍然提供时）
     await applyRememberedConfig(runtime, detail, connection)
 
-    sessions.set(detail.sessionId, newSessionRuntime(detail, agentId))
+    sessions.set(
+      detail.sessionId,
+      newSessionRuntime(detail, agentId, { skipAutoTitle: Boolean(options?.skipAutoTitle) })
+    )
     registerSessionCwd(detail.sessionId, workingDirectory)
     emitAcpEvent({ type: 'session-created', session: { ...detail } })
     drainPendingUpdates(detail.sessionId)
@@ -1102,7 +1122,7 @@ function ensureTitleFromPrompt(session: SessionRuntime, blocks: AcpPromptBlock[]
     ? ''
     : sanitizePromptForTitle(rawText) || (compact.length > 40 ? `${compact.slice(0, 40)}…` : compact)
   let changed = false
-  if (!isMain && (!session.detail.title || isCorruptedJsonTitle(session.detail.title)) && !session.titleCustomized && sanitized) {
+  if (!isMain && (!session.detail.title || isLowQualityGeneratedTitle(session.detail.title)) && !session.titleCustomized && sanitized) {
     session.detail.title = sanitized
     changed = true
   }
@@ -1166,7 +1186,7 @@ function scheduleAutoTitleGeneration(
   userPrompt: string,
   assistantReply: string
 ): void {
-  const hasCorruptedTitle = isCorruptedJsonTitle(session.detail.title)
+  const hasCorruptedTitle = isLowQualityGeneratedTitle(session.detail.title)
   if (session.titleCustomized) return
   if (session.autoTitled && !hasCorruptedTitle) return
   if (session.detail.role === 'assistant-main') return
@@ -1191,9 +1211,9 @@ function scheduleAutoTitleGeneration(
         applyGeneratedSessionTitle(session, sessionId, agentId, generatedTitle)
         return
       }
-      // LLM 返回空或被脏 JSON 校验拒绝时，回退使用 sanitizePromptForTitle(prompt)
+      // LLM 返回空或被脏 JSON / 废话校验拒绝时，回退使用 sanitizePromptForTitle(prompt)
       const fallbackTitle = sanitizePromptForTitle(userPrompt)
-      if (fallbackTitle && (!session.detail.title || isCorruptedJsonTitle(session.detail.title))) {
+      if (fallbackTitle && (!session.detail.title || isLowQualityGeneratedTitle(session.detail.title))) {
         applyGeneratedSessionTitle(session, sessionId, agentId, fallbackTitle)
       } else if (!fallbackTitle) {
         // 未能产出任何有效标题，允许后续轮次再试
@@ -1202,7 +1222,7 @@ function scheduleAutoTitleGeneration(
     })
     .catch(() => {
       const fallbackTitle = sanitizePromptForTitle(userPrompt)
-      if (fallbackTitle && (!session.detail.title || isCorruptedJsonTitle(session.detail.title))) {
+      if (fallbackTitle && (!session.detail.title || isLowQualityGeneratedTitle(session.detail.title))) {
         applyGeneratedSessionTitle(session, sessionId, agentId, fallbackTitle)
       } else if (!fallbackTitle) {
         session.autoTitled = false
@@ -1221,12 +1241,15 @@ async function startRun(
   meta?: AcpPromptMeta
 ): Promise<{ stopReason: StopReason }> {
   const sessionId = session.detail.sessionId
-  const hasCorruptedTitle = isCorruptedJsonTitle(session.detail.title)
+  const hasCorruptedTitle = isLowQualityGeneratedTitle(session.detail.title)
   if (hasCorruptedTitle && !session.titleCustomized) {
     session.autoTitled = false
   }
+  const hasValidWorkerTitle =
+    meta?.source === 'worker-dispatch' && Boolean(session.detail.title?.trim()) && !hasCorruptedTitle
   const hadAutoTitleEligibleTurn =
     !session.titleCustomized &&
+    !hasValidWorkerTitle &&
     (!session.autoTitled || hasCorruptedTitle) &&
     session.detail.role !== 'assistant-main'
   ensureTitleFromPrompt(session, blocks)
@@ -1967,6 +1990,46 @@ export function archiveSession(agentId: string, sessionId: string, archived: boo
     emitAcpEvent({ type: 'history-updated', entry: updated })
   }
   return updated
+}
+
+/**
+ * 为复用中的空闲 Worker 会话补齐任务标题（不置 titleCustomized，允许用户后续手动改名）。
+ * 仅在会话尚无有效标题（或当前标题为脏标题/低质量标题）且未被用户手动改名时生效，并置 autoTitled = true。
+ */
+export function setSessionTaskTitle(sessionId: string, title: string): boolean {
+  const trimmed = title.trim()
+  if (!trimmed) return false
+  const session = sessions.get(sessionId)
+  if (!session || session.titleCustomized) return false
+
+  const currentTitle = session.detail.title?.trim() || ''
+  if (currentTitle && !isLowQualityGeneratedTitle(currentTitle)) {
+    return false
+  }
+
+  const now = Date.now()
+  session.detail.title = trimmed
+  session.detail.updatedAt = now
+  session.autoTitled = true
+
+  emitAcpEvent({
+    type: 'session-updated',
+    sessionId,
+    patch: {
+      title: trimmed,
+      updatedAt: now
+    }
+  })
+
+  const updatedEntry = patchHistory(session.agentId, sessionId, {
+    title: trimmed,
+    lastActiveAt: now
+  })
+  if (updatedEntry) {
+    emitAcpEvent({ type: 'history-updated', entry: updatedEntry })
+  }
+  scheduleAgentMonitorBroadcast(true)
+  return true
 }
 
 /** 手动重命名会话：标记 titleCustomized = true，防止自动命名覆盖用户自定义标题 */
