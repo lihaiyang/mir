@@ -2,10 +2,10 @@
   <div class="task-board">
     <div class="task-board-head">
       <div class="task-board-summary">
-        <span class="summary-chip summary-chip--working">进行中 {{ workingCount }}</span>
-        <span class="summary-chip summary-chip--blocked">卡点 {{ blockedCount }}</span>
-        <span class="summary-chip summary-chip--open">待派发 {{ openCount }}</span>
-        <span class="summary-chip summary-chip--done">已完成 {{ doneCount }}</span>
+        <span class="summary-chip" :style="taskStatusColorVars('working')">进行中 {{ workingCount }}</span>
+        <span class="summary-chip" :style="taskStatusColorVars('blocked')">卡点 {{ blockedCount }}</span>
+        <span class="summary-chip" :style="taskStatusColorVars('open')">待派发 {{ openCount }}</span>
+        <span class="summary-chip" :style="taskStatusColorVars('done')">已完成 {{ doneCount }}</span>
         <span v-if="snapshot.archivedCount > 0" class="summary-muted">已归档 {{ snapshot.archivedCount }}</span>
       </div>
       <div class="task-board-filters">
@@ -28,10 +28,16 @@
     </div>
 
     <div v-else class="task-list">
-      <div v-for="task in filteredTasks" :key="task.taskId" class="task-card" :class="`task-card--${task.status}`">
+      <div
+        v-for="task in filteredTasks"
+        :key="task.taskId"
+        class="task-card"
+        :class="`task-card--${task.status}`"
+        :style="taskStatusColorVars(task.status)"
+      >
         <div class="task-card-top">
           <div class="task-status-wrap">
-            <span class="status-badge" :class="`status-badge--${task.status}`">{{ statusLabel(task.status) }}</span>
+            <span class="status-badge">{{ statusLabel(task.status) }}</span>
             <span class="task-id">{{ task.taskId }}</span>
             <span v-if="task.checklistProgress" class="progress-badge">步骤 {{ task.checklistProgress }}</span>
           </div>
@@ -52,7 +58,10 @@
         </div>
 
         <div v-if="task.dependsOn.length > 0" class="task-deps">
-          前置依赖：{{ task.dependsOn.join(', ') }} · {{ task.queueText }}
+          前置依赖：{{ task.dependsOn.join(', ') }}
+          <span v-if="task.queueText" class="task-queue-text" :style="queueStateColorVars(task.queueState)">
+            · {{ task.queueText }}
+          </span>
         </div>
 
         <div v-if="task.checklist.length > 0" class="task-checklist">
@@ -104,6 +113,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { AssistantTasksSnapshot, AssistantTaskStatus } from '@shared/assistantTasks'
+import { queueStateColorVars, taskStatusColorVars } from '@shared/statusColors'
 
 const props = defineProps<{ snapshot: AssistantTasksSnapshot }>()
 defineEmits<{
@@ -187,27 +197,14 @@ function formatTime(ts: number): string {
   font-size: 11px;
   padding: 2px 7px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.06);
-}
-
-.summary-chip--working {
-  color: #38bdf8;
-  background: rgba(56, 189, 248, 0.12);
-}
-
-.summary-chip--blocked {
-  color: #f59e0b;
-  background: rgba(245, 158, 11, 0.14);
-}
-
-.summary-chip--done {
-  color: #34d399;
-  background: rgba(52, 211, 153, 0.12);
+  /* 颜色来自 :style="taskStatusColorVars(...)" 的统一映射 */
+  color: var(--status-color, var(--text-secondary));
+  background: var(--status-soft, rgba(255, 255, 255, 0.06));
 }
 
 .summary-muted {
   font-size: 11px;
-  color: var(--text-muted);
+  color: var(--text-faint);
 }
 
 .filter-btn {
@@ -222,14 +219,14 @@ function formatTime(ts: number): string {
 
 .filter-btn.active {
   color: var(--text-primary);
-  border-color: var(--accent, #38bdf8);
-  background: rgba(56, 189, 248, 0.1);
+  border-color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .task-board-empty {
   padding: 18px 14px;
   font-size: 12px;
-  color: var(--text-muted);
+  color: var(--text-faint);
   text-align: center;
 }
 
@@ -252,11 +249,11 @@ function formatTime(ts: number): string {
 }
 
 .task-card--blocked {
-  border-color: rgba(245, 158, 11, 0.45);
+  border-color: var(--status-border);
 }
 
 .task-card--working {
-  border-color: rgba(56, 189, 248, 0.35);
+  border-color: var(--status-border);
 }
 
 .task-card-top {
@@ -278,38 +275,14 @@ function formatTime(ts: number): string {
   padding: 1px 6px;
   border-radius: 4px;
   font-weight: 600;
-}
-
-.status-badge--working {
-  color: #38bdf8;
-  background: rgba(56, 189, 248, 0.15);
-}
-
-.status-badge--blocked {
-  color: #f59e0b;
-  background: rgba(245, 158, 11, 0.16);
-}
-
-.status-badge--open {
-  color: #a78bfa;
-  background: rgba(167, 139, 250, 0.14);
-}
-
-.status-badge--done {
-  color: #34d399;
-  background: rgba(52, 211, 153, 0.14);
-}
-
-.status-badge--failed,
-.status-badge--cancelled {
-  color: #f87171;
-  background: rgba(248, 113, 113, 0.14);
+  color: var(--status-color, var(--text-secondary));
+  background: var(--status-soft, var(--bg-tertiary));
 }
 
 .task-id,
 .time-tag,
 .session-tag {
-  color: var(--text-muted);
+  color: var(--text-faint);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
@@ -332,12 +305,28 @@ function formatTime(ts: number): string {
   color: var(--text-secondary);
 }
 
+/*
+ * 队列卡住时（dependency_alert / blocked）才上色，其余保持中性。
+ *
+ * 注意：`var()` 的 fallback 在这里**不能**作为保险。CSS 自定义属性默认继承，
+ * 父级 `.task-card` 已用 `taskStatusColorVars(task.status)` 写了 `--status-color`，
+ * 子元素必然继承到它，**永远不会走 fallback**（Chrome 实测：写
+ * `var(--status-color, var(--text-secondary))` 且无内联值时仍渲染成 working 的蓝色）。
+ * 真正断开继承的是 `queueStateColorVars()` 对中性值也**显式**写入
+ * `--status-color`（见 shared/statusColors.ts）。这里保留 fallback 只是给
+ * 组件被单独复用、不在 `.task-card` 内时的兑底。
+ */
+.task-queue-text {
+  color: var(--status-color, var(--text-secondary));
+  font-weight: 500;
+}
+
 .task-blocked-box {
   font-size: 11px;
   padding: 5px 8px;
   border-radius: 5px;
-  background: rgba(245, 158, 11, 0.1);
-  color: #fbbf24;
+  background: var(--warning-soft);
+  color: var(--text-warning);
 }
 
 .task-checklist {
@@ -380,12 +369,12 @@ function formatTime(ts: number): string {
 }
 
 .task-btn--warn {
-  color: #fbbf24;
-  border-color: rgba(245, 158, 11, 0.4);
+  color: var(--text-warning);
+  border-color: color-mix(in srgb, var(--text-warning) 40%, transparent);
 }
 
 .task-btn--danger {
-  color: #f87171;
-  border-color: rgba(248, 113, 113, 0.4);
+  color: var(--text-danger);
+  border-color: color-mix(in srgb, var(--text-danger) 40%, transparent);
 }
 </style>

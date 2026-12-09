@@ -1332,11 +1332,11 @@ function cancelEdit() { editing.value = false }
   background: var(--text-faint, #6b7280);
 }
 .remote-dot.is-online {
-  background: #10b981;
-  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.2);
+  background: var(--text-success);
+  box-shadow: 0 0 0 2px var(--success-soft);
 }
 .remote-dot.is-pending {
-  background: #f59e0b;
+  background: var(--text-warning);
 }
 .remote-meta {
   min-width: 0;

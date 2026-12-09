@@ -31,7 +31,15 @@
       <div class="acp-agents">
         <div v-for="row in rows" :key="row.id" class="acp-agent" :class="{ 'is-disabled': !row.enabled }">
           <div class="acp-agent-head" :title="row.commandLine">
-            <span class="acp-dot" :class="'dot-' + row.status" :title="statusLabel(row.status)" />
+            <span
+              class="acp-dot"
+              :class="[
+                `acp-dot--${agentStatusTone(row.status)}`,
+                { 'acp-dot--full': row.status === 'idle' }
+              ]"
+              :style="agentStatusColorVars(row.status)"
+              :title="statusLabel(row.status)"
+            />
             <span class="acp-agent-name">{{ row.name }}</span>
             <span v-if="row.pid" class="acp-pid">{{ row.pid }}</span>
             <div class="acp-head-actions">
@@ -174,7 +182,14 @@
             class="acp-history-row"
             @click="openSession(cmd.sessionId)"
           >
-            <span class="acp-dot" :class="cmd.status === 'failed' ? 'dot-error' : cmd.status === 'completed' ? 'dot-ready' : 'dot-starting'" />
+            <span
+              class="acp-dot"
+              :class="[
+                `acp-dot--${toolCallStatusTone(cmd.status)}`,
+                { 'acp-dot--live': cmd.status === 'in_progress' || cmd.status === 'pending' }
+              ]"
+              :style="toolCallStatusColorVars(cmd.status)"
+            />
             <span class="acp-history-title" :title="cmd.title">{{ cmd.title }}</span>
             <span class="acp-history-time">{{ cmd.status }}</span>
           </div>
@@ -264,6 +279,7 @@ import type {
   AcpRegistryAgent,
   AcpRemoteSession
 } from '@shared/acp'
+import { agentStatusColorVars, agentStatusTone, toolCallStatusColorVars, toolCallStatusTone } from '@shared/statusColors'
 import { useAcpStore } from '../../stores/acp'
 import { useProjectStore } from '../../stores/projects'
 import { useTabStore } from '../../stores/tabs'
@@ -1006,16 +1022,25 @@ onBeforeUnmount(() => {
   height: 7px;
   border-radius: var(--radius-pill);
   flex-shrink: 0;
-  background: var(--text-faint);
+  /* 颜色来自 :style="*ColorVars(...)" 的统一映射；动画/opacity 走 acp-dot--<tone> class */
+  background: var(--status-color, var(--text-faint));
 }
-.dot-idle { background: var(--text-faint); }
-.dot-closed { background: var(--text-faint); opacity: 0.6; }
-.dot-ready { background: var(--text-success); }
-.dot-error { background: var(--text-danger); }
-.dot-starting {
-  background: var(--text-accent);
-  animation: acp-pulse 1s ease-in-out infinite;
-}
+.acp-dot--inactive { opacity: 0.6; }
+/*
+ * idle 与 closed 语义色相同（都是 inactive 灰），但 HEAD 刻意区分了两者的透明度：
+ * `.dot-idle` 不透明、`.dot-closed` 为 0.6（已关闭的 Agent 更弱）。统一映射把两者
+ * 合到同一个 tone class 后会一起变 0.6，丢失这个层次；这里用 --full 补回。
+ */
+.acp-dot--full { opacity: 1; }
+.acp-dot--active { animation: acp-pulse 1s ease-in-out infinite; }
+/*
+ * 命令审计行的 pulse：in_progress / pending 处于「已发起、未结束」的生命周期，
+ * 需要脉动提示。颜色仍由 toolCallStatusColorVars() 决定（pending=灰、in_progress=蓝），
+ * 这里只负责动画——与 HEAD 的 `dot-starting` 行为对齐。
+ * 单独用 --live 而不是复用 --active：pending 的语义色是 inactive（灰），
+ * 若靠 tone class 驱动会让它和 closed 一样不脉动。
+ */
+.acp-dot--live { animation: acp-pulse 1s ease-in-out infinite; }
 @keyframes acp-pulse {
   0%, 100% { opacity: 0.3; transform: scale(0.85); }
   50% { opacity: 1; transform: scale(1); }

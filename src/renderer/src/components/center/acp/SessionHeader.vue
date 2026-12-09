@@ -1,7 +1,12 @@
 <template>
   <header class="session-header">
     <div class="header-main">
-      <span class="status-dot" :class="`status-dot--${statusTone}`" :title="statusLabel" />
+      <span
+        class="status-dot"
+        :class="[`status-dot--${statusTone}`, { 'status-dot--full': runtimeStatus === 'idle' }]"
+        :style="statusDotStyle"
+        :title="statusLabel"
+      />
       <span class="agent-name" :title="agentName">{{ agentName }}</span>
       <span v-if="cwdName" class="cwd" :title="session.cwd">{{ cwdName }}</span>
       <div v-if="metricsChips.length || usagePercent !== null || totalUsageText" class="header-metrics">
@@ -156,9 +161,9 @@ import Icon from '../../ui/Icon.vue'
 import { useAcpStore } from '../../../stores/acp'
 import { openSettings } from '../../../composables/useGlobalActions'
 import type { AcpSessionDetail, AcpSessionMetrics, SessionConfigOption } from '@shared/acp'
+import { ACP_AGENT_STATUS_TONE, toneColor } from '@shared/statusColors'
 
 type SelectOption = Extract<SessionConfigOption, { type: 'select' }>
-type StatusTone = 'ready' | 'active' | 'error' | 'idle' | 'closed'
 type SelectChoice = { value: string; name: string; group?: string }
 
 /** Flattened select/boolean config options for the "⋯" popover. */
@@ -189,20 +194,11 @@ const runtimeStatus = computed(() => {
   return acpStore.runtimeFor(props.session.agentId)?.status ?? 'idle'
 })
 
-const statusTone = computed<StatusTone>(() => {
-  switch (runtimeStatus.value) {
-    case 'ready':
-      return 'ready'
-    case 'starting':
-      return 'active'
-    case 'error':
-      return 'error'
-    case 'closed':
-      return 'closed'
-    default:
-      return 'idle'
-  }
-})
+const statusTone = computed(() => ACP_AGENT_STATUS_TONE[runtimeStatus.value] ?? 'inactive')
+
+const statusDotStyle = computed(() => ({
+  '--status-color': toneColor(statusTone.value)!
+}))
 
 const statusLabel = computed(() => {
   switch (runtimeStatus.value) {
@@ -491,15 +487,14 @@ function openAcpSettings(): void {
   height: 7px;
   border-radius: 50%;
   flex-shrink: 0;
-  background: var(--text-faint);
+  /* 颜色来自 :style="statusToneColorVars(...)" 的统一映射 */
+  background: var(--status-color, var(--text-faint));
 }
-.status-dot--ready { background: var(--text-success); }
-.status-dot--active {
-  background: var(--text-accent);
-  animation: pulse 1.2s ease-in-out infinite;
-}
-.status-dot--error { background: var(--text-danger); }
-.status-dot--closed { background: var(--text-faint); opacity: 0.6; }
+.status-dot--inactive { opacity: 0.6; }
+/* HEAD 刻意区分：`.status-dot--closed` 为 0.6，而 idle（default 分支）不透明。
+   两者语义色同为 inactive 灰，靠 --full 补回 idle 的层次。 */
+.status-dot--full { opacity: 1; }
+.status-dot--active { animation: pulse 1.2s ease-in-out infinite; }
 @keyframes pulse {
   50% { opacity: 0.35; }
 }

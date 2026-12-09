@@ -1005,21 +1005,21 @@ onUnmounted(() => {
 }
 
 .remote-badge.is-online {
-  color: #10b981;
-  background: rgba(16, 185, 129, 0.12);
-  border-color: rgba(16, 185, 129, 0.3);
+  color: var(--text-success);
+  background: var(--success-soft);
+  border-color: color-mix(in srgb, var(--text-success) 30%, transparent);
 }
 
 .remote-badge.is-pending {
-  color: #f59e0b;
-  background: rgba(245, 158, 11, 0.12);
-  border-color: rgba(245, 158, 11, 0.3);
+  color: var(--text-warning);
+  background: var(--warning-soft);
+  border-color: color-mix(in srgb, var(--text-warning) 30%, transparent);
 }
 
 .remote-badge.is-error {
-  color: #ef4444;
-  background: rgba(239, 68, 68, 0.12);
-  border-color: rgba(239, 68, 68, 0.3);
+  color: var(--text-danger);
+  background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--text-danger) 30%, transparent);
 }
 
 .remote-badge.is-idle {
@@ -1061,7 +1061,7 @@ onUnmounted(() => {
 
 .qr-status-msg.is-error,
 .is-error-text {
-  color: #ef4444;
+  color: var(--text-danger);
 }
 
 .remote-info-grid {
@@ -1118,8 +1118,11 @@ onUnmounted(() => {
   outline: none;
 }
 
+/* `--accent-primary` 全项目从未定义，fallback 永远生效：改成已定义的 `--accent`
+   （与 main.css 的 `input:focus { border-color: var(--accent) }` 对齐），
+   顺带修掉 fallback 里写死的深色蓝 #0b6da9（浅色主题下不跟随主题色）。 */
 .channel-input:focus {
-  border-color: var(--accent-primary, #0b6da9);
+  border-color: var(--accent);
 }
 
 .channel-check {
@@ -1154,8 +1157,8 @@ onUnmounted(() => {
 }
 
 .btn-primary {
-  background: var(--accent-primary, #0b6da9);
-  color: #fff;
+  background: var(--accent);
+  color: var(--text-on-accent);
 }
 
 .btn-primary:disabled,
@@ -1166,9 +1169,9 @@ onUnmounted(() => {
 }
 
 .btn-danger {
-  background: rgba(239, 68, 68, 0.14);
-  color: #ef4444;
-  border: 1px solid rgba(239, 68, 68, 0.35);
+  background: var(--danger-soft);
+  color: var(--text-danger);
+  border: 1px solid color-mix(in srgb, var(--text-danger) 35%, transparent);
 }
 
 .remote-row {

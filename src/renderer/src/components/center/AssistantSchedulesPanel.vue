@@ -774,8 +774,8 @@ function formatFullTime(ts: number): string {
 }
 
 .sp-mode-pill.is-enabled {
-  color: #34d399;
-  background: rgba(52, 211, 153, 0.14);
+  color: var(--text-success);
+  background: var(--success-soft);
 }
 
 .sp-mode-dot {
@@ -800,18 +800,18 @@ function formatFullTime(ts: number): string {
 }
 
 .sp-status-tag.is-ok {
-  color: #34d399;
-  background: rgba(52, 211, 153, 0.14);
+  color: var(--text-success);
+  background: var(--success-soft);
 }
 
 .sp-status-tag.is-error {
-  color: #f87171;
-  background: rgba(248, 113, 113, 0.14);
+  color: var(--text-danger);
+  background: var(--danger-soft);
 }
 
 .sp-status-tag.is-running {
-  color: #38bdf8;
-  background: rgba(56, 189, 248, 0.14);
+  color: var(--text-accent);
+  background: var(--accent-soft);
 }
 
 .sp-btn {
@@ -859,12 +859,12 @@ function formatFullTime(ts: number): string {
 }
 
 .sp-btn--danger {
-  color: #f87171;
-  border-color: rgba(248, 113, 113, 0.4);
+  color: var(--text-danger);
+  border-color: color-mix(in srgb, var(--text-danger) 40%, transparent);
 }
 
 .sp-btn--danger:hover:not(:disabled) {
-  background: rgba(248, 113, 113, 0.12);
+  background: var(--danger-soft);
 }
 
 .sp-body {
@@ -891,15 +891,15 @@ function formatFullTime(ts: number): string {
 }
 
 .sp-banner--success {
-  background: rgba(52, 211, 153, 0.12);
-  border: 1px solid rgba(52, 211, 153, 0.3);
-  color: #34d399;
+  background: var(--success-soft);
+  border: 1px solid color-mix(in srgb, var(--text-success) 30%, transparent);
+  color: var(--text-success);
 }
 
 .sp-banner--error {
-  background: rgba(248, 113, 113, 0.12);
-  border: 1px solid rgba(248, 113, 113, 0.3);
-  color: #fca5a5;
+  background: var(--danger-soft);
+  border: 1px solid color-mix(in srgb, var(--text-danger) 30%, transparent);
+  color: var(--text-danger);
 }
 
 .sp-banner-close {
@@ -1208,8 +1208,8 @@ function formatFullTime(ts: number): string {
 }
 
 .sp-webhook-status.online {
-  color: #34d399;
-  background: rgba(52, 211, 153, 0.14);
+  color: var(--text-success);
+  background: var(--success-soft);
 }
 
 .sp-webhook-card {
@@ -1295,9 +1295,9 @@ function formatFullTime(ts: number): string {
 .sp-error-box {
   padding: 8px 10px;
   border-radius: var(--radius-sm);
-  background: rgba(248, 113, 113, 0.1);
-  border: 1px solid rgba(248, 113, 113, 0.3);
-  color: #fca5a5;
+  background: var(--danger-soft);
+  border: 1px solid color-mix(in srgb, var(--text-danger) 30%, transparent);
+  color: var(--text-danger);
   font-size: 12px;
 }
 
@@ -1343,15 +1343,15 @@ function formatFullTime(ts: number): string {
 }
 
 .sp-run-status.is-ok {
-  color: #34d399;
+  color: var(--text-success);
 }
 
 .sp-run-status.is-error {
-  color: #f87171;
+  color: var(--text-danger);
 }
 
 .sp-run-status.is-running {
-  color: #38bdf8;
+  color: var(--text-accent);
 }
 
 .sp-run-trigger {
@@ -1380,7 +1380,7 @@ function formatFullTime(ts: number): string {
 
 .sp-run-error {
   font-size: 12px;
-  color: #fca5a5;
+  color: var(--text-danger);
   white-space: pre-wrap;
   word-break: break-word;
 }

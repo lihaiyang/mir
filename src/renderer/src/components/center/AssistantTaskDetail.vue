@@ -13,7 +13,7 @@
           <span>返回对话</span>
         </button>
         <span class="td-divider" />
-        <span class="td-status-pill" :class="`is-${task.status}`">
+        <span class="td-status-pill" :style="taskStatusColorVars(task.status)">
           <span class="td-status-dot" />
           {{ statusLabel(task.status) }}
         </span>
@@ -224,7 +224,7 @@
         <div class="td-box">
           <div v-if="task.queueText" class="td-kv-line">
             <span class="td-muted">队列状态：</span>
-            <span>{{ task.queueText }}</span>
+            <span class="td-queue-state" :style="queueStateColorVars(task.queueState)">{{ task.queueText }}</span>
           </div>
           <div v-if="task.dependsOn.length > 0" class="td-dep-list">
             <button
@@ -272,7 +272,7 @@
         <div v-if="task.history.length === 0" class="td-empty-muted">暂无状态流转记录</div>
         <ol v-else class="td-history">
           <li v-for="(entry, idx) in reversedHistory" :key="idx" class="td-history-row">
-            <span class="td-history-dot" :class="`is-${entry.to}`" />
+            <span class="td-history-dot" :style="taskStatusColorVars(entry.to)" />
             <div class="td-history-main">
               <div class="td-history-top">
                 <span class="td-history-trans">
@@ -306,6 +306,7 @@ import type {
   AssistantWaitingOn
 } from '@shared/assistantTasks'
 import Icon from '../ui/Icon.vue'
+import { queueStateColorVars, taskStatusColorVars } from '@shared/statusColors'
 
 const props = defineProps<{
   task: AssistantTaskView
@@ -461,8 +462,9 @@ function formatFullTime(ts: number): string {
   border-radius: var(--radius-pill);
   font-size: 11px;
   font-weight: 600;
-  background: var(--bg-tertiary);
-  color: var(--text-secondary);
+  /* 颜色来自 :style="taskStatusColorVars(...)" 的统一映射 */
+  background: var(--status-soft, var(--bg-tertiary));
+  color: var(--status-color, var(--text-secondary));
 }
 
 .td-status-dot {
@@ -470,28 +472,6 @@ function formatFullTime(ts: number): string {
   height: 6px;
   border-radius: 50%;
   background: currentColor;
-}
-
-.td-status-pill.is-working {
-  color: #38bdf8;
-  background: rgba(56, 189, 248, 0.14);
-}
-.td-status-pill.is-blocked {
-  color: #f59e0b;
-  background: rgba(245, 158, 11, 0.16);
-}
-.td-status-pill.is-open {
-  color: #a78bfa;
-  background: rgba(167, 139, 250, 0.14);
-}
-.td-status-pill.is-done {
-  color: #34d399;
-  background: rgba(52, 211, 153, 0.14);
-}
-.td-status-pill.is-failed,
-.td-status-pill.is-cancelled {
-  color: #f87171;
-  background: rgba(248, 113, 113, 0.14);
 }
 
 .td-id {
@@ -541,13 +521,13 @@ function formatFullTime(ts: number): string {
 }
 
 .td-btn--warn {
-  color: #fbbf24;
-  border-color: rgba(245, 158, 11, 0.45);
+  color: var(--text-warning);
+  border-color: color-mix(in srgb, var(--text-warning) 45%, transparent);
 }
 
 .td-btn--danger {
-  color: #f87171;
-  border-color: rgba(248, 113, 113, 0.45);
+  color: var(--text-danger);
+  border-color: color-mix(in srgb, var(--text-danger) 45%, transparent);
 }
 
 .td-body {
@@ -649,18 +629,18 @@ function formatFullTime(ts: number): string {
 }
 
 .td-card--warn {
-  border-color: rgba(245, 158, 11, 0.4);
-  background: rgba(245, 158, 11, 0.06);
+  border-color: color-mix(in srgb, var(--text-warning) 40%, transparent);
+  background: var(--warning-soft);
 }
 
 .td-card--danger {
-  border-color: rgba(248, 113, 113, 0.4);
-  background: rgba(248, 113, 113, 0.06);
+  border-color: color-mix(in srgb, var(--text-danger) 40%, transparent);
+  background: var(--danger-soft);
 }
 
 .td-card--done {
-  border-color: rgba(52, 211, 153, 0.35);
-  background: rgba(52, 211, 153, 0.05);
+  border-color: color-mix(in srgb, var(--text-success) 35%, transparent);
+  background: var(--success-soft);
 }
 
 .td-card-head {
@@ -680,8 +660,8 @@ function formatFullTime(ts: number): string {
 }
 
 .td-chip--warn {
-  color: #fbbf24;
-  background: rgba(245, 158, 11, 0.16);
+  color: var(--text-warning);
+  background: var(--warning-soft);
 }
 
 .td-card-text {
@@ -860,7 +840,7 @@ function formatFullTime(ts: number): string {
 }
 
 .td-check-row.is-done .td-check-icon {
-  color: #34d399;
+  color: var(--text-success);
 }
 
 .td-kv-line {
@@ -902,7 +882,14 @@ function formatFullTime(ts: number): string {
 
 .td-alert-row {
   font-size: 12px;
-  color: #fbbf24;
+  color: var(--text-warning);
+}
+
+/* 队列卡住时（dependency_alert / blocked）才上色；中性值由
+   queueStateColorVars() 显式写入 --status-color（见 shared/statusColors.ts）。 */
+.td-queue-state {
+  color: var(--status-color, var(--text-secondary));
+  font-weight: 500;
 }
 
 .td-history {
@@ -930,15 +917,9 @@ function formatFullTime(ts: number): string {
   border-radius: 50%;
   margin-top: 5px;
   flex-shrink: 0;
-  background: var(--text-faint);
+  /* 颜色来自 :style="taskStatusColorVars(...)" 的统一映射 */
+  background: var(--status-color, var(--text-faint));
 }
-
-.td-history-dot.is-working { background: #38bdf8; }
-.td-history-dot.is-blocked { background: #f59e0b; }
-.td-history-dot.is-open { background: #a78bfa; }
-.td-history-dot.is-done { background: #34d399; }
-.td-history-dot.is-failed,
-.td-history-dot.is-cancelled { background: #f87171; }
 
 .td-history-main {
   flex: 1;
