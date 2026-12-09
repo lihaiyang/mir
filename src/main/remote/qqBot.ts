@@ -22,6 +22,9 @@ const TYPING_DURATION_SEC = 30
 const TYPING_REFRESH_MS = 25_000
 const TYPING_MAX_MS = 600_000
 const MAX_TEXT_CHUNK = 1800
+const PASSIVE_REPLY_LIMIT = 4
+const PASSIVE_REPLY_TTL_MS = 60 * 60 * 1000
+const PASSIVE_REPLY_MAX_TRACKED = 1000
 
 export interface QqBotCreds {
   version: 1
@@ -61,6 +64,11 @@ interface TypingState {
   startedAt: number
   cancelled: boolean
   timer?: ReturnType<typeof setTimeout>
+}
+
+interface PassiveReplyUsage {
+  count: number
+  firstUsedAt: number
 }
 
 export interface QqBotServiceOptions {
@@ -181,6 +189,7 @@ export class QqBotService {
   private peer: QqPeer | undefined
   private lastError = ''
   private seenMessages = new Set<string>()
+  private passiveReplyUsage = new Map<string, PassiveReplyUsage>()
   private typingTargets = new Map<string, TypingState>()
   private typingLocks = new Map<string, Promise<unknown>>()
   private typingSeq = 0
@@ -500,6 +509,42 @@ export class QqBotService {
     })
   }
 
+  private canUsePassiveReply(msgId: string): { allowed: boolean; reason?: string } {
+    const now = Date.now()
+    if (this.passiveReplyUsage.size > PASSIVE_REPLY_MAX_TRACKED) {
+      for (const [id, rec] of this.passiveReplyUsage) {
+        if (now - rec.firstUsedAt > PASSIVE_REPLY_TTL_MS) {
+          this.passiveReplyUsage.delete(id)
+        }
+      }
+    }
+    const rec = this.passiveReplyUsage.get(msgId)
+    if (!rec) return { allowed: true }
+    if (now - rec.firstUsedAt > PASSIVE_REPLY_TTL_MS) {
+      return { allowed: false, reason: `msgId expired (> ${PASSIVE_REPLY_TTL_MS / 60_000}m)` }
+    }
+    if (rec.count >= PASSIVE_REPLY_LIMIT) {
+      return { allowed: false, reason: `passive reply limit reached (${rec.count}/${PASSIVE_REPLY_LIMIT})` }
+    }
+    return { allowed: true }
+  }
+
+  private recordPassiveReply(msgId: string): void {
+    const now = Date.now()
+    const rec = this.passiveReplyUsage.get(msgId)
+    if (!rec || now - rec.firstUsedAt > PASSIVE_REPLY_TTL_MS) {
+      this.passiveReplyUsage.set(msgId, { count: 1, firstUsedAt: now })
+    } else {
+      rec.count += 1
+    }
+  }
+
+  private clearExpiredPeerMsgId(msgId: string): void {
+    if (this.peer?.msgId === msgId) {
+      this.peer = { scope: this.peer.scope, targetId: this.peer.targetId }
+    }
+  }
+
   async sendText(text: string, targetPeer?: QqPeer): Promise<void> {
     const session = this.session
     if (!session) return
@@ -512,11 +557,42 @@ export class QqBotService {
     const key = this.typingKey(peer)
     await this.withTypingLock(key, async () => {
       this.stopTypingLocked(key)
+      let activeMsgId = peer.msgId
       for (const chunk of chunks) {
-        await session.bot.sendText(
-          { scope: peer.scope, targetId: peer.targetId, ...(peer.msgId ? { msgId: peer.msgId } : {}) },
-          chunk
-        )
+        if (activeMsgId) {
+          const check = this.canUsePassiveReply(activeMsgId)
+          if (check.allowed) {
+            try {
+              await session.bot.sendText(
+                { scope: peer.scope, targetId: peer.targetId, msgId: activeMsgId },
+                chunk
+              )
+              this.recordPassiveReply(activeMsgId)
+              continue
+            } catch (error) {
+              console.warn(
+                '[qq-bot] passive reply limited/failed, falling back to proactive send:',
+                errorText(error)
+              )
+              this.clearExpiredPeerMsgId(activeMsgId)
+              activeMsgId = undefined
+            }
+          } else {
+            console.warn(
+              '[qq-bot] passive reply limited/failed, falling back to proactive send:',
+              check.reason
+            )
+            this.clearExpiredPeerMsgId(activeMsgId)
+            activeMsgId = undefined
+          }
+        }
+
+        try {
+          await session.bot.sendText({ scope: peer.scope, targetId: peer.targetId }, chunk)
+        } catch (error) {
+          console.error('[qq-bot] proactive send failed:', errorText(error))
+          throw error
+        }
       }
     })
   }
@@ -681,6 +757,7 @@ export class QqBotService {
     this.opts.saveCreds(null)
     this.lastError = ''
     this.peer = undefined
+    this.passiveReplyUsage.clear()
     this.login = { phase: 'idle', message: '已解绑并退出 QQ 机器人' }
     this.emitStatus()
     return this.statusView()

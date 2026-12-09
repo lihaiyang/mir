@@ -43,7 +43,12 @@ import {
 } from '../acp/sessionManager'
 import { FeishuBotService, type FeishuBotCreds, type FeishuInboundMessage } from './feishuBot'
 import { QqBotService, type QqBotCreds, type QqInboundMessage } from './qqBot'
-import { isInternalWorkerCoordinationTurn } from './turnFilter'
+import {
+  isInternalWorkerCoordinationTurn,
+  isUserDecisionToolCall,
+  matchesRemoteToolName,
+  type TurnActivity
+} from './turnFilter'
 import { WebConsoleService } from './webConsole'
 import { WechatClawService, type WechatClawCreds, type WechatInboundMessage } from './wechatClaw'
 
@@ -82,8 +87,14 @@ let activeBinding: ActiveBinding = {
   cwd: ''
 }
 
+interface SessionTurnActivity extends TurnActivity {
+  toolTitles: Map<string, string>
+}
+
 /** 正在通过远程触发或已绑定会话的流式文本缓冲 */
 const bufferedText = new Map<string, string>()
+/** 主会话当前轮次的工具调用活动追踪（用于精准判断纯后台中间调度 vs 最终正式汇报） */
+const turnActivity = new Map<string, SessionTurnActivity>()
 /** 挂起等待手机确认的权限请求队列（按时间顺序） */
 const pendingRemotePermissions: AcpPermissionRequest[] = []
 
@@ -406,12 +417,19 @@ async function ensureActiveSession(forceNewBranch = false): Promise<string> {
   return ensurePrimarySession()
 }
 
+function logRemoteSendWarn(channel: RemoteChannelTag, error: unknown): void {
+  console.warn(
+    `[remote] ${channel} sendText failed:`,
+    error instanceof Error ? error.message : String(error)
+  )
+}
+
 function broadcastToAllChannels(text: string): void {
   const clean = text.trim()
   if (!clean) return
-  void qqBot.sendText(clean).catch(() => {})
-  void feishuBot.sendText(clean).catch(() => {})
-  void wechatClaw.sendText(clean).catch(() => {})
+  void qqBot.sendText(clean).catch((err) => logRemoteSendWarn('QQ', err))
+  void feishuBot.sendText(clean).catch((err) => logRemoteSendWarn('飞书', err))
+  void wechatClaw.sendText(clean).catch((err) => logRemoteSendWarn('微信', err))
   webConsole.broadcast({ type: 'notice', text: clean })
 }
 
@@ -446,7 +464,7 @@ function tryResolvePermissionFromText(text: string, channel?: RemoteChannelAdapt
   pendingRemotePermissions.shift()
   respondPermission(current.requestId, chosen.optionId)
   if (channel) {
-    void channel.reply(`✅ 已选择：${chosen.name}`).catch(() => {})
+    void channel.reply(`✅ 已选择：${chosen.name}`).catch((err) => logRemoteSendWarn(channel.tag, err))
   } else {
     broadcastToAllChannels(`✅ 已选择：${chosen.name}`)
   }
@@ -591,7 +609,7 @@ async function handleRemoteInbound(rawText: string, channel: RemoteChannelAdapte
     })
     if (result.disposition !== 'started') {
       const note = result.note ?? '已收到，Mir 正在处理手头任务，完成后按顺序处理你的消息。'
-      void channel.reply(`⏳ ${note}`).catch(() => {})
+      void channel.reply(`⏳ ${note}`).catch((err) => logRemoteSendWarn(channel.tag, err))
       if (channel.tag !== 'Web') {
         webConsole.broadcast({ type: 'notice', text: `⏳ ${note}` })
       }
@@ -635,17 +653,55 @@ async function handleWebInbound(text: string): Promise<void> {
   })
 }
 
+function getOrCreateTurnActivity(sessionId: string): SessionTurnActivity {
+  let entry = turnActivity.get(sessionId)
+  if (!entry) {
+    entry = {
+      calledTaskDispatch: false,
+      hasUserDecision: false,
+      toolTitles: new Map()
+    }
+    turnActivity.set(sessionId, entry)
+  }
+  return entry
+}
+
 function onAcpEvent(event: AcpEvent): void {
   const primarySessionId = activeBinding.primarySessionId || activeBinding.sessionId
   if (!primarySessionId) return
 
   webConsole.forwardAcpEvent(event, primarySessionId)
 
+  if (event.type === 'prompt-start' && event.sessionId === primarySessionId) {
+    bufferedText.delete(event.sessionId)
+    turnActivity.set(event.sessionId, {
+      calledTaskDispatch: false,
+      hasUserDecision: false,
+      toolTitles: new Map()
+    })
+    return
+  }
+
   if (event.type === 'session-update' && event.sessionId === primarySessionId) {
     const update = event.update
     if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') {
       const prev = bufferedText.get(event.sessionId) ?? ''
       bufferedText.set(event.sessionId, prev + update.content.text)
+    } else if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
+      const activity = getOrCreateTurnActivity(event.sessionId)
+      const toolCallId = update.toolCallId
+      let title = typeof update.title === 'string' && update.title.trim() ? update.title : undefined
+      if (title) {
+        activity.toolTitles.set(toolCallId, title)
+      } else {
+        title = activity.toolTitles.get(toolCallId)
+      }
+      if (title && matchesRemoteToolName(title, 'mir_task_dispatch')) {
+        activity.calledTaskDispatch = true
+      }
+      if (title && isUserDecisionToolCall(title, update.rawInput)) {
+        activity.hasUserDecision = true
+      }
     }
     return
   }
@@ -654,21 +710,23 @@ function onAcpEvent(event: AcpEvent): void {
     qqBot.stopAllTyping()
     const reply = bufferedText.get(event.sessionId) ?? ''
     bufferedText.delete(event.sessionId)
-    if (isInternalWorkerCoordinationTurn(event)) {
+    const activity = turnActivity.get(event.sessionId)
+    turnActivity.delete(event.sessionId)
+    if (isInternalWorkerCoordinationTurn(event, activity)) {
       console.debug(
-        `[remote] skip pushing internal worker turn to IM channels (source=${event.source}, wakeKind=${event.wakeKind ?? 'none'}, taskId=${event.taskId ?? 'none'})`
+        `[remote] skip pushing internal worker turn to IM channels (source=${event.source}, wakeKind=${event.wakeKind ?? 'none'}, taskId=${event.taskId ?? 'none'}, calledTaskDispatch=${Boolean(activity?.calledTaskDispatch)}, hasUserDecision=${Boolean(activity?.hasUserDecision)})`
       )
       return
     }
     if (event.error) {
       const errText = `❌ 本轮出错：${event.error}`
-      void qqBot.sendText(errText).catch(() => {})
-      void feishuBot.sendText(errText).catch(() => {})
-      void wechatClaw.sendText(errText).catch(() => {})
+      void qqBot.sendText(errText).catch((err) => logRemoteSendWarn('QQ', err))
+      void feishuBot.sendText(errText).catch((err) => logRemoteSendWarn('飞书', err))
+      void wechatClaw.sendText(errText).catch((err) => logRemoteSendWarn('微信', err))
     } else if (reply.trim()) {
-      void qqBot.sendText(reply).catch(() => {})
-      void feishuBot.sendText(reply).catch(() => {})
-      void wechatClaw.sendText(reply).catch(() => {})
+      void qqBot.sendText(reply).catch((err) => logRemoteSendWarn('QQ', err))
+      void feishuBot.sendText(reply).catch((err) => logRemoteSendWarn('飞书', err))
+      void wechatClaw.sendText(reply).catch((err) => logRemoteSendWarn('微信', err))
     }
     return
   }
@@ -676,9 +734,9 @@ function onAcpEvent(event: AcpEvent): void {
   if (event.type === 'permission-request' && event.request.sessionId === primarySessionId) {
     pendingRemotePermissions.push(event.request)
     const promptText = formatPermissionPrompt(event.request)
-    void qqBot.sendText(promptText).catch(() => {})
-    void feishuBot.sendText(promptText).catch(() => {})
-    void wechatClaw.sendText(promptText).catch(() => {})
+    void qqBot.sendText(promptText).catch((err) => logRemoteSendWarn('QQ', err))
+    void feishuBot.sendText(promptText).catch((err) => logRemoteSendWarn('飞书', err))
+    void wechatClaw.sendText(promptText).catch((err) => logRemoteSendWarn('微信', err))
     return
   }
 
