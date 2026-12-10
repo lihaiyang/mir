@@ -7,8 +7,8 @@
  */
 import { spawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
-import { existsSync } from 'node:fs'
-import { basename } from 'node:path'
+import { accessSync, constants, existsSync } from 'node:fs'
+import { basename, isAbsolute } from 'node:path'
 import { app } from 'electron'
 import type { AcpAgentConfig } from '../../shared/acp'
 import { buildAugmentedPathEnv, getShellPath } from '../../shared/commandPath'
@@ -130,13 +130,34 @@ function buildEnv(agent: AcpAgentConfig): NodeJS.ProcessEnv {
   return env
 }
 
+function isDirectExecutable(command: string): boolean {
+  const trimmed = command.trim()
+  if (!trimmed || !isAbsolute(trimmed)) return false
+  if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(trimmed)) return false
+  try {
+    accessSync(trimmed, process.platform === 'win32' ? constants.F_OK : constants.X_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+
 export function spawnAgentProcess(agent: AcpAgentConfig, options: SpawnAgentOptions): AgentProcess {
   const command = expandPlaceholders(agent.command)
   const args = (agent.args ?? []).map(expandPlaceholders)
   const env = buildEnv(agent)
 
   let child: ChildProcess
-  if (process.platform === 'win32') {
+  if (isDirectExecutable(command)) {
+    // command 本身是存在的绝对路径可执行文件（如内置 mir-harness 的 process.execPath + ELECTRON_RUN_AS_NODE=1）：
+    // 直接 spawn，跳过多余的 `/bin/zsh -l -c` 或 Windows cmd shell 包装层，消除冷启动 shell 开销。
+    child = spawn(command, args, {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      cwd: options.cwd,
+      env,
+      windowsHide: true
+    })
+  } else if (process.platform === 'win32') {
     child = spawn(command, args, { shell: true, stdio: 'pipe', cwd: options.cwd, env })
   } else {
     const { shell, login } = resolveUnixShell()

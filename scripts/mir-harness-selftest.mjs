@@ -786,6 +786,49 @@ async function main() {
       JSON.stringify(kinds)
     )
 
+    /* ------------ 7.5 session/resume 跳过回放但保留完整上下文 ------------ */
+    section('7.5 session/resume 跳过历史回放仍保留模型上下文')
+    await withTimeout(agent.connection.closeSession({ sessionId }), 10_000, 'session/close before resume')
+    agent.client.reset()
+    const resumed = await withTimeout(
+      agent.connection.resumeSession({ sessionId, cwd: repoRoot, mcpServers: [] }),
+      15_000,
+      'session/resume'
+    )
+    check('session/resume 返回 modes', Boolean(resumed?.modes?.currentModeId), JSON.stringify(resumed?.modes))
+    check(
+      'session/resume 返回 configOptions（含 model / reasoning）',
+      Array.isArray(resumed?.configOptions) && resumed.configOptions.length > 0,
+      JSON.stringify(resumed?.configOptions)
+    )
+    const resumeReplayedChunks = agent.client.updates.filter(
+      (u) =>
+        u.kind === 'user_message_chunk' ||
+        u.kind === 'agent_message_chunk' ||
+        u.kind === 'agent_thought_chunk' ||
+        u.kind === 'tool_call'
+    )
+    checkEqual('session/resume 不回放历史消息或工具卡片', resumeReplayedChunks.length, 0)
+
+    const reqCountBeforeResumePrompt = fakeLlm.requests.length
+    agent.client.reset()
+    const resumeTurn = await withTimeout(
+      agent.connection.prompt({
+        sessionId,
+        prompt: [{ type: 'text', text: 'after resume context check' }]
+      }),
+      20_000,
+      'prompt after resume'
+    )
+    checkEqual('session/resume 后续首轮 prompt 正常 end_turn', resumeTurn?.stopReason, 'end_turn')
+    const resumeLlmReq = fakeLlm.requests[reqCountBeforeResumePrompt]
+    const resumeMessagesJson = JSON.stringify(resumeLlmReq?.body?.messages ?? [])
+    check(
+      'session/resume 后发送给模型的上下文完整包含之前历史（seedEngineHistory 生效）',
+      resumeMessagesJson.includes(LONG_REPLAY_BODY) && resumeMessagesJson.includes('after resume context check'),
+      `messages len=${resumeLlmReq?.body?.messages?.length ?? 0}`
+    )
+
     /* --------------------- 8. 无 apiKey 的会话 ----------------------- */
     section('8. 无 apiKey（auth required）')
     noAuthAgent = new AgentHandle('noauth', noAuthConfigPath, homeDir)

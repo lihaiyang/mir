@@ -27,6 +27,7 @@ if (process.env.ELECTRON_RENDERER_URL || app.getVersion().includes('-dev')) {
 import { setupIpcHandlers } from './ipc'
 import { killAllPtyProcesses } from './pty'
 import { shutdownAcp } from './acp'
+import { warmupShellPath } from '../shared/commandPath'
 import { initScheduler, shutdownAssistantBridge, stopScheduler } from './assistant'
 import { shutdownRemote } from './remote'
 import { initUpdater, checkForUpdateNow, setUpdaterStateListener, performPendingUpdate, hasPendingUpdate, openReleasesPage, UpdaterEvent } from './updater'
@@ -639,6 +640,7 @@ app.whenReady().then(async () => {
   setupBrowserSession()
   setupMenu()
   setupIpcHandlers()
+  void warmupShellPath()
   void initScheduler().catch((err) => {
     console.warn('[scheduler] initScheduler failed:', err)
   })
