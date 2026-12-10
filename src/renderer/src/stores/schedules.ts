@@ -1,68 +1,23 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
+import type {
+  ScheduleCreateInput,
+  ScheduleJob,
+  ScheduleKind,
+  ScheduleRunRecord,
+  ScheduleRunStatus,
+  ScheduleUpdateInput,
+  ScheduleWebhookInfo
+} from '@shared/schedules'
 
-export type ScheduleKind = 'cron' | 'interval' | 'once' | 'webhook'
-export type ScheduleRunStatus = 'ok' | 'error' | 'running'
-export type ScheduleTriggerSource = 'cron' | 'interval' | 'once' | 'webhook' | 'manual' | string
-
-export interface ScheduleRunRecord {
-  id: string
-  jobId?: string
-  startedAt: number
-  finishedAt?: number
-  endedAt?: number
-  status: ScheduleRunStatus
-  trigger?: ScheduleTriggerSource
-  sessionId?: string
-  summary?: string
-  error?: string
-  durationMs?: number
-}
-
-export interface ScheduleJob {
-  id: string
-  name: string
-  enabled: boolean
-  kind: ScheduleKind
-  cronExpr?: string
-  intervalMs?: number
-  runAt?: number
-  prompt: string
-  targetAgentId?: string
-  targetCwd?: string
-  webhookToken?: string
-  webhookEnabled?: boolean
-  createdBy: 'user' | 'assistant'
-  createdAt: number
-  updatedAt: number
-  lastRunAt?: number
-  nextRunAt?: number
-  lastStatus?: ScheduleRunStatus
-  lastError?: string
-  runCount: number
-  recentRuns?: ScheduleRunRecord[]
-}
-
-export interface ScheduleCreateInput {
-  name: string
-  enabled?: boolean
-  kind: ScheduleKind
-  cronExpr?: string
-  intervalMs?: number
-  runAt?: number
-  prompt: string
-  targetAgentId?: string
-  targetCwd?: string
-  webhookEnabled?: boolean
-  webhookToken?: string
-}
-
-export type ScheduleUpdateInput = Partial<ScheduleCreateInput>
-
-export interface ScheduleWebhookInfo {
-  enabled: boolean
-  port: number
-  baseUrl: string
+export type {
+  ScheduleCreateInput,
+  ScheduleJob,
+  ScheduleKind,
+  ScheduleRunRecord,
+  ScheduleRunStatus,
+  ScheduleUpdateInput,
+  ScheduleWebhookInfo
 }
 
 export const useSchedulesStore = defineStore('schedules', () => {

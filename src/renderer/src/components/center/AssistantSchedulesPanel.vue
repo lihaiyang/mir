@@ -80,110 +80,237 @@
             />
           </div>
 
-          <!-- 触发模式 -->
+          <!-- 双模式分段控制器：自然语言（推荐） / 高级模式 -->
           <div class="sp-field sp-field--full">
-            <label class="sp-label">{{ t('schedules.kindLabel') }}</label>
-            <div class="sp-kind-group" role="radiogroup">
-              <button
-                v-for="opt in kindOptions"
-                :key="opt.value"
-                type="button"
-                class="sp-kind-btn"
-                :class="{ active: form.kind === opt.value }"
-                @click="form.kind = opt.value"
-              >
-                <span class="sp-kind-name">{{ opt.label }}</span>
-                <span class="sp-kind-desc">{{ opt.desc }}</span>
-              </button>
-            </div>
-          </div>
-
-          <!-- Cron 模式 -->
-          <div v-if="form.kind === 'cron'" class="sp-field sp-field--full">
-            <label class="sp-label">{{ t('schedules.cronLabel') }}</label>
-            <input
-              v-model="form.cronExpr"
-              type="text"
-              class="sp-input sp-mono"
-              placeholder="0 9 * * *"
-            />
-            <div class="sp-presets">
-              <span class="sp-presets-label">{{ t('schedules.cronPresetsLabel') }}</span>
-              <button
-                v-for="preset in cronPresets"
-                :key="preset.expr"
-                type="button"
-                class="sp-preset-chip"
-                :class="{ active: form.cronExpr.trim() === preset.expr }"
-                @click="form.cronExpr = preset.expr"
-              >
-                <span>{{ preset.label }}</span>
-                <code class="sp-mono">{{ preset.expr }}</code>
-              </button>
-            </div>
-            <div class="sp-hint">{{ t('schedules.cronHint') }}</div>
-          </div>
-
-          <!-- 固定间隔模式 -->
-          <div v-if="form.kind === 'interval'" class="sp-field sp-field--full">
-            <label class="sp-label">{{ t('schedules.intervalLabel') }}</label>
-            <div class="sp-interval-row">
-              <input
-                v-model.number="intervalValue"
-                type="number"
-                min="1"
-                step="1"
-                class="sp-input sp-input--num"
-              />
-              <select v-model="intervalUnit" class="sp-select">
-                <option value="seconds">{{ t('schedules.unitSeconds') }}</option>
-                <option value="minutes">{{ t('schedules.unitMinutes') }}</option>
-                <option value="hours">{{ t('schedules.unitHours') }}</option>
-              </select>
-              <div class="sp-interval-quick">
+            <div class="sp-mode-bar">
+              <label class="sp-label">{{ t('schedules.kindLabel') }}</label>
+              <div class="sp-segmented" role="tablist">
                 <button
-                  v-for="q in intervalPresets"
-                  :key="q.ms"
                   type="button"
-                  class="sp-preset-chip"
-                  @click="applyIntervalMs(q.ms)"
+                  role="tab"
+                  class="sp-seg-btn"
+                  :class="{ active: inputMode === 'natural' }"
+                  :aria-selected="inputMode === 'natural'"
+                  @click="switchInputMode('natural')"
                 >
-                  {{ q.label }}
+                  <span>{{ t('schedules.modeNatural') }}</span>
+                  <span class="sp-seg-badge">{{ t('schedules.modeNaturalRecommended') }}</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  class="sp-seg-btn"
+                  :class="{ active: inputMode === 'advanced' }"
+                  :aria-selected="inputMode === 'advanced'"
+                  @click="switchInputMode('advanced')"
+                >
+                  <span>{{ t('schedules.modeAdvanced') }}</span>
                 </button>
               </div>
             </div>
           </div>
 
-          <!-- 一次性执行时间 -->
-          <div v-if="form.kind === 'once'" class="sp-field sp-field--full">
-            <label class="sp-label">{{ t('schedules.runAtLabel') }}</label>
-            <div class="sp-once-row">
+          <!-- 自然语言模式 -->
+          <template v-if="inputMode === 'natural'">
+            <div class="sp-field sp-field--full">
+              <label class="sp-label">{{ t('schedules.naturalLabel') }}</label>
               <input
-                v-model="runAtLocal"
-                type="datetime-local"
-                class="sp-input sp-input--datetime"
+                v-model="naturalText"
+                type="text"
+                class="sp-input sp-input--natural"
+                :placeholder="t('schedules.naturalPlaceholder')"
+                @keydown.enter.prevent="handleNaturalEnter"
               />
-              <div class="sp-interval-quick">
+
+              <!-- 快捷示例 Chips -->
+              <div class="sp-presets">
+                <span class="sp-presets-label">{{ t('schedules.naturalExamplesLabel') }}</span>
                 <button
-                  v-for="q in oncePresets"
-                  :key="q.offsetMs"
+                  v-for="example in naturalExamples"
+                  :key="example"
                   type="button"
                   class="sp-preset-chip"
-                  @click="applyOnceOffset(q.offsetMs)"
+                  :class="{ active: naturalText.trim() === example }"
+                  @click="naturalText = example"
                 >
-                  {{ q.label }}
+                  {{ example }}
+                </button>
+              </div>
+
+              <!-- 实时解析反馈卡片：成功 -->
+              <div v-if="naturalResult?.ok" class="sp-parse-card sp-parse-card--ok">
+                <div class="sp-parse-top">
+                  <div class="sp-parse-summary-row">
+                    <span class="sp-parse-kind-badge">{{ kindShortLabel(naturalResult.kind) }}</span>
+                    <span class="sp-parse-summary">{{ naturalResult.summary }}</span>
+                    <code class="sp-parse-machine sp-mono">{{ naturalResult.machineExpr }}</code>
+                  </div>
+                  <button
+                    type="button"
+                    class="sp-tweak-btn"
+                    @click="tweakInAdvanced"
+                  >
+                    {{ t('schedules.naturalTweakAdvanced') }}
+                  </button>
+                </div>
+                <div v-if="naturalResult.nextRuns.length > 0" class="sp-next-runs">
+                  <span class="sp-next-runs-label">{{ t('schedules.naturalNextRunsLabel') }}:</span>
+                  <div class="sp-next-runs-list">
+                    <span
+                      v-for="ts in naturalResult.nextRuns"
+                      :key="ts"
+                      class="sp-next-run-chip sp-mono"
+                    >
+                      {{ formatPreviewRun(ts) }}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 实时解析反馈卡片：失败 -->
+              <div
+                v-else-if="naturalText.trim() && naturalResult && !naturalResult.ok"
+                class="sp-parse-card sp-parse-card--err"
+              >
+                <div class="sp-parse-err-title">
+                  <Icon name="info" :size="13" />
+                  <span>{{ naturalResult.error }}</span>
+                </div>
+                <div class="sp-parse-err-hint">{{ t('schedules.naturalParseErrorHint') }}</div>
+              </div>
+            </div>
+          </template>
+
+          <!-- 高级模式 -->
+          <template v-else>
+            <!-- 触发模式 4 选 1 -->
+            <div class="sp-field sp-field--full">
+              <div class="sp-kind-group" role="radiogroup">
+                <button
+                  v-for="opt in kindOptions"
+                  :key="opt.value"
+                  type="button"
+                  class="sp-kind-btn"
+                  :class="{ active: form.kind === opt.value }"
+                  @click="form.kind = opt.value"
+                >
+                  <span class="sp-kind-name">{{ opt.label }}</span>
+                  <span class="sp-kind-desc">{{ opt.desc }}</span>
                 </button>
               </div>
             </div>
-          </div>
 
-          <!-- 仅外部 Webhook 提示 -->
-          <div v-if="form.kind === 'webhook'" class="sp-field sp-field--full">
-            <div class="sp-webhook-note">
-              <Icon name="info" :size="13" />
-              <span>{{ t('schedules.webhookOnlyHint') }}</span>
+            <!-- Cron 模式 -->
+            <div v-if="form.kind === 'cron'" class="sp-field sp-field--full">
+              <label class="sp-label">{{ t('schedules.cronLabel') }}</label>
+              <input
+                v-model="form.cronExpr"
+                type="text"
+                class="sp-input sp-mono"
+                placeholder="0 9 * * *"
+              />
+              <div class="sp-presets">
+                <span class="sp-presets-label">{{ t('schedules.cronPresetsLabel') }}</span>
+                <button
+                  v-for="preset in cronPresets"
+                  :key="preset.expr"
+                  type="button"
+                  class="sp-preset-chip"
+                  :class="{ active: form.cronExpr.trim() === preset.expr }"
+                  @click="form.cronExpr = preset.expr"
+                >
+                  <span>{{ preset.label }}</span>
+                  <code class="sp-mono">{{ preset.expr }}</code>
+                </button>
+              </div>
+
+              <!-- Cron 实时人话解释 + 未来 3 次触发时间 -->
+              <div v-if="cronPreview.ok" class="sp-cron-preview sp-cron-preview--ok">
+                <div class="sp-cron-preview-line">
+                  <span class="sp-cron-preview-label">{{ t('schedules.cronPreviewValid') }}</span>
+                  <span class="sp-cron-preview-summary">{{ cronPreview.summary }}</span>
+                </div>
+                <div v-if="cronPreview.nextRuns.length > 0" class="sp-next-runs">
+                  <span class="sp-next-runs-label">{{ t('schedules.naturalNextRunsLabel') }}:</span>
+                  <div class="sp-next-runs-list">
+                    <span
+                      v-for="ts in cronPreview.nextRuns"
+                      :key="ts"
+                      class="sp-next-run-chip sp-mono"
+                    >
+                      {{ formatPreviewRun(ts) }}
+                    </span>
+                  </div>
+                </div>
+              </div>
+              <div v-else-if="form.cronExpr.trim()" class="sp-cron-preview sp-cron-preview--err">
+                <span class="sp-cron-preview-label">{{ t('schedules.cronPreviewError') }}</span>
+                <span>{{ cronPreview.error }}</span>
+              </div>
+              <div class="sp-hint">{{ t('schedules.cronHint') }}</div>
             </div>
-          </div>
+
+            <!-- 固定间隔模式 -->
+            <div v-if="form.kind === 'interval'" class="sp-field sp-field--full">
+              <label class="sp-label">{{ t('schedules.intervalLabel') }}</label>
+              <div class="sp-interval-row">
+                <input
+                  v-model.number="intervalValue"
+                  type="number"
+                  min="1"
+                  step="1"
+                  class="sp-input sp-input--num"
+                />
+                <select v-model="intervalUnit" class="sp-select">
+                  <option value="seconds">{{ t('schedules.unitSeconds') }}</option>
+                  <option value="minutes">{{ t('schedules.unitMinutes') }}</option>
+                  <option value="hours">{{ t('schedules.unitHours') }}</option>
+                </select>
+                <div class="sp-interval-quick">
+                  <button
+                    v-for="q in intervalPresets"
+                    :key="q.ms"
+                    type="button"
+                    class="sp-preset-chip"
+                    @click="applyIntervalMs(q.ms)"
+                  >
+                    {{ q.label }}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 一次性执行时间 -->
+            <div v-if="form.kind === 'once'" class="sp-field sp-field--full">
+              <label class="sp-label">{{ t('schedules.runAtLabel') }}</label>
+              <div class="sp-once-row">
+                <input
+                  v-model="runAtLocal"
+                  type="datetime-local"
+                  class="sp-input sp-input--datetime"
+                />
+                <div class="sp-interval-quick">
+                  <button
+                    v-for="q in oncePresets"
+                    :key="q.offsetMs"
+                    type="button"
+                    class="sp-preset-chip"
+                    @click="applyOnceOffset(q.offsetMs)"
+                  >
+                    {{ q.label }}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 仅外部 Webhook 提示 -->
+            <div v-if="form.kind === 'webhook'" class="sp-field sp-field--full">
+              <div class="sp-webhook-note">
+                <Icon name="info" :size="13" />
+                <span>{{ t('schedules.webhookOnlyHint') }}</span>
+              </div>
+            </div>
+          </template>
 
           <!-- 执行指令 prompt -->
           <div class="sp-field sp-field--full">
@@ -348,7 +475,7 @@
         </div>
 
         <ul v-else class="sp-runs-list">
-          <li v-for="run in recentRuns" :key="run.id" class="sp-run-item">
+          <li v-for="run in recentRuns" :key="run.runId" class="sp-run-item">
             <div class="sp-run-top">
               <span class="sp-run-status" :class="`is-${run.status}`">
                 <span class="sp-run-dot" />
@@ -358,18 +485,8 @@
               <span v-if="runDurationText(run)" class="sp-run-dur sp-mono">{{ runDurationText(run) }}</span>
               <span class="sp-run-time sp-mono">{{ formatFullTime(run.startedAt) }}</span>
             </div>
-            <div v-if="run.summary" class="sp-run-summary">{{ run.summary }}</div>
+            <div v-if="run.payloadPreview" class="sp-run-summary">{{ run.payloadPreview }}</div>
             <div v-if="run.error" class="sp-run-error">{{ run.error }}</div>
-            <div v-if="run.sessionId" class="sp-run-session">
-              <button
-                type="button"
-                class="sp-link-btn sp-mono"
-                @click="$emit('open-session', run.sessionId)"
-              >
-                {{ t('schedules.openSession') }}: {{ run.sessionId }}
-                <Icon name="external-link" :size="11" />
-              </button>
-            </div>
           </li>
         </ul>
       </section>
@@ -380,6 +497,14 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { computeNextCronRuns, normalizeCronExpression } from '@shared/scheduleCron'
+import {
+  describeScheduleJob,
+  NATURAL_SCHEDULE_EXAMPLES,
+  parseNaturalSchedule,
+  type NaturalScheduleParseOutput,
+  type ScheduleLocale
+} from '@shared/scheduleNaturalLanguage'
 import { useAcpStore } from '../../stores/acp'
 import {
   useSchedulesStore,
@@ -387,7 +512,8 @@ import {
   type ScheduleJob,
   type ScheduleKind,
   type ScheduleRunRecord,
-  type ScheduleRunStatus
+  type ScheduleRunStatus,
+  type ScheduleUpdateInput
 } from '../../stores/schedules'
 import Icon from '../ui/Icon.vue'
 
@@ -401,9 +527,14 @@ const emit = defineEmits<{
   (e: 'open-session', sessionId: string): void
 }>()
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const schedulesStore = useSchedulesStore()
 const acpStore = useAcpStore()
+
+const currentLocale = computed<ScheduleLocale>(() => (locale.value === 'en' ? 'en' : 'zh-CN'))
+
+const inputMode = ref<'natural' | 'advanced'>('natural')
+const naturalText = ref('')
 
 const form = reactive<{
   name: string
@@ -438,6 +569,31 @@ const feedbackType = ref<'success' | 'error'>('success')
 
 let copyTimer: ReturnType<typeof setTimeout> | null = null
 let feedbackTimer: ReturnType<typeof setTimeout> | null = null
+
+const naturalExamples = computed(() => NATURAL_SCHEDULE_EXAMPLES[currentLocale.value])
+
+const naturalResult = computed<NaturalScheduleParseOutput | null>(() => {
+  if (!naturalText.value.trim()) return null
+  return parseNaturalSchedule(naturalText.value, {
+    locale: currentLocale.value,
+    previewCount: 3
+  })
+})
+
+const cronPreview = computed<
+  { ok: true; summary: string; nextRuns: number[] } | { ok: false; error: string }
+>(() => {
+  const expr = form.cronExpr.trim()
+  if (!expr) return { ok: false, error: '' }
+  try {
+    const normalized = normalizeCronExpression(expr)
+    const nextRuns = computeNextCronRuns(normalized, 3)
+    const summary = describeScheduleJob({ kind: 'cron', cronExpr: normalized }, currentLocale.value)
+    return { ok: true, summary, nextRuns }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+})
 
 const kindOptions = computed(() => [
   { value: 'cron' as const, label: t('schedules.kindCron'), desc: t('schedules.kindCronDesc') },
@@ -507,10 +663,81 @@ function applyOnceOffset(offsetMs: number): void {
   }
 }
 
+function syncNaturalResultToAdvanced(): void {
+  const parsed = naturalResult.value
+  if (!parsed || !parsed.ok) return
+  form.kind = parsed.kind
+  if (parsed.kind === 'cron' && parsed.cronExpr) {
+    form.cronExpr = parsed.cronExpr
+  } else if (parsed.kind === 'interval' && parsed.intervalMs) {
+    applyIntervalMs(parsed.intervalMs)
+  } else if (parsed.kind === 'once' && parsed.runAt) {
+    runAtLocal.value = toLocalDatetimeInput(parsed.runAt)
+  }
+}
+
+function switchInputMode(mode: 'natural' | 'advanced'): void {
+  if (inputMode.value === mode) return
+  if (mode === 'advanced') {
+    syncNaturalResultToAdvanced()
+    inputMode.value = 'advanced'
+    return
+  }
+  // 从高级模式切回自然语言模式时，若当前非 webhook 则尝试同步可读描述
+  if (form.kind !== 'webhook') {
+    const desc = describeScheduleJob(
+      {
+        kind: form.kind,
+        cronExpr: form.kind === 'cron' ? form.cronExpr.trim() : undefined,
+        intervalMs: form.kind === 'interval' ? computeIntervalMs() : undefined,
+        runAt: form.kind === 'once' && runAtLocal.value ? new Date(runAtLocal.value).getTime() : undefined
+      },
+      currentLocale.value
+    )
+    if (desc && parseNaturalSchedule(desc, { locale: currentLocale.value }).ok) {
+      naturalText.value = desc
+    }
+  }
+  inputMode.value = 'natural'
+}
+
+function tweakInAdvanced(): void {
+  syncNaturalResultToAdvanced()
+  inputMode.value = 'advanced'
+}
+
+function handleNaturalEnter(): void {
+  if (canSubmit.value && !saving.value) {
+    void handleSave()
+  }
+}
+
+function canLosslesslyRepresentInNatural(job: ScheduleJob, candidate: string): boolean {
+  const parsed = parseNaturalSchedule(candidate, { locale: currentLocale.value })
+  if (!parsed.ok) return false
+  if (parsed.kind !== job.kind) return false
+  if (job.kind === 'cron') {
+    return (
+      Boolean(job.cronExpr) &&
+      Boolean(parsed.cronExpr) &&
+      normalizeCronExpression(parsed.cronExpr!) === normalizeCronExpression(job.cronExpr!)
+    )
+  }
+  if (job.kind === 'interval') {
+    return parsed.intervalMs === job.intervalMs
+  }
+  if (job.kind === 'once') {
+    return typeof job.runAt === 'number' && typeof parsed.runAt === 'number' && Math.abs(parsed.runAt - job.runAt) < 60_000
+  }
+  return false
+}
+
 function syncFromJob(job: ScheduleJob | null, isCreate: boolean): void {
   feedbackMsg.value = ''
   showToken.value = false
   if (isCreate || !job) {
+    inputMode.value = 'natural'
+    naturalText.value = ''
     form.name = ''
     form.enabled = true
     form.kind = 'cron'
@@ -523,6 +750,7 @@ function syncFromJob(job: ScheduleJob | null, isCreate: boolean): void {
     runAtLocal.value = toLocalDatetimeInput(Date.now() + 60 * 60_000)
     return
   }
+
   form.name = job.name
   form.enabled = job.enabled
   form.kind = job.kind
@@ -533,6 +761,28 @@ function syncFromJob(job: ScheduleJob | null, isCreate: boolean): void {
   form.webhookEnabled = job.webhookEnabled ?? job.kind === 'webhook'
   applyIntervalMs(job.intervalMs || 30 * 60_000)
   runAtLocal.value = toLocalDatetimeInput(job.runAt || Date.now() + 60 * 60_000)
+
+  if (job.kind === 'webhook') {
+    inputMode.value = 'advanced'
+    naturalText.value = ''
+    return
+  }
+
+  if (job.naturalExpr?.trim()) {
+    inputMode.value = 'natural'
+    naturalText.value = job.naturalExpr.trim()
+    return
+  }
+
+  // 老任务无 naturalExpr：尝试反译并检验是否无损还原
+  const candidate = describeScheduleJob(job, currentLocale.value)
+  if (candidate && canLosslesslyRepresentInNatural(job, candidate)) {
+    inputMode.value = 'natural'
+    naturalText.value = candidate
+  } else {
+    inputMode.value = 'advanced'
+    naturalText.value = ''
+  }
 }
 
 watch(
@@ -545,7 +795,12 @@ watch(
 
 const canSubmit = computed(() => {
   if (!form.name.trim() || !form.prompt.trim()) return false
-  if (form.kind === 'cron' && !form.cronExpr.trim()) return false
+  if (inputMode.value === 'natural') {
+    return Boolean(naturalResult.value && naturalResult.value.ok)
+  }
+  if (form.kind === 'cron') {
+    return Boolean(form.cronExpr.trim() && cronPreview.value.ok)
+  }
   if (form.kind === 'interval' && computeIntervalMs() < 1000) return false
   if (form.kind === 'once' && !runAtLocal.value) return false
   return true
@@ -593,7 +848,53 @@ async function browseCwd(): Promise<void> {
   }
 }
 
-function buildPayload(): ScheduleCreateInput {
+function advancedMatchesOriginalNatural(job: ScheduleJob | null): boolean {
+  if (!job?.naturalExpr?.trim()) return false
+  const parsed = parseNaturalSchedule(job.naturalExpr, { locale: currentLocale.value })
+  if (!parsed.ok) return false
+  if (parsed.kind !== form.kind) return false
+  if (form.kind === 'cron') {
+    return (
+      Boolean(parsed.cronExpr) &&
+      normalizeCronExpression(form.cronExpr.trim()) === normalizeCronExpression(parsed.cronExpr!)
+    )
+  }
+  if (form.kind === 'interval') {
+    return parsed.intervalMs === computeIntervalMs()
+  }
+  if (form.kind === 'once') {
+    const ts = new Date(runAtLocal.value).getTime()
+    return Number.isFinite(ts) && typeof parsed.runAt === 'number' && Math.abs(ts - parsed.runAt) < 60_000
+  }
+  return false
+}
+
+function buildPayload(): ScheduleCreateInput & ScheduleUpdateInput {
+  if (inputMode.value === 'natural') {
+    const parsed = naturalResult.value
+    if (!parsed || !parsed.ok) {
+      throw new Error(parsed && !parsed.ok ? parsed.error : t('schedules.naturalParseErrorTitle'))
+    }
+    const input: ScheduleCreateInput = {
+      name: form.name.trim(),
+      enabled: form.enabled,
+      kind: parsed.kind,
+      prompt: form.prompt.trim(),
+      webhookEnabled: form.webhookEnabled,
+      naturalExpr: naturalText.value.trim()
+    }
+    if (parsed.kind === 'cron' && parsed.cronExpr) {
+      input.cronExpr = parsed.cronExpr
+    } else if (parsed.kind === 'interval' && parsed.intervalMs) {
+      input.intervalMs = parsed.intervalMs
+    } else if (parsed.kind === 'once' && parsed.runAt) {
+      input.runAt = parsed.runAt
+    }
+    if (form.targetAgentId.trim()) input.targetAgentId = form.targetAgentId.trim()
+    if (form.targetCwd.trim()) input.targetCwd = form.targetCwd.trim()
+    return input
+  }
+
   const input: ScheduleCreateInput = {
     name: form.name.trim(),
     enabled: form.enabled,
@@ -609,6 +910,14 @@ function buildPayload(): ScheduleCreateInput {
     const parsed = new Date(runAtLocal.value).getTime()
     if (Number.isFinite(parsed)) input.runAt = parsed
   }
+
+  // 高级模式编辑保存时，若配置已偏离原 naturalExpr，显式清空避免旧描述误导
+  if (!props.isCreate && props.job?.naturalExpr) {
+    if (!advancedMatchesOriginalNatural(props.job)) {
+      input.naturalExpr = ''
+    }
+  }
+
   if (form.targetAgentId.trim()) input.targetAgentId = form.targetAgentId.trim()
   if (form.targetCwd.trim()) input.targetCwd = form.targetCwd.trim()
   return input
@@ -674,6 +983,13 @@ async function copyText(value: string, key: 'url' | 'token' | 'curl'): Promise<v
   }, 1800)
 }
 
+function kindShortLabel(kind: ScheduleKind): string {
+  if (kind === 'cron') return t('schedules.kindCronShort')
+  if (kind === 'interval') return t('schedules.kindIntervalShort')
+  if (kind === 'once') return t('schedules.kindOnceShort')
+  return 'Webhook'
+}
+
 function statusLabel(status: ScheduleRunStatus): string {
   if (status === 'ok') return t('schedules.statusOk')
   if (status === 'error') return t('schedules.statusError')
@@ -681,6 +997,7 @@ function statusLabel(status: ScheduleRunStatus): string {
 }
 
 function triggerLabel(trigger: string): string {
+  if (trigger === 'schedule') return t('schedules.kindCronShort')
   if (trigger === 'cron') return t('schedules.kindCron')
   if (trigger === 'interval') return t('schedules.kindInterval')
   if (trigger === 'once') return t('schedules.kindOnce')
@@ -690,11 +1007,20 @@ function triggerLabel(trigger: string): string {
 }
 
 function runDurationText(run: ScheduleRunRecord): string {
-  const end = run.finishedAt ?? run.endedAt
-  const ms = run.durationMs ?? (end && run.startedAt ? Math.max(0, end - run.startedAt) : undefined)
+  const end = run.endedAt
+  const ms = end && run.startedAt ? Math.max(0, end - run.startedAt) : undefined
   if (ms === undefined) return ''
   if (ms < 1000) return `${ms}ms`
   return `${(ms / 1000).toFixed(1)}s`
+}
+
+function formatPreviewRun(ts: number): string {
+  const d = new Date(ts)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const zhDays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
+  const enDays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+  const dow = currentLocale.value === 'en' ? enDays[d.getDay()] : zhDays[d.getDay()]
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} (${dow}) ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
 function formatFullTime(ts: number): string {
@@ -1016,6 +1342,57 @@ function formatFullTime(ts: number): string {
   color: var(--text-secondary);
 }
 
+.sp-mode-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.sp-segmented {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-primary);
+  gap: 2px;
+}
+
+.sp-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: none;
+  border-radius: calc(var(--radius-sm) - 1px);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.sp-seg-btn:hover {
+  color: var(--text-primary);
+}
+
+.sp-seg-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.sp-seg-badge {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--text-on-accent);
+  font-weight: 600;
+}
+
 .sp-input,
 .sp-select,
 .sp-textarea {
@@ -1026,6 +1403,13 @@ function formatFullTime(ts: number): string {
   color: var(--text-primary);
   font-size: 12px;
   outline: none;
+}
+
+.sp-input--natural {
+  padding: 10px 12px;
+  font-size: 14px;
+  background: var(--bg-primary);
+  border-color: var(--border-color);
 }
 
 .sp-input:focus,
@@ -1051,6 +1435,168 @@ function formatFullTime(ts: number): string {
 
 .sp-select--full {
   width: 100%;
+}
+
+.sp-parse-card {
+  margin-top: 4px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sp-parse-card--ok {
+  background: color-mix(in srgb, var(--accent-soft) 55%, var(--bg-primary));
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--border-subtle));
+}
+
+.sp-parse-card--err {
+  background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--text-danger) 35%, transparent);
+}
+
+.sp-parse-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sp-parse-summary-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.sp-parse-kind-badge {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--text-on-accent);
+}
+
+.sp-parse-summary {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.sp-parse-machine {
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+}
+
+.sp-tweak-btn {
+  padding: 3px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.sp-tweak-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent-strong);
+}
+
+.sp-next-runs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.sp-next-runs-label {
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+.sp-next-runs-list {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.sp-next-run-chip {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+}
+
+.sp-parse-err-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-danger);
+}
+
+.sp-parse-err-hint {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.sp-cron-preview {
+  margin-top: 4px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sp-cron-preview--ok {
+  background: var(--bg-primary);
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--border-subtle));
+}
+
+.sp-cron-preview--err {
+  background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--text-danger) 35%, transparent);
+  color: var(--text-danger);
+  flex-direction: row;
+  align-items: center;
+}
+
+.sp-cron-preview-line {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.sp-cron-preview-label {
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+.sp-cron-preview--err .sp-cron-preview-label {
+  color: var(--text-danger);
+  font-weight: 600;
+}
+
+.sp-cron-preview-summary {
+  font-weight: 600;
+  color: var(--text-primary);
 }
 
 .sp-kind-group {
@@ -1383,27 +1929,6 @@ function formatFullTime(ts: number): string {
   color: var(--text-danger);
   white-space: pre-wrap;
   word-break: break-word;
-}
-
-.sp-run-session {
-  display: flex;
-  align-items: center;
-}
-
-.sp-link-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: var(--accent-strong);
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.sp-link-btn:hover {
-  text-decoration: underline;
 }
 
 @media (max-width: 720px) {

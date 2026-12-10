@@ -69,16 +69,22 @@ function buildTriggeredPromptText(
   trigger: 'schedule' | 'manual' | 'webhook',
   payload?: unknown
 ): string {
+  const scheduleDetail = job.naturalExpr?.trim()
+    ? job.kind === 'cron' && job.cronExpr
+      ? `定时任务（${job.naturalExpr.trim()} · cron: ${job.cronExpr}）`
+      : `定时任务（${job.naturalExpr.trim()}）`
+    : job.kind === 'cron'
+      ? `定时任务（cron: ${job.cronExpr}）`
+      : job.kind === 'interval'
+        ? `定时任务（间隔 ${job.intervalMs}ms）`
+        : '一次性定时任务'
+
   const triggerLabel =
     trigger === 'webhook'
       ? '外部 Webhook 回调'
       : trigger === 'manual'
         ? '手动立即执行'
-        : job.kind === 'cron'
-          ? `定时任务（cron: ${job.cronExpr}）`
-          : job.kind === 'interval'
-            ? `定时任务（间隔 ${job.intervalMs}ms）`
-            : '一次性定时任务'
+        : scheduleDetail
 
   const lines = [
     `[定时/触发任务通知] ${triggerLabel}`,
