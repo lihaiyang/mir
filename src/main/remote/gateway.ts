@@ -1006,6 +1006,10 @@ export function getActiveAssistantSessionId(): string {
   return activeBinding.primarySessionId || activeBinding.sessionId
 }
 
+export function getCurrentViewingSessionId(): string | null {
+  return activeBinding.sessionId ? activeBinding.sessionId : null
+}
+
 export function sendRemoteNotice(text: string): void {
   broadcastToAllChannels(text)
 }

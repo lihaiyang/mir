@@ -352,6 +352,19 @@
                       <span>{{ formatTime(task.updatedAt) }}</span>
                     </div>
                   </div>
+                  <div v-if="isTerminalTask(task)" class="history-actions">
+                    <button
+                      type="button"
+                      class="history-icon-btn"
+                      :title="isTaskManuallyArchived(task.taskId) ? t('remote.unarchiveTaskTitle') : t('remote.archiveTaskTitle')"
+                      @click.stop="toggleTaskManualArchive(task)"
+                    >
+                      <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.3">
+                        <rect x="2" y="2.5" width="12" height="3" rx="0.8" />
+                        <path d="M3 5.5v7.5h10V5.5M6.2 8.5h3.6" stroke-linecap="round" stroke-linejoin="round" />
+                      </svg>
+                    </button>
+                  </div>
                 </div>
               </div>
             </template>
@@ -533,6 +546,9 @@ interface BrowserTargetInfo {
 
 const SIDEBAR_STORAGE_KEY = 'mir:assistant-sidebar-open'
 const SECTION_TAB_STORAGE_KEY = 'mir:assistant-sidebar-section-tab'
+const MANUALLY_ARCHIVED_TASKS_KEY = 'mir:assistant-manually-archived-tasks'
+const MANUALLY_ARCHIVED_TASKS_LIMIT = 200
+const TASK_ARCHIVE_GRACE_MS = 2 * 60 * 60 * 1000
 
 const { t, locale } = useI18n()
 const acpStore = useAcpStore()
@@ -558,8 +574,63 @@ const memorySaving = ref(false)
 const memoryStatusMsg = ref('')
 const switchError = ref('')
 const tasksSnapshot = computed(() => remoteStore.tasksSnapshot)
+const nowTick = ref(Date.now())
+const manuallyArchivedTaskIds = ref<string[]>(loadManuallyArchivedTaskIds())
 let pollTimer: ReturnType<typeof setInterval> | null = null
+let nowTickTimer: ReturnType<typeof setInterval> | null = null
 let switchErrorTimer: ReturnType<typeof setTimeout> | null = null
+
+function loadManuallyArchivedTaskIds(): string[] {
+  try {
+    const raw = localStorage.getItem(MANUALLY_ARCHIVED_TASKS_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter((id): id is string => typeof id === 'string').slice(-MANUALLY_ARCHIVED_TASKS_LIMIT)
+  } catch {
+    return []
+  }
+}
+
+function saveManuallyArchivedTaskIds(ids: string[]): void {
+  const trimmed = ids.slice(-MANUALLY_ARCHIVED_TASKS_LIMIT)
+  manuallyArchivedTaskIds.value = trimmed
+  try {
+    localStorage.setItem(MANUALLY_ARCHIVED_TASKS_KEY, JSON.stringify(trimmed))
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function isTerminalTask(task: AssistantTaskView): boolean {
+  return task.status === 'done' || task.status === 'cancelled'
+}
+
+function isTaskManuallyArchived(taskId: string): boolean {
+  return manuallyArchivedTaskIds.value.includes(taskId)
+}
+
+function isTaskInActiveView(task: AssistantTaskView, now: number): boolean {
+  if (!isTerminalTask(task)) return true
+  if (task.taskId === remoteStore.selectedTaskId) return true
+  if (isTaskManuallyArchived(task.taskId)) return false
+  const finishedAt = task.closedAt ?? task.updatedAt
+  return finishedAt > now - TASK_ARCHIVE_GRACE_MS
+}
+
+function toggleTaskManualArchive(task: AssistantTaskView): void {
+  if (!isTerminalTask(task)) return
+  const exists = isTaskManuallyArchived(task.taskId)
+  if (exists) {
+    saveManuallyArchivedTaskIds(manuallyArchivedTaskIds.value.filter((id) => id !== task.taskId))
+  } else {
+    const next = [...manuallyArchivedTaskIds.value.filter((id) => id !== task.taskId), task.taskId]
+    saveManuallyArchivedTaskIds(next)
+    if (remoteStore.selectedTaskId === task.taskId) {
+      remoteStore.selectTask(null)
+    }
+  }
+}
 
 const blockedTaskCount = computed(
   () => tasksSnapshot.value.tasks.filter((t) => t.status === 'blocked').length
@@ -576,11 +647,15 @@ const TASK_STATUS_PRIORITY: Record<AssistantTaskStatus, number> = {
 
 const displayedTasks = computed<AssistantTaskView[]>(() => {
   const all = tasksSnapshot.value.tasks
+  const now = nowTick.value
   const filtered =
     historyTab.value === 'archived'
-      ? all.filter((t) => t.status === 'done' || t.status === 'cancelled')
-      : all.filter((t) => t.status === 'open' || t.status === 'working' || t.status === 'blocked' || t.status === 'failed')
+      ? all.filter((t) => isTerminalTask(t) && !isTaskInActiveView(t, now))
+      : all.filter((t) => isTaskInActiveView(t, now))
   return [...filtered].sort((a, b) => {
+    const aTerminal = isTerminalTask(a) ? 1 : 0
+    const bTerminal = isTerminalTask(b) ? 1 : 0
+    if (aTerminal !== bTerminal) return aTerminal - bTerminal
     const pa = TASK_STATUS_PRIORITY[a.status] ?? 9
     const pb = TASK_STATUS_PRIORITY[b.status] ?? 9
     if (pa !== pb) return pa - pb
@@ -927,6 +1002,9 @@ onMounted(() => {
     void refreshTargets()
     void refreshMemory()
   }, 2000)
+  nowTickTimer = setInterval(() => {
+    nowTick.value = Date.now()
+  }, 60_000)
 })
 
 onUnmounted(() => {
@@ -937,6 +1015,8 @@ onUnmounted(() => {
   }
   if (pollTimer) clearInterval(pollTimer)
   pollTimer = null
+  if (nowTickTimer) clearInterval(nowTickTimer)
+  nowTickTimer = null
   if (switchErrorTimer) clearTimeout(switchErrorTimer)
   switchErrorTimer = null
 })

@@ -1412,6 +1412,121 @@ async function run() {
   assert(tick4.checked === 0 && wdInstance.getCooldownCount() === 0, 'cooldown records should be cleaned after task exits working')
   wdInstance.dispose()
 
+  // 13. 分支会话自动归档宽限期 + 查看态保护 + trimPerAgent 优先淘汰已归档条目
+  // 13.1 验证 src/main/acp/history.ts 的 trimPerAgent 优先淘汰 archived === true
+  const historyMod = await import(
+    pathToFileURL(
+      bundle('src/main/acp/history.ts', 'history.mjs', [
+        `--alias:electron=${electronStubPath}`,
+        '--banner:js=import { createRequire as __mirCreateRequire } from "node:module"; const require = __mirCreateRequire(import.meta.url);'
+      ])
+    ).href
+  )
+  const { trimPerAgent } = historyMod
+
+  const trimNow = 1_700_000_000_000
+  const syntheticEntries = []
+  // 插入 95 条已归档旧会话与 20 条未归档会话（总计 115 条 > MAX_PER_AGENT=100）
+  for (let i = 0; i < 95; i += 1) {
+    syntheticEntries.push({
+      agentId: 'mir-harness',
+      sessionId: `arch-${i}`,
+      cwd: '/tmp/a',
+      role: 'assistant-branch',
+      createdAt: trimNow - 10_000 - i,
+      lastActiveAt: trimNow - 1000 - i,
+      archived: true
+    })
+  }
+  for (let i = 0; i < 20; i += 1) {
+    syntheticEntries.push({
+      agentId: 'mir-harness',
+      sessionId: `active-${i}`,
+      cwd: '/tmp/b',
+      role: 'assistant-branch',
+      createdAt: trimNow - 500_000 - i,
+      lastActiveAt: trimNow - 200_000 - i, // 故意让未归档条目 lastActiveAt 更旧，验证不会被已归档条目挤出
+      archived: false
+    })
+  }
+  const trimmed = trimPerAgent(syntheticEntries)
+  assert(trimmed.length === 100, `trimPerAgent should keep 100 entries, got ${trimmed.length}`)
+  const keptActiveCount = trimmed.filter((e) => !e.archived).length
+  assert(keptActiveCount === 20, `trimPerAgent should preserve all 20 unarchived entries, got ${keptActiveCount}`)
+
+  // 13.2 验证 runBranchAutoArchiveSweep 宽限期、viewing 保护与 BRANCH_KEEP_RECENT 保底
+  const { runBranchAutoArchiveSweep, BRANCH_AUTO_ARCHIVE_GRACE_MS, BRANCH_KEEP_RECENT } = coordinatorMod
+
+  const sweepNow = 1_700_100_000_000
+  const makeBranch = (idx, opts = {}) => {
+    const sid = `branch-${idx}`
+    const closedAt = opts.closedAt ?? sweepNow - BRANCH_AUTO_ARCHIVE_GRACE_MS - 60_000 - idx * 1000
+    const lastActiveAt = opts.lastActiveAt ?? closedAt
+    return {
+      task: {
+        status: opts.status ?? 'done',
+        executorSessionId: sid,
+        executorAgentId: 'mir-harness',
+        closedAt,
+        updatedAt: closedAt
+      },
+      hist: {
+        agentId: 'mir-harness',
+        sessionId: sid,
+        role: opts.role ?? 'assistant-branch',
+        lastActiveAt,
+        archived: false
+      }
+    }
+  }
+
+  // 场景 A：任务刚标 done（宽限期内）不归档
+  const justDone = makeBranch(1, { closedAt: sweepNow - 10_000 })
+  const extraBranchesA = Array.from({ length: BRANCH_KEEP_RECENT }, (_, i) =>
+    makeBranch(10 + i, { closedAt: sweepNow - 1000 - i })
+  )
+  const archivedA = []
+  runBranchAutoArchiveSweep({
+    tasks: [justDone.task, ...extraBranchesA.map((b) => b.task)],
+    history: [justDone.hist, ...extraBranchesA.map((b) => b.hist)],
+    now: sweepNow,
+    archiveSession: (_a, sid) => archivedA.push(sid)
+  })
+  assert(!archivedA.includes('branch-1'), 'branch just marked done within grace period must not be archived')
+
+  // 场景 B：超过宽限期但用户正在查看（currentViewingSessionId）不归档
+  const viewingOld = makeBranch(2)
+  const extraBranchesB = Array.from({ length: BRANCH_KEEP_RECENT }, (_, i) =>
+    makeBranch(20 + i, { closedAt: sweepNow - 1000 - i })
+  )
+  const archivedB = []
+  runBranchAutoArchiveSweep({
+    tasks: [viewingOld.task, ...extraBranchesB.map((b) => b.task)],
+    history: [viewingOld.hist, ...extraBranchesB.map((b) => b.hist)],
+    now: sweepNow,
+    currentViewingSessionId: 'branch-2',
+    archiveSession: (_a, sid) => archivedB.push(sid)
+  })
+  assert(!archivedB.includes('branch-2'), 'branch currently being viewed must not be archived even past grace period')
+
+  // 场景 C：超过宽限期、不在查看、且超出 BRANCH_KEEP_RECENT（5 条）时自动归档；前 5 条保底保留
+  const oldPool = Array.from({ length: BRANCH_KEEP_RECENT + 2 }, (_, i) =>
+    makeBranch(30 + i, {
+      closedAt: sweepNow - BRANCH_AUTO_ARCHIVE_GRACE_MS - (i + 1) * 60_000
+    })
+  )
+  const archivedC = []
+  runBranchAutoArchiveSweep({
+    tasks: oldPool.map((b) => b.task),
+    history: oldPool.map((b) => b.hist),
+    now: sweepNow,
+    archiveSession: (_a, sid) => archivedC.push(sid)
+  })
+  assert(
+    archivedC.length === 2 && archivedC.includes(`branch-${30 + BRANCH_KEEP_RECENT}`) && archivedC.includes(`branch-${30 + BRANCH_KEEP_RECENT + 1}`),
+    `expected oldest 2 branches beyond BRANCH_KEEP_RECENT=${BRANCH_KEEP_RECENT} to be archived, got ${JSON.stringify(archivedC)}`
+  )
+
   console.log('✓ assistant-tasks-selftest passed all assertions!')
 }
 
