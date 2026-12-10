@@ -604,6 +604,7 @@ function reopenLastClosedTab() {
 const notificationToast = ref<InstanceType<typeof NotificationToast> | null>(null)
 
 function onMirNotification(e: Event) {
+  if (!settingsStore.settings.showNotificationToasts) return
   const detail = (e as CustomEvent).detail
   if (detail?.type && detail?.text) {
     notificationToast.value?.show(detail.type, detail.text, detail.duration)

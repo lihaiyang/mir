@@ -298,6 +298,9 @@ async function runAction(req: AssistantCommandRequest): Promise<unknown> {
     }
 
     case 'notify': {
+      if (!settingsStore.settings.showNotificationToasts) {
+        return { shown: false, suppressed: true }
+      }
       const text = String(p.text || '')
       const type = p.type === 'success' || p.type === 'error' ? p.type : 'info'
       window.dispatchEvent(new CustomEvent('mir-notification', { detail: { type, text } }))
