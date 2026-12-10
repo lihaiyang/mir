@@ -34,6 +34,13 @@ import type {
 import type { HarnessConfigSnapshot } from '../../shared/harness'
 import type { HarnessModelDiscoveryResult } from '../../shared/harnessModels'
 import { discoverHarnessModels } from '../../shared/harnessModels'
+import {
+  PROBE_NOT_IMPLEMENTED_ERROR,
+  type HarnessEndpointTestPayload,
+  type HarnessEndpointTestResult,
+  type McpServerProbePayload,
+  type McpServerProbeResult
+} from '../../shared/mcpProbe'
 import { deleteChatItems, loadChatItems, saveChatItems, searchChatItems } from './chatStore'
 import { clearTokenStats, getTokenStatsSummary } from './tokenStats'
 import { getAcpConfig, setAcpConfig } from './config'
@@ -142,6 +149,26 @@ export function registerAcpIpc(): void {
       const apiKey = typeof params?.apiKey === 'string' && params.apiKey.trim() ? params.apiKey.trim() : undefined
       return discoverHarnessModels({ apiBase, apiKey })
     }
+  )
+
+  /* ------------------ Phase 2 P0：IPC 契约先行（占位） ------------------ */
+  // 通道先占位，避免工作流 A / B 同时改 preload 抢名字；
+  // P0 阶段统一返回 { ok: false, error: 'not implemented' }，真实实现由工作流 A 完成。
+
+  ipcMain.handle(
+    'acp:test-harness-endpoint',
+    async (
+      _event,
+      _payload: HarnessEndpointTestPayload | undefined
+    ): Promise<HarnessEndpointTestResult> => ({ ok: false, error: PROBE_NOT_IMPLEMENTED_ERROR })
+  )
+
+  ipcMain.handle(
+    'acp:probe-mcp-server',
+    async (
+      _event,
+      _payload: McpServerProbePayload | undefined
+    ): Promise<McpServerProbeResult> => ({ ok: false, error: PROBE_NOT_IMPLEMENTED_ERROR })
   )
 
   /* ---------------------------- 会话生命周期 ---------------------------- */

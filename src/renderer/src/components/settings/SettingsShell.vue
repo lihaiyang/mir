@@ -221,98 +221,29 @@
             <BrowserPage v-else-if="route === 'browser'" :compact="livePreview" />
             <SystemPage v-else-if="route === 'system'" :compact="livePreview" />
 
-            <!-- Heavy modules (Phase 1 transitional mounting) -->
-            <SettingPage
-              v-else-if="route === 'ai.models'"
-              setting-id="ai.models"
-              :title="t('settingsV2.nav.aiModels')"
-              :subtitle="t('settingsV2.registry.aiModelsDesc')"
-              :breadcrumbs="heavyBreadcrumbs('settingsV2.nav.aiModels')"
-              width="wide"
-              :compact="livePreview"
-            >
-              <AcpSettingsSection initial-sub-tab="harness" />
-            </SettingPage>
-
-            <SettingPage
-              v-else-if="route === 'ai.agents'"
-              setting-id="ai.agents"
-              :title="t('settingsV2.nav.aiAgents')"
-              :subtitle="t('settingsV2.registry.aiAgentsDesc')"
-              :breadcrumbs="heavyBreadcrumbs('settingsV2.nav.aiAgents')"
-              width="wide"
-              :compact="livePreview"
-            >
-              <AcpSettingsSection initial-sub-tab="agents" />
-            </SettingPage>
-
-            <SettingPage
-              v-else-if="route === 'ai.mcp'"
-              setting-id="ai.mcp"
-              :title="t('settingsV2.nav.aiMcp')"
-              :subtitle="t('settingsV2.registry.aiMcpDesc')"
-              :breadcrumbs="heavyBreadcrumbs('settingsV2.nav.aiMcp')"
-              width="wide"
-              :compact="livePreview"
-            >
-              <AcpSettingsSection initial-sub-tab="mcp" />
-            </SettingPage>
-
-            <SettingPage
-              v-else-if="route === 'ai.usage'"
-              setting-id="ai.usage"
-              :title="t('settingsV2.nav.aiUsage')"
-              :subtitle="t('settingsV2.registry.aiUsageDesc')"
-              :breadcrumbs="heavyBreadcrumbs('settingsV2.nav.aiUsage')"
-              width="wide"
-              :compact="livePreview"
-            >
-              <TokenStatsSection />
-            </SettingPage>
-
+            <!-- Heavy modules (registry-mounted, see ./modules/index.ts) -->
             <div
-              v-else-if="route === 'extensions.plugins'"
+              v-else-if="moduleFor(route)?.layout === 'flush'"
               ref="flushEl"
               class="shell-flush"
               :class="{ 'shell-flush-highlight': flushHighlight }"
-              data-setting-id="extensions.plugins"
+              :data-setting-id="moduleFor(route)?.settingId"
             >
               <div class="shell-flush-crumb">
-                <span>{{ t('settingsV2.groups.extensions') }}</span>
+                <span>{{ t(moduleFor(route)!.groupKey) }}</span>
                 <span class="shell-crumb-sep">/</span>
-                <span class="shell-crumb-route">{{ t('settingsV2.nav.plugins') }}</span>
+                <span class="shell-crumb-route">{{ t(moduleFor(route)!.routeTitleKey) }}</span>
               </div>
               <div class="shell-flush-body">
-                <PluginManager
-                  :initial-tab="uiStore.pluginManagerTab"
-                  :initial-market-category="uiStore.pluginMarketCategory"
-                />
+                <component :is="moduleFor(route)!.component" :key="route" />
               </div>
             </div>
 
-            <SettingPage
-              v-else-if="route === 'extensions.userscripts'"
-              setting-id="extensions.userscripts"
-              :title="t('settingsV2.nav.userscripts')"
-              :subtitle="t('settingsV2.registry.userscriptsDesc')"
-              :breadcrumbs="heavyBreadcrumbs('settingsV2.nav.userscripts', 'settingsV2.groups.extensions')"
-              width="wide"
-              :compact="livePreview"
-            >
-              <UserscriptsSettingsSection />
-            </SettingPage>
-
-            <SettingPage
-              v-else-if="route === 'connect.remote'"
-              setting-id="connect.remote"
-              :title="t('settingsV2.nav.remote')"
-              :subtitle="t('settingsV2.registry.remoteDesc')"
-              :breadcrumbs="heavyBreadcrumbs('settingsV2.nav.remote', 'settingsV2.groups.connect')"
-              width="wide"
-              :compact="livePreview"
-            >
-              <RemoteSettingsSection />
-            </SettingPage>
+            <component
+              v-else-if="moduleFor(route)"
+              :is="moduleFor(route)!.component"
+              :key="route"
+            />
 
             <OverviewPage v-else :compact="livePreview" />
           </template>
@@ -331,7 +262,6 @@ import { useAcpStore } from '../../stores/acp'
 import { useRemoteStore } from '../../stores/remote'
 import { searchSettingsRegistry, type SettingRegistryItem } from '../../settings/registry'
 import { useSettingHighlight } from '../../composables/useSettingHighlight'
-import SettingPage from './ui/SettingPage.vue'
 import SettingRow from './ui/SettingRow.vue'
 import SettingSwitch from './ui/SettingSwitch.vue'
 import SettingSegmented from './ui/SettingSegmented.vue'
@@ -344,11 +274,7 @@ import EditorGitPage from './pages/EditorGitPage.vue'
 import TerminalPage from './pages/TerminalPage.vue'
 import BrowserPage from './pages/BrowserPage.vue'
 import SystemPage from './pages/SystemPage.vue'
-import AcpSettingsSection from '../AcpSettingsSection.vue'
-import TokenStatsSection from '../TokenStatsSection.vue'
-import PluginManager from '../PluginManager.vue'
-import UserscriptsSettingsSection from '../UserscriptsSettingsSection.vue'
-import RemoteSettingsSection from '../RemoteSettingsSection.vue'
+import { moduleForRoute, type SettingsModuleEntry } from './modules'
 
 const emit = defineEmits<{ close: [] }>()
 
@@ -370,10 +296,25 @@ const isMac =
   typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent)
 
 const searching = computed(() => query.value.trim().length > 0)
-const { el: flushEl, isHighlighted: flushHighlight } = useSettingHighlight(
-  () => 'extensions.plugins'
-)
-const isFlushRoute = computed(() => route.value === 'extensions.plugins')
+
+/** Registry-mounted module for the current route (undefined → 8 个正式页面之一). */
+function moduleFor(r: SettingsRoute): SettingsModuleEntry | undefined {
+  return moduleForRoute(r)
+}
+
+/**
+ * flush 模块的高亮锚点：id 由当前 route 派生（来自注册表条目的 settingId）。
+ *
+ * 有意行为（相对 v0.3.64 的修正）：v0.3.64 传入常量 'extensions.plugins'，切走 route 后
+ * 高亮 id 不变、脉冲状态可能残留（stale pulse）；改为 route 派生后，切回 flush route 时会
+ * 重新滚动定位（scrollIntoView）并重播脉冲 —— 在 2.2s 高亮窗口内切走再切回 `extensions.plugins`
+ * 这条窄路径上会多一次 scrollIntoView。主会话已确认接受该行为。
+ */
+const { el: flushEl, isHighlighted: flushHighlight } = useSettingHighlight(() => {
+  const mod = moduleFor(route.value)
+  return mod?.layout === 'flush' ? mod.settingId : undefined
+})
+const isFlushRoute = computed(() => moduleFor(route.value)?.layout === 'flush')
 
 const results = computed(() => searchSettingsRegistry(query.value, (key: string) => t(key)))
 
@@ -460,15 +401,6 @@ const navGroups = computed<Array<{ titleKey: string; items: NavItem[] }>>(() => 
     ]
   }
 ])
-
-interface ShellBreadcrumb {
-  label: string
-  onClick?: () => void
-}
-
-function heavyBreadcrumbs(routeKey: string, groupKey = 'settingsV2.groups.aiEngine'): ShellBreadcrumb[] {
-  return [{ label: t(groupKey) }, { label: t(routeKey) }]
-}
 
 function go(next: SettingsRoute) {
   query.value = ''

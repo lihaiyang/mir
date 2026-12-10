@@ -495,6 +495,7 @@ export const SETTINGS_REGISTRY: SettingRegistryItem[] = [
     control: 'link',
     keywords: ['token', 'stats', 'usage', 'cost', 'tongji', 'tj', 'yongliang', '统计', '用量', '消耗', '费用']
   },
+  // [Phase2-A] append below
 
   // ── Extensions ──
   {
@@ -517,6 +518,7 @@ export const SETTINGS_REGISTRY: SettingRegistryItem[] = [
     control: 'link',
     keywords: ['userscript', 'tampermonkey', 'youhou', 'yh', 'jiaoben', 'jb', '油猴', '脚本']
   },
+  // [Phase2-B] append below
 
   // ── Connect & Automation ──
   {
@@ -529,6 +531,7 @@ export const SETTINGS_REGISTRY: SettingRegistryItem[] = [
     control: 'link',
     keywords: ['remote', 'qq', 'feishu', 'lark', 'wechat', 'weixin', 'web', 'tunnel', 'bot', 'yuancheng', 'yc', 'fs', 'wx', '飞书', '微信', '远程', '机器人', '隧道']
   },
+  // [Phase2-C] append below
 
   // ── System & Data ──
   {

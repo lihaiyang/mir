@@ -39,6 +39,12 @@ import type {
 import type { HarnessConfig, HarnessConfigSnapshot } from '@shared/harness'
 import type { HarnessModelDiscoveryResult } from '@shared/harnessModels'
 import type {
+  HarnessEndpointTestPayload,
+  HarnessEndpointTestResult,
+  McpServerProbePayload,
+  McpServerProbeResult
+} from '@shared/mcpProbe'
+import type {
   UserScriptBackupEntry,
   UserScriptDetail,
   UserScriptSummary
@@ -311,6 +317,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     apiBase: string
     apiKey?: string
   }): Promise<HarnessModelDiscoveryResult> => ipcRenderer.invoke('acp:discover-harness-models', params),
+  // Phase 2 P0：IPC 契约先行（真实实现由工作流 A 补齐，当前主进程返回 not implemented）
+  acpTestHarnessEndpoint: (payload: HarnessEndpointTestPayload): Promise<HarnessEndpointTestResult> =>
+    ipcRenderer.invoke('acp:test-harness-endpoint', payload),
+  acpProbeMcpServer: (payload: McpServerProbePayload): Promise<McpServerProbeResult> =>
+    ipcRenderer.invoke('acp:probe-mcp-server', payload),
   acpGetTraffic: (): Promise<AcpTrafficEntry[]> => ipcRenderer.invoke('acp:get-traffic'),
   acpGetPermissions: (): Promise<AcpPermissionRequest[]> => ipcRenderer.invoke('acp:get-permissions'),
   acpSaveChatItems: (params: {
