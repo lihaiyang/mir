@@ -92,13 +92,25 @@ export function activateView(
 
   // Validate target existence before mutating any state.
   if (ref.kind === 'plugin') {
-    if (!getGlobalView(ref.id)) return false
+    if (!getGlobalView(ref.id)) {
+      console.warn('[viewNavigation] target not found:', ref)
+      return false
+    }
   } else if (ref.kind === 'project') {
-    if (!projectStore.projects.some((p) => p.id === ref.id)) return false
+    if (!projectStore.projects.some((p) => p.id === ref.id)) {
+      console.warn('[viewNavigation] target not found:', ref)
+      return false
+    }
   } else if (ref.kind === 'browser') {
-    if (!browserStore.projects.some((bp) => bp.id === ref.id)) return false
+    if (!browserStore.projects.some((bp) => bp.id === ref.id)) {
+      console.warn('[viewNavigation] target not found:', ref)
+      return false
+    }
   } else if (ref.kind === 'webpage') {
-    if (!webPageStore.webPages.some((wp) => wp.id === ref.id)) return false
+    if (!webPageStore.webPages.some((wp) => wp.id === ref.id)) {
+      console.warn('[viewNavigation] target not found:', ref)
+      return false
+    }
   }
 
   if (opts?.userInitiated) {
