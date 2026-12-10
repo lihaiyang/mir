@@ -3,75 +3,76 @@
   --base-font-size: 15px;
 
   /* ── Dark theme (default): DSH-inspired quiet instrument ──
-     Near-black canvas, strong panel lift, hairline strokes, one
-     cool-blue accent. Depth comes from luminance steps + a 1px
-     top sheen, never from glow. */
-  --bg-primary: #101012;      /* window canvas */
-  --bg-secondary: #17171a;    /* panels, title bar, sidebar */
-  --bg-tertiary: #1d1d21;     /* inputs, wells */
-  --bg-elevated: #202024;     /* menus, cards floating above panels */
-  --bg-hover: #26262b;        /* hover states */
-  --bg-active: rgba(86, 134, 254, 0.18);   /* accent-tinted active state */
-  --bg-selected: rgba(86, 134, 254, 0.12); /* selected list items */
-  --bg-sunken: #0b0b0d;       /* editor / terminal wells */
+     These values are the Graphite family's dark variant and only act as the
+     fallback for "no preset chosen yet" (theme preset blocks in themes.css
+     override them). Canvas sits at ~1.5% relative luminance and body text at
+     ~11.6:1 — lifted off black on purpose. */
+  --bg-primary: #1e2023;      /* window canvas */
+  --bg-secondary: #25272b;    /* panels, title bar, sidebar */
+  --bg-tertiary: #2a2c30;     /* inputs, wells */
+  --bg-elevated: #2e3035;     /* menus, cards floating above panels */
+  --bg-hover: #383b41;        /* hover states */
+  --bg-active: rgba(92, 105, 203, 0.2);   /* accent-tinted active state */
+  --bg-selected: rgba(92, 105, 203, 0.13); /* selected list items */
+  --bg-sunken: #1b1c1f;       /* editor / terminal wells */
 
-  --border-color: rgba(255, 255, 255, 0.10);
-  --border-subtle: rgba(255, 255, 255, 0.07);
-  --border-strong: rgba(255, 255, 255, 0.18);
-  --border-hairline: rgba(255, 255, 255, 0.09);
+  --border-color: rgba(249, 250, 250, 0.1);
+  --border-subtle: rgba(249, 250, 250, 0.065);
+  --border-strong: rgba(249, 250, 250, 0.19);
+  --border-hairline: rgba(249, 250, 250, 0.09);
 
-  --text-primary: #f9fafb;
-  --text-secondary: #adb2b8;
-  --text-faint: #81858c;
-  --text-accent: #7aaaff;
+  --text-primary: #d8d9db;
+  --text-secondary: #999ba2;
+  --text-faint: #747881;
+  --text-accent: #a7b0f0;
   --text-on-accent: #ffffff;
-  --text-danger: #f25a5a;
-  --text-success: #22c55e;
-  --text-warning: #f59e0b;
-  --text-violet: #a78bfa;
+  --text-danger: #dc6e61;
+  --text-success: #30b580;
+  --text-warning: #ba8d31;
+  --text-violet: #b17fdd;
 
-  --accent: #3f6ae0;
-  --accent-strong: #7aaaff;
-  --accent-soft: rgba(86, 134, 254, 0.16);
-  --accent-ring: rgba(122, 170, 255, 0.55);
+  --accent: #5c69cb;
+  --accent-strong: #a7b0f0;
+  --accent-soft: rgba(92, 105, 203, 0.18);
+  --accent-ring: rgba(167, 176, 240, 0.55);
   --on-accent-soft: rgba(255, 255, 255, 0.16);
-  --success-soft: rgba(34, 197, 94, 0.13);
-  --danger-soft: rgba(242, 90, 90, 0.13);
-  --warning-soft: rgba(245, 158, 11, 0.13);
-  --violet-soft: rgba(167, 139, 250, 0.14);
-  --diff-add-bg: #1f3124;
-  --diff-add-text: #4ade80;
-  --diff-del-bg: #3c1f1b;
-  --diff-del-text: #f87171;
+  --success-soft: rgba(48, 181, 128, 0.16);
+  --danger-soft: rgba(220, 110, 97, 0.16);
+  --warning-soft: rgba(186, 141, 49, 0.16);
+  --violet-soft: rgba(177, 127, 221, 0.16);
+  --diff-add-bg: #213832;
+  --diff-add-text: #30b580;
+  --diff-del-bg: #3c2c2d;
+  --diff-del-text: #dc6e61;
 
   /* Terminal gets its own surface, one step below the editor well. The
      ANSI palette is tuned for this background, not inherited from VS Code. */
-  --terminal-bg: #0b0b0d;
-  --terminal-fg: #e6e8ee;
-  --terminal-cursor: #7aaaff;
-  --terminal-selection: rgba(86, 134, 254, 0.30);
-  --terminal-selection-fg: #f9fafb;
-  --ansi-black: #1e1e1e;
-  --ansi-red: #f25a5a;
-  --ansi-green: #4ade80;
-  --ansi-yellow: #e5c07b;
-  --ansi-blue: #7aaaff;
-  --ansi-magenta: #c084fc;
-  --ansi-cyan: #67e8f9;
-  --ansi-white: #d4d4d4;
-  --ansi-bright-black: #8b8f96;
-  --ansi-bright-red: #ff8a8a;
-  --ansi-bright-green: #86efac;
-  --ansi-bright-yellow: #fde68a;
-  --ansi-bright-blue: #a5c4ff;
-  --ansi-bright-magenta: #d8b4fe;
-  --ansi-bright-cyan: #a5f3fc;
-  --ansi-bright-white: #ffffff;
+  --terminal-bg: #1b1c1f;
+  --terminal-fg: #d8d9db;
+  --terminal-cursor: #a7b0f0;
+  --terminal-selection: rgba(92, 105, 203, 0.3);
+  --terminal-selection-fg: #d8d9db;
+  --ansi-black: #3f4144;
+  --ansi-red: #dc6e61;
+  --ansi-green: #30b580;
+  --ansi-yellow: #ba8d31;
+  --ansi-blue: #a7b0f0;
+  --ansi-magenta: #b17fdd;
+  --ansi-cyan: #7cd5d5;
+  --ansi-white: #999ba2;
+  --ansi-bright-black: #747578;
+  --ansi-bright-red: #db928a;
+  --ansi-bright-green: #69c19f;
+  --ansi-bright-yellow: #c4a76b;
+  --ansi-bright-blue: #b8bee9;
+  --ansi-bright-magenta: #be9edc;
+  --ansi-bright-cyan: #9bd6d7;
+  --ansi-bright-white: #d8d9db;
 
-  --overlay: rgba(0, 0, 0, 0.62);
+  --overlay: rgba(0, 0, 0, 0.6);
   --scrollbar-track: transparent;
-  --scrollbar-thumb: #3c3c3d;
-  --scrollbar-thumb-hover: #545557;
+  --scrollbar-thumb: #47494b;
+  --scrollbar-thumb-hover: #5d5f62;
 
   --tab-height: 40px;
   --titlebar-height: 42px;
@@ -95,10 +96,10 @@
   --radius-pill: 999px;
 
   /* Elevation — a hairline plus a wide, almost invisible shadow */
-  --shadow-1: 0 1px 3px rgba(0, 0, 0, 0.22);
-  --shadow-2: 0 8px 24px rgba(0, 0, 0, 0.34), 0 2px 6px rgba(0, 0, 0, 0.22);
-  --shadow-3: 0 28px 70px rgba(0, 0, 0, 0.58), 0 8px 20px rgba(0, 0, 0, 0.35);
-  --shadow-panel: 0 0 0 1px var(--border-hairline), 0 12px 32px rgba(0, 0, 0, 0.28);
+  --shadow-1: 0 1px 3px rgba(0, 0, 0, 0.24);
+  --shadow-2: 0 8px 24px rgba(0, 0, 0, 0.36), 0 2px 6px rgba(0, 0, 0, 0.22);
+  --shadow-3: 0 28px 64px rgba(0, 0, 0, 0.55), 0 8px 20px rgba(0, 0, 0, 0.32);
+  --shadow-panel: 0 0 0 1px var(--border-hairline), 0 12px 32px rgba(0, 0, 0, 0.36);
 
   /* Motion */
   --transition-fast: 120ms;
@@ -138,73 +139,73 @@
 }
 
 [data-theme='light'] {
-  --bg-primary: #ffffff;
-  --bg-secondary: #f8f9fb;
-  --bg-tertiary: #eef0f4;
-  --bg-elevated: #ffffff;
-  --bg-hover: #eaedf2;
-  --bg-active: rgba(11, 109, 169, 0.12);
-  --bg-selected: rgba(11, 109, 169, 0.08);
-  --bg-sunken: #eceef2;
-  --border-color: rgba(15, 23, 42, 0.10);
-  --border-subtle: rgba(15, 23, 42, 0.06);
-  --border-strong: rgba(15, 23, 42, 0.20);
-  --border-hairline: rgba(15, 23, 42, 0.08);
-  --text-primary: #16181d;
-  --text-secondary: #5c6470;
-  --text-faint: #636b78;
-  --text-accent: #0b6da9;
+  --bg-primary: #f5f5f7;
+  --bg-secondary: #f8f8f9;
+  --bg-tertiary: #f9f9fa;
+  --bg-elevated: #fafbfb;
+  --bg-hover: #ebecef;
+  --bg-active: rgba(92, 105, 203, 0.13);
+  --bg-selected: rgba(92, 105, 203, 0.09);
+  --bg-sunken: #e9eaed;
+  --border-color: rgba(35, 38, 47, 0.11);
+  --border-subtle: rgba(35, 38, 47, 0.07);
+  --border-strong: rgba(35, 38, 47, 0.21);
+  --border-hairline: rgba(35, 38, 47, 0.09);
+  --text-primary: #36383c;
+  --text-secondary: #5c6068;
+  --text-faint: #727784;
+  --text-accent: #283ac2;
   --text-on-accent: #ffffff;
-  --text-danger: #d64545;
-  --text-success: #007462;
-  --text-warning: #8a6d1a;
-  --text-violet: #6d28d9;
-  --violet-soft: rgba(109, 40, 217, 0.10);
-  --accent: #0b6da9;
-  --accent-strong: #095c8f;
-  --accent-soft: rgba(11, 109, 169, 0.12);
-  --accent-ring: rgba(11, 109, 169, 0.35);
+  --text-danger: #c23a2b;
+  --text-success: #1f7552;
+  --text-warning: #826222;
+  --text-violet: #8b40cc;
+  --violet-soft: rgba(139, 64, 204, 0.11);
+  --accent: #5c69cb;
+  --accent-strong: #283ac2;
+  --accent-soft: rgba(92, 105, 203, 0.13);
+  --accent-ring: rgba(92, 105, 203, 0.34);
   --on-accent-soft: rgba(255, 255, 255, 0.22);
   /* Same tint/opacity convention as --accent-soft / --violet-soft above: the
-     light theme tints with its own (darker) text colour at ~12% so the chip
-     stays legible on a white canvas. */
-  --success-soft: rgba(0, 116, 98, 0.12);
-  --danger-soft: rgba(214, 69, 69, 0.12);
-  --warning-soft: rgba(138, 109, 26, 0.12);
-  --diff-add-bg: #e8f6ec;
-  --diff-add-text: #1a7f37;
-  --diff-del-bg: #fdeceb;
-  --diff-del-text: #b42318;
-  /* Cool-gray terminal well: darker than the #f4f5f8 canvas, not white.
-     All ANSI entries clear 5:1 on #e3e6ea; foreground clears 13:1. */
-  --terminal-bg: #e3e6ea;
-  --terminal-fg: #1a1d21;
-  --terminal-cursor: #0b5cad;
-  --terminal-selection: rgba(14, 128, 200, 0.22);
-  --terminal-selection-fg: #0b1b2a;
-  --ansi-black: #24292f;
-  --ansi-red: #b42318;
-  --ansi-green: #1a6b30;
-  --ansi-yellow: #7a5200;
-  --ansi-blue: #0757a8;
-  --ansi-magenta: #7038c8;
-  --ansi-cyan: #14666c;
-  --ansi-white: #57606a;
-  --ansi-bright-black: #4b5563;
-  --ansi-bright-red: #a40e26;
-  --ansi-bright-green: #116329;
-  --ansi-bright-yellow: #7a4d00;
-  --ansi-bright-blue: #0550ae;
-  --ansi-bright-magenta: #6639ba;
-  --ansi-bright-cyan: #0f5f66;
-  --ansi-bright-white: #1f2328;
-  --overlay: rgba(15, 23, 42, 0.32);
-  --scrollbar-thumb: rgba(15, 23, 42, 0.20);
-  --scrollbar-thumb-hover: rgba(15, 23, 42, 0.32);
-  --shadow-1: 0 1px 2px rgba(16, 24, 40, 0.06);
-  --shadow-2: 0 4px 16px rgba(16, 24, 40, 0.10), 0 1px 3px rgba(16, 24, 40, 0.06);
-  --shadow-3: 0 16px 48px rgba(16, 24, 40, 0.16), 0 4px 12px rgba(16, 24, 40, 0.08);
-  --shadow-panel: 0 0 0 0.5px var(--border-hairline), 0 8px 24px rgba(16, 24, 40, 0.08);
+     light theme tints with its own (darker) text colour at ~11% so the chip
+     stays legible on a light canvas. */
+  --success-soft: rgba(31, 117, 82, 0.11);
+  --danger-soft: rgba(194, 58, 43, 0.11);
+  --warning-soft: rgba(130, 98, 34, 0.11);
+  --diff-add-bg: #dbe6e3;
+  --diff-add-text: #196043;
+  --diff-del-bg: #efdfdf;
+  --diff-del-text: #9f3023;
+  /* Cool-gray terminal well: darker than the canvas, never white.
+     Mirrors the Graphite light variant used as the no-preset fallback. */
+  --terminal-bg: #e9eaed;
+  --terminal-fg: #36383c;
+  --terminal-cursor: #283ac2;
+  --terminal-selection: rgba(92, 105, 203, 0.22);
+  --terminal-selection-fg: #36383c;
+  --ansi-black: #36383c;
+  --ansi-red: #c23a2b;
+  --ansi-green: #1f7552;
+  --ansi-yellow: #826222;
+  --ansi-blue: #283ac2;
+  --ansi-magenta: #8b40cc;
+  --ansi-cyan: #257474;
+  --ansi-white: #5c6068;
+  --ansi-bright-black: #727784;
+  --ansi-bright-red: #9b2e22;
+  --ansi-bright-green: #195e42;
+  --ansi-bright-yellow: #684e1b;
+  --ansi-bright-blue: #202e9b;
+  --ansi-bright-magenta: #6f33a3;
+  --ansi-bright-cyan: #1e5d5d;
+  --ansi-bright-white: #36383c;
+  --overlay: rgba(46, 49, 56, 0.3);
+  --scrollbar-thumb: #cfcfd2;
+  --scrollbar-thumb-hover: #b8b9bb;
+  --shadow-1: 0 1px 3px rgba(23, 30, 42, 0.06);
+  --shadow-2: 0 8px 24px rgba(23, 30, 42, 0.1), 0 2px 6px rgba(23, 30, 42, 0.05);
+  --shadow-3: 0 28px 64px rgba(23, 30, 42, 0.16), 0 8px 20px rgba(23, 30, 42, 0.07);
+  --shadow-panel: 0 0 0 0.5px var(--border-hairline), 0 8px 24px rgba(23, 30, 42, 0.1);
 }
 
 * {

@@ -1,7 +1,13 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { toPlainObject } from '../utils'
-import { defaultPresetForBase, findThemePresetById, resolveThemePreset } from '../themes/presets'
+import {
+  defaultPresetForBase,
+  findPluginTheme,
+  findThemeFamily,
+  migrateLegacyThemePreset,
+  resolveThemePreset
+} from '../themes/presets'
 
 export type StartupPageMode =
   | 'restore'   // 恢复上次关闭时的页面（默认）
@@ -67,7 +73,7 @@ export interface Settings {
 
 const defaults: Settings = {
   theme: 'dark',
-  themePreset: 'obsidian',
+  themePreset: 'graphite',
   accentColor: 'default',
   fontSize: 15,
   terminalShell: '',
@@ -218,12 +224,27 @@ export const useSettingsStore = defineStore('settings', () => {
       // DOM rendering falls back safely via resolveThemePreset() until
       // reconcileThemeAfterPluginsLoaded() runs once plugins are registered.
       const rawStoredPreset = (cleaned as Partial<Settings>).themePreset
+      let migratedLegacyPreset = false
       if (typeof rawStoredPreset === 'string' && rawStoredPreset.trim()) {
         const presetId = rawStoredPreset.trim()
-        const known = findThemePresetById(presetId)
-        merged.themePreset = presetId
-        if (known) {
-          merged.theme = known.base
+        const legacy = migrateLegacyThemePreset(presetId)
+        const family = findThemeFamily(presetId)
+        if (legacy) {
+          // One-way migration for ids persisted by <= 0.3.x builds. Those
+          // presets only ever had one variant, so the migration pins both axes.
+          merged.themePreset = legacy.preset
+          merged.theme = legacy.base
+          migratedLegacyPreset = true
+        } else if (family) {
+          // Families ship dark AND light, so the stored variant axis wins.
+          merged.themePreset = family.id
+          merged.theme = merged.theme === 'light' ? 'light' : 'dark'
+        } else {
+          // Unknown id: keep it verbatim so a plugin theme can claim it after
+          // registration; resolveThemePreset() renders a safe fallback meanwhile.
+          merged.themePreset = presetId
+          const plugin = findPluginTheme(presetId)
+          if (plugin) merged.theme = plugin.base
         }
       } else {
         const resolvedPreset = resolveThemePreset(undefined, merged.theme)
@@ -231,6 +252,10 @@ export const useSettingsStore = defineStore('settings', () => {
         merged.theme = resolvedPreset.base
       }
       settings.value = merged
+      if (migratedLegacyPreset) {
+        // Write the migrated ids back so the next start needs no migration.
+        await window.electronAPI.storeSet('settings', toPlainObject(settings.value))
+      }
     } else {
       hasStoredStartupPage.value = false
       settings.value = { ...defaults, startupPage: { ...defaults.startupPage } }
@@ -256,13 +281,35 @@ export const useSettingsStore = defineStore('settings', () => {
     const hasPreset = 'themePreset' in cleanPatch && cleanPatch.themePreset !== undefined
     const hasTheme = 'theme' in cleanPatch && (cleanPatch.theme === 'dark' || cleanPatch.theme === 'light')
     if (hasPreset) {
-      const preset = resolveThemePreset(cleanPatch.themePreset, cleanPatch.theme ?? settings.value.theme)
-      cleanPatch.themePreset = preset.id
-      cleanPatch.theme = preset.base
+      // Theme family and dark/light are two orthogonal axes: picking a family
+      // keeps the current variant, picking a variant keeps the family.
+      const requestedId = cleanPatch.themePreset as string
+      const requestedBase = cleanPatch.theme ?? settings.value.theme
+      const legacy = migrateLegacyThemePreset(requestedId)
+      const family = findThemeFamily(legacy?.preset ?? requestedId)
+      if (family) {
+        cleanPatch.themePreset = family.id
+        cleanPatch.theme = legacy?.base ?? requestedBase
+      } else {
+        const plugin = findPluginTheme(requestedId)
+        if (plugin) {
+          // A plugin theme ships a single variant, so it owns the base.
+          cleanPatch.themePreset = plugin.id
+          cleanPatch.theme = plugin.base
+        } else {
+          cleanPatch.themePreset = defaultPresetForBase(requestedBase)
+          cleanPatch.theme = requestedBase
+        }
+      }
     } else if (hasTheme && cleanPatch.theme) {
-      const currentPreset = resolveThemePreset(settings.value.themePreset, settings.value.theme)
-      if (currentPreset.base !== cleanPatch.theme) {
-        cleanPatch.themePreset = defaultPresetForBase(cleanPatch.theme)
+      // Families cover both variants, so switching dark/light must NOT reset the
+      // family. Only a single-variant plugin theme has to be swapped out.
+      const currentId = settings.value.themePreset
+      if (!findThemeFamily(currentId)) {
+        const plugin = findPluginTheme(currentId)
+        if (plugin && plugin.base !== cleanPatch.theme) {
+          cleanPatch.themePreset = defaultPresetForBase(cleanPatch.theme)
+        }
       }
     }
     log('update called with patch keys=' + Object.keys(cleanPatch).join(',') + ' editorWordWrap=' + (cleanPatch as any).editorWordWrap)
@@ -306,10 +353,20 @@ export const useSettingsStore = defineStore('settings', () => {
    */
   async function reconcileThemeAfterPluginsLoaded() {
     const currentId = settings.value.themePreset
-    const found = findThemePresetById(currentId)
-    if (found) {
-      if (settings.value.theme !== found.base) {
-        settings.value = { ...settings.value, theme: found.base }
+    const legacy = migrateLegacyThemePreset(currentId)
+    if (legacy) {
+      settings.value = { ...settings.value, themePreset: legacy.preset, theme: legacy.base }
+      await save()
+      return
+    }
+    if (findThemeFamily(currentId)) {
+      applyTheme()
+      return
+    }
+    const plugin = findPluginTheme(currentId)
+    if (plugin) {
+      if (settings.value.theme !== plugin.base) {
+        settings.value = { ...settings.value, theme: plugin.base }
       }
       applyTheme()
       return

@@ -130,29 +130,55 @@
     "light": "Light",
     "accentDefault": "Theme Default",
     "themes": {
-      "obsidian": {
-        "name": "Obsidian",
-        "desc": "Quiet near-black with cool blue"
+      "graphite": {
+        "name": "Graphite",
+        "alt": "石墨",
+        "desc": "Neutral cool grey, layered by luminance steps, indigo as the only colour"
       },
-      "tokyoNight": {
-        "name": "Tokyo Night",
-        "desc": "Deep indigo night sky & cobalt"
+      "mist": {
+        "name": "Mist Blue",
+        "alt": "雾蓝",
+        "desc": "Cool blue-grey with a misty lift, sky-blue accent, crisp but soft"
       },
-      "everforest": {
-        "name": "Everforest",
-        "desc": "Eye-care warm forest & moss"
+      "slate": {
+        "name": "Slate",
+        "alt": "石板",
+        "desc": "Low-chroma slate blue, deeper than Mist, steel-blue accent for long nights"
       },
-      "catppuccin": {
-        "name": "Catppuccin Mocha",
-        "desc": "Soft violet-espresso & lavender"
+      "indigo": {
+        "name": "Indigo",
+        "alt": "靛紫",
+        "desc": "Indigo-tinted canvas, violet-shifted surfaces, vivid violet accent"
       },
-      "paperLight": {
-        "name": "Paper Light",
-        "desc": "Crisp high-contrast daylight"
+      "mauve": {
+        "name": "Mauve",
+        "alt": "藕灰",
+        "desc": "Grey with a hint of mauve, barely assertive, easy on the eyes"
       },
-      "solarizedWarm": {
-        "name": "Solarized Warm",
-        "desc": "Low-glare parchment & terracotta"
+      "rosewood": {
+        "name": "Rosewood",
+        "alt": "豆沙",
+        "desc": "Warm red-brown canvas, rosewood accent kept clear of the danger red"
+      },
+      "sand": {
+        "name": "Warm Sand",
+        "alt": "暖砂",
+        "desc": "Sandy beige with terracotta, the brightest of the warm families"
+      },
+      "bronze": {
+        "name": "Bronze",
+        "alt": "旧铜",
+        "desc": "Sepia ochre with bronze-green, deliberately apart from amber and pine"
+      },
+      "pine": {
+        "name": "Pine",
+        "alt": "松间",
+        "desc": "Ink-green canvas with a pine-needle accent, built for eye comfort"
+      },
+      "verdigris": {
+        "name": "Verdigris",
+        "alt": "青灰",
+        "desc": "Blue-green grey canvas with a bronze accent, cooler in the light variant"
       }
     },
     "uiFontSize": "UI Font Size",
@@ -1475,6 +1501,12 @@
         "accentAmber": "Amber",
         "subtitle": "Theme, accent colour and interface density. Hover a theme to preview it live.",
         "hoverHint": "Hover to preview, move away to restore, click to apply.",
+        "themeMode": "Mode",
+        "themeModeHint": "Every theme ships a dark and a light variant",
+        "chipCanvas": "Canvas",
+        "chipPanel": "Panel",
+        "chipText": "Text",
+        "chipAccent": "Accent",
         "interfaceSection": "Accent & interface",
         "accentDesc": "Accent colour used for buttons, selection and highlights.",
         "fontSizeDesc": "Base interface font size (10–24).",
