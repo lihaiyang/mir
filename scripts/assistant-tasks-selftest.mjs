@@ -386,6 +386,105 @@ async function run() {
     'schedule_webhook wake turn must not be filtered'
   )
 
+  // 8.3.5 静默占位文本识别（isSilentBackgroundPlaceholderText）与 IM 占位句拦截
+  const silentTurnMod = await import(
+    pathToFileURL(bundle('src/shared/silentTurn.ts', 'silentTurn.mjs')).href
+  )
+  const { isSilentBackgroundPlaceholderText } = silentTurnMod
+
+  const silentPlaceholders = [
+    '（后台继续等待增量热更新实现完成）',
+    '(后台验收中)',
+    '【静默等待其他任务完成】',
+    '（后台等待中）',
+    '[并行任务进行中，暂不汇报]。',
+    '（已续派 Worker 修复单测）',
+    '静默等待中',
+    '后台等待中...',
+    '   '
+  ]
+  for (const sample of silentPlaceholders) {
+    assert(
+      isSilentBackgroundPlaceholderText(sample) === true,
+      `expected silent placeholder to be detected: ${JSON.stringify(sample)}`
+    )
+    assert(
+      isInternalWorkerCoordinationTurn(
+        { source: 'assistant-wake', wakeKind: 'worker_idle' },
+        { calledTaskDispatch: false, replyText: sample }
+      ) === true,
+      `assistant-wake with silent placeholder (${JSON.stringify(sample)}) must be muted`
+    )
+  }
+
+  // 安全闸门：即使命中静默占位句，遇到 hasUserDecision / error / queue_blocked / schedule_trigger / hasRemoteInput / source='user' 也绝不静音
+  const samplePlaceholder = '（后台继续等待增量热更新实现完成）'
+  assert(
+    isInternalWorkerCoordinationTurn(
+      { source: 'assistant-wake', wakeKind: 'worker_idle' },
+      { calledTaskDispatch: false, hasUserDecision: true, replyText: samplePlaceholder }
+    ) === false,
+    'hasUserDecision=true must never be muted even with placeholder replyText'
+  )
+  assert(
+    isInternalWorkerCoordinationTurn(
+      { source: 'assistant-wake', wakeKind: 'worker_idle', error: 'timeout' },
+      { calledTaskDispatch: false, replyText: samplePlaceholder }
+    ) === false,
+    'error turn must never be muted even with placeholder replyText'
+  )
+  assert(
+    isInternalWorkerCoordinationTurn(
+      { source: 'assistant-wake', wakeKind: 'queue_blocked' },
+      { calledTaskDispatch: false, replyText: samplePlaceholder }
+    ) === false,
+    'queue_blocked turn must never be muted even with placeholder replyText'
+  )
+  assert(
+    isInternalWorkerCoordinationTurn(
+      { source: 'assistant-wake', wakeKind: 'schedule_trigger' },
+      { calledTaskDispatch: false, replyText: samplePlaceholder }
+    ) === false,
+    'schedule_trigger turn must never be muted even with placeholder replyText'
+  )
+  assert(
+    isInternalWorkerCoordinationTurn(
+      { source: 'assistant-wake', wakeKind: 'worker_idle', hasRemoteInput: true },
+      { calledTaskDispatch: false, replyText: samplePlaceholder }
+    ) === false,
+    'hasRemoteInput=true must never be muted even with placeholder replyText'
+  )
+  assert(
+    isInternalWorkerCoordinationTurn(
+      { source: 'user' },
+      { calledTaskDispatch: false, replyText: samplePlaceholder }
+    ) === false,
+    'source=user must never be muted even with placeholder replyText'
+  )
+
+  // 绝不误杀：正式汇报、多行汇报、前导括号说明、含问号句、超长括号句
+  const nonSilentReplies = [
+    '两个任务均已通过验收并合入，详情如下。',
+    '第一行摘要\n（后台继续等待）',
+    '(注) 下面是正式汇报：功能已完成并通过全部自测。',
+    '（后台还有任务在跑，先合并吗？）',
+    '（后台还有任务在跑，先合并吗?）',
+    `（后台${'很长的正式汇报内容'.repeat(16)}）`
+  ]
+  for (const reply of nonSilentReplies) {
+    assert(
+      isSilentBackgroundPlaceholderText(reply) === false,
+      `expected normal/question/multiline reply NOT to be treated as placeholder: ${JSON.stringify(reply)}`
+    )
+    assert(
+      isInternalWorkerCoordinationTurn(
+        { source: 'assistant-wake', wakeKind: 'worker_idle' },
+        { calledTaskDispatch: false, replyText: reply }
+      ) === false,
+      `normal/question/multiline reply must not be muted: ${JSON.stringify(reply)}`
+    )
+  }
+
   // 8.3 taskCoordinator 不再将派发回执入队为 remote_notice，且普通派发不再弹出 desktop_toast
   const coordinatorSrc = readFileSync(join(root, 'src/main/assistant/taskCoordinator.ts'), 'utf8')
   assert(
@@ -506,6 +605,50 @@ async function run() {
     isSilentBackgroundOrchestrationTurn(normalTrigger, [normalTrigger, dispatchTool, innerErrorNotice, trailingReply]) === false,
     'turn containing error notice should not be silently folded'
   )
+
+  // 桌面端对齐：无 dispatch 但尾部 agent 消息均为内部静默占位句 → 整轮静默折叠
+  const placeholderAgent = {
+    kind: 'agent',
+    id: 'a2',
+    at: 1025,
+    text: '（后台继续等待增量热更新实现完成）',
+    streaming: false
+  }
+  assert(
+    isSilentBackgroundOrchestrationTurn(normalTrigger, [normalTrigger, readTool, placeholderAgent]) === true,
+    'turn without dispatch but with silent placeholder trailing agent should be folded'
+  )
+  assert(
+    isSilentBackgroundOrchestrationTurn(normalTrigger, [normalTrigger, placeholderAgent]) === true,
+    'turn with only trigger and silent placeholder agent should be folded'
+  )
+  // 若尾部同时有正式汇报或含问号句，则绝不折叠
+  const questionAgent = {
+    kind: 'agent',
+    id: 'a3',
+    at: 1026,
+    text: '（后台还有任务在跑，先合并吗？）',
+    streaming: false
+  }
+  assert(
+    isSilentBackgroundOrchestrationTurn(normalTrigger, [normalTrigger, readTool, questionAgent]) === false,
+    'turn with question inside brackets must not be silently folded'
+  )
+  assert(
+    isSilentBackgroundOrchestrationTurn(normalTrigger, [normalTrigger, readTool, placeholderAgent, trailingReply]) === false,
+    'turn with mixed placeholder and normal reply must not be silently folded'
+  )
+  // 对齐主进程安全闸门：schedule_trigger / schedule_webhook / queue_blocked 绝不整轮静默折叠
+  for (const wakeKind of ['schedule_trigger', 'schedule_webhook', 'queue_blocked']) {
+    const guardedTrigger = {
+      ...normalTrigger,
+      wakeMeta: { kind: wakeKind, summary: `wake:${wakeKind}` }
+    }
+    assert(
+      isSilentBackgroundOrchestrationTurn(guardedTrigger, [guardedTrigger, dispatchTool, placeholderAgent]) === false,
+      `desktop turn with wakeMeta.kind=${wakeKind} must not be silently folded`
+    )
+  }
 
   // 9. readAgentConversation 长文本默认上限 8000 与截断标记校验
   const mockUserData = join(workDir, 'electron-user-data')
