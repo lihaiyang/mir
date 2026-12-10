@@ -92,6 +92,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('fs:previewDocument', filePath),
   showItemInFolder: (p: string) => ipcRenderer.invoke('shell:showItemInFolder', p),
   openPath: (p: string) => ipcRenderer.invoke('shell:openPath', p),
+  openExternal: (url: string) => ipcRenderer.invoke('shell:openExternal', url),
 
   // PTY
   ptyCreate: (id: string, cwd: string, shell?: string) => ipcRenderer.invoke('pty:create', id, cwd, shell),

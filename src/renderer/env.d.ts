@@ -42,6 +42,7 @@ interface ElectronAPI {
   previewDocument: (filePath: string) => Promise<DocumentPreviewResult>
   showItemInFolder: (p: string) => void
   openPath: (p: string) => Promise<void>
+  openExternal: (url: string) => Promise<void>
   ptyCreate: (id: string, cwd: string, shell?: string) => Promise<void>
   ptyWrite: (id: string, data: string) => void
   ptyResize: (id: string, cols: number, rows: number) => Promise<void>

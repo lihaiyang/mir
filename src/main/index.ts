@@ -1,4 +1,4 @@
-import { app, BrowserWindow, session, nativeImage, Menu, MenuItemConstructorOptions, clipboard, protocol } from 'electron'
+import { app, BrowserWindow, session, nativeImage, Menu, MenuItemConstructorOptions, clipboard, protocol, shell } from 'electron'
 import { join } from 'path'
 import { existsSync } from 'fs'
 import { getActiveOutRoot, getHotRuntimeInfo, getMirVersion, markHotBootOk } from './hotRuntime'
@@ -459,6 +459,46 @@ function createWindow(): void {
   } else {
     win.loadFile(join(getActiveOutRoot(), 'renderer/index.html'))
   }
+
+  // Never allow external pages to replace the main IDE window or spawn unmanaged
+  // BrowserWindows from renderer clicks (e.g. unintercepted links).
+  const isAllowedAppUrl = (targetUrl: string): boolean => {
+    try {
+      const parsed = new URL(targetUrl)
+      if (process.env.ELECTRON_RENDERER_URL) {
+        const devOrigin = new URL(process.env.ELECTRON_RENDERER_URL).origin
+        if (parsed.origin === devOrigin) return true
+      }
+      if (parsed.protocol === 'file:') {
+        const rendererEntry = join(getActiveOutRoot(), 'renderer/index.html')
+        const decodedPath = decodeURIComponent(parsed.pathname)
+        if (decodedPath === rendererEntry || decodedPath.endsWith('/renderer/index.html')) {
+          return true
+        }
+      }
+    } catch {
+      return false
+    }
+    return false
+  }
+
+  win.webContents.on('will-navigate', (event, url) => {
+    if (isAllowedAppUrl(url)) return
+    event.preventDefault()
+    if (url.startsWith('http://') || url.startsWith('https://')) {
+      void shell.openExternal(url)
+    }
+  })
+
+  win.webContents.setWindowOpenHandler((details) => {
+    if (isAllowedAppUrl(details.url)) {
+      return { action: 'allow' }
+    }
+    if (details.url.startsWith('http://') || details.url.startsWith('https://')) {
+      void shell.openExternal(details.url)
+    }
+    return { action: 'deny' }
+  })
 
   win.webContents.once('did-finish-load', () => {
     markHotBootOk()

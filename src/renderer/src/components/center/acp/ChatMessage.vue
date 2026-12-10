@@ -27,7 +27,7 @@
     <!-- Agent message: markdown, streamed -->
     <div v-else-if="item.kind === 'agent'" class="agent-row">
       <div class="agent-body">
-        <div class="markdown" v-html="agentHtml" @click="onMarkdownClick" />
+        <div class="markdown" v-html="agentHtml" @click="handleMarkdownLinkClick" />
         <div v-if="agentStepDurationText" class="agent-step-meta">
           {{ t('acp.chat.generatingReply', 'Generating reply') }} ·
           <span class="agent-step-duration">{{ agentStepDurationText }}</span>
@@ -103,11 +103,10 @@
 import { computed, inject, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '../../ui/Icon.vue'
-import { useTabStore } from '../../../stores/tabs'
-import { useProjectStore } from '../../../stores/projects'
 import { useAcpStore } from '../../../stores/acp'
 import type { ChatItem } from '../../../stores/acp'
 import { renderChatMarkdown } from '../../../utils/markdown'
+import { handleMarkdownLinkClick } from '../../../utils/markdownLink'
 import { ACP_VIEW_ENTERED_AT_KEY, useSmoothReveal } from './useSmoothReveal'
 
 const props = defineProps<{ item: ChatItem; showAgentDuration?: boolean }>()
@@ -148,8 +147,6 @@ const receiptText = computed(() => {
 })
 
 const { t } = useI18n()
-const tabStore = useTabStore()
-const projectStore = useProjectStore()
 const acpStore = useAcpStore()
 
 /** Very large messages are truncated until the user asks for the full text. */
@@ -262,22 +259,6 @@ const timeLabel = computed(() => {
     return ''
   }
 })
-
-/**
- * Never navigate the renderer window from a chat link. HTTP(S) links open in a
- * MIR browser tab instead; other schemes are ignored.
- */
-function onMarkdownClick(event: MouseEvent): void {
-  const target = event.target as HTMLElement | null
-  const anchor = target?.closest('a')
-  if (!anchor) return
-  const href = anchor.getAttribute('href') ?? ''
-  event.preventDefault()
-  if (!href.startsWith('http://') && !href.startsWith('https://')) return
-  const project = projectStore.activeProject
-  if (!project) return
-  void tabStore.addTab(project.id, 'browser', { title: href, browserUrl: href })
-}
 </script>
 
 <style scoped>
