@@ -173,7 +173,31 @@
     <div class="left-footer">
       <button class="left-settings-btn" type="button" :title="$t('common.settings')" @click="openSettings" :aria-label="$t('common.settings')">
         <Icon name="settings" :size="16" />
-        <span>{{ $t('common.settings') }}</span>
+        <span class="left-settings-label">{{ $t('common.settings') }}</span>
+      </button>
+      <button
+        v-if="currentVersion || updaterStatus !== 'idle'"
+        class="left-version-pill"
+        :class="[`is-${updaterStatus}`, { 'is-auto': updaterStatus === 'ready' && settingsStore.settings.autoUpdate }]"
+        type="button"
+        :title="versionPillTitle"
+        :aria-label="versionPillTitle"
+        :aria-busy="updaterStatus === 'checking' || updaterStatus === 'downloading'"
+        @click="onVersionPillClick"
+      >
+        <span v-if="updaterStatus === 'checking'" class="pill-spinner" aria-hidden="true" />
+        <span
+          v-else-if="updaterStatus === 'available' || updaterStatus === 'ready'"
+          class="pill-dot"
+          aria-hidden="true"
+        />
+        <span class="pill-text">{{ versionPillLabel }}</span>
+        <span
+          v-if="updaterStatus === 'downloading' && typeof downloadProgress === 'number'"
+          class="pill-progress"
+          :style="{ width: `${Math.max(4, Math.min(100, downloadProgress))}%` }"
+          aria-hidden="true"
+        />
       </button>
     </div>
 
@@ -250,6 +274,7 @@ import { useBrowserStore, type BrowserProject, PINNED_BROWSER_PROJECT_ID } from 
 import { useRemoteStore } from '../../stores/remote'
 import { useTabStore } from '../../stores/tabs'
 import { useAcpStore } from '../../stores/acp'
+import { useSettingsStore } from '../../stores/settings'
 import { useContextMenu } from '../../composables/useContextMenu'
 import { openSettings } from '../../composables/useGlobalActions'
 import {
@@ -268,6 +293,7 @@ const browserStore = useBrowserStore()
 const tabStore = useTabStore()
 const remoteStore = useRemoteStore()
 const acpStore = useAcpStore()
+const settingsStore = useSettingsStore()
 const { show: showMenu } = useContextMenu()
 
 const remoteDotClass = computed(() => {
@@ -329,12 +355,187 @@ function openRemoteSession(): void {
   activateView({ kind: 'mir' }, { userInitiated: true })
 }
 
+type VersionPillStatus = 'idle' | 'checking' | 'up-to-date' | 'available' | 'downloading' | 'ready' | 'error'
+
+const currentVersion = ref('')
+const updaterStatus = ref<VersionPillStatus>('idle')
+const targetVersion = ref('')
+const downloadProgress = ref<number | null>(null)
+const updaterErrorMsg = ref('')
+
+let offUpdaterEvent: (() => void) | null = null
+let updaterResetTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearUpdaterResetTimer(): void {
+  if (updaterResetTimer) {
+    clearTimeout(updaterResetTimer)
+    updaterResetTimer = null
+  }
+}
+
+function scheduleUpdaterReset(ms: number): void {
+  clearUpdaterResetTimer()
+  updaterResetTimer = setTimeout(() => {
+    if (updaterStatus.value === 'up-to-date' || updaterStatus.value === 'error') {
+      updaterStatus.value = 'idle'
+    }
+    updaterResetTimer = null
+  }, ms)
+}
+
+const versionPillLabel = computed(() => {
+  switch (updaterStatus.value) {
+    case 'checking':
+      return t('updater.pillChecking')
+    case 'up-to-date':
+      return t('updater.pillUpToDate')
+    case 'available':
+      return t('updater.pillAvailable', { version: targetVersion.value || '' })
+    case 'downloading': {
+      const pct = typeof downloadProgress.value === 'number' ? Math.round(downloadProgress.value) : 0
+      return t('updater.pillDownloading', { progress: pct })
+    }
+    case 'ready':
+      if (settingsStore.settings.autoUpdate) {
+        return t('updater.pillRestartToUpdate')
+      }
+      return targetVersion.value
+        ? t('updater.pillUpdateAvailable', { version: targetVersion.value })
+        : t('updater.pillRestartToUpdate')
+    case 'error':
+      return t('updater.pillError')
+    case 'idle':
+    default:
+      return currentVersion.value ? `v${currentVersion.value}` : ''
+  }
+})
+
+const versionPillTitle = computed(() => {
+  const cur = currentVersion.value ? `v${currentVersion.value}` : ''
+  switch (updaterStatus.value) {
+    case 'checking':
+      return t('updater.pillTitleChecking')
+    case 'up-to-date':
+      return t('updater.pillTitleUpToDate', { version: cur })
+    case 'available':
+      return t('updater.pillTitleAvailable', { version: targetVersion.value || '' })
+    case 'downloading': {
+      const pct = typeof downloadProgress.value === 'number' ? Math.round(downloadProgress.value) : 0
+      return t('updater.pillTitleDownloading', { version: targetVersion.value || '', progress: pct })
+    }
+    case 'ready':
+      return settingsStore.settings.autoUpdate
+        ? t('updater.pillTitleReadyAuto', { version: targetVersion.value || '' })
+        : t('updater.pillTitleReadyManual', { version: targetVersion.value || '' })
+    case 'error':
+      return t('updater.pillTitleError', { message: updaterErrorMsg.value || t('updater.pillError') })
+    case 'idle':
+    default:
+      return t('updater.pillTitleIdle', { version: cur })
+  }
+})
+
+async function onVersionPillClick(): Promise<void> {
+  if (updaterStatus.value === 'ready') {
+    await window.electronAPI.applyUpdate()
+    return
+  }
+  if (updaterStatus.value === 'checking' || updaterStatus.value === 'downloading') {
+    return
+  }
+  clearUpdaterResetTimer()
+  updaterErrorMsg.value = ''
+  updaterStatus.value = 'checking'
+  try {
+    await window.electronAPI.checkForUpdates()
+    // Fallback for dev / non-macOS / non-packaged environments where main process
+    // may return early without emitting an updater event.
+    if (updaterStatus.value === 'checking') {
+      const info = await window.electronAPI.getUpdaterInfo().catch(() => null)
+      if (info?.hasPendingUpdate && info.downloadedVersion) {
+        targetVersion.value = info.downloadedVersion
+        updaterStatus.value = 'ready'
+      } else if (!info?.busy && updaterStatus.value === 'checking') {
+        updaterStatus.value = 'up-to-date'
+        scheduleUpdaterReset(2500)
+      }
+    }
+  } catch (err) {
+    updaterErrorMsg.value = err instanceof Error ? err.message : String(err)
+    updaterStatus.value = 'error'
+    scheduleUpdaterReset(3000)
+  }
+}
+
 onMounted(() => {
   remoteStore.init()
+  void (async () => {
+    try {
+      const [ver, info] = await Promise.all([
+        window.electronAPI.getVersion().catch(() => ''),
+        window.electronAPI.getUpdaterInfo().catch(() => null)
+      ])
+      if (ver) currentVersion.value = ver
+      else if (info?.version) currentVersion.value = info.version
+      if (info?.hasPendingUpdate && info.downloadedVersion) {
+        targetVersion.value = info.downloadedVersion
+        updaterStatus.value = 'ready'
+      } else if (info?.busy && updaterStatus.value === 'idle') {
+        updaterStatus.value = 'checking'
+      }
+    } catch {
+      // ignore
+    }
+  })()
+  offUpdaterEvent = window.electronAPI.onUpdaterEvent((event) => {
+    switch (event.status) {
+      case 'checking':
+        clearUpdaterResetTimer()
+        updaterStatus.value = 'checking'
+        break
+      case 'available':
+        clearUpdaterResetTimer()
+        if (event.version) targetVersion.value = event.version
+        updaterStatus.value = 'available'
+        break
+      case 'downloading':
+      case 'extracting':
+        clearUpdaterResetTimer()
+        if (event.version) targetVersion.value = event.version
+        downloadProgress.value = typeof event.progress === 'number' ? event.progress : downloadProgress.value
+        updaterStatus.value = 'downloading'
+        break
+      case 'ready':
+        clearUpdaterResetTimer()
+        if (event.version) targetVersion.value = event.version
+        downloadProgress.value = null
+        updaterStatus.value = 'ready'
+        break
+      case 'not-available':
+        downloadProgress.value = null
+        updaterStatus.value = 'up-to-date'
+        scheduleUpdaterReset(2500)
+        break
+      case 'error':
+        downloadProgress.value = null
+        updaterErrorMsg.value = event.message || ''
+        updaterStatus.value = 'error'
+        scheduleUpdaterReset(3000)
+        break
+      case 'idle':
+        if (updaterStatus.value !== 'ready') {
+          updaterStatus.value = 'idle'
+        }
+        break
+    }
+  })
 })
 
 onUnmounted(() => {
   remoteStore.dispose()
+  offUpdaterEvent?.()
+  offUpdaterEvent = null
+  clearUpdaterResetTimer()
 })
 
 // Discriminated union: `type` determines what `data` is, so template guards
@@ -1417,6 +1618,10 @@ function cancelEdit() { editing.value = false }
   color: var(--text-primary);
 }
 .left-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
   flex-shrink: 0;
   padding: 8px 8px 10px;
 }
@@ -1424,7 +1629,8 @@ function cancelEdit() { editing.value = false }
   display: flex;
   align-items: center;
   gap: 8px;
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   padding: 7px 10px;
   border-radius: var(--radius-md);
   color: var(--text-secondary);
@@ -1432,8 +1638,121 @@ function cancelEdit() { editing.value = false }
   cursor: pointer;
   transition: background var(--transition-fast) ease, color var(--transition-fast) ease;
 }
+.left-settings-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .left-settings-btn:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
+}
+.left-version-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  max-width: 118px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-faint);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  overflow: hidden;
+  transition: background var(--transition-fast) ease, color var(--transition-fast) ease, border-color var(--transition-fast) ease;
+}
+.left-version-pill .pill-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.left-version-pill.is-idle:hover {
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+  border-color: var(--border-subtle);
+}
+.left-version-pill.is-checking {
+  color: var(--text-secondary);
+  background: var(--bg-tertiary);
+  cursor: default;
+}
+.left-version-pill.is-up-to-date {
+  color: var(--text-success);
+  background: var(--success-soft);
+}
+.left-version-pill.is-available {
+  color: var(--text-accent);
+  background: var(--accent-soft);
+}
+.left-version-pill.is-downloading {
+  color: var(--text-accent);
+  background: var(--accent-soft);
+  cursor: default;
+}
+.left-version-pill.is-ready {
+  color: var(--text-accent);
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--text-accent) 28%, transparent);
+}
+.left-version-pill.is-ready:hover {
+  border-color: color-mix(in srgb, var(--text-accent) 50%, transparent);
+}
+.left-version-pill.is-ready.is-auto {
+  color: var(--text-success);
+  background: var(--success-soft);
+  border-color: color-mix(in srgb, var(--text-success) 28%, transparent);
+}
+.left-version-pill.is-ready.is-auto:hover {
+  border-color: color-mix(in srgb, var(--text-success) 50%, transparent);
+}
+.left-version-pill.is-error {
+  color: var(--text-danger);
+  background: var(--danger-soft);
+}
+.pill-spinner {
+  width: 10px;
+  height: 10px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 1.5px solid color-mix(in srgb, var(--text-secondary) 28%, transparent);
+  border-top-color: var(--text-secondary);
+  animation: pill-spin 0.8s linear infinite;
+}
+.pill-dot {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: currentColor;
+  animation: pill-pulse 1.8s ease-in-out infinite;
+}
+.pill-progress {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 1.5px;
+  background: var(--accent);
+  transition: width 0.2s ease;
+}
+@keyframes pill-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes pill-pulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.78);
+  }
 }
 </style>
