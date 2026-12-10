@@ -123,8 +123,36 @@
     "shortcuts": "Shortcuts",
     "language": "Language",
     "theme": "Theme",
+    "themeDesc": "Choose a built-in palette synced across UI, editor, and terminal",
     "dark": "Dark",
     "light": "Light",
+    "accentDefault": "Theme Default",
+    "themes": {
+      "obsidian": {
+        "name": "Obsidian",
+        "desc": "Quiet near-black with cool blue"
+      },
+      "tokyoNight": {
+        "name": "Tokyo Night",
+        "desc": "Deep indigo night sky & cobalt"
+      },
+      "everforest": {
+        "name": "Everforest",
+        "desc": "Eye-care warm forest & moss"
+      },
+      "catppuccin": {
+        "name": "Catppuccin Mocha",
+        "desc": "Soft violet-espresso & lavender"
+      },
+      "paperLight": {
+        "name": "Paper Light",
+        "desc": "Crisp high-contrast daylight"
+      },
+      "solarizedWarm": {
+        "name": "Solarized Warm",
+        "desc": "Low-glare parchment & terracotta"
+      }
+    },
     "uiFontSize": "UI Font Size",
     "shellPath": "Shell Path (blank = default)",
     "terminalFontSize": "Terminal Font Size",

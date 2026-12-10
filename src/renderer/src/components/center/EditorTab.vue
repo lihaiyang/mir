@@ -33,6 +33,7 @@ import { useRecentStore } from '../../stores/recent'
 import { useFileMetaStore } from '../../stores/fileMeta'
 import type { Tab } from '../../stores/tabs'
 import { acquireModel, releaseModel } from '../../utils/monacoModels'
+import { ensureMirMonacoThemes, getMonacoThemeName } from '../../utils/monacoTheme'
 import { isPreviewableDocument } from '../../utils/docPreview'
 import MarkdownPreview from './MarkdownPreview.vue'
 import DocumentPreview from './DocumentPreview.vue'
@@ -165,9 +166,10 @@ function initMonaco(fp: string, content: string) {
   const wwc: number = (settingsStore.settings as any).editorWordWrapColumn || 80
   log('initMonaco: rawWW=' + rawWW + ' rawWW2=' + rawWW2 + ' resolvedWW=' + ww + ' wwc=' + wwc)
 
+  ensureMirMonacoThemes(monaco)
   editor = monaco.editor.create(monacoEl.value, {
     model,
-    theme: settingsStore.settings.theme === 'dark' ? 'vs-dark' : 'vs',
+    theme: getMonacoThemeName(settingsStore.settings.themePreset, settingsStore.settings.theme),
     fontSize: settingsStore.settings.fontSize,
     automaticLayout: false,
     minimap: { enabled: false },
@@ -430,9 +432,13 @@ onActivated(() => {
 })
 
   // Watch settings — same pattern that already works for theme/fontSize
-  watch(() => settingsStore.settings.theme, (t) => {
-    monaco.editor.setTheme(t === 'dark' ? 'vs-dark' : 'vs')
-  })
+  watch(
+    () => [settingsStore.settings.themePreset, settingsStore.settings.theme] as const,
+    ([preset, base]) => {
+      ensureMirMonacoThemes(monaco)
+      monaco.editor.setTheme(getMonacoThemeName(preset, base))
+    }
+  )
 watch(() => settingsStore.settings.fontSize, (s) => {
   editor?.updateOptions({ fontSize: s })
 })

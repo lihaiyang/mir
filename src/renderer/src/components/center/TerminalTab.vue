@@ -249,11 +249,16 @@ function showTerminalMenu(e: MouseEvent) {
   ])
 }
 
-watch(() => settingsStore.settings.theme, () => {
-  requestAnimationFrame(() => {
-    if (term) term.options.theme = terminalTheme()
-  })
-})
+watch(
+  () => [settingsStore.settings.theme, settingsStore.settings.themePreset, settingsStore.settings.accentColor],
+  () => {
+    nextTick(() => {
+      requestAnimationFrame(() => {
+        if (term) term.options.theme = terminalTheme()
+      })
+    })
+  }
+)
 
 watch(() => settingsStore.settings.terminalFontSize, (size) => {
   if (term) term.options.fontSize = size

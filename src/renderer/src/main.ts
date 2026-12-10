@@ -7,6 +7,7 @@ import App from './App.vue'
 import i18n from './i18n'
 import { registerBuiltin } from './plugins/builtin'
 import './assets/main.css'
+import './assets/themes.css'
 
 // Expose shared instances for plugins — plugins import 'vue' etc. via import map
 // which resolves to mir-plugin://__shared/*.js modules that re-export from here.

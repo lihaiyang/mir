@@ -123,8 +123,36 @@
     "shortcuts": "快捷键",
     "language": "语言",
     "theme": "主题",
+    "themeDesc": "选择内置配色风格，编辑器与终端将同步适配",
     "dark": "深色",
     "light": "浅色",
+    "accentDefault": "跟随主题默认",
+    "themes": {
+      "obsidian": {
+        "name": "曜石深黑",
+        "desc": "克制深灰与冷蓝点缀"
+      },
+      "tokyoNight": {
+        "name": "东京夜色",
+        "desc": "深靛蓝夜空与霓虹蓝"
+      },
+      "everforest": {
+        "name": "苍松暮绿",
+        "desc": "护眼暖墨绿与苔藓色"
+      },
+      "catppuccin": {
+        "name": "焦糖摩卡",
+        "desc": "柔和深紫褐与薰衣草"
+      },
+      "paperLight": {
+        "name": "素笺晴白",
+        "desc": "清爽高对比日间浅色"
+      },
+      "solarizedWarm": {
+        "name": "暖羊皮纸",
+        "desc": "低眩光米白与暖陶红"
+      }
+    },
     "uiFontSize": "界面字号",
     "shellPath": "Shell 路径（留空=默认）",
     "terminalFontSize": "终端字号",

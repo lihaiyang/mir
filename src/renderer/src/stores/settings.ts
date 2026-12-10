@@ -1,9 +1,11 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { toPlainObject } from '../utils'
+import { defaultPresetForBase, resolveThemePreset, type ThemePresetId } from '../themes/presets'
 
 export interface Settings {
   theme: 'dark' | 'light'
+  themePreset?: ThemePresetId
   accentColor?: 'default' | 'indigo' | 'emerald' | 'rose' | 'amber'
   fontSize: number
   terminalShell: string
@@ -27,6 +29,7 @@ export interface Settings {
 
 const defaults: Settings = {
   theme: 'dark',
+  themePreset: 'obsidian',
   accentColor: 'default',
   fontSize: 15,
   terminalShell: '',
@@ -39,7 +42,7 @@ const defaults: Settings = {
   browserVerticalTabs: false,
   browserVerticalTabWidth: 200,
   autoSaveInterval: 0,
-  language: 'en' as 'en' | 'zh-CN',
+  language: 'zh-CN' as 'en' | 'zh-CN',
   shortcuts: {
     newTab: 'Ctrl+T',
     closeTab: 'Ctrl+W',
@@ -85,7 +88,13 @@ export const useSettingsStore = defineStore('settings', () => {
       // 14 is just the old default and would now shrink the whole UI. Treat it
       // as unset; any deliberate value the user re-picks is applied verbatim.
       if ((cleaned as any).fontSize === 14) (cleaned as any).fontSize = 15
-      settings.value = { ...defaults, ...(cleaned as Partial<Settings>) }
+      const merged: Settings = { ...defaults, ...(cleaned as Partial<Settings>) }
+      // Migrate legacy users who had theme ('dark' | 'light') stored without themePreset
+      const rawStoredPreset = (cleaned as Partial<Settings>).themePreset
+      const resolvedPreset = resolveThemePreset(rawStoredPreset, merged.theme)
+      merged.themePreset = resolvedPreset.id
+      merged.theme = resolvedPreset.base
+      settings.value = merged
     }
     log('load: after merge, settings.value.editorWordWrap=' + settings.value.editorWordWrap)
     log('load: all settings keys=' + Object.keys(settings.value).join(','))
@@ -98,8 +107,22 @@ export const useSettingsStore = defineStore('settings', () => {
 
   async function update(patch: Partial<Settings>) {
     // Remove any stale keys that might be in the patch
-    const cleanPatch = { ...patch }
+    const cleanPatch: Partial<Settings> = { ...patch }
     delete (cleanPatch as any).wordWrap
+
+    const hasPreset = 'themePreset' in cleanPatch && cleanPatch.themePreset !== undefined
+    const hasTheme = 'theme' in cleanPatch && (cleanPatch.theme === 'dark' || cleanPatch.theme === 'light')
+    if (hasPreset) {
+      const preset = resolveThemePreset(cleanPatch.themePreset, cleanPatch.theme ?? settings.value.theme)
+      cleanPatch.themePreset = preset.id
+      cleanPatch.theme = preset.base
+    } else if (hasTheme && cleanPatch.theme) {
+      const currentPreset = resolveThemePreset(settings.value.themePreset, settings.value.theme)
+      if (currentPreset.base !== cleanPatch.theme) {
+        cleanPatch.themePreset = defaultPresetForBase(cleanPatch.theme)
+      }
+    }
+
     log('update called with patch keys=' + Object.keys(cleanPatch).join(',') + ' editorWordWrap=' + (cleanPatch as any).editorWordWrap)
     log('update: BEFORE settings.value.editorWordWrap=' + settings.value.editorWordWrap)
     settings.value = { ...settings.value, ...cleanPatch }
@@ -162,13 +185,15 @@ export const useSettingsStore = defineStore('settings', () => {
 
   function applyTheme() {
     const root = document.documentElement
-    root.setAttribute('data-theme', settings.value.theme)
+    const activePreset = resolveThemePreset(settings.value.themePreset, settings.value.theme)
+    root.setAttribute('data-theme', activePreset.base)
+    root.setAttribute('data-theme-preset', activePreset.id)
     // Screen readers and hyphenation need the document language to follow the UI.
     root.setAttribute('lang', settings.value.language)
     root.style.setProperty('--base-font-size', `${settings.value.fontSize}px`)
 
     const preset = settings.value.accentColor ? ACCENT_MAP[settings.value.accentColor] : undefined
-    const set = preset ? preset[settings.value.theme] : undefined
+    const set = preset ? preset[activePreset.base] : undefined
     const overrides: Record<string, string | undefined> = {
       '--accent': set?.accent,
       '--accent-strong': set?.strong,

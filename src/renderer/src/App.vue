@@ -1,5 +1,5 @@
 <template>
-  <div class="app" :data-theme="settingsStore.settings.theme">
+  <div class="app">
     <TitleBar />
 
     <div class="main-layout">
@@ -127,7 +127,9 @@ watch(totalDockBadge, (count) => {
 }, { immediate: true })
 
 onMounted(async () => {
+  settingsStore.applyTheme()
   await settingsStore.load()
+  settingsStore.applyTheme()
   locale.value = settingsStore.settings.language
   await layout.load()
   await projectStore.load()
@@ -177,6 +179,19 @@ onMounted(async () => {
   watch(() => settingsStore.settings.language, (lang) => {
     locale.value = lang
   })
+
+  watch(
+    () => [
+      settingsStore.settings.theme,
+      settingsStore.settings.themePreset,
+      settingsStore.settings.accentColor,
+      settingsStore.settings.fontSize,
+      settingsStore.settings.language
+    ],
+    () => {
+      settingsStore.applyTheme()
+    }
+  )
 
   watch(() => settingsStore.settings.shortcuts, () => {
     registerBuiltinCommands()

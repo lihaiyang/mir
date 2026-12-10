@@ -66,23 +66,62 @@
                 </select>
               </div>
 
-              <div class="settings-row">
+              <div class="settings-row settings-row-col">
                 <div class="row-info">
                   <div class="row-label">{{ $t('settings.theme') }}</div>
+                  <div class="row-desc">{{ $t('settings.themeDesc') }}</div>
                 </div>
-                <div class="segmented">
+                <div class="theme-grid" role="radiogroup" :aria-label="$t('settings.theme')">
                   <button
+                    v-for="preset in THEME_PRESETS"
+                    :key="preset.id"
                     type="button"
-                    class="seg-btn"
-                    :class="{ active: draft.theme === 'dark' }"
-                    @click="draft.theme = 'dark'"
-                  >{{ $t('settings.dark') }}</button>
-                  <button
-                    type="button"
-                    class="seg-btn"
-                    :class="{ active: draft.theme === 'light' }"
-                    @click="draft.theme = 'light'"
-                  >{{ $t('settings.light') }}</button>
+                    role="radio"
+                    :aria-checked="activeThemePresetId === preset.id"
+                    class="theme-card"
+                    :class="{ active: activeThemePresetId === preset.id }"
+                    @click="selectThemePreset(preset)"
+                  >
+                    <div
+                      class="theme-preview"
+                      :style="{
+                        background: preset.preview.bgSunken,
+                        borderColor: preset.preview.border
+                      }"
+                    >
+                      <div
+                        class="theme-preview-sidebar"
+                        :style="{
+                          background: preset.preview.bgSecondary,
+                          borderRightColor: preset.preview.border
+                        }"
+                      >
+                        <span class="tp-dot" :style="{ background: preset.preview.accent }" />
+                        <span class="tp-bar short" :style="{ background: preset.preview.text }" />
+                        <span class="tp-bar" :style="{ background: preset.preview.text }" />
+                      </div>
+                      <div
+                        class="theme-preview-editor"
+                        :style="{ background: preset.preview.bgPrimary }"
+                      >
+                        <span class="tp-code" :style="{ background: preset.preview.syntax[0], width: '62%' }" />
+                        <span class="tp-code" :style="{ background: preset.preview.syntax[1], width: '80%' }" />
+                        <span class="tp-code" :style="{ background: preset.preview.syntax[2], width: '48%' }" />
+                      </div>
+                    </div>
+                    <div class="theme-card-meta">
+                      <div class="theme-card-head">
+                        <span class="theme-card-name">{{ $t(preset.nameKey) }}</span>
+                        <span class="theme-card-badge">
+                          {{ preset.base === 'dark' ? $t('settings.dark') : $t('settings.light') }}
+                        </span>
+                      </div>
+                      <div class="theme-card-desc">{{ $t(preset.descKey) }}</div>
+                    </div>
+                    <span v-if="activeThemePresetId === preset.id" class="theme-card-check" aria-hidden="true">
+                      <Icon name="check" :size="11" />
+                    </span>
+                  </button>
                 </div>
               </div>
 
@@ -92,7 +131,7 @@
                 </div>
                 <div class="accent-swatches">
                   <button
-                    v-for="sw in ACCENT_SWATCHES"
+                    v-for="sw in accentSwatches"
                     :key="sw.id"
                     type="button"
                     class="accent-swatch"
@@ -409,6 +448,7 @@
 import { ref, reactive, computed, watch, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useSettingsStore, type Settings } from '../stores/settings'
+import { THEME_PRESETS, resolveThemePreset, type ThemePreset } from '../themes/presets'
 import type { PluginManagerTab } from '../stores/ui'
 import AcpSettingsSection from './AcpSettingsSection.vue'
 import PluginManager from './PluginManager.vue'
@@ -445,13 +485,23 @@ async function setAsDefaultBrowser() {
   }
 }
 
-const ACCENT_SWATCHES: Array<{ id: NonNullable<Settings['accentColor']>; label: string; color: string }> = [
-  { id: 'default', label: 'Default', color: '#0b6da9' },
+const activeThemePreset = computed(() =>
+  resolveThemePreset(draft.themePreset, draft.theme)
+)
+const activeThemePresetId = computed(() => activeThemePreset.value.id)
+
+function selectThemePreset(preset: ThemePreset) {
+  draft.themePreset = preset.id
+  draft.theme = preset.base
+}
+
+const accentSwatches = computed<Array<{ id: NonNullable<Settings['accentColor']>; label: string; color: string }>>(() => [
+  { id: 'default', label: t('settings.accentDefault'), color: activeThemePreset.value.preview.accent },
   { id: 'indigo', label: 'Indigo', color: '#4f46e5' },
   { id: 'emerald', label: 'Emerald', color: '#047857' },
   { id: 'rose', label: 'Rose', color: '#be123c' },
   { id: 'amber', label: 'Amber', color: '#b45309' }
-]
+])
 
 interface NavItem {
   id: string
@@ -786,6 +836,140 @@ function shortcutLabel(key: string): string {
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   text-align: center;
+}
+
+/* Theme preset 2x3 grid */
+.row-desc {
+  margin-top: 2px;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+.theme-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 4px;
+}
+.theme-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-color);
+  background: var(--bg-tertiary);
+  text-align: left;
+  transition: border-color var(--transition-fast) ease, background var(--transition-fast) ease, transform var(--transition-fast) ease, box-shadow var(--transition-fast) ease;
+}
+.theme-card:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+  border-radius: var(--radius-md);
+}
+.theme-card.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent), 0 4px 14px var(--accent-soft);
+  background: var(--bg-elevated);
+}
+.theme-preview {
+  display: flex;
+  height: 54px;
+  border-radius: var(--radius-xs);
+  border: 1px solid transparent;
+  overflow: hidden;
+  padding: 4px;
+  gap: 4px;
+}
+.theme-preview-sidebar {
+  width: 28%;
+  border-radius: 3px;
+  border-right: 1px solid transparent;
+  padding: 5px 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.tp-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.tp-bar {
+  height: 3px;
+  width: 85%;
+  border-radius: 2px;
+  opacity: 0.32;
+}
+.tp-bar.short {
+  width: 60%;
+  opacity: 0.55;
+}
+.theme-preview-editor {
+  flex: 1;
+  border-radius: 3px;
+  padding: 7px 6px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 5px;
+}
+.tp-code {
+  display: block;
+  height: 4px;
+  border-radius: 2px;
+  opacity: 0.92;
+}
+.theme-card-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.theme-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.theme-card-name {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.theme-card-badge {
+  font-size: var(--text-3xs);
+  padding: 1px 5px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+.theme-card-desc {
+  font-size: var(--text-2xs);
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.theme-card-check {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--text-on-accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: var(--shadow-1);
 }
 
 /* Segmented theme toggle */
