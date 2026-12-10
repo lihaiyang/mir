@@ -61,6 +61,7 @@ export interface Settings {
   autoUpdate: boolean
   showPanelIcons: boolean
   markdownPreview: boolean
+  showNotificationToasts: boolean
   startupPage: StartupPageConfig
 }
 
@@ -95,6 +96,7 @@ const defaults: Settings = {
   autoUpdate: true,
   showPanelIcons: true,
   markdownPreview: true,
+  showNotificationToasts: false,
   startupPage: { mode: 'restore' }
 }
 

@@ -176,6 +176,8 @@
     "autoUpdate": "Auto Update",
     "showPanelIcons": "Show Panel Icons",
     "markdownPreview": "Markdown Preview",
+    "showNotificationToasts": "Show Notification Toasts",
+    "showNotificationToastsDesc": "Silently suppress bottom-right notification toasts by default (update reminders are unaffected)",
     "acp": "ACP Agents",
     "tokenStats": "Token Stats",
     "browserHomeUrl": "Custom Browser Homepage",

@@ -315,6 +315,16 @@
                   <span class="toggle-track" />
                 </label>
               </div>
+              <div class="settings-row">
+                <div class="row-info">
+                  <div class="row-label">{{ $t('settings.showNotificationToasts') }}</div>
+                  <div class="row-desc">{{ $t('settings.showNotificationToastsDesc') }}</div>
+                </div>
+                <label class="toggle">
+                  <input role="switch" type="checkbox" v-model="draft.showNotificationToasts" />
+                  <span class="toggle-track" />
+                </label>
+              </div>
             </div>
           </template>
 
