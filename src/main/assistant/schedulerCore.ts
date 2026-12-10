@@ -711,12 +711,15 @@ export class ScheduleWebhookServer {
   private readonly onTriggerJob: (
     jobId: string,
     payload?: unknown
-  ) => Promise<{ ok: boolean; runId?: string; error?: string }>
+  ) => Promise<{ ok: boolean; runId?: string; dropped?: boolean; reason?: string; error?: string }>
 
   constructor(options: {
     store: ScheduleStore
     preferredPort?: number
-    onTriggerJob: (jobId: string, payload?: unknown) => Promise<{ ok: boolean; runId?: string; error?: string }>
+    onTriggerJob: (
+      jobId: string,
+      payload?: unknown
+    ) => Promise<{ ok: boolean; runId?: string; dropped?: boolean; reason?: string; error?: string }>
   }) {
     this.store = options.store
     this.preferredPort = options.preferredPort ?? DEFAULT_WEBHOOK_PORT
@@ -837,6 +840,7 @@ export class ScheduleWebhookServer {
           ok: result.ok,
           jobId,
           runId: result.runId,
+          ...(result.dropped ? { dropped: true, reason: result.reason } : {}),
           ...(result.error ? { error: result.error } : {})
         })
         return

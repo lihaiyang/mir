@@ -743,8 +743,8 @@ async function run() {
       '好的，已帮你修复。',
       { source: 'user', desktopPromptPreview: '帮我修一下登录页按钮样式' },
       true
-    ) === '> [桌面端] 帮我修一下登录页按钮样式\n\n好的，已帮你修复。',
-    'enabled + user source + desktopPromptPreview should prepend desktop quote'
+    ) === '> [桌面端] 帮我修一下登录页按钮样式\n────────\n好的，已帮你修复。',
+    'enabled + user source + desktopPromptPreview should prepend desktop quote with compact divider'
   )
   assert(
     formatImReplyWithDesktopQuote(

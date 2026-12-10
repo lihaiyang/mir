@@ -6,6 +6,7 @@
  * - 启动本地 HTTP Webhook 服务（默认 127.0.0.1:19840，占用自动顺延）
  */
 import { app, BrowserWindow } from 'electron'
+import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import type {
   ScheduleCreateInput,
@@ -25,8 +26,16 @@ import {
   type ScheduleExecutionResult
 } from './schedulerCore'
 import { dispatchAssistantTask } from './taskCoordinator'
+import { getTriggerRouter, type ExternalTriggerEvent, type TriggerRouter } from './triggerRouter'
 
-export { computeNextCronRun, parseCronExpression, ScheduleStore, ScheduleWebhookServer }
+export {
+  computeNextCronRun,
+  getTriggerRouter,
+  parseCronExpression,
+  ScheduleStore,
+  ScheduleWebhookServer
+}
+export type { ExternalTriggerEvent, TriggerRouter }
 
 const TICK_INTERVAL_MS = 10_000
 
@@ -189,6 +198,75 @@ async function tickScheduler(): Promise<void> {
   }
 }
 
+function serializeWebhookPayloadForRouting(payload: unknown): string {
+  if (payload === undefined || payload === null) return ''
+  if (typeof payload === 'string') return payload
+  try {
+    return JSON.stringify(payload)
+  } catch {
+    return String(payload)
+  }
+}
+
+export async function handleWebhook(
+  jobId: string,
+  payload?: unknown,
+  options?: { router?: TriggerRouter }
+): Promise<{
+  ok: boolean
+  runId?: string
+  dropped?: boolean
+  reason?: string
+  error?: string
+}> {
+  const store = ensureSchedulerStore()
+  const existing = store.get(jobId)
+  if (!existing) {
+    return { ok: false, error: `定时任务不存在：${jobId}` }
+  }
+
+  const payloadObj =
+    payload && typeof payload === 'object' && !Array.isArray(payload)
+      ? (payload as Record<string, unknown>)
+      : undefined
+  const sender =
+    typeof payloadObj?.sender === 'string'
+      ? payloadObj.sender
+      : typeof payloadObj?.from === 'string'
+        ? payloadObj.from
+        : undefined
+  const subject =
+    typeof payloadObj?.subject === 'string' ? payloadObj.subject : existing.name
+
+  const router = options?.router ?? getTriggerRouter()
+  const event: ExternalTriggerEvent = {
+    id: `wh_${randomUUID().slice(0, 12)}`,
+    source: 'webhook',
+    threadId: `schedule:${jobId}`,
+    sender,
+    subject,
+    content: serializeWebhookPayloadForRouting(payload),
+    receivedAt: Date.now(),
+    metadata: {
+      jobId,
+      jobName: existing.name
+    }
+  }
+
+  const decision = await router.route(event)
+  if (decision.action === 'drop') {
+    console.warn(`[scheduler] webhook dropped by TriggerRouter (jobId=${jobId}, reason=${decision.reason})`)
+    return {
+      ok: true,
+      dropped: true,
+      reason: decision.reason
+    }
+  }
+
+  const res = triggerJobAsync(jobId, 'webhook', payload)
+  return { ok: res.ok, runId: res.run?.runId, error: res.error }
+}
+
 export async function initScheduler(): Promise<ScheduleWebhookInfo> {
   const store = ensureSchedulerStore()
   if (!globalWebhook) {
@@ -196,8 +274,7 @@ export async function initScheduler(): Promise<ScheduleWebhookInfo> {
       store,
       preferredPort: DEFAULT_WEBHOOK_PORT,
       onTriggerJob: async (jobId, payload) => {
-        const res = triggerJobAsync(jobId, 'webhook', payload)
-        return { ok: res.ok, runId: res.run?.runId, error: res.error }
+        return handleWebhook(jobId, payload)
       }
     })
   }
