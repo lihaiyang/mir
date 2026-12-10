@@ -9,7 +9,15 @@ import { getStore } from './store'
 import { dispatchAssistantTask } from './assistant/taskCoordinator'
 import { getRemoteState } from './remote/gateway'
 import type { AcpMcpServerConfig } from '../shared/acp'
-import type { PluginInstallSourceInfo, PluginManifest, PluginMcpServerDeclaration, PluginVersionEntry } from '../shared/plugins'
+import type {
+  LoadedPluginTheme,
+  LoadedPluginThemeMonaco,
+  PluginInstallSourceInfo,
+  PluginManifest,
+  PluginMcpServerDeclaration,
+  PluginThemePreview,
+  PluginVersionEntry
+} from '../shared/plugins'
 
 export type { PluginManifest, PluginMcpServerDeclaration }
 
@@ -876,19 +884,194 @@ export function getLoadedPlugins(): string[] {
   return Array.from(loadedPlugins.keys())
 }
 
+const SAFE_CSS_VAR_NAME = /^--[a-z0-9-]+$/i
+const UNSAFE_CSS_VAR_VALUE = /[;{}]|<\/style/i
+
+function sanitizeThemeCssVars(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const out: Record<string, string> = {}
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!SAFE_CSS_VAR_NAME.test(k)) continue
+    if (typeof v !== 'string') continue
+    const trimmed = v.trim()
+    if (!trimmed || UNSAFE_CSS_VAR_VALUE.test(trimmed)) continue
+    out[k] = trimmed
+  }
+  return out
+}
+
+function deriveThemePreview(
+  rawPreview: unknown,
+  base: 'dark' | 'light',
+  cssVars: Record<string, string>
+): PluginThemePreview {
+  const obj = rawPreview && typeof rawPreview === 'object' && !Array.isArray(rawPreview)
+    ? (rawPreview as Record<string, unknown>)
+    : {}
+  const strOr = (val: unknown, fallback: string) =>
+    typeof val === 'string' && val.trim() ? val.trim() : fallback
+  const isLight = base === 'light'
+
+  const bgPrimary = strOr(obj.bgPrimary, cssVars['--bg-primary'] || (isLight ? '#ffffff' : '#18181b'))
+  const bgSecondary = strOr(obj.bgSecondary, cssVars['--bg-secondary'] || (isLight ? '#f4f5f7' : '#1f1f24'))
+  const bgSunken = strOr(obj.bgSunken, cssVars['--bg-sunken'] || (isLight ? '#e9ecf0' : '#111114'))
+  const border = strOr(
+    obj.border,
+    cssVars['--border-color'] || (isLight ? 'rgba(15, 23, 42, 0.12)' : 'rgba(255, 255, 255, 0.12)')
+  )
+  const accent = strOr(obj.accent, cssVars['--accent'] || (isLight ? '#0b6da9' : '#3f6ae0'))
+  const text = strOr(obj.text, cssVars['--text-primary'] || (isLight ? '#16181d' : '#f3f4f6'))
+
+  let syntax: [string, string, string] = [
+    cssVars['--text-accent'] || accent,
+    cssVars['--text-success'] || (isLight ? '#1a7f37' : '#4ade80'),
+    cssVars['--text-violet'] || (isLight ? '#6d28d9' : '#a78bfa')
+  ]
+  if (
+    Array.isArray(obj.syntax) &&
+    obj.syntax.length >= 3 &&
+    typeof obj.syntax[0] === 'string' &&
+    typeof obj.syntax[1] === 'string' &&
+    typeof obj.syntax[2] === 'string'
+  ) {
+    syntax = [obj.syntax[0].trim(), obj.syntax[1].trim(), obj.syntax[2].trim()]
+  }
+
+  return {
+    base,
+    bgPrimary,
+    bgSecondary,
+    bgSunken,
+    border,
+    accent,
+    text,
+    syntax
+  }
+}
+
+function parsePluginThemeMonaco(raw: unknown, fallbackBase: 'dark' | 'light'): LoadedPluginThemeMonaco | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const obj = raw as Record<string, unknown>
+  const base: 'vs' | 'vs-dark' | 'hc-black' =
+    obj.base === 'vs' || obj.base === 'vs-dark' || obj.base === 'hc-black'
+      ? obj.base
+      : fallbackBase === 'light'
+        ? 'vs'
+        : 'vs-dark'
+  const inherit = obj.inherit !== false
+  const rules: LoadedPluginThemeMonaco['rules'] = []
+  if (Array.isArray(obj.rules)) {
+    for (const item of obj.rules) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+      const r = item as Record<string, unknown>
+      if (typeof r.token !== 'string') continue
+      rules.push({
+        token: r.token,
+        ...(typeof r.foreground === 'string' && r.foreground.trim() ? { foreground: r.foreground.trim() } : {}),
+        ...(typeof r.background === 'string' && r.background.trim() ? { background: r.background.trim() } : {}),
+        ...(typeof r.fontStyle === 'string' && r.fontStyle.trim() ? { fontStyle: r.fontStyle.trim() } : {})
+      })
+    }
+  }
+  const colors: Record<string, string> = {}
+  if (obj.colors && typeof obj.colors === 'object' && !Array.isArray(obj.colors)) {
+    for (const [k, v] of Object.entries(obj.colors as Record<string, unknown>)) {
+      if (typeof v === 'string' && v.trim()) {
+        colors[k] = v.trim()
+      }
+    }
+  }
+  return { base, inherit, rules, colors }
+}
+
+/**
+ * 读取插件 manifest.themes 声明的主题 JSON 定义，严格防止路径穿越并清洗 CSS 变量。
+ */
+export function loadPluginThemeDefinitions(record: PluginRecord): LoadedPluginTheme[] {
+  const contributions = record.manifest.themes
+  if (!Array.isArray(contributions) || contributions.length === 0) return []
+
+  const pluginRoot = resolve(record.dir)
+  const rootPrefix = pluginRoot.endsWith('/') || pluginRoot.endsWith('\\') ? pluginRoot : `${pluginRoot}${process.platform === 'win32' ? '\\' : '/'}`
+  const loaded: LoadedPluginTheme[] = []
+  const seenIds = new Set<string>()
+
+  for (const contrib of contributions) {
+    if (!contrib || typeof contrib !== 'object') continue
+    const rel = typeof contrib.path === 'string' ? contrib.path.trim() : ''
+    if (!rel) continue
+
+    const targetPath = resolve(pluginRoot, rel)
+    if (targetPath !== pluginRoot && !targetPath.startsWith(rootPrefix)) {
+      console.warn(`[plugins] Blocked theme path traversal in ${record.manifest.id}: ${rel}`)
+      continue
+    }
+    if (!existsSync(targetPath)) continue
+    try {
+      if (!statSync(targetPath).isFile()) continue
+      const raw = JSON.parse(readFileSync(targetPath, 'utf-8')) as Record<string, unknown>
+      const id = (typeof contrib.id === 'string' && contrib.id.trim()) ||
+        (typeof raw.id === 'string' && raw.id.trim())
+      if (!id || !/^[a-z0-9][a-z0-9-_]*$/i.test(id) || seenIds.has(id)) continue
+      seenIds.add(id)
+
+      const base: 'dark' | 'light' =
+        contrib.base === 'light' || raw.base === 'light' ? 'light' : 'dark'
+      const cssVars = sanitizeThemeCssVars(raw.cssVars)
+      const preview = deriveThemePreview(raw.preview, base, cssVars)
+      const monaco = parsePluginThemeMonaco(raw.monaco, base)
+
+      const name = (typeof contrib.name === 'string' && contrib.name.trim()) ||
+        (typeof raw.name === 'string' && raw.name.trim()) ||
+        id
+      const nameZh = (typeof contrib.nameZh === 'string' && contrib.nameZh.trim()) ||
+        (typeof raw.nameZh === 'string' && raw.nameZh.trim()) ||
+        undefined
+      const description = (typeof contrib.description === 'string' && contrib.description.trim()) ||
+        (typeof raw.description === 'string' && raw.description.trim()) ||
+        undefined
+      const descriptionZh = (typeof contrib.descriptionZh === 'string' && contrib.descriptionZh.trim()) ||
+        (typeof raw.descriptionZh === 'string' && raw.descriptionZh.trim()) ||
+        undefined
+
+      loaded.push({
+        pluginId: record.manifest.id,
+        id,
+        name,
+        ...(nameZh ? { nameZh } : {}),
+        ...(description ? { description } : {}),
+        ...(descriptionZh ? { descriptionZh } : {}),
+        base,
+        preview,
+        cssVars,
+        ...(monaco ? { monaco } : {})
+      })
+    } catch (e) {
+      console.warn(`[plugins] Failed to load theme "${rel}" for ${record.manifest.id}:`, e)
+    }
+  }
+
+  return loaded
+}
+
 export function listPluginsForRenderer(): Array<{
   manifest: PluginManifest
   enabled: boolean
   source?: PluginInstallSourceInfo
   versionCount: number
+  themes?: LoadedPluginTheme[]
 }> {
   const state = readPluginState()
-  return discoverPlugins().map((r) => ({
-    manifest: r.manifest,
-    enabled: r.enabled,
-    ...(state[r.manifest.id]?.source ? { source: state[r.manifest.id].source } : {}),
-    versionCount: listPluginVersions(r.manifest.id).length
-  }))
+  return discoverPlugins().map((r) => {
+    const themes = loadPluginThemeDefinitions(r)
+    return {
+      manifest: r.manifest,
+      enabled: r.enabled,
+      ...(state[r.manifest.id]?.source ? { source: state[r.manifest.id].source } : {}),
+      versionCount: listPluginVersions(r.manifest.id).length,
+      ...(themes.length > 0 ? { themes } : {})
+    }
+  })
 }
 
 export function setPluginEnabled(pluginId: string, enabled: boolean): void {

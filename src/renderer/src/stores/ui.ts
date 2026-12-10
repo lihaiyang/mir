@@ -3,6 +3,7 @@ import { ref } from 'vue'
 
 export type OverlayMode = 'settings' | 'plugin-manager'
 export type PluginManagerTab = 'installed' | 'market' | 'userscripts'
+export type PluginMarketCategory = 'all' | 'plugin' | 'theme'
 
 // Global UI state that is not tied to any single project. In particular, the
 // settings / plugin-manager pages are ordinary project tabs under normal
@@ -11,10 +12,12 @@ export type PluginManagerTab = 'installed' | 'market' | 'userscripts'
 export const useUIStore = defineStore('ui', () => {
   const overlayMode = ref<OverlayMode | null>(null)
   const pluginManagerTab = ref<PluginManagerTab>('installed')
+  const pluginMarketCategory = ref<PluginMarketCategory>('all')
 
-  function openOverlay(mode: OverlayMode, tab?: PluginManagerTab) {
-    if (mode === 'plugin-manager' && tab) {
-      pluginManagerTab.value = tab
+  function openOverlay(mode: OverlayMode, tab?: PluginManagerTab, category?: PluginMarketCategory) {
+    if (mode === 'plugin-manager') {
+      if (tab) pluginManagerTab.value = tab
+      if (category) pluginMarketCategory.value = category
     }
     overlayMode.value = mode
   }
@@ -23,9 +26,21 @@ export const useUIStore = defineStore('ui', () => {
     pluginManagerTab.value = tab
   }
 
+  function setPluginMarketCategory(category: PluginMarketCategory) {
+    pluginMarketCategory.value = category
+  }
+
   function closeOverlay() {
     overlayMode.value = null
   }
 
-  return { overlayMode, pluginManagerTab, openOverlay, setPluginManagerTab, closeOverlay }
+  return {
+    overlayMode,
+    pluginManagerTab,
+    pluginMarketCategory,
+    openOverlay,
+    setPluginManagerTab,
+    setPluginMarketCategory,
+    closeOverlay
+  }
 })

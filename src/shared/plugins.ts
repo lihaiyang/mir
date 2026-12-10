@@ -9,15 +9,63 @@ export interface PluginMcpServerDeclaration {
   enabled?: boolean
 }
 
+export type PluginKind = 'plugin' | 'theme'
+
+export interface PluginThemePreview {
+  base: 'dark' | 'light'
+  bgPrimary: string
+  bgSecondary: string
+  bgSunken: string
+  border: string
+  accent: string
+  text: string
+  syntax: [string, string, string]
+}
+
+export interface PluginThemeContribution {
+  id: string
+  name: string
+  nameZh?: string
+  description?: string
+  descriptionZh?: string
+  base: 'dark' | 'light'
+  path: string
+}
+
+export interface LoadedPluginThemeMonaco {
+  base: 'vs' | 'vs-dark' | 'hc-black'
+  inherit: boolean
+  rules: Array<{ token: string; foreground?: string; background?: string; fontStyle?: string }>
+  colors: Record<string, string>
+}
+
+export interface LoadedPluginTheme {
+  pluginId: string
+  id: string
+  name: string
+  nameZh?: string
+  description?: string
+  descriptionZh?: string
+  base: 'dark' | 'light'
+  preview: PluginThemePreview
+  cssVars: Record<string, string>
+  monaco?: LoadedPluginThemeMonaco
+}
+
 export interface PluginManifest {
   id: string
   name: string
   version: string
   description?: string
   author?: string
+  kind?: PluginKind
   main?: string
   mainMain?: string
   engines?: { mir?: string }
+  /**
+   * 声明式主题贡献列表（每个条目指向插件目录内的主题 JSON 文件）。
+   */
+  themes?: PluginThemeContribution[]
   /**
    * 声明式 MCP Server（支持 `${pluginDir}` 占位符，启用插件时自动注入全局 ACP MCP 配置与活跃会话）。
    */
@@ -42,7 +90,7 @@ export interface PluginAgentContributions {
 /* 插件市场（Plugin Market）共享类型                                            */
 /* -------------------------------------------------------------------------- */
 
-export type PluginCapability = 'mcpServers' | 'skills' | 'rules' | 'globalPanel' | 'rightPanel' | 'tab' | 'mainProcess'
+export type PluginCapability = 'mcpServers' | 'skills' | 'rules' | 'globalPanel' | 'rightPanel' | 'tab' | 'mainProcess' | 'theme'
 
 export interface PluginMarketSource {
   id: string
@@ -65,9 +113,16 @@ export interface PluginMarketEntry {
   description?: string
   author?: string
   homepage?: string
+  kind?: PluginKind
   tags?: string[]
   capabilities?: PluginCapability[]
   engines?: { mir?: string }
+  /** 主题预览色板（仅主题包条目） */
+  themePreview?: PluginThemePreview
+  /** 主题包注册后的主主题 ID（如 `dracula`），便于安装后直接一键启用 */
+  themeId?: string
+  /** 内置市场主题包标识（纯主进程内置，无需外网即可安装到 plugins 目录） */
+  builtinThemeId?: string
   /** Git 安装源 */
   gitUrl?: string
   subPath?: string

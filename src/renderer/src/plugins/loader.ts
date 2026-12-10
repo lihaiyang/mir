@@ -1,4 +1,4 @@
-import type { PluginManifest } from '@shared/plugins'
+import type { LoadedPluginTheme, PluginManifest } from '@shared/plugins'
 import * as Vue from 'vue'
 import * as Pinia from 'pinia'
 import * as VueI18n from 'vue-i18n'
@@ -16,6 +16,7 @@ import { useBrowserStore } from '../stores/browser'
 import { useWebPageStore } from '../stores/webPages'
 import { useRemoteStore } from '../stores/remote'
 import { activateView } from '../utils/viewNavigation'
+import { registerPluginThemes, unregisterPluginThemes } from '../themes/registry'
 import {
   registerTabType,
   unregisterTabType,
@@ -186,11 +187,17 @@ export async function initRendererPlugins(): Promise<void> {
   const plugins = (await window.electronAPI.pluginList()) as Array<{
     manifest: PluginManifest
     enabled: boolean
+    themes?: LoadedPluginTheme[]
   }>
 
-  for (const { manifest, enabled } of plugins) {
-    if (!enabled || !manifest.main) continue
-    await loadRendererPlugin(manifest)
+  for (const { manifest, enabled, themes } of plugins) {
+    if (!enabled) continue
+    if (themes?.length) {
+      registerPluginThemes(manifest.id, themes)
+    }
+    if (manifest.main) {
+      await loadRendererPlugin(manifest)
+    }
   }
 }
 
@@ -250,6 +257,7 @@ export function unloadRendererPlugin(pluginId: string): void {
     loaded.delete(pluginId)
   }
   document.querySelectorAll(`style[data-plugin="${pluginId}"]`).forEach((el) => el.remove())
+  unregisterPluginThemes(pluginId)
 }
 
 export async function reloadRendererPlugin(pluginId: string): Promise<void> {
@@ -257,7 +265,14 @@ export async function reloadRendererPlugin(pluginId: string): Promise<void> {
   const plugins = (await window.electronAPI.pluginList()) as Array<{
     manifest: PluginManifest
     enabled: boolean
+    themes?: LoadedPluginTheme[]
   }>
-  const target = plugins.find((p) => p.manifest.id === pluginId && p.enabled && p.manifest.main)
-  if (target) await loadRendererPlugin(target.manifest)
+  const target = plugins.find((p) => p.manifest.id === pluginId && p.enabled)
+  if (!target) return
+  if (target.themes?.length) {
+    registerPluginThemes(target.manifest.id, target.themes)
+  }
+  if (target.manifest.main) {
+    await loadRendererPlugin(target.manifest)
+  }
 }
