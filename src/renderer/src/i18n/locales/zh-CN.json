@@ -1107,6 +1107,8 @@
     "searchBranchesPlaceholder": "搜索分支会话（标题 / 目录 / ID）",
     "searchTasksPlaceholder": "搜索任务（目标 / ID / Agent / 摘要）",
     "searchClear": "清空搜索",
+    "searchOpen": "搜索",
+    "searchClose": "收起搜索",
     "noSearchMatch": "没有匹配的记录",
     "groupToday": "今天",
     "groupYesterday": "昨天",

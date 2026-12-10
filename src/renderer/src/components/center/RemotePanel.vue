@@ -108,49 +108,84 @@
         :style="{ width: layout.remoteSidebarWidth + 'px' }"
         aria-label="Mir 会话侧边栏"
       >
-        <div class="sidebar-head">
-          <div class="sidebar-tabs">
+        <div class="sidebar-head" :class="{ 'sidebar-head--searching': searchExpanded && sectionTab !== 'schedules' }">
+          <template v-if="!searchExpanded || sectionTab === 'schedules'">
+            <div class="sidebar-tabs">
+              <button
+                type="button"
+                class="history-tab"
+                :class="{ active: historyTab === 'active' }"
+                @click="setHistoryTab('active')"
+              >
+                进行中
+              </button>
+              <button
+                type="button"
+                class="history-tab"
+                :class="{ active: historyTab === 'archived' }"
+                @click="setHistoryTab('archived')"
+              >
+                已归档
+              </button>
+            </div>
+            <div class="sidebar-head-actions">
+              <button
+                v-if="sectionTab !== 'schedules'"
+                type="button"
+                class="sidebar-search-trigger"
+                :class="{ active: hasSearchQuery }"
+                :title="t('remote.searchOpen')"
+                :aria-label="t('remote.searchOpen')"
+                @click="openSearch"
+              >
+                <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.45">
+                  <circle cx="7" cy="7" r="4.5" />
+                  <path d="M10.5 10.5L13.5 13.5" stroke-linecap="round" />
+                </svg>
+                <span v-if="hasSearchQuery" class="sidebar-search-dot" />
+              </button>
+              <button type="button" class="pop-refresh" title="刷新会话列表" @click="remoteStore.refreshHistory()">刷新</button>
+            </div>
+          </template>
+          <div v-else class="sidebar-search-inline">
+            <svg class="sidebar-search-icon" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.45">
+              <circle cx="7" cy="7" r="4.5" />
+              <path d="M10.5 10.5L13.5 13.5" stroke-linecap="round" />
+            </svg>
+            <input
+              ref="searchInputRef"
+              v-model="searchQuery"
+              type="text"
+              class="sidebar-search-input"
+              :placeholder="sectionTab === 'tasks' ? t('remote.searchTasksPlaceholder') : t('remote.searchBranchesPlaceholder')"
+              :aria-label="sectionTab === 'tasks' ? t('remote.searchTasksPlaceholder') : t('remote.searchBranchesPlaceholder')"
+              @keydown.escape.prevent="closeSearch"
+              @blur="handleSearchBlur"
+            />
             <button
+              v-if="searchQuery"
               type="button"
-              class="history-tab"
-              :class="{ active: historyTab === 'active' }"
-              @click="setHistoryTab('active')"
+              class="sidebar-search-clear"
+              :title="t('remote.searchClear')"
+              :aria-label="t('remote.searchClear')"
+              @mousedown.prevent
+              @click="clearSearchQuery"
             >
-              进行中
+              ✕
             </button>
             <button
               type="button"
-              class="history-tab"
-              :class="{ active: historyTab === 'archived' }"
-              @click="setHistoryTab('archived')"
+              class="sidebar-search-collapse"
+              :title="t('remote.searchClose')"
+              :aria-label="t('remote.searchClose')"
+              @mousedown.prevent
+              @click="closeSearch"
             >
-              已归档
+              <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.45">
+                <path d="M4.5 4.5L11.5 11.5M11.5 4.5L4.5 11.5" stroke-linecap="round" />
+              </svg>
             </button>
           </div>
-          <button type="button" class="pop-refresh" title="刷新会话列表" @click="remoteStore.refreshHistory()">刷新</button>
-        </div>
-
-        <div v-if="sectionTab !== 'schedules'" class="sidebar-search-bar">
-          <svg class="sidebar-search-icon" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4">
-            <circle cx="7" cy="7" r="4.5" />
-            <path d="M10.5 10.5L13.5 13.5" stroke-linecap="round" />
-          </svg>
-          <input
-            v-model="searchQuery"
-            type="text"
-            class="sidebar-search-input"
-            :placeholder="sectionTab === 'tasks' ? t('remote.searchTasksPlaceholder') : t('remote.searchBranchesPlaceholder')"
-            :aria-label="sectionTab === 'tasks' ? t('remote.searchTasksPlaceholder') : t('remote.searchBranchesPlaceholder')"
-          />
-          <button
-            v-if="searchQuery"
-            type="button"
-            class="sidebar-search-clear"
-            :title="t('remote.searchClear')"
-            @click="clearSearchQuery"
-          >
-            ✕
-          </button>
         </div>
 
         <div class="sidebar-scroll">
@@ -724,7 +759,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { describeScheduleJob, type ScheduleLocale } from '@shared/scheduleNaturalLanguage'
 import type { AcpHistoryEntry } from '@shared/acp'
@@ -783,6 +818,8 @@ const tasksSnapshot = computed(() => remoteStore.tasksSnapshot)
 const nowTick = ref(Date.now())
 const manuallyArchivedTaskIds = ref<string[]>(loadManuallyArchivedTaskIds())
 const searchQuery = ref('')
+const searchExpanded = ref(false)
+const searchInputRef = ref<HTMLInputElement | null>(null)
 const hasSearchQuery = computed(() => searchQuery.value.trim().length > 0)
 let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null
 let pollTimer: ReturnType<typeof setInterval> | null = null
@@ -931,6 +968,25 @@ function groupByTime<T>(items: T[], getTs: (item: T) => number): Array<{ key: Ti
 
 function clearSearchQuery(): void {
   searchQuery.value = ''
+  searchInputRef.value?.focus()
+}
+
+function openSearch(): void {
+  if (sectionTab.value === 'schedules') return
+  searchExpanded.value = true
+  void nextTick(() => {
+    searchInputRef.value?.focus()
+  })
+}
+
+function closeSearch(): void {
+  searchExpanded.value = false
+}
+
+function handleSearchBlur(): void {
+  if (searchQuery.value.trim() === '') {
+    searchExpanded.value = false
+  }
 }
 
 const blockedTaskCount = computed(
@@ -1270,6 +1326,7 @@ function setSectionTab(tab: 'branches' | 'tasks' | 'schedules'): void {
       void remoteStore.loadColdTasks({ query: searchQuery.value.trim() || undefined })
     }
   } else if (tab === 'schedules') {
+    searchExpanded.value = false
     void schedulesStore.refreshAll()
   }
 }
@@ -1498,14 +1555,29 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 10px;
+  gap: 6px;
+  min-height: 39px;
+  padding: 6px 10px;
   border-bottom: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+}
+
+.sidebar-head--searching {
+  padding: 5px 8px;
 }
 
 .sidebar-tabs {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.sidebar-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
 }
 
 .sidebar-scroll {
@@ -1853,6 +1925,8 @@ onUnmounted(() => {
   padding: 3px 7px;
   border-radius: 5px;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .history-tab:hover {
@@ -1870,7 +1944,51 @@ onUnmounted(() => {
   background: transparent;
   color: var(--accent-strong);
   font-size: 11px;
+  padding: 3px 4px;
+  border-radius: 5px;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.pop-refresh:hover {
+  background: var(--bg-hover, rgba(255, 255, 255, 0.06));
+}
+
+.sidebar-search-trigger {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.sidebar-search-trigger:hover {
+  background: var(--bg-hover, rgba(255, 255, 255, 0.06));
+  color: var(--text-primary);
+}
+
+.sidebar-search-trigger.active {
+  background: var(--accent-soft, rgba(11, 109, 169, 0.16));
+  color: var(--accent-strong);
+}
+
+.sidebar-search-dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent-strong);
 }
 
 .history-empty {
@@ -1886,21 +2004,22 @@ onUnmounted(() => {
   gap: 2px;
 }
 
-.sidebar-search-bar {
+.sidebar-search-inline {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin: 6px 10px 4px;
-  padding: 0 8px;
-  height: 28px;
-  border-radius: 7px;
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.1));
+  gap: 5px;
+  width: 100%;
+  min-width: 0;
+  padding: 0 6px;
+  height: 26px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.12));
   background: var(--bg-input, var(--bg-primary));
   transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
 }
 
-.sidebar-search-bar:focus-within {
+.sidebar-search-inline:focus-within {
   border-color: var(--accent, var(--accent-strong));
   box-shadow: 0 0 0 2px var(--accent-soft, rgba(11, 109, 169, 0.14));
 }
@@ -1926,7 +2045,8 @@ onUnmounted(() => {
   color: var(--text-faint, var(--text-secondary));
 }
 
-.sidebar-search-clear {
+.sidebar-search-clear,
+.sidebar-search-collapse {
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
@@ -1943,7 +2063,8 @@ onUnmounted(() => {
   transition: background 0.12s ease, color 0.12s ease;
 }
 
-.sidebar-search-clear:hover {
+.sidebar-search-clear:hover,
+.sidebar-search-collapse:hover {
   background: var(--bg-hover, rgba(255, 255, 255, 0.08));
   color: var(--text-primary);
 }

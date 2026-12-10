@@ -1107,6 +1107,8 @@
     "searchBranchesPlaceholder": "Search branches (title / dir / ID)",
     "searchTasksPlaceholder": "Search tasks (goal / ID / Agent / summary)",
     "searchClear": "Clear search",
+    "searchOpen": "Search",
+    "searchClose": "Close search",
     "noSearchMatch": "No matching records",
     "groupToday": "Today",
     "groupYesterday": "Yesterday",
