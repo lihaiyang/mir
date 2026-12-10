@@ -11,7 +11,9 @@
  * an opaque random token for the directory of a document it just decided to
  * preview, and the URL only carries that token. Tokens are:
  *   - 18 random bytes → 24-char base64url, not derivable/guessable;
- *   - scoped to one directory (no path in the URL can widen it);
+ *   - scoped to one directory *subtree* (no path in the URL can widen it);
+ *     note the capability covers everything under that directory, including
+ *     dotfiles — see the CAPABILITY GRANULARITY note in docPreviewUrl.ts;
  *   - short lived (30 min sliding TTL) and dropped when the window closes.
  *
  * This module is Electron-free on purpose so `scripts/doc-preview-selftest.mjs`

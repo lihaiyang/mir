@@ -10,6 +10,20 @@
  * The scheme is separate from `mir-file` on purpose (see DOC_PREVIEW_SCHEME)
  * and the `<token>` is a main-process-minted capability identifying the one
  * directory that may be served — the caller can no longer pick the root.
+ *
+ * CAPABILITY GRANULARITY (read before reusing this protocol elsewhere):
+ * a token authorizes the whole **directory subtree** of the document, not a
+ * single file. Anything inside `dirname(document)` is therefore reachable for a
+ * holder of that token — sibling files, and dotfiles such as `.env` or
+ * `.git/config`, included. This is deliberate: previews legitimately reference
+ * sibling assets (`style.css`, `img/pic.png`) and users may legitimately preview
+ * a project-local `.env`. Today the only consumer is the sandboxed preview
+ * <iframe>, whose opaque origin is blocked by CORS (no `corsEnabled` on the
+ * scheme) from reading any response body, so directory-level reachability is not
+ * an exfiltration path. **If a non-sandboxed consumer (renderer fetch, webview,
+ * plugin) ever reuses this protocol, re-evaluate the dotfile / directory-level
+ * exposure surface first** — at that point either forbid dotfiles here or mint
+ * per-file tokens (`dir` → `dir` + `allow` list).
  */
 
 import { promises as fsp } from 'fs'

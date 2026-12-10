@@ -16,6 +16,10 @@
  * 运行：npm run doc-preview:selftest
  * 夹具目录默认 /tmp/html-preview-test，可用 MIR_DOC_PREVIEW_FIXTURES 覆盖。
  *
+ * 夹具里会临时建一个 `escape-passwd -> /etc/passwd` 的 symlink（用于验证 realpath
+ * 校验），**跑完默认删除**，不把悬空链接留在磁盘上；端到端浏览器实测需要它
+ * 时设 MIR_DOC_PREVIEW_KEEP_ESCAPE_SYMLINK=1 保留。
+ *
  * 说明：浏览器层行为（相对资源是否真的 200、sandbox 是否真的阻断脚本逃逸）
  * 无法在纯 Node 里断言，由 CDP 端到端脚本（见报告）覆盖；本脚本负责把最容易
  * 悄悄退化的纯逻辑部分钉死。
@@ -23,7 +27,9 @@
 import {
   existsSync,
   mkdirSync,
+  lstatSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -280,6 +286,22 @@ checkAsync('解析: 指向根目录之外的 symlink 一律 403（realpath 校�
   eq(await resolveWith(token, 'escape-passwd'), { ok: false, status: 403, message: 'Forbidden' }, '文件 symlink')
   eq(await resolveWith(token, 'escape-dir/passwd'), { ok: false, status: 403, message: 'Forbidden' }, '目录 symlink')
   eq(await resolveWith(token, 'escape-dir/hosts'), { ok: false, status: 403, message: 'Forbidden' }, '目录 symlink 2')
+})
+
+// 该断言运行在「夹具物化」之后（FIXTURE_DIR 已初始化），用的就是磁盘上那个
+// escape-passwd -> /etc/passwd，确保夹具与守卫真的一致。
+checkAsync('解析: 真实夹具目录里的 escape-passwd symlink 被 403 拦下', async () => {
+  const link = join(FIXTURE_DIR, 'escape-passwd')
+  if (!existsSync(link) || !lstatSync(link).isSymbolicLink()) {
+    console.warn('  ! 夹具 symlink 不存在，跳过该项')
+    return
+  }
+  clearDocRootTokens()
+  const token = issueDocRootToken(FIXTURE_DIR)
+  eq(await resolveWith(token, 'escape-passwd'), { ok: false, status: 403, message: 'Forbidden' })
+  // 同目录内的普通文件仍然可达（证明不是整目录被拒）
+  const okFile = await resolveWith(token, 'multi.html')
+  eq(okFile.ok, true, '同目录普通文件应可解析')
 })
 
 checkAsync('解析: 畸形 / 缺前缀 / 空字节 / 不存在文件', async () => {
@@ -628,6 +650,7 @@ if (failures.length === 0) {
     writeFileSync(join(FIXTURE_DIR, name), body, 'utf8')
   }
   // 指向根目录之外的 symlink：用于验证 realpath 校验能拦住帧内读取。
+  // 默认在收尾时删除（见文件末尾 cleanup），避免在夹具目录留下悬空链接。
   try {
     rmSync(join(FIXTURE_DIR, 'escape-passwd'), { force: true })
     symlinkSync('/etc/passwd', join(FIXTURE_DIR, 'escape-passwd'))
@@ -726,6 +749,29 @@ try {
   /* ignore */
 }
 
+// ---------------------------------------------------------------------------
+// 5. 收尾：不在夹具目录留下任何 symlink（含文件级与目录级两类）
+// ---------------------------------------------------------------------------
+const KEEP_ESCAPE_SYMLINK = process.env.MIR_DOC_PREVIEW_KEEP_ESCAPE_SYMLINK === '1'
+if (!KEEP_ESCAPE_SYMLINK) {
+  for (const name of ['escape-passwd', 'escape-dir', 'alias-sub']) {
+    try {
+      rmSync(join(FIXTURE_DIR, name), { force: true, recursive: true })
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+check('清理: 夹具目录无 symlink 残留', () => {
+  const leftovers = readdirSync(FIXTURE_DIR, { withFileTypes: true })
+    .filter((e) => e.isSymbolicLink())
+    .map((e) => e.name)
+  eq(leftovers, KEEP_ESCAPE_SYMLINK ? ['escape-passwd'] : [], KEEP_ESCAPE_SYMLINK
+    ? '（KEEP_ESCAPE_SYMLINK=1，应恰好只剩 escape-passwd）'
+    : '无 symlink')
+})
+
 const total = passed + failures.length
 if (failures.length > 0) {
   console.error(`doc-preview 自测失败：${failures.length}/${total}`)
@@ -742,3 +788,8 @@ console.log('  PDF 回归       : doc.pdf')
 console.log('  DOCX 回归      : sample.docx')
 console.log('  文件读取/外传  : attack-fetch.html')
 console.log('  Markdown 分屏  : sample.md')
+if (KEEP_ESCAPE_SYMLINK) {
+  console.log('  escape-passwd symlink: 按要求保留（MIR_DOC_PREVIEW_KEEP_ESCAPE_SYMLINK=1）')
+} else {
+  console.log('  escape-passwd symlink: 已清理；浏览器实测需要时设 MIR_DOC_PREVIEW_KEEP_ESCAPE_SYMLINK=1')
+}
