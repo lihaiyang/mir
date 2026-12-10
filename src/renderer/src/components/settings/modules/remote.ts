@@ -17,5 +17,17 @@
  */
 import type { SettingsRoute } from '../../../stores/ui'
 import type { Phase2ModuleOverride } from './index'
+import RemoteSettingsPage from '../remote/RemoteSettingsPage.vue'
 
-export const remotePhase2Modules: Partial<Record<SettingsRoute, Phase2ModuleOverride>> = {}
+/**
+ * 工作流 C：`connect.remote` 的 Phase 2 新页面。
+ *
+ * 只覆盖 `component`（layout 保持 legacy 的 `page` → 新组件自包含 `SettingPage`，
+ * 标题 / 面包屑 / width / compact / setting-id 都由它自己提供），
+ * `groupKey` / `routeTitleKey` / `settingId` 继续继承 legacy 锚点。
+ */
+export const remotePhase2Modules: Partial<Record<SettingsRoute, Phase2ModuleOverride>> = {
+  'connect.remote': {
+    component: RemoteSettingsPage
+  }
+}

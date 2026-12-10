@@ -533,6 +533,128 @@ export const SETTINGS_REGISTRY: SettingRegistryItem[] = [
   },
   // [Phase2-C] append below
 
+  // ── 远程控制：4 通道状态矩阵 + 策略 + 指令（id 与页面 data-setting-id 一一对应） ──
+  {
+    id: 'connect.remote.web',
+    route: 'connect.remote',
+    groupKey: 'settingsV2.groups.connect',
+    routeTitleKey: 'settingsV2.nav.remote',
+    titleKey: 'remote.webTitle',
+    descKey: 'remote.webDesc',
+    control: 'link',
+    keywords: ['web', 'tunnel', 'cloudflared', 'console', 'public', 'url', 'token', 'qrcode', 'wangye', 'suidao', '手机', '网页', '隧道', '公网', '令牌', '二维码']
+  },
+  {
+    id: 'connect.remote.qq',
+    route: 'connect.remote',
+    groupKey: 'settingsV2.groups.connect',
+    routeTitleKey: 'settingsV2.nav.remote',
+    titleKey: 'remote.qqTitle',
+    descKey: 'remote.qqDesc',
+    control: 'link',
+    keywords: ['qq', 'qqbot', 'openid', 'appid', 'scan', 'robot', 'jiqiren', 'saoma', '机器人', '扫码', '绑定']
+  },
+  {
+    id: 'connect.remote.feishu',
+    route: 'connect.remote',
+    groupKey: 'settingsV2.groups.connect',
+    routeTitleKey: 'settingsV2.nav.remote',
+    titleKey: 'remote.feishuTitle',
+    descKey: 'remote.feishuDesc',
+    control: 'link',
+    keywords: ['feishu', 'lark', 'appsecret', 'openid', 'webhook', 'fs', '飞书', '白名单', '凭证']
+  },
+  {
+    id: 'connect.remote.wechat',
+    route: 'connect.remote',
+    groupKey: 'settingsV2.groups.connect',
+    routeTitleKey: 'settingsV2.nav.remote',
+    titleKey: 'remote.wechatTitle',
+    descKey: 'remote.wechatDesc',
+    control: 'link',
+    keywords: ['wechat', 'weixin', 'claw', 'ilink', 'bot', 'token', 'wx', '微信', '扫码', '机器人']
+  },
+  {
+    id: 'connect.remote.policy',
+    route: 'connect.remote',
+    groupKey: 'settingsV2.groups.connect',
+    routeTitleKey: 'settingsV2.nav.remote',
+    titleKey: 'remote.policyTitle',
+    descKey: 'settingsV2.remote.policyDesc',
+    control: 'link',
+    keywords: ['policy', 'security', 'session', 'celve', 'anquan', '会话', '策略', '安全']
+  },
+  {
+    id: 'connect.remote.policy.defaultAgent',
+    route: 'connect.remote',
+    groupKey: 'settingsV2.groups.connect',
+    routeTitleKey: 'settingsV2.nav.remote',
+    titleKey: 'settingsV2.remote.policyDefaultAgentLabel',
+    descKey: 'settingsV2.remote.policyDefaultAgentHint',
+    control: 'link',
+    keywords: ['agent', 'default', 'moliao', 'zhinengti', '默认', '智能体', '对话']
+  },
+  {
+    id: 'connect.remote.policy.sessionStart',
+    route: 'connect.remote',
+    groupKey: 'settingsV2.groups.connect',
+    routeTitleKey: 'settingsV2.nav.remote',
+    titleKey: 'settingsV2.remote.policySessionLabel',
+    descKey: 'settingsV2.remote.policySessionHint',
+    control: 'link',
+    keywords: ['session', 'start', 'latest', 'new', 'huihua', '会话', '启动', '继续']
+  },
+  {
+    id: 'connect.remote.policy.ownerOnly',
+    route: 'connect.remote',
+    groupKey: 'settingsV2.groups.connect',
+    routeTitleKey: 'settingsV2.nav.remote',
+    titleKey: 'settingsV2.remote.policyOwnerOnlyLabel',
+    descKey: 'settingsV2.remote.policyOwnerOnlyHint',
+    control: 'link',
+    keywords: ['owner', 'owneronly', 'permission', 'quanxian', 'zhuren', '主人', '权限', '拦截']
+  },
+  {
+    id: 'connect.remote.policy.autoConnect',
+    route: 'connect.remote',
+    groupKey: 'settingsV2.groups.connect',
+    routeTitleKey: 'settingsV2.nav.remote',
+    titleKey: 'settingsV2.remote.policyAutoConnectLabel',
+    descKey: 'settingsV2.remote.policyAutoConnectHint',
+    control: 'link',
+    keywords: ['autoconnect', 'reconnect', 'startup', 'chonglian', 'qidong', '自动重连', '启动']
+  },
+  {
+    id: 'connect.remote.policy.quote',
+    route: 'connect.remote',
+    groupKey: 'settingsV2.groups.connect',
+    routeTitleKey: 'settingsV2.nav.remote',
+    titleKey: 'remote.quoteDesktopPromptLabel',
+    descKey: 'remote.quoteDesktopPromptHint',
+    control: 'link',
+    keywords: ['quote', 'reply', 'im', 'yinyong', 'huifu', '引用', '回复']
+  },
+  {
+    id: 'connect.remote.policy.launchIntoMir',
+    route: 'connect.remote',
+    groupKey: 'settingsV2.groups.connect',
+    routeTitleKey: 'settingsV2.nav.remote',
+    titleKey: 'remote.launchIntoMirMovedTitle',
+    descKey: 'remote.launchIntoMirMovedHint',
+    control: 'link',
+    keywords: ['startup', 'launch', 'qidongye', 'qidong', '启动页', '启动', '迁移']
+  },
+  {
+    id: 'connect.remote.commands',
+    route: 'connect.remote',
+    groupKey: 'settingsV2.groups.connect',
+    routeTitleKey: 'settingsV2.nav.remote',
+    titleKey: 'remote.cmdsTitle',
+    descKey: 'settingsV2.remote.commandsDesc',
+    control: 'link',
+    keywords: ['command', 'slash', 'cmd', 'zhiling', '指令', '命令', 'status', 'clear', 'stop']
+  },
+
   // ── System & Data ──
   {
     id: 'system.autoUpdate',

@@ -1,3 +1,11 @@
+<!--
+  ⚠️ DEPRECATED（Phase 2 工作流 C）：
+  本组件现在是 `connect.remote` 的**回退实现**，仅在 `mir.settings.phase2.remote === '0'`
+  （见 src/renderer/src/settings/phase2.ts）时由 modules/legacy.ts 渲染。
+  默认路径已切到新页面：src/renderer/src/components/settings/remote/RemoteSettingsPage.vue
+  （4 通道状态矩阵 + 分通道面板 + 折叠策略/指令卡，全部 i18n 化）。
+  请勿在此文件继续加功能或改行为；新功能一律改到 remote/ 下的新组件。
+-->
 <template>
   <div class="remote-section">
     <!-- 公网 Web 控制台（Cloudflare Quick Tunnel） -->
