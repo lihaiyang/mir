@@ -25,6 +25,7 @@ import type {
   AssistantDependencyAlert,
   AssistantTask,
   AssistantTaskFailure,
+  AssistantTaskRefs,
   AssistantTaskResolution,
   AssistantTaskStage,
   AssistantTaskStatus,
@@ -98,6 +99,17 @@ function asString(v: unknown): string {
 function clipText(v: string, max: number): string {
   const chars = [...v]
   return chars.length > max ? chars.slice(0, max).join('') : v
+}
+
+function extractWorktreePath(cwd: string | null | undefined): string | null {
+  if (!cwd) return null
+  const trimmed = cwd.trim()
+  if (!trimmed) return null
+  const normalized = trimmed.replace(/\\/g, '/')
+  if (/^\/tmp\/mir-wt-/.test(normalized) || /\/\.git\/worktrees\//.test(normalized)) {
+    return trimmed
+  }
+  return null
 }
 
 function atomicWrite(file: string, text: string): void {
@@ -626,11 +638,38 @@ export class TaskStore {
     }
   }
 
+  buildRefs(task: AssistantTask): AssistantTaskRefs {
+    const childTaskIds: string[] = []
+    const dependents: string[] = []
+    for (const item of this.tasks) {
+      if (item.parentTaskId === task.taskId) {
+        childTaskIds.push(item.taskId)
+      }
+      if (item.dependsOn.includes(task.taskId)) {
+        dependents.push(item.taskId)
+      }
+    }
+    const blockedBy = task.dependsOn.filter((depId) => {
+      const target = this.findKnownTask(depId)
+      return !target || target.status !== 'done'
+    })
+    return {
+      parentTaskId: task.parentTaskId ?? null,
+      childTaskIds,
+      dependsOn: [...task.dependsOn],
+      blockedBy,
+      dependents,
+      executorSessionId: task.executorSessionId ?? null,
+      worktreePath: extractWorktreePath(task.executorCwd)
+    }
+  }
+
   toView(task: AssistantTask, archived = false): AssistantTaskView {
     return {
       ...task,
       checklistProgress: checklistProgressText(task.checklist),
       ...this.queueInfo(task),
+      refs: this.buildRefs(task),
       ...(archived ? { archived: true } : {})
     }
   }
