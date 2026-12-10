@@ -1245,35 +1245,176 @@ export function getPluginsDirForRenderer(): string {
   return getPluginsDir()
 }
 
+export interface NormalizedGitRepoUrl {
+  repoUrl: string
+  inferredBranch?: string
+  inferredSubPath?: string
+}
+
+export const GIT_NON_INTERACTIVE_ENV: NodeJS.ProcessEnv = {
+  ...process.env,
+  GIT_TERMINAL_PROMPT: '0',
+  GIT_SSH_COMMAND:
+    process.env.GIT_SSH_COMMAND ||
+    'ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new'
+}
+
+function stripWebRepoSuffix(pathPart: string): {
+  cleanPath: string
+  inferredBranch?: string
+  inferredSubPath?: string
+} {
+  let cleanPath = pathPart.replace(/\/+$/, '')
+  let inferredBranch: string | undefined
+  let inferredSubPath: string | undefined
+
+  // GitLab style: /-/tree/<branch>[/<subPath>], /-/blob/<branch>/..., /-/commits/..., /-/raw/...
+  const gitlabMatch = cleanPath.match(/^(.*?)\/-\/(?:tree|blob|commits|raw)\/([^/]+)(?:\/(.*))?$/)
+  if (gitlabMatch) {
+    cleanPath = gitlabMatch[1].replace(/\/+$/, '')
+    inferredBranch = decodeURIComponent(gitlabMatch[2])
+    if (gitlabMatch[3]) {
+      const sub = gitlabMatch[3].replace(/^\/+|\/+$/g, '')
+      if (sub) inferredSubPath = decodeURIComponent(sub)
+    }
+    return { cleanPath, inferredBranch, inferredSubPath }
+  }
+
+  // GitHub / Gitee style: /tree/<branch>[/<subPath>], /blob/<branch>/...
+  const ghMatch = cleanPath.match(/^(.*?)\/(?:tree|blob)\/([^/]+)(?:\/(.*))?$/)
+  if (ghMatch) {
+    cleanPath = ghMatch[1].replace(/\/+$/, '')
+    inferredBranch = decodeURIComponent(ghMatch[2])
+    if (ghMatch[3]) {
+      const sub = ghMatch[3].replace(/^\/+|\/+$/g, '')
+      if (sub) inferredSubPath = decodeURIComponent(sub)
+    }
+    return { cleanPath, inferredBranch, inferredSubPath }
+  }
+
+  return { cleanPath }
+}
+
+export function normalizeGitRepoUrl(rawInput: string): NormalizedGitRepoUrl {
+  let input = String(rawInput ?? '').trim()
+  if (!input) {
+    throw new Error('Git repository URL is required')
+  }
+
+  // 1. Strip accidental `git clone ` prefix (case-insensitive) and surrounding quotes
+  input = input.replace(/^git\s+clone\s+/i, '').trim()
+  if (
+    (input.startsWith('"') && input.endsWith('"')) ||
+    (input.startsWith("'") && input.endsWith("'"))
+  ) {
+    input = input.slice(1, -1).trim()
+  }
+  // Strip `git+` prefix
+  if (input.toLowerCase().startsWith('git+')) {
+    input = input.slice(4).trim()
+  }
+
+  if (!input) {
+    throw new Error('Git repository URL is required')
+  }
+
+  // Reject whitespace in URL (e.g., extra flags or multiple tokens)
+  if (/\s/.test(input)) {
+    throw new Error(`Invalid Git repository URL (unexpected whitespace): "${rawInput.trim()}"`)
+  }
+
+  // 2. SCP-style SSH: e.g. git@github.com:user/repo.git or user@host:group/sub/repo
+  // Must not contain `://` (otherwise handled as standard URL below)
+  if (!input.includes('://')) {
+    const scpMatch = input.match(/^([A-Za-z0-9._-]+@[A-Za-z0-9.-]+):(.+)$/)
+    if (scpMatch) {
+      const userHost = scpMatch[1]
+      let repoPath = scpMatch[2]
+      // Strip ?query and #hash if accidentally pasted
+      repoPath = repoPath.split('#')[0].split('?')[0]
+      const { cleanPath, inferredBranch, inferredSubPath } = stripWebRepoSuffix(repoPath)
+      const trimmedPath = cleanPath.replace(/^\/+|\/+$/g, '')
+      if (!trimmedPath || !trimmedPath.includes('/')) {
+        throw new Error(`Invalid SSH Git URL (missing owner/repo path): "${rawInput.trim()}"`)
+      }
+      return {
+        repoUrl: `${userHost}:${trimmedPath}`,
+        ...(inferredBranch ? { inferredBranch } : {}),
+        ...(inferredSubPath ? { inferredSubPath } : {})
+      }
+    }
+    throw new Error(
+      `Unsupported Git URL "${rawInput.trim()}". Expected https://, http://, ssh://, git://, or git@host:owner/repo.git`
+    )
+  }
+
+  // 3. Standard URL schemes: http://, https://, ssh://, git://
+  let parsed: URL
+  try {
+    parsed = new URL(input)
+  } catch {
+    throw new Error(`Invalid Git repository URL: "${rawInput.trim()}"`)
+  }
+
+  const protocol = parsed.protocol.toLowerCase()
+  if (!['http:', 'https:', 'ssh:', 'git:'].includes(protocol)) {
+    throw new Error(`Unsupported Git URL protocol "${parsed.protocol}" (expected http/https/ssh/git)`)
+  }
+  if (!parsed.hostname) {
+    throw new Error(`Invalid Git repository URL (missing hostname): "${rawInput.trim()}"`)
+  }
+
+  // Strip query & hash
+  parsed.search = ''
+  parsed.hash = ''
+
+  const { cleanPath, inferredBranch, inferredSubPath } = stripWebRepoSuffix(parsed.pathname)
+  const normalizedPathname = cleanPath.replace(/\/+$/, '')
+  if (!normalizedPathname || normalizedPathname === '/') {
+    throw new Error(`Invalid Git repository URL (missing repository path): "${rawInput.trim()}"`)
+  }
+
+  parsed.pathname = normalizedPathname
+  return {
+    repoUrl: parsed.toString().replace(/\/+$/, ''),
+    ...(inferredBranch ? { inferredBranch } : {}),
+    ...(inferredSubPath ? { inferredSubPath } : {})
+  }
+}
+
 export async function installPluginFromGit(
   gitUrl: string,
   subPath: string,
   branch?: string,
   sourceMeta?: { sourceId?: string; marketUrl?: string }
 ): Promise<{ success: boolean; error?: string; pluginId?: string }> {
-  const cleanUrl = gitUrl.trim()
-  if (!cleanUrl) return { success: false, error: 'Git repository URL is required' }
-  const normalizedGitUrl = cleanUrl.startsWith('git+') ? cleanUrl.slice(4) : cleanUrl
   const tmpDir = join(app.getPath('temp'), `mir-plugin-git-${Date.now()}`)
   try {
+    const normalized = normalizeGitRepoUrl(gitUrl)
+    const effectiveBranch = branch?.trim() || normalized.inferredBranch || ''
+    const effectiveSubPath = subPath?.trim() || normalized.inferredSubPath || ''
+
     // Shallow clone (with optional branch)
     const cloneArgs = ['clone', '--depth', '1']
-    if (branch && branch.trim()) {
-      cloneArgs.push('--branch', branch.trim())
+    if (effectiveBranch) {
+      cloneArgs.push('--branch', effectiveBranch)
     }
-    cloneArgs.push(normalizedGitUrl, tmpDir)
-    await execAsync('git', cloneArgs, { timeout: 120_000 })
+    cloneArgs.push(normalized.repoUrl, tmpDir)
+    await execAsync('git', cloneArgs, {
+      timeout: 120_000,
+      env: GIT_NON_INTERACTIVE_ENV
+    })
 
     // Resolve the plugin directory inside the cloned repo
-    const pluginSrcDir = subPath.trim() ? join(tmpDir, subPath.trim()) : tmpDir
+    const pluginSrcDir = effectiveSubPath ? join(tmpDir, effectiveSubPath) : tmpDir
     if (!existsSync(pluginSrcDir)) {
-      return { success: false, error: `Path "${subPath}" not found in repository` }
+      return { success: false, error: `Path "${effectiveSubPath}" not found in repository` }
     }
 
     // Validate plugin.json
     const manifestPath = join(pluginSrcDir, 'plugin.json')
     if (!existsSync(manifestPath)) {
-      return { success: false, error: `plugin.json not found at "${subPath || '/'}"` }
+      return { success: false, error: `plugin.json not found at "${effectiveSubPath || '/'}"` }
     }
 
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf-8')) as PluginManifest
@@ -1300,9 +1441,9 @@ export async function installPluginFromGit(
     state[manifest.id].version = manifest.version
     state[manifest.id].source = {
       type: 'git',
-      url: normalizedGitUrl,
-      subPath: subPath || '',
-      ...(branch && branch.trim() ? { branch: branch.trim() } : {}),
+      url: normalized.repoUrl,
+      subPath: effectiveSubPath,
+      ...(effectiveBranch ? { branch: effectiveBranch } : {}),
       ...(sourceMeta?.sourceId ? { marketSourceId: sourceMeta.sourceId } : {}),
       ...(sourceMeta?.marketUrl ? { marketUrl: sourceMeta.marketUrl } : {})
     }

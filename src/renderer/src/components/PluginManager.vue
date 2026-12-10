@@ -653,6 +653,7 @@ import type {
 import type { PluginManagerTab, PluginMarketCategory } from '../stores/ui'
 import { useSettingsStore } from '../stores/settings'
 import { getPluginThemesByPluginId } from '../themes/registry'
+import { toPlainObject } from '../utils'
 import Icon from './ui/Icon.vue'
 import UserscriptsSettingsSection from './UserscriptsSettingsSection.vue'
 
@@ -1096,7 +1097,7 @@ async function installMarketPlugin(entry: PluginMarketEntry) {
   if (installingId.value) return
   installingId.value = entry.id
   try {
-    const result = await window.electronAPI.pluginMarketInstall(entry)
+    const result = await window.electronAPI.pluginMarketInstall(toPlainObject(entry))
     if (result.success) {
       const isTheme = isMarketThemeEntry(entry)
       showFeedback(
@@ -1116,6 +1117,8 @@ async function installMarketPlugin(entry: PluginMarketEntry) {
     } else {
       showFeedback(false, result.error || 'Installation failed')
     }
+  } catch (err: any) {
+    showFeedback(false, err?.message ? String(err.message) : String(err || 'Installation failed'))
   } finally {
     installingId.value = null
   }
@@ -1225,6 +1228,8 @@ async function installFromQuickGit() {
     } else {
       showFeedback(false, result.error || 'Installation failed')
     }
+  } catch (err: any) {
+    showFeedback(false, err?.message ? String(err.message) : String(err || 'Installation failed'))
   } finally {
     quickGitInstalling.value = false
   }
@@ -1233,27 +1238,32 @@ async function installFromQuickGit() {
 async function installFromGit() {
   if (!gitUrl.value.trim() || gitInstalling.value) return
   gitInstalling.value = true
-  const result = (await window.electronAPI.pluginInstallGit(
-    gitUrl.value.trim(),
-    gitSubPath.value.trim(),
-    gitBranch.value.trim() || undefined
-  )) as { success: boolean; error?: string; pluginId?: string }
-  gitInstalling.value = false
-  if (result.success) {
-    showFeedback(true, t('plugins.installed', { id: result.pluginId }))
-    needsRestart.value = true
-    if (result.pluginId) {
-      window.dispatchEvent(new CustomEvent('mir-plugin-enable', { detail: result.pluginId }))
+  try {
+    const result = (await window.electronAPI.pluginInstallGit(
+      gitUrl.value.trim(),
+      gitSubPath.value.trim(),
+      gitBranch.value.trim() || undefined
+    )) as { success: boolean; error?: string; pluginId?: string }
+    if (result.success) {
+      showFeedback(true, t('plugins.installed', { id: result.pluginId }))
+      needsRestart.value = true
+      if (result.pluginId) {
+        window.dispatchEvent(new CustomEvent('mir-plugin-enable', { detail: result.pluginId }))
+      }
+      showGitModal.value = false
+      gitUrl.value = ''
+      gitBranch.value = ''
+      gitSubPath.value = ''
+      gitTargetPluginName.value = ''
+      await load()
+      if (marketLoaded.value) await loadMarket(false)
+    } else {
+      showFeedback(false, result.error || 'Installation failed')
     }
-    showGitModal.value = false
-    gitUrl.value = ''
-    gitBranch.value = ''
-    gitSubPath.value = ''
-    gitTargetPluginName.value = ''
-    await load()
-    if (marketLoaded.value) await loadMarket(false)
-  } else {
-    showFeedback(false, result.error || 'Installation failed')
+  } catch (err: any) {
+    showFeedback(false, err?.message ? String(err.message) : String(err || 'Installation failed'))
+  } finally {
+    gitInstalling.value = false
   }
 }
 

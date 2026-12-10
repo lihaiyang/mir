@@ -34,8 +34,10 @@ import {
 } from './builtinMarketThemes'
 import {
   discoverPlugins,
+  GIT_NON_INTERACTIVE_ENV,
   installPluginFromDir,
   installPluginFromGit,
+  normalizeGitRepoUrl,
   syncPluginMcpConfig
 } from './plugins'
 import { getStore } from './store'
@@ -346,10 +348,18 @@ async function fetchJsonWithTimeout(url: string): Promise<unknown> {
 }
 
 async function fetchFromGitSource(rawUrl: string): Promise<PluginMarketEntry[]> {
-  const gitUrl = rawUrl.startsWith('git+') ? rawUrl.slice(4) : rawUrl
+  const { repoUrl: gitUrl, inferredBranch } = normalizeGitRepoUrl(rawUrl)
   const tmpDir = join(app.getPath('temp'), `mir-market-git-${Date.now()}`)
   try {
-    await execAsync('git', ['clone', '--depth', '1', gitUrl, tmpDir], { timeout: 20_000 })
+    const cloneArgs = ['clone', '--depth', '1']
+    if (inferredBranch) {
+      cloneArgs.push('--branch', inferredBranch)
+    }
+    cloneArgs.push(gitUrl, tmpDir)
+    await execAsync('git', cloneArgs, {
+      timeout: 20_000,
+      env: GIT_NON_INTERACTIVE_ENV
+    })
     const candidates = ['market.json', 'plugins.json', join('.mir', 'market.json')]
     for (const rel of candidates) {
       const file = join(tmpDir, rel)
@@ -398,7 +408,13 @@ async function loadEntriesForSource(source: PluginMarketSource, forceRefresh: bo
   }
 
   let entries: PluginMarketEntry[]
-  if (url.startsWith('git+') || (/^https?:\/\/.+\.git$/i.test(url))) {
+  const isExplicitGitSource =
+    url.startsWith('git+') ||
+    /^ssh:\/\//i.test(url) ||
+    /^git:\/\//i.test(url) ||
+    /^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:.+/.test(url) ||
+    /^https?:\/\/.+\.git(?:[?#].*)?$/i.test(url)
+  if (isExplicitGitSource) {
     entries = await fetchFromGitSource(url)
   } else if (/^https?:\/\//i.test(url)) {
     try {
