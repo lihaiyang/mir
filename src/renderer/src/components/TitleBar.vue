@@ -266,7 +266,7 @@ function stopResize() {
 .tl-center {
   display: flex; align-items: center;
   flex: 1; min-width: 0; height: 100%;
-  margin: 0 8px;
+  margin: 0 4px;
 }
 .tl-tabbar-slot {
   position: relative;
