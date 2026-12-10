@@ -13,7 +13,7 @@
 
       <!-- Center pane -->
       <div class="center-pane" style="flex:1;min-width:0">
-        <CenterPane />
+        <CenterPane v-if="startupReady" />
       </div>
 
       <!-- Splitter R -->
@@ -78,8 +78,8 @@ import SettingsOverlay from './components/SettingsOverlay.vue'
 import { registerCommand } from './composables/useCommandPalette'
 import { openSettings, openPluginManager } from './composables/useGlobalActions'
 import { initRendererPlugins, reloadRendererPlugin, unloadRendererPlugin } from './plugins/loader'
-import { setActiveGlobalViewId } from './plugins/registries'
 import { initAssistantBridge, disposeAssistantBridge } from './utils/assistantBridge'
+import { activateView, persistCurrentActiveView, resolveAndApplyStartupView } from './utils/viewNavigation'
 
 const { locale, t } = useI18n()
 const layout = useLayoutStore()
@@ -101,12 +101,14 @@ const remoteStore = useRemoteStore()
 const showPalette = ref(false)
 const showQuickOpen = ref(false)
 const showWorkspaces = ref(false)
+const startupReady = ref(false)
 
 provide('showPalette', showPalette)
 
 const unsubs: Array<() => void> = []
 
 function onBeforeUnload() {
+  persistCurrentActiveView()
   layout.doPersist()
   tabStore.doPersist()
   terminalStore.persistNow()
@@ -127,52 +129,56 @@ watch(totalDockBadge, (count) => {
 }, { immediate: true })
 
 onMounted(async () => {
-  await settingsStore.load()
-  locale.value = settingsStore.settings.language
-  await layout.load()
-  await projectStore.load()
-  await recentStore.load()
-  await fileMetaStore.load()
-  await tabStore.load()
-  await webPageStore.load()
-  await browserStore.load()
-  await bookmarkStore.load()
-  await browserHistoryStore.load()
-  syncBrowserProjectsToOrder()
-  await terminalStore.load()
-  await workspaceStore.load()
-  pruneTerminalSessions()
-  await seedDefaults()
-  settingsStore.applyTheme()
-  window.electronAPI.setAutoUpdate(settingsStore.settings.autoUpdate).catch(() => {})
-  unsubs.push(window.electronAPI.onReloadBrowser(() => { browserReloadBus.nonce++ }))
-  unsubs.push(window.electronAPI.onBrowserAction(handleBrowserAction))
-  unsubs.push(window.electronAPI.onWebviewNewWindow(handleWebviewNewWindow))
-  unsubs.push(window.electronAPI.onOpenExternalUrl(handleOpenExternalUrl))
-  setupShortcuts()
-  registerBuiltinCommands()
-  await initRendererPlugins()
+  let pluginsInitialized = false
+  try {
+    await settingsStore.load()
+    locale.value = settingsStore.settings.language
+    await layout.load()
+    await projectStore.load()
+    await recentStore.load()
+    await fileMetaStore.load()
+    await tabStore.load()
+    await webPageStore.load()
+    await browserStore.load()
+    await bookmarkStore.load()
+    await browserHistoryStore.load()
+    syncBrowserProjectsToOrder()
+    await terminalStore.load()
+    await workspaceStore.load()
+    pruneTerminalSessions()
+    await seedDefaults()
+    settingsStore.applyTheme()
+    window.electronAPI.setAutoUpdate(settingsStore.settings.autoUpdate).catch(() => {})
+    unsubs.push(window.electronAPI.onReloadBrowser(() => { browserReloadBus.nonce++ }))
+    unsubs.push(window.electronAPI.onBrowserAction(handleBrowserAction))
+    unsubs.push(window.electronAPI.onWebviewNewWindow(handleWebviewNewWindow))
+    unsubs.push(window.electronAPI.onOpenExternalUrl(handleOpenExternalUrl))
+    setupShortcuts()
+    registerBuiltinCommands()
+    remoteStore.init()
+
+    const res = await resolveAndApplyStartupView({
+      initPlugins: () => initRendererPlugins(),
+      onReady: () => {
+        startupReady.value = true
+      }
+    })
+    pluginsInitialized = res.pluginsInitialized
+  } catch (err) {
+    console.error('[App] startup initialization failed:', err)
+  } finally {
+    startupReady.value = true
+  }
+
+  if (!pluginsInitialized) {
+    void initRendererPlugins().catch(() => {})
+  }
 
   // ACP agents/sessions: subscribes to main-process events and restores the
   // live state. Runs after the tab store loaded because session title updates
   // are mirrored onto the matching chat tab.
   void acpStore.init()
   initAssistantBridge()
-
-  const remoteStore = useRemoteStore()
-  remoteStore.init()
-  void window.electronAPI
-    .remoteGetState()
-    .then((snap) => {
-      if (snap.config.launchIntoMir) {
-        layout.rightCollapsed = true
-        browserStore.deactivate()
-        webPageStore.selectWebPage(null)
-        void projectStore.setActiveProject(null)
-        remoteStore.activate()
-      }
-    })
-    .catch(() => {})
 
   watch(() => settingsStore.settings.language, (lang) => {
     locale.value = lang
@@ -277,12 +283,8 @@ function pruneTerminalSessions() {
 function handleOpenExternalUrl(url: string) {
   if (!url || (!url.startsWith('http://') && !url.startsWith('https://'))) return
   const targetPid = browserStore.activeProjectId ?? PINNED_BROWSER_PROJECT_ID
-  setActiveGlobalViewId(null)
-  remoteStore.deactivate()
   browserStore.openTab(url, targetPid)
-  void browserStore.activateProject(targetPid)
-  void projectStore.setActiveProject(null)
-  void webPageStore.selectWebPage(null)
+  activateView({ kind: 'browser', id: targetPid }, { userInitiated: true })
 }
 
 // A link inside an embedded page requested a new window (target=_blank /
@@ -293,11 +295,8 @@ function handleWebviewNewWindow(url: string) {
     browserStore.openTab(url, browserStore.activeProjectId ?? PINNED_BROWSER_PROJECT_ID)
   } else if (webPageStore.selectedWebPageId) {
     // From a standalone web page bookmark → open in the fixed browser panel
-    remoteStore.deactivate()
     browserStore.openTab(url, PINNED_BROWSER_PROJECT_ID)
-    browserStore.activate()
-    projectStore.setActiveProject(null)
-    webPageStore.selectWebPage(null)
+    activateView({ kind: 'browser', id: PINNED_BROWSER_PROJECT_ID }, { userInitiated: true })
   } else if (projectStore.activeProject) {
     tabStore.addTab(projectStore.activeProject.id, 'browser', { title: '', browserUrl: url })
   }

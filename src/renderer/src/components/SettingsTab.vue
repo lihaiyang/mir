@@ -122,6 +122,108 @@
             <div class="settings-card">
               <div class="settings-row">
                 <div class="row-info">
+                  <div class="row-label">{{ $t('settings.startupPage') }}</div>
+                  <div class="row-desc">{{ $t('settings.startupPageDesc') }}</div>
+                </div>
+                <div class="startup-page-controls">
+                  <select
+                    :value="draft.startupPage.mode"
+                    class="settings-select control-w-md"
+                    @change="onStartupModeChange(($event.target as HTMLSelectElement).value as StartupPageMode)"
+                  >
+                    <option value="restore">{{ $t('settings.startupRestore') }}</option>
+                    <option value="mir">{{ $t('settings.startupMir') }}</option>
+                    <option value="project">{{ $t('settings.startupProject') }}</option>
+                    <option value="browser">{{ $t('settings.startupBrowser') }}</option>
+                    <option
+                      v-if="webPageStore.webPages.length > 0 || draft.startupPage.mode === 'webpage'"
+                      value="webpage"
+                    >{{ $t('settings.startupWebpage') }}</option>
+                    <option
+                      v-if="globalPluginViews.length > 0 || draft.startupPage.mode === 'plugin'"
+                      value="plugin"
+                    >{{ $t('settings.startupPlugin') }}</option>
+                    <option value="welcome">{{ $t('settings.startupWelcome') }}</option>
+                  </select>
+
+                  <!-- Secondary target selector for project / browser / webpage / plugin -->
+                  <select
+                    v-if="draft.startupPage.mode === 'project'"
+                    :value="draft.startupPage.targetId || ''"
+                    class="settings-select control-w-md"
+                    @change="onStartupTargetChange(($event.target as HTMLSelectElement).value)"
+                  >
+                    <option value="">{{ $t('settings.startupProjectDefault') }}</option>
+                    <option v-for="proj in projectStore.projects" :key="proj.id" :value="proj.id">
+                      {{ proj.name }}
+                    </option>
+                    <option
+                      v-if="draft.startupPage.targetId && !projectStore.projects.some(p => p.id === draft.startupPage.targetId)"
+                      :value="draft.startupPage.targetId"
+                      disabled
+                    >{{ $t('settings.startupMissingTarget', { id: draft.startupPage.targetId }) }}</option>
+                  </select>
+
+                  <select
+                    v-else-if="draft.startupPage.mode === 'browser'"
+                    :value="draft.startupPage.targetId || PINNED_BROWSER_PROJECT_ID"
+                    class="settings-select control-w-md"
+                    @change="onStartupTargetChange(($event.target as HTMLSelectElement).value)"
+                  >
+                    <option :value="PINNED_BROWSER_PROJECT_ID">{{ $t('settings.startupBrowserBuiltin') }}</option>
+                    <option
+                      v-for="bp in extraBrowserProjects"
+                      :key="bp.id"
+                      :value="bp.id"
+                    >{{ bp.name }}</option>
+                    <option
+                      v-if="draft.startupPage.targetId && draft.startupPage.targetId !== PINNED_BROWSER_PROJECT_ID && !extraBrowserProjects.some(b => b.id === draft.startupPage.targetId)"
+                      :value="draft.startupPage.targetId"
+                      disabled
+                    >{{ $t('settings.startupMissingTarget', { id: draft.startupPage.targetId }) }}</option>
+                  </select>
+
+                  <select
+                    v-else-if="draft.startupPage.mode === 'webpage'"
+                    :value="draft.startupPage.targetId || ''"
+                    class="settings-select control-w-md"
+                    @change="onStartupTargetChange(($event.target as HTMLSelectElement).value)"
+                  >
+                    <option v-if="webPageStore.webPages.length === 0" value="" disabled>
+                      {{ $t('settings.startupWebpageEmpty') }}
+                    </option>
+                    <option v-for="wp in webPageStore.webPages" :key="wp.id" :value="wp.id">
+                      {{ wp.title }}
+                    </option>
+                    <option
+                      v-if="draft.startupPage.targetId && !webPageStore.webPages.some(w => w.id === draft.startupPage.targetId)"
+                      :value="draft.startupPage.targetId"
+                      disabled
+                    >{{ $t('settings.startupMissingTarget', { id: draft.startupPage.targetId }) }}</option>
+                  </select>
+
+                  <select
+                    v-else-if="draft.startupPage.mode === 'plugin'"
+                    :value="draft.startupPage.targetId || ''"
+                    class="settings-select control-w-md"
+                    @change="onStartupTargetChange(($event.target as HTMLSelectElement).value)"
+                  >
+                    <option v-if="globalPluginViews.length === 0 && !draft.startupPage.targetId" value="" disabled>
+                      {{ $t('settings.startupPluginEmpty') }}
+                    </option>
+                    <option v-for="gv in globalPluginViews" :key="gv.id" :value="gv.id">
+                      {{ gv.label }}
+                    </option>
+                    <option
+                      v-if="draft.startupPage.targetId && !globalPluginViews.some(v => v.id === draft.startupPage.targetId)"
+                      :value="draft.startupPage.targetId"
+                      disabled
+                    >{{ $t('settings.startupPluginDisabled', { id: draft.startupPage.targetId }) }}</option>
+                  </select>
+                </div>
+              </div>
+              <div class="settings-row">
+                <div class="row-info">
                   <div class="row-label">{{ $t('updater.versionLabel') }}</div>
                   <div class="row-desc">
                     v{{ appVersion }}
@@ -408,7 +510,11 @@
 <script setup lang="ts">
 import { ref, reactive, computed, watch, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useSettingsStore, type Settings } from '../stores/settings'
+import { useSettingsStore, type Settings, type StartupPageMode } from '../stores/settings'
+import { useProjectStore } from '../stores/projects'
+import { useBrowserStore, PINNED_BROWSER_PROJECT_ID } from '../stores/browser'
+import { useWebPageStore } from '../stores/webPages'
+import { getAllGlobalViews } from '../plugins/registries'
 import type { PluginManagerTab } from '../stores/ui'
 import AcpSettingsSection from './AcpSettingsSection.vue'
 import PluginManager from './PluginManager.vue'
@@ -418,8 +524,47 @@ import Icon from './ui/Icon.vue'
 
 const { t } = useI18n()
 const settingsStore = useSettingsStore()
+const projectStore = useProjectStore()
+const browserStore = useBrowserStore()
+const webPageStore = useWebPageStore()
 
 const draft = reactive<Settings>(JSON.parse(JSON.stringify(settingsStore.settings)))
+
+const extraBrowserProjects = computed(() =>
+  browserStore.projects.filter((bp) => bp.id !== PINNED_BROWSER_PROJECT_ID)
+)
+
+const globalPluginViews = computed(() =>
+  getAllGlobalViews().map((v) => ({
+    id: v.id,
+    label: typeof v.label === 'function' ? v.label() : v.label
+  }))
+)
+
+function onStartupModeChange(mode: StartupPageMode) {
+  if (mode === 'project') {
+    draft.startupPage = { mode: 'project' }
+  } else if (mode === 'browser') {
+    draft.startupPage = { mode: 'browser', targetId: PINNED_BROWSER_PROJECT_ID }
+  } else if (mode === 'webpage') {
+    const first = webPageStore.webPages[0]?.id
+    draft.startupPage = first ? { mode: 'webpage', targetId: first } : { mode: 'webpage' }
+  } else if (mode === 'plugin') {
+    const first = globalPluginViews.value[0]?.id
+    draft.startupPage = first ? { mode: 'plugin', targetId: first } : { mode: 'plugin' }
+  } else {
+    draft.startupPage = { mode }
+  }
+}
+
+function onStartupTargetChange(val: string) {
+  const mode = draft.startupPage.mode
+  if (val) {
+    draft.startupPage = { mode, targetId: val }
+  } else {
+    draft.startupPage = { mode }
+  }
+}
 const saved = ref(false)
 const navQuery = ref('')
 let saveTimer: ReturnType<typeof setTimeout> | null = null
@@ -782,6 +927,13 @@ function shortcutLabel(key: string): string {
 .control-w-sm { width: 88px; text-align: right; }
 .control-w-md { width: 170px; }
 .control-w-lg { width: 240px; }
+.startup-page-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
 .shortcut-input {
   font-family: var(--font-mono);
   font-size: var(--text-xs);

@@ -15,6 +15,7 @@ import { useLayoutStore } from '../stores/layout'
 import { useBrowserStore } from '../stores/browser'
 import { useWebPageStore } from '../stores/webPages'
 import { useRemoteStore } from '../stores/remote'
+import { activateView } from '../utils/viewNavigation'
 import {
   registerTabType,
   unregisterTabType,
@@ -22,7 +23,6 @@ import {
   unregisterRightPanel,
   registerGlobalView,
   unregisterGlobalView,
-  setActiveGlobalViewId,
   getActiveGlobalViewId,
   type TabTypeRegistration,
   type RightPanelRegistration,
@@ -52,13 +52,7 @@ function createContext(pluginId: string) {
   const remoteStore = useRemoteStore()
 
   function activateGlobalView(viewId: string): void {
-    remoteStore.deactivate()
-    browserStore.deactivate()
-    webPageStore.selectWebPage(null)
-    void projectStore.setActiveProject(null)
-    layoutStore.rightCollapsed = true
-    layoutStore.persist()
-    setActiveGlobalViewId(viewId)
+    activateView({ kind: 'plugin', id: viewId })
   }
 
   function notify(text: string, type: 'info' | 'success' | 'error' | 'warning' = 'info', duration?: number): void {
@@ -70,11 +64,7 @@ function createContext(pluginId: string) {
     if (!cleanPath) throw new Error('Project path is required')
     const existing = projectStore.projects.find((p) => p.path === cleanPath)
     const proj = existing ?? (await projectStore.addProject(cleanPath))
-    setActiveGlobalViewId(null)
-    remoteStore.deactivate()
-    browserStore.deactivate()
-    webPageStore.selectWebPage(null)
-    await projectStore.setActiveProject(proj.id)
+    activateView({ kind: 'project', id: proj.id })
     return proj
   }
 
@@ -87,11 +77,7 @@ function createContext(pluginId: string) {
       projectStore.projects[0]
     if (!proj) throw new Error('No available project for terminal execution')
 
-    setActiveGlobalViewId(null)
-    remoteStore.deactivate()
-    browserStore.deactivate()
-    webPageStore.selectWebPage(null)
-    await projectStore.setActiveProject(proj.id)
+    activateView({ kind: 'project', id: proj.id })
 
     const existing = tabStore.getAllTabs(proj.id).find((t) => t.type === 'terminal')
     const termTab = existing ?? (await tabStore.addTab(proj.id, 'terminal', { terminalCwd: proj.path }))
@@ -142,11 +128,7 @@ function createContext(pluginId: string) {
         const proj =
           projectStore.projects.find((p) => p.id === projectIdOrPath || p.path === projectIdOrPath) ?? null
         if (!proj) return null
-        setActiveGlobalViewId(null)
-        remoteStore.deactivate()
-        browserStore.deactivate()
-        webPageStore.selectWebPage(null)
-        await projectStore.setActiveProject(proj.id)
+        activateView({ kind: 'project', id: proj.id })
         return proj
       }
     },

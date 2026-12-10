@@ -84,6 +84,7 @@ import { useProjectStore } from '../../stores/projects'
 import { useWebPageStore, standaloneNavBus } from '../../stores/webPages'
 import { browserReloadBus, browserActionBus, useBrowserStore, PINNED_BROWSER_PROJECT_ID } from '../../stores/browser'
 import { useBookmarkStore, type BookmarkItem } from '../../stores/bookmarks'
+import { activateView } from '../../utils/viewNavigation'
 import { useBrowserHistoryStore } from '../../stores/browserHistory'
 import { useSettingsStore } from '../../stores/settings'
 import { useContextMenu } from '../../composables/useContextMenu'
@@ -538,9 +539,7 @@ function openBookmark(url: string) {
   }
   if (isStandalone.value) {
     browserStore.openTab(url, PINNED_BROWSER_PROJECT_ID)
-    void browserStore.activate()
-    projectStore.setActiveProject(null)
-    webPageStore.selectWebPage(null)
+    activateView({ kind: 'browser', id: PINNED_BROWSER_PROJECT_ID }, { userInitiated: true })
   } else {
     void tabStore.addTab(props.tab.projectId, 'browser', { title: '', browserUrl: url })
   }
