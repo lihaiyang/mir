@@ -10,6 +10,8 @@
               :key="idx"
               :src="`data:${img.mimeType};base64,${img.data}`"
               :alt="img.name || 'image'"
+              loading="lazy"
+              decoding="async"
               class="user-image"
             />
           </div>
@@ -99,13 +101,13 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import MarkdownIt from 'markdown-it'
 import { useI18n } from 'vue-i18n'
 import Icon from '../../ui/Icon.vue'
 import { useTabStore } from '../../../stores/tabs'
 import { useProjectStore } from '../../../stores/projects'
 import { useAcpStore } from '../../../stores/acp'
 import type { ChatItem } from '../../../stores/acp'
+import { renderChatMarkdown } from '../../../utils/markdown'
 import { useSmoothReveal } from './useSmoothReveal'
 
 const props = defineProps<{ item: ChatItem; showAgentDuration?: boolean }>()
@@ -149,9 +151,6 @@ const { t } = useI18n()
 const tabStore = useTabStore()
 const projectStore = useProjectStore()
 const acpStore = useAcpStore()
-
-/** Single renderer shared by every ChatMessage instance. */
-const md = new MarkdownIt({ html: false, linkify: true, breaks: true })
 
 /** Very large messages are truncated until the user asks for the full text. */
 const MAX_MESSAGE_CHARS = 200_000
@@ -230,7 +229,7 @@ const agentStepDurationText = computed(() => {
 
 const truncated = computed(() => props.item.kind === 'agent' && !showFull.value && props.item.text.length > MAX_MESSAGE_CHARS)
 
-const agentHtml = computed(() => renderMarkdown(agentText.value))
+const agentHtml = computed(() => renderChatMarkdown(agentText.value))
 
 const noticeIcon = computed(() => {
   if (props.item.kind !== 'notice') return 'info'
@@ -246,14 +245,6 @@ const timeLabel = computed(() => {
     return ''
   }
 })
-
-function renderMarkdown(text: string): string {
-  try {
-    return md.render(text || '')
-  } catch {
-    return ''
-  }
-}
 
 /**
  * Never navigate the renderer window from a chat link. HTTP(S) links open in a

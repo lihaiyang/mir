@@ -12,7 +12,13 @@
 
       <div v-if="loading" class="chat-banner" :style="sessionStatusColorVars('loading')">
         <Icon name="rotate" :size="12" class-name="spin" />
-        <span>{{ t('acp.chat.replaying', 'Loading session history…') }}</span>
+        <span>
+          {{
+            items.length
+              ? t('acp.chat.connectingWithHistory', 'Connecting agent in background — you can browse history…')
+              : t('acp.chat.replaying', 'Loading session history…')
+          }}
+        </span>
       </div>
       <div v-else-if="sessionStatus !== 'active'" class="chat-banner" :style="sessionStatusColorVars(sessionStatus)">
         <Icon name="alert-triangle" :size="12" />
@@ -47,7 +53,23 @@
           </div>
 
           <template v-else>
-            <template v-for="block in displayBlocks" :key="block.key">
+            <div v-if="hiddenBlockCount > 0" class="history-window-bar">
+              <button type="button" class="history-window-link" @click="loadMoreHistory">
+                {{
+                  t(
+                    'acp.chat.loadEarlier',
+                    'Load earlier messages ({count} more)',
+                    { named: { count: hiddenBlockCount } }
+                  )
+                }}
+              </button>
+              <span class="history-window-sep" aria-hidden="true">·</span>
+              <button type="button" class="history-window-link" @click="loadAllHistory">
+                {{ t('acp.chat.loadAllHistory', 'Load all') }}
+              </button>
+            </div>
+
+            <template v-for="block in visibleBlocks" :key="block.key">
               <div
                 v-if="block.kind === 'steps'"
                 :data-steps-key="block.key"
@@ -182,6 +204,7 @@
         :queued="queuedInputs"
         :queued-items="queuedItems"
         :available-commands="availableCommands"
+        :placeholder="composerPlaceholder"
         :seed="composerSeed"
         @send="onSend"
         @cancel="onCancel"
@@ -260,10 +283,13 @@ const tabStore = useTabStore()
 
 /** Only stick to the bottom while the user is within this distance of it. */
 const STICK_THRESHOLD_PX = 80
+/** 默认只渲染尾部最近 50 个展示块，点击「加载更早消息」按步长向前展开。 */
+const HISTORY_WINDOW_STEP = 50
 
 const listEl = ref<HTMLElement | null>(null)
 const stick = ref(true)
 const showJump = ref(false)
+const visibleBlockCount = ref(HISTORY_WINDOW_STEP)
 const creating = ref(false)
 const createError = ref('')
 const pickedAgentId = ref('')
@@ -673,6 +699,46 @@ const displayBlocks = computed<DisplayBlock[]>(() => {
   return result
 })
 
+const hiddenBlockCount = computed(() =>
+  Math.max(0, displayBlocks.value.length - visibleBlockCount.value)
+)
+
+const visibleBlocks = computed<DisplayBlock[]>(() => {
+  const all = displayBlocks.value
+  if (all.length <= visibleBlockCount.value) return all
+  return all.slice(all.length - visibleBlockCount.value)
+})
+
+let expandingHistory = false
+
+function expandHistoryWindow(nextCount: number): void {
+  const el = listEl.value
+  const prevScrollHeight = el?.scrollHeight ?? 0
+  const prevScrollTop = el?.scrollTop ?? 0
+  expandingHistory = true
+  visibleBlockCount.value = nextCount
+  void nextTick(() => {
+    const container = listEl.value
+    if (container) {
+      const delta = container.scrollHeight - prevScrollHeight
+      if (delta > 0) {
+        container.scrollTop = prevScrollTop + delta
+      }
+    }
+    requestAnimationFrame(() => {
+      expandingHistory = false
+    })
+  })
+}
+
+function loadMoreHistory(): void {
+  expandHistoryWindow(visibleBlockCount.value + HISTORY_WINDOW_STEP)
+}
+
+function loadAllHistory(): void {
+  expandHistoryWindow(displayBlocks.value.length)
+}
+
 function isStepGroupExpanded(key: string): boolean {
   return Boolean(stepGroupExpanded.value[key])
 }
@@ -808,7 +874,8 @@ function backgroundDurationMs(block: Extract<DisplayBlock, { kind: 'background' 
 const loading = computed(() => {
   const id = sessionId.value
   if (!id) return false
-  return acpStore.sessions[id]?.loading ?? false
+  const state = acpStore.sessions[id]
+  return Boolean(state?.loading || state?.session.status === 'loading')
 })
 
 const busy = computed(() => {
@@ -846,6 +913,13 @@ const agentName = computed(() => {
 const sessionStatus = computed(() => session.value?.status ?? 'closed')
 
 const composerDisabled = computed(() => loading.value || sessionStatus.value !== 'active')
+
+const composerPlaceholder = computed(() => {
+  if (loading.value || sessionStatus.value === 'loading') {
+    return t('acp.chat.connectingPlaceholder', 'Connecting agent… you can browse history while waiting')
+  }
+  return ''
+})
 
 const sessionStatusNotice = computed(() => {
   if (loading.value) return t('acp.chat.replaying', 'Loading session history…')
@@ -903,6 +977,7 @@ watch(loading, (value) => {
 watch(sessionId, () => {
   stick.value = true
   showJump.value = false
+  visibleBlockCount.value = HISTORY_WINDOW_STEP
   // 后台调度轮次默认折叠：切换会话时清掉上一个会话的展开状态，避免新会话里意外展开
   stepGroupExpanded.value = {}
   scrollToBottom()
@@ -916,10 +991,10 @@ let scrollObserver: MutationObserver | null = null
 let scrollFrame = 0
 
 function followContentGrowth(): void {
-  if (!stick.value || scrollFrame !== 0) return
+  if (expandingHistory || !stick.value || scrollFrame !== 0) return
   scrollFrame = requestAnimationFrame(() => {
     scrollFrame = 0
-    if (stick.value) scrollToBottom()
+    if (!expandingHistory && stick.value) scrollToBottom()
   })
 }
 
@@ -1093,6 +1168,36 @@ function openAcpSettings(): void {
   min-height: 0;
   overflow-y: auto;
   padding: var(--space-5) max(var(--space-6), calc((100% - 920px) / 2)) var(--space-6);
+}
+
+.history-window-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 2px 0 12px;
+  font-size: var(--text-xs);
+  color: var(--text-faint);
+}
+
+.history-window-link {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--text-faint);
+  font-size: inherit;
+  cursor: pointer;
+  transition: color var(--transition-fast) ease;
+}
+
+.history-window-link:hover {
+  color: var(--text-secondary);
+  text-decoration: underline;
+}
+
+.history-window-sep {
+  opacity: 0.5;
+  user-select: none;
 }
 
 .steps-group {
