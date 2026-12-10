@@ -278,6 +278,12 @@
     "noProject": "No project selected",
     "refresh": "Refresh"
   },
+  "fileRef": {
+    "open": "Open",
+    "preview": "Preview",
+    "revealInFinder": "Reveal in Finder",
+    "copyPath": "Copy Path"
+  },
   "browser": {
     "placeholder": "Enter URL or search...",
     "bookmark": "Bookmark this page",

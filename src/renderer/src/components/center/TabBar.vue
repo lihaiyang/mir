@@ -125,7 +125,8 @@ import { useI18n } from 'vue-i18n'
 import { useTabStore, type Tab, type TabType } from '../../stores/tabs'
 import { useProjectStore } from '../../stores/projects'
 import { useAcpStore } from '../../stores/acp'
-import { useContextMenu } from '../../composables/useContextMenu'
+import { useContextMenu, type MenuItemDef } from '../../composables/useContextMenu'
+import { revealInFinder } from '../../utils/openTarget'
 import { openSettings } from '../../composables/useGlobalActions'
 import { resolveTabIcon, resolveTabTitle } from '../../plugins/registries'
 import Icon from '../ui/Icon.vue'
@@ -473,12 +474,25 @@ function closeThisPane() {
 }
 
 function showTabMenu(e: MouseEvent, tab: Tab, _idx: number) {
+  // 有本地文件路径的标签才提供「在访达中显示」（file / diff 标签；terminal / browser / acp 无路径）。
+  const revealPath = tab.filePath || tab.diffFilePath || ''
+  const revealItems: MenuItemDef[] = revealPath
+    ? [
+        {
+          label: t('fileRef.revealInFinder', '在访达中显示'),
+          icon: 'external-link',
+          action: () => revealInFinder(revealPath)
+        },
+        { separator: true }
+      ]
+    : []
   showMenu(e, [
     { label: t('tab.splitRight'), icon: 'columns', action: () => tabStore.splitPane(props.projectId, 'horizontal', tab) },
     { label: t('tab.splitDown'), icon: 'rows', action: () => tabStore.splitPane(props.projectId, 'vertical', tab) },
     { separator: true },
     { label: t('tab.rename'), icon: 'file-text', action: () => startTabRename(tab) },
     { label: t('tab.duplicate'), icon: 'copy', action: () => tabStore.duplicateTab(props.projectId, tab.id) },
+    ...revealItems,
     { separator: true },
     { label: t('tab.close'), icon: 'x', action: () => confirmCloseTab(tab) },
     { label: t('tab.closeOthers'), icon: 'x-circle', action: () => confirmCloseOtherTabs(tab.id) },
