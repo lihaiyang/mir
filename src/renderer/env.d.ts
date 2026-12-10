@@ -124,7 +124,7 @@ interface ElectronAPI {
   pluginMarketSourcesSave: (sources: import('@shared/plugins').PluginMarketSource[]) => Promise<import('@shared/plugins').PluginMarketSource[]>
   pluginMarketSourcesReset: () => Promise<import('@shared/plugins').PluginMarketSource[]>
   pluginMarketInstall: (target: string | import('@shared/plugins').PluginMarketEntry) => Promise<PluginInstallResult>
-  onPluginChanged: (cb: () => void) => () => void
+  onPluginChanged: (cb: (payload?: import('@shared/plugins').PluginChangedPayload) => void) => () => void
   pluginInvoke: (pluginId: string, channel: string, ...args: unknown[]) => Promise<unknown>
   pluginSend: (pluginId: string, channel: string, ...args: unknown[]) => void
   pluginOn: (pluginId: string, channel: string, cb: (...args: unknown[]) => void) => () => void

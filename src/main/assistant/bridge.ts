@@ -2196,15 +2196,15 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
           return okText(await switchPluginVersion(pluginId, versionKey))
         }
         if (action === 'enable') {
-          setPluginEnabled(pluginId, true)
+          await setPluginEnabled(pluginId, true)
           return okText({ pluginId, enabled: true })
         }
         if (action === 'disable') {
-          setPluginEnabled(pluginId, false)
+          await setPluginEnabled(pluginId, false)
           return okText({ pluginId, enabled: false })
         }
         if (action === 'uninstall') {
-          return okText(uninstallPlugin(pluginId))
+          return okText(await uninstallPlugin(pluginId))
         }
         return errText(`未知插件操作：${action}`)
       }

@@ -116,11 +116,6 @@
       {{ installMsg.success ? '✓ ' : '✗ ' }}{{ installMsg.text }}
     </div>
 
-    <!-- Restart hint -->
-    <div v-if="needsRestart" class="pm-restart-hint">
-      <Icon name="alert-triangle" :size="14" /> {{ t('plugins.restartHint') }}
-    </div>
-
     <!-- TAB 1: Installed Plugins -->
     <template v-if="activeTab === 'installed'">
       <div class="pm-hint">
@@ -686,7 +681,6 @@ const userscriptsCount = ref<number | null>(null)
 const plugins = ref<PluginEntry[]>([])
 const pluginsDir = ref('')
 const installMsg = ref<{ success: boolean; text: string } | null>(null)
-const needsRestart = ref(false)
 const showGitModal = ref(false)
 const gitUrl = ref('')
 const gitBranch = ref('')
@@ -740,10 +734,6 @@ function isInstalledThemePlugin(p: PluginEntry): boolean {
   return p.manifest.kind === 'theme' || Boolean(p.themes && p.themes.length > 0)
 }
 
-function isPureThemePlugin(p: PluginEntry): boolean {
-  return isInstalledThemePlugin(p) && !p.manifest.main && !p.manifest.mainMain
-}
-
 function resolveThemeForMarketEntry(entry: PluginMarketEntry): { id: string; base: 'dark' | 'light' } | null {
   const registered = getPluginThemesByPluginId(entry.id)
   if (registered.length > 0) {
@@ -775,7 +765,6 @@ async function applyMarketTheme(entry: PluginMarketEntry) {
   const installed = plugins.value.find((p) => p.manifest.id === entry.id)
   if (installed && !installed.enabled) {
     await window.electronAPI.pluginEnable(entry.id)
-    window.dispatchEvent(new CustomEvent('mir-plugin-enable', { detail: entry.id }))
     await load()
   }
   const resolved = resolveThemeForMarketEntry(entry)
@@ -908,12 +897,7 @@ async function switchPluginToVersion(pluginId: string, ver: PluginVersionEntry) 
     const res = await window.electronAPI.pluginSwitchVersion(pluginId, ver.versionKey)
     if (res.success) {
       showFeedback(true, t('plugins.versions.switched', { id: pluginId, version: res.version ?? ver.version }))
-      window.dispatchEvent(new CustomEvent('mir-plugin-enable', { detail: pluginId }))
       await Promise.all([load(), fetchPluginVersions(pluginId)])
-      const switched = plugins.value.find((p) => p.manifest.id === pluginId)
-      if (!switched || !isPureThemePlugin(switched)) {
-        needsRestart.value = true
-      }
       if (marketLoaded.value) await loadMarket(false)
     } else {
       showFeedback(false, res.error || 'Switch version failed')
@@ -1106,14 +1090,7 @@ async function installMarketPlugin(entry: PluginMarketEntry) {
           ? t('plugins.themeInstalled', { name: entry.name })
           : t('plugins.installed', { id: result.pluginId ?? entry.id })
       )
-      if (result.pluginId) {
-        window.dispatchEvent(new CustomEvent('mir-plugin-enable', { detail: result.pluginId }))
-      }
       await Promise.all([load(), loadMarket(false)])
-      const installedEntry = plugins.value.find((p) => p.manifest.id === (result.pluginId ?? entry.id))
-      if (!(installedEntry && isPureThemePlugin(installedEntry)) && !isTheme) {
-        needsRestart.value = true
-      }
     } else {
       showFeedback(false, result.error || 'Installation failed')
     }
@@ -1138,33 +1115,20 @@ async function installFromDir() {
   }
   if (result.success) {
     showFeedback(true, t('plugins.installed', { id: result.pluginId }))
-    if (result.pluginId) {
-      window.dispatchEvent(new CustomEvent('mir-plugin-enable', { detail: result.pluginId }))
-    }
   } else {
     showFeedback(false, result.error || 'Installation failed')
   }
   await load()
-  if (result.success) {
-    const installed = plugins.value.find((p) => p.manifest.id === result.pluginId)
-    if (!installed || !isPureThemePlugin(installed)) {
-      needsRestart.value = true
-    }
-  }
   if (marketLoaded.value) await loadMarket(false)
 }
 
 async function uninstall(p: PluginEntry) {
   if (!confirm(t('plugins.uninstallConfirm', { name: p.manifest.name }))) return
-  const pureTheme = isPureThemePlugin(p)
   const result = (await window.electronAPI.pluginUninstall(p.manifest.id)) as {
     success: boolean
     error?: string
   }
-  if (result.success) {
-    if (!pureTheme) needsRestart.value = true
-    window.dispatchEvent(new CustomEvent('mir-plugin-disable', { detail: p.manifest.id }))
-  } else {
+  if (!result.success) {
     showFeedback(false, result.error || 'Uninstall failed')
   }
   await load()
@@ -1172,15 +1136,11 @@ async function uninstall(p: PluginEntry) {
 }
 
 async function toggleEnabled(p: PluginEntry) {
-  const pureTheme = isPureThemePlugin(p)
   if (p.enabled) {
     await window.electronAPI.pluginDisable(p.manifest.id)
-    window.dispatchEvent(new CustomEvent('mir-plugin-disable', { detail: p.manifest.id }))
   } else {
     await window.electronAPI.pluginEnable(p.manifest.id)
-    window.dispatchEvent(new CustomEvent('mir-plugin-enable', { detail: p.manifest.id }))
   }
-  if (!pureTheme) needsRestart.value = true
   await load()
   if (marketLoaded.value) await loadMarket(false)
 }
@@ -1217,10 +1177,6 @@ async function installFromQuickGit() {
     )) as { success: boolean; error?: string; pluginId?: string }
     if (result.success) {
       showFeedback(true, t('plugins.installed', { id: result.pluginId }))
-      needsRestart.value = true
-      if (result.pluginId) {
-        window.dispatchEvent(new CustomEvent('mir-plugin-enable', { detail: result.pluginId }))
-      }
       quickGitUrl.value = ''
       quickGitBranch.value = ''
       quickGitSubPath.value = ''
@@ -1246,10 +1202,6 @@ async function installFromGit() {
     )) as { success: boolean; error?: string; pluginId?: string }
     if (result.success) {
       showFeedback(true, t('plugins.installed', { id: result.pluginId }))
-      needsRestart.value = true
-      if (result.pluginId) {
-        window.dispatchEvent(new CustomEvent('mir-plugin-enable', { detail: result.pluginId }))
-      }
       showGitModal.value = false
       gitUrl.value = ''
       gitBranch.value = ''
@@ -1271,9 +1223,7 @@ async function reload() {
   for (const p of plugins.value) {
     if (p.enabled) {
       await window.electronAPI.pluginDisable(p.manifest.id)
-      window.dispatchEvent(new CustomEvent('mir-plugin-disable', { detail: p.manifest.id }))
       await window.electronAPI.pluginEnable(p.manifest.id)
-      window.dispatchEvent(new CustomEvent('mir-plugin-enable', { detail: p.manifest.id }))
     }
   }
   await load()

@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type {
   LoadedPluginTheme,
+  PluginChangedPayload,
   PluginInstallResult,
   PluginInstallSourceInfo,
   PluginManifest,
@@ -221,8 +222,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('plugins:marketSourcesReset'),
   pluginMarketInstall: (target: string | PluginMarketEntry): Promise<PluginInstallResult> =>
     ipcRenderer.invoke('plugins:marketInstall', target),
-  onPluginChanged: (cb: () => void) => {
-    const listener = () => cb()
+  onPluginChanged: (cb: (payload?: PluginChangedPayload) => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, payload?: PluginChangedPayload) => cb(payload)
     ipcRenderer.on('plugin:changed', listener)
     return () => ipcRenderer.removeListener('plugin:changed', listener)
   },
