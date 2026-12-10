@@ -1,7 +1,8 @@
 import { app, BrowserWindow, session, nativeImage, Menu, MenuItemConstructorOptions, clipboard, protocol } from 'electron'
 import { join } from 'path'
 import { existsSync } from 'fs'
-import { getActiveOutRoot, getMirVersion, markHotBootOk } from './hotRuntime'
+import { getActiveOutRoot, getHotRuntimeInfo, getMirVersion, markHotBootOk } from './hotRuntime'
+import { buildAboutPanelOptions } from './aboutPanel'
 
 // Dev builds must use a separate userData directory so they do NOT share the
 // same mir-state.json as an installed (release) instance running at the same
@@ -310,7 +311,20 @@ function buildAppMenu(): void {
   Menu.setApplicationMenu(appMenu)
 }
 
+function configureAboutPanel(): void {
+  const hotInfo = getHotRuntimeInfo()
+  app.setAboutPanelOptions(
+    buildAboutPanelOptions({
+      applicationName: app.name,
+      version: hotInfo.version,
+      shellVersion: hotInfo.shellVersion,
+      isHotUpdated: hotInfo.isHotUpdated
+    })
+  )
+}
+
 function setupMenu(): void {
+  configureAboutPanel()
   if (process.platform === 'darwin') buildAppMenu()
   else buildDefaultMenu()
 }

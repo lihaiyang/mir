@@ -10,6 +10,7 @@
  */
 
 import * as assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import * as crypto from 'node:crypto'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
@@ -25,6 +26,24 @@ const OUT_DIR = path.join(ROOT, 'out')
 
 function sha256(buf) {
   return crypto.createHash('sha256').update(buf).digest('hex')
+}
+
+// 用 esbuild 将纯函数模块 src/main/aboutPanel.ts 编译到临时目录，直接测真实源码
+function loadAboutPanelModule(tmpRoot) {
+  const esbuildBin = path.join(ROOT, 'node_modules', '.bin', 'esbuild')
+  const outFile = path.join(tmpRoot, 'aboutPanel.cjs')
+  execFileSync(
+    esbuildBin,
+    [
+      path.join(ROOT, 'src', 'main', 'aboutPanel.ts'),
+      '--bundle',
+      '--platform=node',
+      '--format=cjs',
+      `--outfile=${outFile}`
+    ],
+    { cwd: ROOT, stdio: 'pipe' }
+  )
+  return require(outFile)
 }
 
 // 从编译后的 out/main/chunks/ 加载 hotUpdateUtils，同时通过内联解码器校验 wire format
@@ -382,6 +401,49 @@ async function run() {
     assert.equal(dTampered.useHot, false, 'tampered manifest must be rejected by Ed25519 verification')
     assert.equal(dTampered.reason, 'invalid-manifest-signature')
     console.log('[PASS] 5. Ed25519 sign/verify (valid accepted, tampered rejected) verified')
+
+    // =========================================================================
+    // 6. buildAboutPanelOptions：热更新态与普通态的「关于 MIR」版本号配置
+    // =========================================================================
+    const { buildAboutPanelOptions } = loadAboutPanelModule(tmpRoot)
+
+    // 6a. 热更新运行态：applicationVersion 显示热更后版本，version 副版本字段标注壳版本
+    const hotAbout = buildAboutPanelOptions({
+      applicationName: 'MIR',
+      version: '0.3.50',
+      shellVersion: '0.3.48',
+      isHotUpdated: true
+    })
+    assert.deepEqual(hotAbout, {
+      applicationName: 'MIR',
+      applicationVersion: '0.3.50',
+      version: 'hot · shell 0.3.48'
+    })
+
+    // 6b. 普通运行态（未热更）：applicationVersion 显示壳版本，version 置空避免重复显示
+    const normalAbout = buildAboutPanelOptions({
+      applicationName: 'MIR',
+      version: '0.3.50',
+      shellVersion: '0.3.50',
+      isHotUpdated: false
+    })
+    assert.deepEqual(normalAbout, {
+      applicationName: 'MIR',
+      applicationVersion: '0.3.50',
+      version: ''
+    })
+
+    // 6c. 边界：未传 applicationName、或 isHotUpdated=true 但壳版本与热更版本一致时不拼接冗余壳信息
+    const sameVerHotAbout = buildAboutPanelOptions({
+      version: '0.3.50',
+      shellVersion: '0.3.50',
+      isHotUpdated: true
+    })
+    assert.deepEqual(sameVerHotAbout, {
+      applicationVersion: '0.3.50',
+      version: ''
+    })
+    console.log('[PASS] 6. buildAboutPanelOptions (hot-updated & normal modes) verified')
 
     console.log('\nAll hot-update self-tests passed!')
   } finally {
