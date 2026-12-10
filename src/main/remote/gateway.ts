@@ -42,7 +42,7 @@ import {
   submitInput
 } from '../acp/sessionManager'
 import { FeishuBotService, type FeishuBotCreds, type FeishuInboundMessage } from './feishuBot'
-import { formatImReplyWithDesktopQuote } from './imFormat'
+import { formatChannelAwarePrompt, formatImReplyWithDesktopQuote } from './imFormat'
 import { QqBotService, type QqBotCreds, type QqInboundMessage } from './qqBot'
 import { writeRemoteGatewayLog, type RemoteLogChannel } from './remoteLogger'
 import {
@@ -619,10 +619,13 @@ async function handleRemoteInbound(rawText: string, channel: RemoteChannelAdapte
     // 远程通道默认严格 FIFO 排队，绝不在半路强行插话/打断 Mir 本体当前轮次
     // 注意：此处不要前置清空 bufferedText，由 onAcpEvent 的 prompt-start 负责在每轮真正开始时重置，
     // 避免 defer 排队时截断上一轮正在流式输出的汇报。
-    const result = await submitInput(sessionId, [{ type: 'text', text }], 'defer', undefined, {
+    // 仅对发往 LLM 的 prompt 注入轻量信道风格提示；原始展示文本与排队预览保持纯净。
+    const llmPromptText = formatChannelAwarePrompt(text, channel.channel)
+    const result = await submitInput(sessionId, [{ type: 'text', text: llmPromptText }], 'defer', undefined, {
       source: 'remote',
       channel: channel.channel,
-      channelLabel: channel.tag
+      channelLabel: channel.tag,
+      displayText: text
     })
     const displayTag = `[${channel.tag}] ${text}`
     if (result.disposition === 'started') {

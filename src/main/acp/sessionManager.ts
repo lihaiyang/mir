@@ -1470,7 +1470,7 @@ function buildQueuedItem(
   const images = imagesOfBlocks(blocks)
   const item: AcpQueuedInputItem = {
     inputId,
-    text: textOfBlocks(blocks),
+    text: meta?.displayText?.trim() ? meta.displayText : textOfBlocks(blocks),
     source,
     channel,
     disposition,

@@ -266,6 +266,8 @@ export interface AcpPromptMeta {
   channel?: AcpInputChannel
   /** 渠道展示标签（如 'QQ' / '飞书' / '微信' / 'Web'） */
   channelLabel?: string
+  /** 展示给用户的原始输入文本（若发往模型的文本注入了信道提示等元信息，排队展示与回放优先使用该字段） */
+  displayText?: string
   /** 后台唤醒/系统触发时给前端展示的极简摘要（如 "子任务已完成，已唤醒主会话验收"） */
   wakeLabel?: string
   /** 关联任务 ID（可选） */
