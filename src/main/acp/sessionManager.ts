@@ -52,7 +52,7 @@ import { getAcpConfig, getAgentConfig } from './config'
 import { getEnabledPluginMcpServers } from '../plugins'
 import { buildAugmentedPathEnv, getShellPath } from '../../shared/commandPath'
 import { recordTokenUsage } from './tokenStats'
-import { deleteChatItems, hasNonEmptyChatSnapshot } from './chatStore'
+import { deleteChatItems, hasNonEmptyChatSnapshot, searchChatContentsMap } from './chatStore'
 import { inferSessionRole, listHistory, patchHistory, reconcile, removeHistory, upsertHistory } from './history'
 import {
   generateSessionTitleWithLlm,
@@ -2497,6 +2497,133 @@ export function getAgents(): AcpAgentRuntimeInfo[] {
 
 export function getHistory(): AcpHistoryEntry[] {
   return listHistory()
+}
+
+export interface AcpHistoryQueryOptions {
+  query?: string
+  role?: 'all' | AcpSessionRole
+  archived?: 'all' | 'active' | 'archived'
+  cwd?: string
+  since?: number
+  until?: number
+  limit?: number
+  offset?: number
+}
+
+export interface AcpHistoryQueryItem {
+  sessionId: string
+  agentId: string
+  role: AcpSessionRole
+  archived: boolean
+  cwd: string
+  title?: string
+  firstPrompt?: string
+  createdAt: number
+  lastActiveAt: number
+  snippet?: string
+  matchedIn?: Array<'title' | 'firstPrompt' | 'cwd' | 'sessionId' | 'content'>
+}
+
+export interface AcpHistoryQueryResult {
+  total: number
+  offset: number
+  limit: number
+  hasMore: boolean
+  items: AcpHistoryQueryItem[]
+}
+
+export function queryHistory(opts: AcpHistoryQueryOptions = {}): AcpHistoryQueryResult {
+  const roleFilter = opts.role ?? 'all'
+  const archivedFilter = opts.archived ?? 'all'
+  const cwdFilter = typeof opts.cwd === 'string' ? opts.cwd.trim().toLowerCase() : ''
+  const since = typeof opts.since === 'number' && Number.isFinite(opts.since) ? opts.since : undefined
+  const until = typeof opts.until === 'number' && Number.isFinite(opts.until) ? opts.until : undefined
+  const limit = Math.min(100, Math.max(1, Math.floor(typeof opts.limit === 'number' && Number.isFinite(opts.limit) ? opts.limit : 20)))
+  const offset = Math.max(0, Math.floor(typeof opts.offset === 'number' && Number.isFinite(opts.offset) ? opts.offset : 0))
+  const q = typeof opts.query === 'string' ? opts.query.trim().toLowerCase() : ''
+
+  // 先按结构化条件过滤（role / archived / cwd / since / until），按 lastActiveAt 降序
+  const candidates = listHistory()
+    .filter((entry) => {
+      const entryRole = entry.role ?? inferSessionRole(entry.agentId, entry.cwd)
+      if (roleFilter !== 'all' && entryRole !== roleFilter) return false
+      const isArchived = Boolean(entry.archived)
+      if (archivedFilter === 'active' && isArchived) return false
+      if (archivedFilter === 'archived' && !isArchived) return false
+      if (cwdFilter && !(entry.cwd || '').toLowerCase().includes(cwdFilter)) return false
+      if (since !== undefined && entry.lastActiveAt < since) return false
+      if (until !== undefined && entry.lastActiveAt > until) return false
+      return true
+    })
+    .sort((a, b) => b.lastActiveAt - a.lastActiveAt)
+
+  if (!q) {
+    const sliced = candidates.slice(offset, offset + limit)
+    return {
+      total: candidates.length,
+      offset,
+      limit,
+      hasMore: offset + sliced.length < candidates.length,
+      items: sliced.map((entry) => ({
+        sessionId: entry.sessionId,
+        agentId: entry.agentId,
+        role: entry.role ?? inferSessionRole(entry.agentId, entry.cwd),
+        archived: Boolean(entry.archived),
+        cwd: entry.cwd,
+        ...(entry.title ? { title: entry.title } : {}),
+        ...(entry.firstPrompt ? { firstPrompt: entry.firstPrompt } : {}),
+        createdAt: entry.createdAt,
+        lastActiveAt: entry.lastActiveAt
+      }))
+    }
+  }
+
+  // 有关键词时：先扫描候选会话的持久化对话正文，再与元数据匹配合并
+  const contentMatches = searchChatContentsMap(
+    q,
+    candidates.map((c) => c.sessionId)
+  )
+
+  const matched: AcpHistoryQueryItem[] = []
+  for (const entry of candidates) {
+    const matchedIn: Array<'title' | 'firstPrompt' | 'cwd' | 'sessionId' | 'content'> = []
+    if (entry.title && entry.title.toLowerCase().includes(q)) matchedIn.push('title')
+    if (entry.firstPrompt && entry.firstPrompt.toLowerCase().includes(q)) matchedIn.push('firstPrompt')
+    if (entry.cwd && entry.cwd.toLowerCase().includes(q)) matchedIn.push('cwd')
+    if (entry.sessionId.toLowerCase().includes(q)) matchedIn.push('sessionId')
+    const contentMatch = contentMatches.get(entry.sessionId)
+    if (contentMatch) matchedIn.push('content')
+
+    if (matchedIn.length === 0) continue
+
+    const snippet =
+      contentMatch?.snippet ||
+      (matchedIn.includes('title') ? entry.title : undefined) ||
+      (matchedIn.includes('firstPrompt') ? entry.firstPrompt : undefined)
+
+    matched.push({
+      sessionId: entry.sessionId,
+      agentId: entry.agentId,
+      role: entry.role ?? inferSessionRole(entry.agentId, entry.cwd),
+      archived: Boolean(entry.archived),
+      cwd: entry.cwd,
+      ...(entry.title ? { title: entry.title } : {}),
+      ...(entry.firstPrompt ? { firstPrompt: entry.firstPrompt } : {}),
+      createdAt: entry.createdAt,
+      lastActiveAt: entry.lastActiveAt,
+      ...(snippet ? { snippet } : {}),
+      matchedIn
+    })
+  }
+
+  const sliced = matched.slice(offset, offset + limit)
+  return {
+    total: matched.length,
+    offset,
+    limit,
+    hasMore: offset + sliced.length < matched.length,
+    items: sliced
+  }
 }
 
 /** 只删除本地摘要；正在运行的会话保持不动（renderer 的 forget 也仅刷新历史列表） */

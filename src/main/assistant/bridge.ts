@@ -20,7 +20,7 @@ import type { AssistantTaskStage } from '../../shared/assistantTasks'
 import type { ScheduleCreateInput, ScheduleKind, ScheduleUpdateInput } from '../../shared/schedules'
 import { parseNaturalSchedule } from '../../shared/scheduleNaturalLanguage'
 import { getAcpConfig } from '../acp/config'
-import { loadChatItems, searchChatItems } from '../acp/chatStore'
+import { loadChatItems } from '../acp/chatStore'
 import { addAcpEventListener } from '../acp/events'
 import { readHarnessConfig } from '../acp/harnessConfig'
 import { classifyPermissionRisk, getPendingPermissions, respondPermission as settlePermission } from '../acp/handlers/permission'
@@ -30,10 +30,10 @@ import {
   createSession as createAcpSession,
   getAgentMonitorSnapshot,
   getAgents as getAcpAgents,
-  getHistory as getAcpHistory,
   getSessionDetail,
   getState as getAcpState,
   isSessionPrompting,
+  queryHistory as queryAcpHistory,
   retrySessionNow,
   sendPrompt as sendAcpPrompt
 } from '../acp/sessionManager'
@@ -794,11 +794,30 @@ const TOOLS: ToolDescriptor[] = [
   },
   {
     name: 'mir_acp_history',
-    description: '列出历史 ACP 会话记录，或按关键词全文检索历史聊天内容。',
+    description:
+      '查询与全文检索历史 ACP 会话（主会话 / 支线会话 / Worker 会话），支持按关键词（匹配标题、首条提问、cwd、sessionId 与对话正文）、role、archived、cwd、时间范围筛选及分页。建议先用 mir_acp_history 按 query/role/archived 搜索定位 sessionId，再调用 mir_read_agent(sessionId) 精读完整历史对话。',
     inputSchema: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: '可选：检索关键词；留空则返回历史会话列表' }
+        query: {
+          type: 'string',
+          description: '可选：关键词全文检索（匹配标题 title、firstPrompt、cwd、sessionId 及对话正文）'
+        },
+        role: {
+          type: 'string',
+          enum: ['all', 'assistant-main', 'assistant-branch', 'worker'],
+          description: '可选：按会话角色过滤，默认 all'
+        },
+        archived: {
+          type: 'string',
+          enum: ['all', 'active', 'archived'],
+          description: '可选：按归档状态过滤，默认 all'
+        },
+        cwd: { type: 'string', description: '可选：工作目录子串过滤' },
+        since: { type: 'number', description: '可选：lastActiveAt 起始毫秒时间戳（含）' },
+        until: { type: 'number', description: '可选：lastActiveAt 截止毫秒时间戳（含）' },
+        limit: { type: 'number', description: '可选：每页条数，默认 20，最大 100' },
+        offset: { type: 'number', description: '可选：分页偏移量，默认 0' }
       }
     }
   },
@@ -864,6 +883,12 @@ const TOOLS: ToolDescriptor[] = [
         },
         taskId: { type: 'string', description: 'update/check/transition/get/cascade_cancel 时必填' },
         scope: { type: 'string', enum: ['active', 'all', 'history'], description: 'action=list 时的范围，默认 active' },
+        query: {
+          type: 'string',
+          description: 'action=history 时可选：关键词过滤（匹配 goal / taskId / resolution.summary / executorSessionId）'
+        },
+        limit: { type: 'number', description: 'action=history 时可选：返回条数（默认 30，最大 100）' },
+        offset: { type: 'number', description: 'action=history 时可选：分页偏移（默认 0）' },
         goal: { type: 'string', description: '任务目标（create 时必填）' },
         acceptance: { type: 'string', description: '验收标准' },
         stage: {
@@ -1752,9 +1777,32 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
           harness: readHarnessConfig()
         })
       case 'mir_acp_history': {
-        const q = strArg(args, 'query')
-        if (q) return okText(searchChatItems(q))
-        return okText(getAcpHistory())
+        const query = strArg(args, 'query') || undefined
+        const roleRaw = strArg(args, 'role')
+        const role =
+          roleRaw === 'assistant-main' || roleRaw === 'assistant-branch' || roleRaw === 'worker' || roleRaw === 'all'
+            ? roleRaw
+            : 'all'
+        const archivedRaw = strArg(args, 'archived')
+        const archived =
+          archivedRaw === 'active' || archivedRaw === 'archived' || archivedRaw === 'all' ? archivedRaw : 'all'
+        const cwd = strArg(args, 'cwd') || undefined
+        const since = numArg(args, 'since')
+        const until = numArg(args, 'until')
+        const limit = numArg(args, 'limit')
+        const offset = numArg(args, 'offset')
+        return okText(
+          queryAcpHistory({
+            query,
+            role,
+            archived,
+            cwd,
+            since,
+            until,
+            limit,
+            offset
+          })
+        )
       }
       case 'mir_spawn_agent': {
         const agentId = strArg(args, 'agentId')
@@ -1809,7 +1857,13 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
         try {
           if (action === 'list' || action === 'history') {
             const scope = action === 'history' ? 'history' : ((strArg(args, 'scope') as 'active' | 'all' | 'history') || 'active')
-            return okText(listTasksForMcp(scope))
+            return okText(
+              listTasksForMcp(scope, undefined, {
+                query: strArg(args, 'query') || undefined,
+                limit: numArg(args, 'limit'),
+                offset: numArg(args, 'offset')
+              })
+            )
           }
           const taskId = strArg(args, 'taskId')
           if (action === 'get') {
@@ -2353,6 +2407,37 @@ export function registerAssistantIpc(): void {
   })
 
   ipcMain.handle('assistant:tasks-list', () => getTasksSnapshot())
+  ipcMain.handle(
+    'assistant:tasks-history',
+    (_e, opts?: { query?: string; limit?: number; offset?: number }) => {
+      const { store } = ensureTaskCoordinator()
+      const q = typeof opts?.query === 'string' ? opts.query.trim().toLowerCase() : ''
+      const limit = Math.min(200, Math.max(1, Math.floor(typeof opts?.limit === 'number' && Number.isFinite(opts.limit) ? opts.limit : 50)))
+      const offset = Math.max(0, Math.floor(typeof opts?.offset === 'number' && Number.isFinite(opts.offset) ? opts.offset : 0))
+      const allArchived = store.archivedTasks(500)
+      const filtered = q
+        ? allArchived.filter((t) => {
+            const summary =
+              t.resolution && typeof t.resolution === 'object' && 'summary' in t.resolution
+                ? String((t.resolution as { summary?: string }).summary || '')
+                : ''
+            return (
+              t.goal.toLowerCase().includes(q) ||
+              t.taskId.toLowerCase().includes(q) ||
+              (t.executorAgentId || '').toLowerCase().includes(q) ||
+              summary.toLowerCase().includes(q) ||
+              (t.executorSessionId || '').toLowerCase().includes(q)
+            )
+          })
+        : allArchived
+      const sliced = filtered.slice(offset, offset + limit)
+      return {
+        total: filtered.length,
+        hasMore: offset + sliced.length < filtered.length,
+        tasks: sliced.map((t) => store.toView(t, true))
+      }
+    }
+  )
   ipcMain.handle(
     'assistant:task-action',
     (_e, taskId: string, action: 'cancel' | 'reopen' | 'done' | 'stop_worker') =>

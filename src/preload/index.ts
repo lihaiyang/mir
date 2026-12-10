@@ -54,7 +54,7 @@ import type {
   WechatClawStatusView
 } from '@shared/remote'
 import type { AssistantCommandRequest, AssistantCommandResult } from '@shared/assistant'
-import type { AssistantTasksSnapshot } from '@shared/assistantTasks'
+import type { AssistantTasksSnapshot, AssistantTaskView } from '@shared/assistantTasks'
 import type {
   ScheduleCreateInput,
   ScheduleJob,
@@ -452,6 +452,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('assistant:memory-save', content),
   assistantMemoryOpenFile: (): Promise<string> => ipcRenderer.invoke('assistant:memory-open-file'),
   assistantTasksList: (): Promise<AssistantTasksSnapshot> => ipcRenderer.invoke('assistant:tasks-list'),
+  assistantTasksHistory: (opts?: {
+    query?: string
+    limit?: number
+    offset?: number
+  }): Promise<{ total: number; hasMore: boolean; tasks: AssistantTaskView[] }> =>
+    ipcRenderer.invoke('assistant:tasks-history', opts),
   assistantTaskAction: (
     taskId: string,
     action: 'cancel' | 'reopen' | 'done' | 'stop_worker'

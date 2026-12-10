@@ -130,6 +130,29 @@
           <button type="button" class="pop-refresh" title="刷新会话列表" @click="remoteStore.refreshHistory()">刷新</button>
         </div>
 
+        <div v-if="sectionTab !== 'schedules'" class="sidebar-search-bar">
+          <svg class="sidebar-search-icon" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4">
+            <circle cx="7" cy="7" r="4.5" />
+            <path d="M10.5 10.5L13.5 13.5" stroke-linecap="round" />
+          </svg>
+          <input
+            v-model="searchQuery"
+            type="text"
+            class="sidebar-search-input"
+            :placeholder="sectionTab === 'tasks' ? t('remote.searchTasksPlaceholder') : t('remote.searchBranchesPlaceholder')"
+            :aria-label="sectionTab === 'tasks' ? t('remote.searchTasksPlaceholder') : t('remote.searchBranchesPlaceholder')"
+          />
+          <button
+            v-if="searchQuery"
+            type="button"
+            class="sidebar-search-clear"
+            :title="t('remote.searchClear')"
+            @click="clearSearchQuery"
+          >
+            ✕
+          </button>
+        </div>
+
         <div class="sidebar-scroll">
           <!-- 主会话分区 -->
           <div v-if="historyTab === 'active'" class="sidebar-section">
@@ -240,7 +263,113 @@
 
             <template v-if="sectionTab === 'branches'">
               <div v-if="displayedBranches.length === 0" class="history-empty">
-                {{ historyTab === 'archived' ? '暂无已归档会话' : '暂无分支会话' }}
+                {{ hasSearchQuery ? t('remote.noSearchMatch') : historyTab === 'archived' ? '暂无已归档会话' : '暂无分支会话' }}
+              </div>
+              <div v-else-if="historyTab === 'archived'" class="history-grouped-list">
+                <div v-for="group in groupedArchivedBranches" :key="group.key" class="history-group">
+                  <button
+                    type="button"
+                    class="history-group-head"
+                    :aria-expanded="isGroupExpanded('branches', group.key)"
+                    @click="toggleGroupExpanded('branches', group.key)"
+                  >
+                    <svg
+                      class="history-group-chevron"
+                      :class="{ open: isGroupExpanded('branches', group.key) }"
+                      viewBox="0 0 16 16"
+                      width="11"
+                      height="11"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.5"
+                    >
+                      <path d="M6 4l4 4-4 4" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                    <span class="history-group-title">{{ t(group.labelKey) }}</span>
+                    <span class="history-group-count">{{ group.items.length }}</span>
+                  </button>
+                  <div v-if="isGroupExpanded('branches', group.key)" class="history-list">
+                    <div
+                      v-for="entry in visibleGroupItems('branches', group.key, group.items)"
+                      :key="entry.sessionId"
+                      role="button"
+                      tabindex="0"
+                      class="session-item"
+                      :class="{ active: !schedulesStore.isEditingView && !remoteStore.selectedTaskId && entry.sessionId === remoteStore.sessionId }"
+                      @click="pickHistory(entry.sessionId)"
+                      @keydown.enter="pickHistory(entry.sessionId)"
+                    >
+                      <div class="session-item-main">
+                        <div class="session-item-top">
+                          <span class="session-dot" :class="{ live: isSessionLive(entry.sessionId), busy: isSessionBusy(entry.sessionId) }" />
+                          <span class="session-title" :title="branchDisplayTitle(entry)">
+                            {{ branchDisplayTitle(entry) }}
+                          </span>
+                          <span
+                            v-if="isUserCreatedBranch(entry)"
+                            class="session-origin-badge"
+                            :title="t('remote.sessionOriginUserTitle')"
+                          >
+                            {{ t('remote.sessionOriginUser') }}
+                          </span>
+                          <span
+                            v-if="branchAgentBadge(entry)"
+                            class="session-agent-badge"
+                            :title="`执行 Agent：${entry.agentId}`"
+                          >
+                            {{ branchAgentBadge(entry) }}
+                          </span>
+                        </div>
+                        <div class="session-meta">
+                          <span class="history-cwd" :title="entry.cwd">{{ shortCwd(entry.cwd) }}</span>
+                          <span>{{ formatTime(entry.lastActiveAt) }}</span>
+                        </div>
+                      </div>
+                      <div class="history-actions">
+                        <button
+                          v-if="entry.cwd"
+                          type="button"
+                          class="history-icon-btn"
+                          title="打开会话目录"
+                          @click.stop="openSessionDir(entry.cwd)"
+                        >
+                          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.3">
+                            <path d="M1.8 3.5h4.3l1.3 1.5h6.8v7.5H1.8z" stroke-linejoin="round" />
+                          </svg>
+                        </button>
+                        <button
+                          type="button"
+                          class="history-icon-btn"
+                          :title="entry.archived ? '取消归档' : '归档会话'"
+                          @click.stop="toggleArchive(entry)"
+                        >
+                          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.3">
+                            <rect x="2" y="2.5" width="12" height="3" rx="0.8" />
+                            <path d="M3 5.5v7.5h10V5.5M6.2 8.5h3.6" stroke-linecap="round" stroke-linejoin="round" />
+                          </svg>
+                        </button>
+                        <button
+                          type="button"
+                          class="history-icon-btn history-icon-btn--danger"
+                          title="删除会话"
+                          @click.stop="removeSession(entry)"
+                        >
+                          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.3">
+                            <path d="M3 4.5h10M6.2 4.5V3h3.6v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" stroke-linecap="round" stroke-linejoin="round" />
+                          </svg>
+                        </button>
+                      </div>
+                    </div>
+                    <button
+                      v-if="remainingGroupCount('branches', group.key, group.items.length) > 0"
+                      type="button"
+                      class="history-group-more"
+                      @click="showMoreInGroup('branches', group.key)"
+                    >
+                      {{ t('remote.showMore', { count: remainingGroupCount('branches', group.key, group.items.length) }) }}
+                    </button>
+                  </div>
+                </div>
               </div>
               <div v-else class="history-list">
                 <div
@@ -319,7 +448,75 @@
 
             <template v-else-if="sectionTab === 'tasks'">
               <div v-if="displayedTasks.length === 0" class="history-empty">
-                {{ historyTab === 'archived' ? '暂无已结束任务' : '暂无进行中任务' }}
+                <template v-if="remoteStore.coldTasksLoading">{{ t('remote.loadingColdTasks') }}</template>
+                <template v-else-if="hasSearchQuery">{{ t('remote.noSearchMatch') }}</template>
+                <template v-else>{{ historyTab === 'archived' ? '暂无已结束任务' : '暂无进行中任务' }}</template>
+              </div>
+              <div v-else-if="historyTab === 'archived'" class="history-grouped-list">
+                <div v-for="group in groupedArchivedTasks" :key="group.key" class="history-group">
+                  <button
+                    type="button"
+                    class="history-group-head"
+                    :aria-expanded="isGroupExpanded('tasks', group.key)"
+                    @click="toggleGroupExpanded('tasks', group.key)"
+                  >
+                    <svg
+                      class="history-group-chevron"
+                      :class="{ open: isGroupExpanded('tasks', group.key) }"
+                      viewBox="0 0 16 16"
+                      width="11"
+                      height="11"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.5"
+                    >
+                      <path d="M6 4l4 4-4 4" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                    <span class="history-group-title">{{ t(group.labelKey) }}</span>
+                    <span class="history-group-count">{{ group.items.length }}</span>
+                  </button>
+                  <div v-if="isGroupExpanded('tasks', group.key)" class="history-list">
+                    <div
+                      v-for="task in visibleGroupItems('tasks', group.key, group.items)"
+                      :key="task.taskId"
+                      role="button"
+                      tabindex="0"
+                      class="session-item task-list-item"
+                      :class="{ active: !schedulesStore.isEditingView && task.taskId === remoteStore.selectedTaskId }"
+                      @click="openTaskDetail(task.taskId)"
+                      @keydown.enter="openTaskDetail(task.taskId)"
+                    >
+                      <div class="session-item-main">
+                        <div class="session-item-top">
+                          <span class="task-dot" :style="taskStatusColorVars(task.status)" :title="taskStatusLabel(task.status)" />
+                          <span class="session-title" :title="task.goal">{{ task.goal }}</span>
+                          <span v-if="task.stage" class="task-stage-tag">{{ taskStageLabel(task.stage) }}</span>
+                          <span v-if="task.checklistProgress" class="task-progress-tag">{{ task.checklistProgress }}</span>
+                        </div>
+                        <div class="session-meta">
+                          <span class="history-cwd" :title="`${task.executorAgentId}${task.executorSessionId ? ' · ' + task.executorSessionId : ''}`">
+                            {{ taskStatusLabel(task.status) }} · {{ task.executorAgentId }}
+                          </span>
+                          <span
+                            v-if="task.queueText"
+                            class="task-queue-text"
+                            :style="queueStateColorVars(task.queueState)"
+                            :title="task.queueText"
+                          >{{ task.queueText }}</span>
+                          <span>{{ formatTime(task.closedAt ?? task.updatedAt) }}</span>
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      v-if="remainingGroupCount('tasks', group.key, group.items.length) > 0"
+                      type="button"
+                      class="history-group-more"
+                      @click="showMoreInGroup('tasks', group.key)"
+                    >
+                      {{ t('remote.showMore', { count: remainingGroupCount('tasks', group.key, group.items.length) }) }}
+                    </button>
+                  </div>
+                </div>
               </div>
               <div v-else class="history-list">
                 <div
@@ -367,6 +564,15 @@
                   </div>
                 </div>
               </div>
+              <button
+                v-if="canLoadMoreColdTasks"
+                type="button"
+                class="cold-tasks-load-btn"
+                :disabled="remoteStore.coldTasksLoading"
+                @click="loadMoreColdTasks"
+              >
+                {{ remoteStore.coldTasksLoading ? t('remote.loadingColdTasks') : t('remote.loadMoreColdTasks') }}
+              </button>
             </template>
 
             <template v-else>
@@ -518,7 +724,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { describeScheduleJob, type ScheduleLocale } from '@shared/scheduleNaturalLanguage'
 import type { AcpHistoryEntry } from '@shared/acp'
@@ -576,6 +782,9 @@ const switchError = ref('')
 const tasksSnapshot = computed(() => remoteStore.tasksSnapshot)
 const nowTick = ref(Date.now())
 const manuallyArchivedTaskIds = ref<string[]>(loadManuallyArchivedTaskIds())
+const searchQuery = ref('')
+const hasSearchQuery = computed(() => searchQuery.value.trim().length > 0)
+let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null
 let pollTimer: ReturnType<typeof setInterval> | null = null
 let nowTickTimer: ReturnType<typeof setInterval> | null = null
 let switchErrorTimer: ReturnType<typeof setTimeout> | null = null
@@ -632,6 +841,98 @@ function toggleTaskManualArchive(task: AssistantTaskView): void {
   }
 }
 
+type TimeGroupKey = 'today' | 'yesterday' | 'thisWeek' | 'earlier'
+const TIME_GROUP_META: Array<{ key: TimeGroupKey; labelKey: string }> = [
+  { key: 'today', labelKey: 'remote.groupToday' },
+  { key: 'yesterday', labelKey: 'remote.groupYesterday' },
+  { key: 'thisWeek', labelKey: 'remote.groupThisWeek' },
+  { key: 'earlier', labelKey: 'remote.groupEarlier' }
+]
+const GROUP_PAGE_SIZE = 15
+
+const groupExpandedState = ref<Record<string, boolean>>({
+  'branches:today': true,
+  'branches:yesterday': true,
+  'branches:thisWeek': false,
+  'branches:earlier': false,
+  'tasks:today': true,
+  'tasks:yesterday': true,
+  'tasks:thisWeek': false,
+  'tasks:earlier': false
+})
+const groupVisibleLimits = ref<Record<string, number>>({})
+
+function groupKeyOf(section: 'branches' | 'tasks', key: TimeGroupKey): string {
+  return `${section}:${key}`
+}
+
+function isGroupExpanded(section: 'branches' | 'tasks', key: TimeGroupKey): boolean {
+  if (hasSearchQuery.value) return true
+  return Boolean(groupExpandedState.value[groupKeyOf(section, key)])
+}
+
+function toggleGroupExpanded(section: 'branches' | 'tasks', key: TimeGroupKey): void {
+  const k = groupKeyOf(section, key)
+  groupExpandedState.value = {
+    ...groupExpandedState.value,
+    [k]: !groupExpandedState.value[k]
+  }
+}
+
+function visibleLimitFor(section: 'branches' | 'tasks', key: TimeGroupKey): number {
+  return groupVisibleLimits.value[groupKeyOf(section, key)] ?? GROUP_PAGE_SIZE
+}
+
+function visibleGroupItems<T>(section: 'branches' | 'tasks', key: TimeGroupKey, items: T[]): T[] {
+  return items.slice(0, visibleLimitFor(section, key))
+}
+
+function remainingGroupCount(section: 'branches' | 'tasks', key: TimeGroupKey, total: number): number {
+  return Math.max(0, total - visibleLimitFor(section, key))
+}
+
+function showMoreInGroup(section: 'branches' | 'tasks', key: TimeGroupKey): void {
+  const k = groupKeyOf(section, key)
+  const cur = groupVisibleLimits.value[k] ?? GROUP_PAGE_SIZE
+  groupVisibleLimits.value = {
+    ...groupVisibleLimits.value,
+    [k]: cur + GROUP_PAGE_SIZE
+  }
+}
+
+function resolveTimeGroupKey(ts: number, nowTs = Date.now()): TimeGroupKey {
+  const d = new Date(nowTs)
+  const startOfToday = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+  const startOfYesterday = startOfToday - 86_400_000
+  const startOfWeek = startOfToday - 6 * 86_400_000
+  if (ts >= startOfToday) return 'today'
+  if (ts >= startOfYesterday) return 'yesterday'
+  if (ts >= startOfWeek) return 'thisWeek'
+  return 'earlier'
+}
+
+function groupByTime<T>(items: T[], getTs: (item: T) => number): Array<{ key: TimeGroupKey; labelKey: string; items: T[] }> {
+  const nowTs = Date.now()
+  const buckets: Record<TimeGroupKey, T[]> = {
+    today: [],
+    yesterday: [],
+    thisWeek: [],
+    earlier: []
+  }
+  for (const item of items) {
+    buckets[resolveTimeGroupKey(getTs(item), nowTs)].push(item)
+  }
+  return TIME_GROUP_META.filter((m) => buckets[m.key].length > 0).map((m) => ({
+    key: m.key,
+    labelKey: m.labelKey,
+    items: buckets[m.key]
+  }))
+}
+
+function clearSearchQuery(): void {
+  searchQuery.value = ''
+}
+
 const blockedTaskCount = computed(
   () => tasksSnapshot.value.tasks.filter((t) => t.status === 'blocked').length
 )
@@ -646,13 +947,33 @@ const TASK_STATUS_PRIORITY: Record<AssistantTaskStatus, number> = {
 }
 
 const displayedTasks = computed<AssistantTaskView[]>(() => {
-  const all = tasksSnapshot.value.tasks
+  const q = searchQuery.value.trim().toLowerCase()
   const now = nowTick.value
+  const source = historyTab.value === 'archived' ? remoteStore.allMergedTasks : tasksSnapshot.value.tasks
   const filtered =
     historyTab.value === 'archived'
-      ? all.filter((t) => isTerminalTask(t) && !isTaskInActiveView(t, now))
-      : all.filter((t) => isTaskInActiveView(t, now))
-  return [...filtered].sort((a, b) => {
+      ? source.filter((t) => isTerminalTask(t) && !isTaskInActiveView(t, now))
+      : source.filter((t) => isTaskInActiveView(t, now))
+
+  const matched = q
+    ? filtered.filter((t) => {
+        const summary =
+          t.resolution && typeof t.resolution === 'object' && 'summary' in t.resolution
+            ? String((t.resolution as { summary?: string }).summary || '')
+            : ''
+        return (
+          t.goal.toLowerCase().includes(q) ||
+          t.taskId.toLowerCase().includes(q) ||
+          (t.executorAgentId || '').toLowerCase().includes(q) ||
+          summary.toLowerCase().includes(q)
+        )
+      })
+    : filtered
+
+  return [...matched].sort((a, b) => {
+    if (historyTab.value === 'archived') {
+      return (b.closedAt ?? b.updatedAt) - (a.closedAt ?? a.updatedAt)
+    }
     const aTerminal = isTerminalTask(a) ? 1 : 0
     const bTerminal = isTerminalTask(b) ? 1 : 0
     if (aTerminal !== bTerminal) return aTerminal - bTerminal
@@ -663,12 +984,45 @@ const displayedTasks = computed<AssistantTaskView[]>(() => {
   })
 })
 
-const bgTargets = computed(() => targets.value.filter((t) => t.kind === 'background'))
-const displayedBranches = computed(() =>
-  historyTab.value === 'archived'
-    ? remoteStore.archivedBranchHistory
-    : remoteStore.activeBranchHistory
+const groupedArchivedTasks = computed(() =>
+  groupByTime(displayedTasks.value, (t) => t.closedAt ?? t.updatedAt)
 )
+
+const canLoadMoreColdTasks = computed(() => {
+  if (historyTab.value !== 'archived' || sectionTab.value !== 'tasks') return false
+  if (remoteStore.coldTasksHasMore) return true
+  return tasksSnapshot.value.archivedCount > remoteStore.coldTasks.length
+})
+
+const bgTargets = computed(() => targets.value.filter((t) => t.kind === 'background'))
+const displayedBranches = computed(() => {
+  const list =
+    historyTab.value === 'archived'
+      ? remoteStore.archivedBranchHistory
+      : remoteStore.activeBranchHistory
+  const q = searchQuery.value.trim().toLowerCase()
+  if (!q) return list
+  return list.filter(
+    (entry) =>
+      (entry.title || '').toLowerCase().includes(q) ||
+      (entry.firstPrompt || '').toLowerCase().includes(q) ||
+      (entry.cwd || '').toLowerCase().includes(q) ||
+      entry.sessionId.toLowerCase().includes(q)
+  )
+})
+
+const groupedArchivedBranches = computed(() =>
+  groupByTime(displayedBranches.value, (entry) => entry.lastActiveAt)
+)
+
+watch(searchQuery, (val) => {
+  if (searchDebounceTimer) clearTimeout(searchDebounceTimer)
+  if (historyTab.value === 'archived' && sectionTab.value === 'tasks') {
+    searchDebounceTimer = setTimeout(() => {
+      void remoteStore.loadColdTasks({ query: val.trim() || undefined })
+    }, 240)
+  }
+})
 
 function toggleSidebar(): void {
   sidebarOpen.value = !sidebarOpen.value
@@ -885,12 +1239,25 @@ async function openMemoryFile(): Promise<void> {
 
 async function refreshTasks(): Promise<void> {
   await remoteStore.refreshTasks()
+  if (historyTab.value === 'archived' && sectionTab.value === 'tasks') {
+    await remoteStore.loadColdTasks({ query: searchQuery.value.trim() || undefined })
+  }
+}
+
+async function loadMoreColdTasks(): Promise<void> {
+  await remoteStore.loadColdTasks({
+    query: searchQuery.value.trim() || undefined,
+    append: remoteStore.coldTasks.length > 0
+  })
 }
 
 function setHistoryTab(tab: 'active' | 'archived'): void {
   historyTab.value = tab
   if (tab === 'archived' && sectionTab.value === 'schedules') {
     setSectionTab('branches')
+  }
+  if (tab === 'archived' && sectionTab.value === 'tasks' && remoteStore.coldTasks.length === 0) {
+    void remoteStore.loadColdTasks({ query: searchQuery.value.trim() || undefined })
   }
 }
 
@@ -899,6 +1266,9 @@ function setSectionTab(tab: 'branches' | 'tasks' | 'schedules'): void {
   localStorage.setItem(SECTION_TAB_STORAGE_KEY, tab)
   if (tab === 'tasks') {
     void refreshTasks()
+    if (historyTab.value === 'archived' && remoteStore.coldTasks.length === 0) {
+      void remoteStore.loadColdTasks({ query: searchQuery.value.trim() || undefined })
+    }
   } else if (tab === 'schedules') {
     void schedulesStore.refreshAll()
   }
@@ -1019,6 +1389,8 @@ onUnmounted(() => {
   nowTickTimer = null
   if (switchErrorTimer) clearTimeout(switchErrorTimer)
   switchErrorTimer = null
+  if (searchDebounceTimer) clearTimeout(searchDebounceTimer)
+  searchDebounceTimer = null
 })
 </script>
 
@@ -1512,6 +1884,175 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.sidebar-search-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 10px 4px;
+  padding: 0 8px;
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.1));
+  background: var(--bg-input, var(--bg-primary));
+  transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+}
+
+.sidebar-search-bar:focus-within {
+  border-color: var(--accent, var(--accent-strong));
+  box-shadow: 0 0 0 2px var(--accent-soft, rgba(11, 109, 169, 0.14));
+}
+
+.sidebar-search-icon {
+  flex-shrink: 0;
+  color: var(--text-faint, var(--text-secondary));
+  pointer-events: none;
+}
+
+.sidebar-search-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 11.5px;
+  line-height: 1.4;
+  outline: none;
+}
+
+.sidebar-search-input::placeholder {
+  color: var(--text-faint, var(--text-secondary));
+}
+
+.sidebar-search-clear {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-faint, var(--text-secondary));
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.sidebar-search-clear:hover {
+  background: var(--bg-hover, rgba(255, 255, 255, 0.08));
+  color: var(--text-primary);
+}
+
+.history-grouped-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.history-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.history-group-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  padding: 4px 6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.history-group-head:hover {
+  background: var(--bg-hover, rgba(255, 255, 255, 0.06));
+  color: var(--text-primary);
+}
+
+.history-group-head:focus-visible {
+  outline: 1.5px solid var(--accent, var(--accent-strong));
+  outline-offset: -1px;
+}
+
+.history-group-chevron {
+  flex-shrink: 0;
+  color: var(--text-faint, var(--text-secondary));
+  transition: transform 0.15s ease;
+}
+
+.history-group-chevron.open {
+  transform: rotate(90deg);
+}
+
+.history-group-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.history-group-count {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-hover, rgba(255, 255, 255, 0.07));
+  color: var(--text-faint, var(--text-secondary));
+  font-size: 10px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.history-group-more,
+.cold-tasks-load-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  margin-top: 2px;
+  padding: 5px 8px;
+  border: 1px dashed var(--border-subtle, rgba(255, 255, 255, 0.12));
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.history-group-more:hover:not(:disabled),
+.cold-tasks-load-btn:hover:not(:disabled) {
+  background: var(--bg-hover, rgba(255, 255, 255, 0.06));
+  border-color: var(--accent, var(--accent-strong));
+  color: var(--text-primary);
+}
+
+.history-group-more:focus-visible,
+.cold-tasks-load-btn:focus-visible {
+  outline: 1.5px solid var(--accent, var(--accent-strong));
+  outline-offset: -1px;
+}
+
+.cold-tasks-load-btn {
+  margin-top: 6px;
+}
+
+.cold-tasks-load-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
 }
 
 .history-actions {

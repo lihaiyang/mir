@@ -30,6 +30,10 @@ export const useRemoteStore = defineStore('remote', () => {
     outbox: { pending: 0, failed: 0, delivered: 0, total: 0 },
     updatedAt: 0
   })
+  const coldTasks = ref<AssistantTaskView[]>([])
+  const coldTasksTotal = ref(0)
+  const coldTasksHasMore = ref(false)
+  const coldTasksLoading = ref(false)
   const selectedTaskId = ref<string | null>(null)
   const qqStatus = ref<QqBotStatusView>({
     loggedIn: false,
@@ -142,7 +146,11 @@ export const useRemoteStore = defineStore('remote', () => {
 
   const selectedTask = computed<AssistantTaskView | null>(() => {
     if (!selectedTaskId.value) return null
-    return tasksSnapshot.value.tasks.find((t) => t.taskId === selectedTaskId.value) ?? null
+    return (
+      tasksSnapshot.value.tasks.find((t) => t.taskId === selectedTaskId.value) ??
+      coldTasks.value.find((t) => t.taskId === selectedTaskId.value) ??
+      null
+    )
   })
 
   function selectTask(taskId: string | null): void {
@@ -161,6 +169,54 @@ export const useRemoteStore = defineStore('remote', () => {
       // ignore
     }
   }
+
+  async function loadColdTasks(opts?: {
+    query?: string
+    limit?: number
+    offset?: number
+    append?: boolean
+  }): Promise<void> {
+    coldTasksLoading.value = true
+    try {
+      const limit = opts?.limit ?? 50
+      const offset = opts?.offset ?? (opts?.append ? coldTasks.value.length : 0)
+      const res = await window.electronAPI.assistantTasksHistory({
+        query: opts?.query || undefined,
+        limit,
+        offset
+      })
+      coldTasksTotal.value = res.total
+      coldTasksHasMore.value = res.hasMore
+      if (opts?.append) {
+        const seen = new Set(coldTasks.value.map((t) => t.taskId))
+        const next = [...coldTasks.value]
+        for (const t of res.tasks) {
+          if (!seen.has(t.taskId)) {
+            seen.add(t.taskId)
+            next.push(t)
+          }
+        }
+        coldTasks.value = next
+      } else {
+        coldTasks.value = res.tasks
+      }
+    } catch {
+      // ignore
+    } finally {
+      coldTasksLoading.value = false
+    }
+  }
+
+  const allMergedTasks = computed<AssistantTaskView[]>(() => {
+    const map = new Map<string, AssistantTaskView>()
+    for (const t of coldTasks.value) {
+      map.set(t.taskId, t)
+    }
+    for (const t of tasksSnapshot.value.tasks) {
+      map.set(t.taskId, t)
+    }
+    return [...map.values()]
+  })
 
   async function refreshHistory(): Promise<void> {
     try {
@@ -479,6 +535,11 @@ export const useRemoteStore = defineStore('remote', () => {
     config,
     history,
     tasksSnapshot,
+    coldTasks,
+    coldTasksTotal,
+    coldTasksHasMore,
+    coldTasksLoading,
+    allMergedTasks,
     selectedTaskId,
     selectedTask,
     taskSessionIds,
@@ -501,6 +562,7 @@ export const useRemoteStore = defineStore('remote', () => {
     selectTask,
     applyTasksSnapshot,
     refreshTasks,
+    loadColdTasks,
     refreshHistory,
     ensureSession,
     newSession,

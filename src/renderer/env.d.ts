@@ -274,6 +274,15 @@ interface ElectronAPI {
   assistantMemorySave: (content: string) => Promise<{ path: string; content: string; count: number }>
   assistantMemoryOpenFile: () => Promise<string>
   assistantTasksList: () => Promise<import('@shared/assistantTasks').AssistantTasksSnapshot>
+  assistantTasksHistory: (opts?: {
+    query?: string
+    limit?: number
+    offset?: number
+  }) => Promise<{
+    total: number
+    hasMore: boolean
+    tasks: import('@shared/assistantTasks').AssistantTaskView[]
+  }>
   assistantTaskAction: (
     taskId: string,
     action: 'cancel' | 'reopen' | 'done' | 'stop_worker'
