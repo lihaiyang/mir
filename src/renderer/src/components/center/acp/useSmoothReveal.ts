@@ -9,7 +9,14 @@
  * 对真正流式的 Agent（每次追加几十字符以内，如 pi-acp）完全透明：小增量直接
  * 透传，不引入任何额外延迟。
  */
-import { onBeforeUnmount, ref, watch, type Ref } from 'vue'
+import { onBeforeUnmount, ref, watch, type InjectionKey, type Ref } from 'vue'
+
+/**
+ * 记录当前聊天视图进入/切入会话的时间戳（ms）。
+ * 子组件（ChatMessage）据此判断某条 agent 消息是否是在「进入当前视图之后」才新产生的，
+ * 从而做到：切入进行中的会话时不重播已有文本的打字机，但后续新到达的文本继续平滑展开。
+ */
+export const ACP_VIEW_ENTERED_AT_KEY: InjectionKey<Ref<number>> = Symbol('acp-view-entered-at')
 
 /** 一次追加超过这么多字符，就视为「整段到达」而非流式增量 */
 const BULK_JUMP = 48

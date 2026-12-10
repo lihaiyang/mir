@@ -1,5 +1,5 @@
 <template>
-  <div class="acp-chat">
+  <div ref="rootEl" class="acp-chat">
     <template v-if="session">
       <SessionHeader
         :session="session"
@@ -255,7 +255,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onActivated, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '../ui/Icon.vue'
 import EmptyPaneHint from './EmptyPaneHint.vue'
@@ -265,9 +265,14 @@ import PlanCard from './acp/PlanCard.vue'
 import PermissionCard from './acp/PermissionCard.vue'
 import ChatComposer from './acp/ChatComposer.vue'
 import SessionHeader from './acp/SessionHeader.vue'
+import { ACP_VIEW_ENTERED_AT_KEY } from './acp/useSmoothReveal'
 import { useAcpStore, type ChatItem, type NoticeChatItem } from '../../stores/acp'
 import { useProjectStore } from '../../stores/projects'
 import { useTabStore } from '../../stores/tabs'
+import { useRemoteStore, REMOTE_PROJECT_ID } from '../../stores/remote'
+import { useBrowserStore } from '../../stores/browser'
+import { useWebPageStore } from '../../stores/webPages'
+import { getActiveGlobalViewId } from '../../plugins/registries'
 import { openSettings } from '../../composables/useGlobalActions'
 import type { Tab } from '../../stores/tabs'
 import type { AcpAgentConfig, AcpPermissionRequest, AcpSessionMetrics } from '@shared/acp'
@@ -280,12 +285,16 @@ const { t } = useI18n()
 const acpStore = useAcpStore()
 const projectStore = useProjectStore()
 const tabStore = useTabStore()
+const remoteStore = useRemoteStore()
+const browserStore = useBrowserStore()
+const webPageStore = useWebPageStore()
 
 /** Only stick to the bottom while the user is within this distance of it. */
 const STICK_THRESHOLD_PX = 80
 /** 默认只渲染尾部最近 50 个展示块，点击「加载更早消息」按步长向前展开。 */
 const HISTORY_WINDOW_STEP = 50
 
+const rootEl = ref<HTMLElement | null>(null)
 const listEl = ref<HTMLElement | null>(null)
 const stick = ref(true)
 const showJump = ref(false)
@@ -295,6 +304,13 @@ const createError = ref('')
 const pickedAgentId = ref('')
 const composerSeed = ref<{ text: string; key: number } | null>(null)
 let seedCounter = 0
+
+/**
+ * 当前视图进入/切入会话的时间戳（ms）。
+ * 子 ChatMessage 据此跳过已存在消息的打字机重播，只对之后新到达的内容启用平滑展开。
+ */
+const viewEnteredAt = ref(Date.now())
+provide(ACP_VIEW_ENTERED_AT_KEY, viewEnteredAt)
 
 const sessionId = computed(() => props.tab.acpSessionId ?? '')
 
@@ -976,21 +992,85 @@ watch(loading, (value) => {
   if (!value && stick.value) scrollToBottom()
 })
 
-watch(sessionId, () => {
-  stick.value = true
-  showJump.value = false
-  visibleBlockCount.value = HISTORY_WINDOW_STEP
-  // 后台调度轮次默认折叠：切换会话时清掉上一个会话的展开状态，避免新会话里意外展开
-  stepGroupExpanded.value = {}
-  scrollToBottom()
+watch(
+  sessionId,
+  () => {
+    viewEnteredAt.value = Date.now()
+    stick.value = true
+    showJump.value = false
+    visibleBlockCount.value = HISTORY_WINDOW_STEP
+    // 后台调度轮次默认折叠：切换会话时清掉上一个会话的展开状态，避免新会话里意外展开
+    stepGroupExpanded.value = {}
+    scrollToBottom(true)
+  },
+  { flush: 'sync' }
+)
+
+watch(session, (next, prev) => {
+  if (!prev && next) {
+    viewEnteredAt.value = Date.now()
+    stick.value = true
+    showJump.value = false
+    scrollToBottom(true)
+  }
+})
+
+/**
+ * 判断当前聊天视图在 CenterPane 中是否实际可见：
+ * - Mir 助理页（REMOTE_PROJECT_ID）：由 CenterPane 的 `visibility: hidden` 切换显隐；
+ * - 普通项目 Tab：项目层用 `visibility: hidden`，Tab 层用 `v-show`（display: none）。
+ */
+const isViewVisible = computed(() => {
+  if (getActiveGlobalViewId()) return false
+  if (props.tab.projectId === REMOTE_PROJECT_ID) {
+    return remoteStore.active
+  }
+  const activeProject = projectStore.activeProject
+  if (!activeProject || props.tab.projectId !== activeProject.id) return false
+  const hasSelectedWebPage =
+    Boolean(webPageStore.selectedWebPageId) &&
+    webPageStore.webPages.some((w) => w.id === webPageStore.selectedWebPageId)
+  if (browserStore.active || remoteStore.active || hasSelectedWebPage) {
+    return false
+  }
+  const groups = tabStore.tabGroups[props.tab.projectId]
+  if (!groups) return false
+  for (const [gid, group] of Object.entries(groups)) {
+    if (group.tabs.some((tab) => tab.id === props.tab.id)) {
+      return tabStore.getGroupActiveTabId(props.tab.projectId, gid) === props.tab.id
+    }
+  }
+  return false
+})
+
+let wasViewVisible = isViewVisible.value
+
+function onViewBecomeVisible(): void {
+  viewEnteredAt.value = Date.now()
+  if (stick.value) scrollToBottom(true)
+}
+
+function handleVisibilityChange(visible: boolean): void {
+  if (!visible) {
+    wasViewVisible = false
+    return
+  }
+  if (wasViewVisible) return
+  wasViewVisible = true
+  onViewBecomeVisible()
+}
+
+watch(isViewVisible, (visible) => {
+  handleVisibilityChange(visible)
 })
 
 /**
  * 「平滑呈现」动画只改 DOM，不改变 store 里的 items，所以 scrollSignal 不会动。
  * 用 MutationObserver 观察列表内容增长，在吸底状态下继续跟随。
+ * 通过 watch(listEl) 绑定，避免挂载瞬间 session 尚未就绪导致 listEl 为 null 漏绑。
  */
-let scrollObserver: MutationObserver | null = null
 let scrollFrame = 0
+let scrollBottomFrame = 0
 
 function followContentGrowth(): void {
   if (expandingHistory || !stick.value || scrollFrame !== 0) return
@@ -1000,14 +1080,50 @@ function followContentGrowth(): void {
   })
 }
 
+watch(
+  listEl,
+  (el, _, onCleanup) => {
+    if (!el) return
+    const observer = new MutationObserver(followContentGrowth)
+    observer.observe(el, { childList: true, characterData: true, subtree: true })
+    onCleanup(() => {
+      observer.disconnect()
+    })
+  },
+  { flush: 'post' }
+)
+
+/**
+ * 兜底监测容器从不可见变为可见（例如 v-show 切换导致尺寸由 0 恢复为非 0 的场景）。
+ * 统一经由 handleVisibilityChange 去重，仅在曾观测到不可见之后再次变为可见时触发。
+ */
+watch(
+  rootEl,
+  (el, _, onCleanup) => {
+    if (!el || typeof IntersectionObserver === 'undefined') return
+    let observerSawHidden = false
+    const observer = new IntersectionObserver((entries) => {
+      const entry = entries[entries.length - 1]
+      if (!entry) return
+      if (!entry.isIntersecting) {
+        observerSawHidden = true
+        handleVisibilityChange(false)
+      } else if (observerSawHidden) {
+        observerSawHidden = false
+        if (isViewVisible.value) handleVisibilityChange(true)
+      }
+    })
+    observer.observe(el)
+    onCleanup(() => {
+      observer.disconnect()
+    })
+  },
+  { flush: 'post' }
+)
+
 onMounted(() => {
   acpStore.init().catch(() => undefined)
-  scrollToBottom()
-  const el = listEl.value
-  if (el) {
-    scrollObserver = new MutationObserver(followContentGrowth)
-    scrollObserver.observe(el, { childList: true, characterData: true, subtree: true })
-  }
+  scrollToBottom(true)
 })
 
 const liveNow = ref(Date.now())
@@ -1038,21 +1154,33 @@ onUnmounted(() => {
     window.clearInterval(liveTimer)
     liveTimer = null
   }
-  scrollObserver?.disconnect()
-  scrollObserver = null
   if (scrollFrame !== 0) cancelAnimationFrame(scrollFrame)
   scrollFrame = 0
+  if (scrollBottomFrame !== 0) cancelAnimationFrame(scrollBottomFrame)
+  scrollBottomFrame = 0
+})
+
+onDeactivated(() => {
+  handleVisibilityChange(false)
 })
 
 onActivated(() => {
-  if (stick.value) scrollToBottom()
+  if (isViewVisible.value) handleVisibilityChange(true)
 })
 
-function scrollToBottom(): void {
+function scrollToBottom(withRafFallback = false): void {
   void nextTick(() => {
     const el = listEl.value
-    if (!el) return
+    if (!el || !stick.value) return
     el.scrollTop = el.scrollHeight
+    if (!withRafFallback) return
+    if (scrollBottomFrame !== 0) cancelAnimationFrame(scrollBottomFrame)
+    scrollBottomFrame = requestAnimationFrame(() => {
+      scrollBottomFrame = 0
+      const current = listEl.value
+      if (!current || !stick.value) return
+      current.scrollTop = current.scrollHeight
+    })
   })
 }
 

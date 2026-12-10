@@ -100,7 +100,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, inject, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '../../ui/Icon.vue'
 import { useTabStore } from '../../../stores/tabs'
@@ -108,7 +108,7 @@ import { useProjectStore } from '../../../stores/projects'
 import { useAcpStore } from '../../../stores/acp'
 import type { ChatItem } from '../../../stores/acp'
 import { renderChatMarkdown } from '../../../utils/markdown'
-import { useSmoothReveal } from './useSmoothReveal'
+import { ACP_VIEW_ENTERED_AT_KEY, useSmoothReveal } from './useSmoothReveal'
 
 const props = defineProps<{ item: ChatItem; showAgentDuration?: boolean }>()
 
@@ -200,18 +200,35 @@ const smoothEnabled = computed(
   () => props.item.kind === 'agent' && props.item.replay !== true && acpStore.config.smoothStreaming === true
 )
 
+const viewEnteredAt = inject(ACP_VIEW_ENTERED_AT_KEY, null)
+
 /**
- * 只有「本次回合刚产生」的消息才在挂载时补跑展开动画：
- * - `streaming` 说明还在写；`at` 在 2s 内兜住 prompt-end 抢先到达的情况。
- * - 历史回放 / 切换 Tab 重挂载的旧消息不会重播动画。
+ * 只有「进入当前视图之后才新产生」的消息才在挂载时补跑展开动画：
+ * - `isCreatedAfterViewEntered` 避免切入进行中的会话时把已有 streaming 文本从头重播一遍；
+ * - `streaming` 说明还在写；`at` 在 2s 内兜住 prompt-end 抢先到达的情况；
+ * - 历史回放 / 切换 Tab 重挂载的旧消息不会重播动画；
+ * - 即使 `revealOnMount` 为 false，后续新到达的 chunk 仍会由 `useSmoothReveal` 的 `watch(fullText)` 正常平滑展开。
  */
+const isCreatedAfterViewEntered =
+  viewEnteredAt === null ? true : props.item.at > viewEnteredAt.value
 const revealOnMount =
   props.item.kind === 'agent' &&
   props.item.replay !== true &&
+  isCreatedAfterViewEntered &&
   (props.item.streaming || Date.now() - props.item.at < 2000)
-const { shown: revealedText } = useSmoothReveal(fullAgentText, smoothEnabled, {
+const { shown: revealedText, finish: finishReveal } = useSmoothReveal(fullAgentText, smoothEnabled, {
   animateFirst: revealOnMount
 })
+
+// 当容器从隐藏切回可见时（viewEnteredAt 更新），如果当前消息正处于后台未播完的平滑展开状态，
+// 立即跳过剩余旧动画直接显示最新全文，避免切回来还看到滞后的旧进度；后续新到的 chunk 仍正常打字机展开。
+if (viewEnteredAt !== null) {
+  watch(viewEnteredAt, () => {
+    if (revealedText.value.length < fullAgentText.value.length) {
+      finishReveal()
+    }
+  })
+}
 
 const agentText = computed(() => {
   if (props.item.kind !== 'agent') return ''
