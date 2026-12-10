@@ -250,10 +250,27 @@ const glyph = computed(() => {
 
 /**
  * 圆点形状按**具体状态**区分（不只按语义色），保证同一语义色下的子状态也能区分：
- * 实心圆 = 进行中/已完成，空心环 = 空闲/未开始/取消，圆角方块 = 等你处理，
- * 菱形 = 异常，环形 = 重试中。
+ * 实心圆 = 进行中 / 已完成，空心环 = 空闲 / 未开始 / 重试中，
+ * 圆角方块 = 待你确认（审批），实心三角 = 待你拍板（决策），
+ * 菱形 = 异常，短横 = 已取消。
+ *
+ * 「待你处理」三种 kind 必须**只靠圆点就能分开**：窄行（≤200px）会隐去形状图标，
+ * 那时 question / approval / decision 分别退化为 环 / 方块 / 三角。
  */
 const dotShape = computed(() => {
+  // 「待你处理」三种 kind 必须在**只有圆点时**也能区分（窄侧栏会隐去图标）
+  if (props.kind === 'task' && props.status === 'blocked') {
+    switch (props.attentionKind) {
+      case 'question':
+        return 'ring'
+      case 'approval':
+        return 'square'
+      case 'decision':
+        return 'triangle'
+      default:
+        return 'square'
+    }
+  }
   switch (props.status) {
     case 'running':
     case 'working':
@@ -262,7 +279,6 @@ const dotShape = computed(() => {
     case 'retrying':
       return 'ring'
     case 'waiting_permission':
-    case 'blocked':
       return 'square'
     case 'error':
     case 'failed':
@@ -280,10 +296,14 @@ const showDot = computed(() => statusStyle.value === 'dotText' || statusStyle.va
 /**
  * 三档都带形状图标：bar 档行内也是「小圆点 + 形状图标」，这样
  * retrying / waiting_permission / 提问 / 审批 / 决策 不靠 tooltip 也能区分。
- * dotText 档的 inactive 只留空心圆点（否则「○ ○ 空闲」两个环互相打架）。
+ * dotText / bar 档的 inactive 只留空心圆点（否则「○ ○ 空闲」两个环互相打架）。
  */
 const showIcon = computed(
-  () => !(statusStyle.value === 'dotText' && tone.value === 'inactive')
+  () =>
+    !(
+      (statusStyle.value === 'dotText' || statusStyle.value === 'bar') &&
+      tone.value === 'inactive'
+    )
 )
 const showText = computed(() => statusStyle.value !== 'bar' && props.withText && Boolean(text.value))
 
@@ -412,6 +432,12 @@ const tooltip = computed(() => props.title?.trim() || label.value || undefined)
   border-radius: 2px;
 }
 
+/* 待你拍板：实心三角（与「异常」的菱形、审批的方块在 9px 下也能分辨） */
+.sb-dot--triangle {
+  background: currentColor;
+  clip-path: polygon(50% 6%, 97% 94%, 3% 94%);
+}
+
 /* 已取消：短横条 */
 .sb-dot--dash {
   background: currentColor;
@@ -427,24 +453,31 @@ const tooltip = computed(() => props.title?.trim() || label.value || undefined)
 
 .sb-txt {
   /* 英文长文案（如 Needs action）不撑破 200px 侧栏；空间不足时先省略文字 */
-  max-width: 88px;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  /* 随容器收缩：徽章最多只占行内约 18%（cqw 由父级 .session-item-top 提供），
+     避免固定 88px 上限把标题挤到换行 */
+  max-width: min(88px, 18cqw);
   font-size: var(--text-2xs);
   letter-spacing: 0.01em;
   /*
-   * 缺陷修复：本分支首次把 --text-danger/--text-warning 当**文字色**用，
-   * 亮色下对比度只有 3.0–3.9（AA 需 4.5）。语义色只留给圆点/图标/色条，
-   * 文字改为中性可读色（实测全主题最小 6.68）。
+   * 语义色只留给圆点 / 图标 / 左侧色条；文字用中性色。
+   * 本分支首次把 --text-danger/--text-warning 当文字色用，亮色下对比度只有
+   * 3.0–3.9（AA 正文需 4.5）。改用 --text-primary 后，6 套预设 × 2 档 × 5 语义
+   * 共 60 格渲染实测最小 6.08（见提交说明）。
    */
   color: var(--text-primary);
 }
 
-/* dotText 档文字压在行背景上，用次级中性色即可（全主题最小 5.42） */
+/*
+ * dotText 档文字直接压在行背景上，同样用 --text-primary：
+ * 曾试过 --text-secondary（层次更柔和），但 everforest 这类低对比预设在
+ * hover 行背景上只有 4.23（<4.5）；换 primary 后该档 6 预设实测最小 7.41。
+ */
 .sb--dotText .sb-txt {
-  color: var(--text-secondary);
+  color: var(--text-primary);
 }
 
 .sb--xs .sb-txt {
@@ -497,19 +530,14 @@ const tooltip = computed(() => props.title?.trim() || label.value || undefined)
   }
 }
 /* -------------------------------------------------------------------------- */
-/* 极窄行优雅降级                                                              */
+/* 窄行优雅降级                                                                */
 /*                                                                             */
 /* 容器由父级 `.session-item-top`（container-type: inline-size）提供。目标是     */
 /* 「标题永远优先」：空间不够时状态先让位，绝不把标题压到换行。                  */
-/*   1) ≤205px：去掉文字，只留形状图标（dotText/bar 还带圆点），胶囊同时去掉      */
-/*      底色与内边距，避免一条彩色小块白占宽度；                                */
-/*   2) ≤120px：连图标也去掉，只留圆点（形状差异仍在）。                         */
-/* 语义始终由「形状 + 颜色 + 原生 title」三重传达。                              */
-/*                                                                             */
-/* 注意：容器查询不提升特异性，所以这一段必须位于全部基础规则之后，否则会被     */
-/* 后面的 `.sb` / `.sb--capsule` 覆盖（首次实测就踩到了这个坑）。                */
-/* -------------------------------------------------------------------------- */
-@container (max-width: 205px) {
+/* ≤260px 行宽（约 ≤290px 侧栏）：隐去文字，胶囊只剩 10px 形状图标、              */
+/* dotText/bar 只剩形状圆点 —— 实测这一档下只要带文字（哪怕截断）就会把         */
+/* 长标题顶成两行（例：268 侧栏「已完成任务（实心圆 + 对勾）」只剩 16.65px 余量）。*/
+@container (max-width: 260px) {
   .sb-txt {
     display: none;
   }
@@ -524,12 +552,15 @@ const tooltip = computed(() => props.title?.trim() || label.value || undefined)
     padding: 0;
     background: transparent;
   }
+}
 
-  /*
-   * dotText / bar 保留圆点、去掉图标：200px 下连「圆点 + 图标」的 18–23px 都会
-   * 把长标题挤成两行（实测），所以这里退到只留圆点。形状差异（实心圆 / 空心环 /
-   * 圆角方块 / 菱形 / 短横）仍在，语义还可由原生 title 兜底。
-   */
+/*
+ * 更窄一档（≤200px 行宽 ≈ 200px 侧栏）才连形状图标也去掉：
+ * 这一档下行内只剩约 130px 给标题，连「圆点 + 图标」的 18–23px 都会把长标题
+ * 从 1 行顶成 2 行（实测）。此时语义靠圆点形状（实心圆 / 空心环 / 圆角方块 /
+ * 三角 / 菱形 / 短横）+ 原生 title 传达，三种「待你处理」仍可区分。
+ */
+@container (max-width: 200px) {
   .sb.sb--dotText .sb-ico,
   .sb.sb--bar .sb-ico {
     display: none;

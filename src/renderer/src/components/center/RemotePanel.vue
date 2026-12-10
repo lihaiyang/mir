@@ -908,8 +908,8 @@ const searchInputRef = ref<HTMLInputElement | null>(null)
 const hasSearchQuery = computed(() => searchQuery.value.trim().length > 0)
 /** 头部是否显示「进行中/已归档」tab（否则显示内联搜索框） */
 const headShowsTabs = computed(() => !searchExpanded.value || sectionTab.value === 'schedules')
-/** 最小侧栏宽（200px）下压缩行内留白，把宽度让给标题 */
-const narrowSidebar = computed(() => layout.remoteSidebarWidth <= 220)
+/** 窄侧栏（≤300px）压缩行内留白，把宽度让给标题（268 默认宽也在其中） */
+const narrowSidebar = computed(() => layout.remoteSidebarWidth <= 300)
 let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null
 let pollTimer: ReturnType<typeof setInterval> | null = null
 let nowTickTimer: ReturnType<typeof setInterval> | null = null
@@ -2031,8 +2031,8 @@ onUnmounted(() => {
 }
 
 /*
- * 窄侧栏（拖到 ≤220px）压缩行内留白，把省下来的宽度全部让给标题。
- * 只改左右内边距、不碰行高与字号，视觉上仅是列表更贴边一点。
+ * 窄侧栏（≤300px）压缩行内留白，把省下来的宽度全部让给标题。
+ * 只改左右内边距与间距、不碰行高与字号，视觉上仅是列表更贴边一点。
  */
 .ss--narrow .session-item {
   padding-left: 4px;
@@ -2669,39 +2669,23 @@ onUnmounted(() => {
 }
 
 /* -------------------------------------------------------------------------- */
-/* 任务行带「阶段 / 进度」标签时的降级                                          */
+/* 任务行带「阶段 / 进度」标签时的降级（全宽度生效）                             */
 /*                                                                             */
-/* 这类行里状态徽章 + 标签会一起挤压标题：状态只保留形状图标（文字交给           */
-/* tooltip），保证标题不被状态徽章挤到换行。                                    */
+/* 任务行进阶：目标 + 阶段标签 + 进度 + 队列文案，标题本就没有余量。实测         */
+/* 480px 侧栏下「核查状态徽章在极窄侧栏下的紧凑度并补充单元测试覆盖矩阵」这种     */
+/* 324px 长标题，徽章只要带文字（含 88px 截断）就会把它顶成两行；268px 下         */
+/* 「已完成任务（实心圆 + 对勾）」只剩 16.65px 余量。因此这类行里状态**只保留     */
+/* 形状图标**（文字交给原生 title 与任务详情页），三档都不隐图标（bar 档同样）。  */
 /*                                                                             */
-/* 放在样式末尾：容器查询不提升特异性，靠后才会覆盖前面的基础规则。              */
+/* 放在样式末尾：容器查询/`:has()` 都不提升特异性，靠后才会覆盖前面的基础规则。   */
 /* -------------------------------------------------------------------------- */
-@container (min-width: 206px) and (max-width: 250px) {
-  /* 只隐去形状图标、保留文字（文字是最强的可读信息），省出 10~13px 让给标题 */
-  .session-item-top:has(.task-stage-tag) :deep(.sb-ico) {
+@container (max-width: 460px) {
+  .session-item-top:has(.task-stage-tag) :deep(.sb-txt) {
     display: none;
   }
 
   .session-item-top:has(.task-stage-tag) .sb {
     min-width: 0;
-    gap: 2px;
-  }
-
-  .session-item-top:has(.task-stage-tag) .sb--capsule {
-    padding: 0 4px;
-  }
-
-  /* 行里同时有「阶段 + 进度」两个标签时更挤：连文字也让位，只留形状图标 */
-  .session-item-top:has(.task-progress-tag) :deep(.sb-txt) {
-    display: none;
-  }
-
-  .session-item-top:has(.task-progress-tag) :deep(.sb-ico) {
-    display: inline-block;
-  }
-
-  .session-item-top:has(.task-progress-tag) .sb--capsule {
-    padding: 0 5px;
   }
 }
 </style>
