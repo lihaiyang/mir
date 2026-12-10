@@ -336,11 +336,25 @@ interface ConfigDraft {
   defaultWorkingDirectory: string
 }
 
+const props = withDefaults(
+  defineProps<{
+    initialSubTab?: SubTabId
+  }>(),
+  {}
+)
+
 const { t } = useI18n()
 const acpStore = useAcpStore()
 
 type SubTabId = 'general' | 'harness' | 'agents' | 'mcp' | 'runtime'
-const activeSubTab = ref<SubTabId>('general')
+const activeSubTab = ref<SubTabId>(props.initialSubTab ?? 'general')
+
+watch(
+  () => props.initialSubTab,
+  (next) => {
+    if (next) activeSubTab.value = next
+  }
+)
 const subTabs = computed<Array<{ id: SubTabId; label: string; badge?: number }>>(() => [
   { id: 'general', label: t('acp.settings.tabGeneral', 'General') },
   { id: 'harness', label: 'MIR Harness' },
