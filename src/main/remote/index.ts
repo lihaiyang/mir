@@ -5,6 +5,8 @@ import { BrowserWindow, ipcMain } from 'electron'
 import type {
   FeishuBotConfigInput,
   FeishuBotStatusView,
+  FeishuOAuthQrInput,
+  FeishuOAuthQrStartResult,
   QqBotStatusView,
   RemoteConfig,
   RemoteEvent,
@@ -15,6 +17,7 @@ import type {
 } from '../../shared/remote'
 import {
   archiveRemoteSession,
+  cancelFeishuOAuthQr,
   clearFeishuBotConfig,
   createNewRemoteSession,
   deleteRemoteSession,
@@ -31,6 +34,7 @@ import {
   setRemoteEventSink,
   shutdownRemoteGateway,
   startFeishuBot,
+  startFeishuOAuthQr,
   startQqBotLogin,
   startWebTunnel,
   startWechatClaw,
@@ -70,6 +74,11 @@ export function registerRemoteIpc(): void {
   ipcMain.handle('remote:feishu-start', (): Promise<FeishuBotStatusView> => startFeishuBot())
   ipcMain.handle('remote:feishu-stop', (): FeishuBotStatusView => stopFeishuBot())
   ipcMain.handle('remote:feishu-clear', (): Promise<FeishuBotStatusView> => clearFeishuBotConfig())
+  ipcMain.handle(
+    'remote:feishu-oauth-qr-start',
+    (_e, input?: FeishuOAuthQrInput): Promise<FeishuOAuthQrStartResult> => startFeishuOAuthQr(input)
+  )
+  ipcMain.handle('remote:feishu-oauth-qr-cancel', (): void => cancelFeishuOAuthQr())
   ipcMain.handle(
     'remote:wechat-qr-login',
     (_e, opts?: { baseUrl?: string; botType?: string }): Promise<WechatClawStatusView> =>

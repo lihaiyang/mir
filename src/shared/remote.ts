@@ -47,6 +47,27 @@ export interface FeishuBotConfigInput {
   requireMentionInGroup: boolean
 }
 
+export interface FeishuOAuthQrInput {
+  appId?: string
+  appSecret?: string
+  domain?: FeishuDomain
+}
+
+export interface FeishuOAuthQrStartResult {
+  qr: string
+  authorizeUrl: string
+  redirectUri: string
+  state: string
+  expiresInMs: number
+}
+
+export interface FeishuOAuthResult {
+  ok: boolean
+  openId?: string
+  name?: string
+  error?: string
+}
+
 export interface FeishuBotStatusView {
   enabled: boolean
   configured: boolean
@@ -159,6 +180,7 @@ export interface WebTunnelStatusView {
 export type RemoteEvent =
   | { type: 'qq-status'; status: QqBotStatusView }
   | { type: 'feishu-status'; status: FeishuBotStatusView }
+  | { type: 'feishu-oauth-result'; result: FeishuOAuthResult }
   | { type: 'wechat-status'; status: WechatClawStatusView }
   | { type: 'web-status'; status: WebTunnelStatusView }
   | { type: 'config-updated'; config: RemoteConfig }

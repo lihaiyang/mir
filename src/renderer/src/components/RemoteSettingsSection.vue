@@ -170,7 +170,32 @@
           <h3 class="remote-title">{{ t('remote.feishuTitle') }}</h3>
           <p class="remote-desc">{{ t('remote.feishuDesc') }}</p>
         </div>
-        <span class="remote-badge" :class="feishuBadgeClass">{{ feishuBadgeText }}</span>
+        <div class="feishu-header-right">
+          <button
+            type="button"
+            class="btn-secondary btn-compact"
+            @click="feishuWizardOpen = !feishuWizardOpen"
+          >
+            {{ feishuWizardOpen ? t('remote.feishuWizardHide') : t('remote.feishuWizardToggle') }}
+          </button>
+          <span class="remote-badge" :class="feishuBadgeClass">{{ feishuBadgeText }}</span>
+        </div>
+      </div>
+
+      <div v-if="feishuWizardOpen" class="feishu-wizard-box">
+        <div class="feishu-wizard-actions">
+          <button type="button" class="btn-secondary btn-compact" @click="openFeishuConsole">
+            {{ t('remote.feishuWizardOpenConsole') }}
+          </button>
+          <button type="button" class="btn-secondary btn-compact" @click="copyFeishuPermissions">
+            {{ feishuPermsCopied ? t('remote.feishuWizardCopied') : t('remote.feishuWizardCopyPerms') }}
+          </button>
+        </div>
+        <ol class="feishu-wizard-steps">
+          <li>{{ t('remote.feishuWizardStep1') }}</li>
+          <li>{{ t('remote.feishuWizardStep2') }}</li>
+          <li>{{ t('remote.feishuWizardStep3') }}</li>
+        </ol>
       </div>
 
       <div class="channel-form">
@@ -202,17 +227,50 @@
               autocomplete="new-password"
             />
           </label>
-          <label class="channel-field">
+          <div class="channel-field">
             <span class="info-label">{{ t('remote.feishuAllowFrom') }}</span>
-            <input
-              v-model="feishuForm.allowFromText"
-              type="text"
-              class="channel-input"
-              placeholder="ou_xxx, oc_xxx"
-              autocomplete="off"
-            />
-          </label>
+            <div class="feishu-allow-row">
+              <input
+                v-model="feishuForm.allowFromText"
+                type="text"
+                class="channel-input"
+                placeholder="ou_xxx, oc_xxx"
+                autocomplete="off"
+              />
+              <button
+                type="button"
+                class="btn-secondary btn-compact feishu-scan-btn"
+                :disabled="busy || feishuOAuthLoading"
+                @click="startFeishuOAuthQr"
+              >
+                {{ t('remote.feishuScanOpenId') }}
+              </button>
+            </div>
+          </div>
         </div>
+
+        <div v-if="feishuOAuthQr" class="feishu-oauth-box">
+          <img :src="feishuOAuthQr.qr" alt="Feishu OAuth QR" class="feishu-oauth-qr" />
+          <div class="feishu-oauth-info">
+            <div class="feishu-oauth-title">{{ t('remote.feishuOAuthTitle') }}</div>
+            <p class="feishu-oauth-tip">{{ t('remote.feishuOAuthRedirectTip') }}</p>
+            <div class="feishu-oauth-redirect-row">
+              <code class="feishu-oauth-code">{{ feishuOAuthQr.redirectUri }}</code>
+              <button type="button" class="btn-secondary btn-compact" @click="copyFeishuRedirectUri">
+                {{ feishuRedirectCopied ? t('remote.feishuWizardCopied') : t('remote.feishuOAuthCopyRedirect') }}
+              </button>
+            </div>
+            <div class="feishu-oauth-actions">
+              <button type="button" class="btn-secondary btn-compact" @click="cancelFeishuOAuthQr">
+                {{ t('remote.feishuOAuthCancel') }}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <p v-if="feishuOAuthSuccessMsg" class="qr-status-msg feishu-oauth-success" style="text-align: left">
+          {{ feishuOAuthSuccessMsg }}
+        </p>
 
         <label class="channel-check">
           <input v-model="feishuForm.requireMentionInGroup" type="checkbox" />
@@ -533,6 +591,7 @@ import {
   DEFAULT_REMOTE_CONFIG,
   type FeishuBotStatusView,
   type FeishuDomain,
+  type FeishuOAuthQrStartResult,
   type QqBotStatusView,
   type RemoteConfig,
   type WebTunnelStatusView,
@@ -545,6 +604,12 @@ const busy = ref(false)
 const copiedWeb = ref(false)
 const wechatManualOpen = ref(false)
 const feishuLocalError = ref('')
+const feishuWizardOpen = ref(false)
+const feishuPermsCopied = ref(false)
+const feishuRedirectCopied = ref(false)
+const feishuOAuthLoading = ref(false)
+const feishuOAuthQr = ref<FeishuOAuthQrStartResult | null>(null)
+const feishuOAuthSuccessMsg = ref('')
 const wechatFormError = ref('')
 const config = ref<RemoteConfig>({ ...DEFAULT_REMOTE_CONFIG })
 const agentChoices = ref<AcpAgentConfig[]>([...DEFAULT_ACP_AGENTS])
@@ -864,12 +929,93 @@ async function stopFeishu(): Promise<void> {
 async function clearFeishu(): Promise<void> {
   busy.value = true
   feishuLocalError.value = ''
+  feishuOAuthSuccessMsg.value = ''
   try {
+    await cancelFeishuOAuthQr()
     feishu.value = await window.electronAPI.remoteFeishuClear()
     feishuForm.appSecret = ''
     syncFeishuForm(feishu.value)
   } finally {
     busy.value = false
+  }
+}
+
+const FEISHU_MIN_PERMISSIONS_JSON = JSON.stringify(
+  {
+    scopes: {
+      tenant: [
+        'im:message',
+        'im:message:send_as_bot',
+        'im:message.p2p_msg:readonly',
+        'im:message.group_at_msg:readonly',
+        'im:chat:readonly',
+        'contact:user.base:readonly'
+      ],
+      user: []
+    }
+  },
+  null,
+  2
+)
+
+function openFeishuConsole(): void {
+  const url =
+    feishuForm.domain === 'lark'
+      ? 'https://open.larksuite.com/app'
+      : 'https://open.feishu.cn/app'
+  void window.electronAPI.openExternal(url)
+}
+
+async function copyFeishuPermissions(): Promise<void> {
+  await navigator.clipboard.writeText(FEISHU_MIN_PERMISSIONS_JSON)
+  feishuPermsCopied.value = true
+  setTimeout(() => {
+    feishuPermsCopied.value = false
+  }, 1800)
+}
+
+async function copyFeishuRedirectUri(): Promise<void> {
+  if (!feishuOAuthQr.value) return
+  await navigator.clipboard.writeText(feishuOAuthQr.value.redirectUri)
+  feishuRedirectCopied.value = true
+  setTimeout(() => {
+    feishuRedirectCopied.value = false
+  }, 1800)
+}
+
+async function startFeishuOAuthQr(): Promise<void> {
+  feishuLocalError.value = ''
+  feishuOAuthSuccessMsg.value = ''
+  const appId = feishuForm.appId.trim()
+  const appSecret = feishuForm.appSecret.trim()
+  if ((!appId || (!appSecret && !feishu.value.hasSecret)) && !feishu.value.configured) {
+    feishuLocalError.value = t('remote.feishuOAuthNeedCreds')
+    return
+  }
+  feishuOAuthLoading.value = true
+  try {
+    feishuOAuthQr.value = await window.electronAPI.remoteFeishuOAuthQrStart({
+      domain: feishuForm.domain,
+      appId: appId || undefined,
+      appSecret: appSecret || undefined
+    })
+  } catch (err) {
+    feishuLocalError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    feishuOAuthLoading.value = false
+  }
+}
+
+async function cancelFeishuOAuthQr(): Promise<void> {
+  feishuOAuthQr.value = null
+  await window.electronAPI.remoteFeishuOAuthQrCancel().catch(() => {})
+}
+
+function appendFeishuAllowFrom(openId: string): void {
+  const list = parseAllowFrom(feishuForm.allowFromText)
+  if (!list.includes(openId)) {
+    list.push(openId)
+    feishuForm.allowFromText = list.join(', ')
   }
 }
 
@@ -956,6 +1102,16 @@ onMounted(() => {
   disposeEvent = window.electronAPI.onRemoteEvent((event) => {
     if (event.type === 'qq-status') qq.value = event.status
     else if (event.type === 'feishu-status') feishu.value = event.status
+    else if (event.type === 'feishu-oauth-result') {
+      feishuOAuthQr.value = null
+      if (event.result.ok && event.result.openId) {
+        appendFeishuAllowFrom(event.result.openId)
+        feishuLocalError.value = ''
+        feishuOAuthSuccessMsg.value = t('remote.feishuOAuthSuccess', { id: event.result.openId })
+      } else if (event.result.error) {
+        feishuLocalError.value = event.result.error
+      }
+    }
     else if (event.type === 'wechat-status') wechat.value = event.status
     else if (event.type === 'web-status') web.value = event.status
     else if (event.type === 'config-updated') config.value = event.config
@@ -963,6 +1119,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  void window.electronAPI.remoteFeishuOAuthQrCancel().catch(() => {})
   disposeEvent?.()
   disposeEvent = null
 })
@@ -973,6 +1130,122 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+.feishu-header-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.btn-compact {
+  padding: 4px 10px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.feishu-wizard-box {
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(128, 128, 128, 0.06);
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+}
+
+.feishu-wizard-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.feishu-wizard-steps {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.feishu-allow-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.feishu-allow-row .channel-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.feishu-scan-btn {
+  flex-shrink: 0;
+}
+
+.feishu-oauth-box {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(128, 128, 128, 0.06);
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.1));
+}
+
+.feishu-oauth-qr {
+  width: 132px;
+  height: 132px;
+  border-radius: 6px;
+  background: #fff;
+  padding: 6px;
+  flex-shrink: 0;
+}
+
+.feishu-oauth-info {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.feishu-oauth-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.feishu-oauth-tip {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.feishu-oauth-redirect-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.feishu-oauth-code {
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(128, 128, 128, 0.14);
+  color: var(--text-primary);
+  word-break: break-all;
+}
+
+.feishu-oauth-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.feishu-oauth-success {
+  color: var(--text-success);
 }
 
 .remote-card {

@@ -9,9 +9,19 @@
  *    - 支持大包分片（sum/seq/message_id）重组
  * 3. 支持 tenant_access_token 自动获取与缓存刷新，支持私聊与群聊 @ 过滤、allowFrom 白名单。
  */
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
+import { createServer, type Server, type IncomingMessage, type ServerResponse } from 'node:http'
+import QRCode from 'qrcode'
 import { WebSocket } from 'ws'
-import type { FeishuBotConfigInput, FeishuBotStatusView, FeishuDomain, FeishuPhase } from '../../shared/remote'
+import type {
+  FeishuBotConfigInput,
+  FeishuBotStatusView,
+  FeishuDomain,
+  FeishuOAuthQrInput,
+  FeishuOAuthQrStartResult,
+  FeishuOAuthResult,
+  FeishuPhase
+} from '../../shared/remote'
 
 const FEISHU_OPEN_BASE = 'https://open.feishu.cn'
 const LARK_OPEN_BASE = 'https://open.larksuite.com'
@@ -21,6 +31,7 @@ const DEFAULT_PING_INTERVAL_MS = 120_000
 const DEFAULT_RECONNECT_INTERVAL_MS = 10_000
 const RECONNECT_MAX_INTERVAL_MS = 60_000
 const DEFAULT_RECONNECT_NONCE_MS = 10_000
+const OAUTH_TIMEOUT_MS = 180_000
 
 export interface FeishuBotCreds {
   version: 1
@@ -52,6 +63,7 @@ export interface FeishuBotServiceOptions {
   saveCreds: (creds: FeishuBotCreds | null) => void
   onStatusChange: (status: FeishuBotStatusView) => void
   onInboundMessage: (msg: FeishuInboundMessage) => Promise<void>
+  onOAuthResult?: (result: FeishuOAuthResult) => void
 }
 
 interface WsHeader {
@@ -103,6 +115,15 @@ function domainBase(domain: FeishuDomain): string {
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
+}
+
+function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
 }
 
 function normalizeAllowList(list?: string[]): string[] {
@@ -413,6 +434,15 @@ export class FeishuBotService {
   private lastPeer: FeishuPeer | null = null
   private seenMessages = new Set<string>()
   private chunkCache = new Map<string, { parts: Array<Uint8Array | undefined>; createdAt: number }>()
+  private oauthSession: {
+    server: Server
+    timeout: ReturnType<typeof setTimeout>
+    state: string
+    appId: string
+    appSecret: string
+    domain: FeishuDomain
+    redirectUri: string
+  } | null = null
 
   constructor(opts: FeishuBotServiceOptions) {
     this.opts = opts
@@ -577,7 +607,263 @@ export class FeishuBotService {
   }
 
   shutdown(): void {
+    this.cancelOAuthQr()
     this.stopInternal(true)
+  }
+
+  async startOAuthQr(input?: FeishuOAuthQrInput): Promise<FeishuOAuthQrStartResult> {
+    this.cancelOAuthQr()
+
+    const saved = this.creds ?? this.opts.loadCreds()
+    const appId = (input?.appId ?? '').trim() || saved?.appId || ''
+    const appSecret = (input?.appSecret ?? '').trim() || saved?.appSecret || ''
+    const domain: FeishuDomain =
+      input?.domain === 'lark' || input?.domain === 'feishu'
+        ? input.domain
+        : (saved?.domain ?? 'feishu')
+
+    if (!appId || !appSecret) {
+      throw new Error('请先填写或保存飞书应用的 App ID 与 App Secret')
+    }
+
+    const state = randomBytes(16).toString('hex')
+    const server = createServer((req, res) => {
+      void this.handleOAuthCallback(req, res)
+    })
+
+    let redirectUri = ''
+    let authorizeUrl = ''
+    let qr = ''
+    try {
+      const port = await new Promise<number>((resolve, reject) => {
+        const onErr = (err: Error) => {
+          server.removeListener('listening', onListening)
+          reject(err)
+        }
+        const onListening = () => {
+          server.removeListener('error', onErr)
+          const addr = server.address()
+          if (!addr || typeof addr === 'string') {
+            reject(new Error('无法获取本地 OAuth 回调端口'))
+            return
+          }
+          resolve(addr.port)
+        }
+        server.once('error', onErr)
+        server.once('listening', onListening)
+        server.listen(0, '127.0.0.1')
+      })
+
+      redirectUri = `http://127.0.0.1:${port}/feishu/oauth/callback`
+      authorizeUrl = `${domainBase(domain)}/open-apis/authen/v1/authorize?app_id=${encodeURIComponent(appId)}&redirect_uri=${encodeURIComponent(redirectUri)}&state=${encodeURIComponent(state)}`
+      qr = await QRCode.toDataURL(authorizeUrl, { width: 256, margin: 2 })
+    } catch (err) {
+      try {
+        server.close()
+      } catch {
+        // ignore
+      }
+      throw err
+    }
+
+    const timeout = setTimeout(() => {
+      const current = this.oauthSession
+      if (!current || current.state !== state) return
+      this.cancelOAuthQr()
+      this.opts.onOAuthResult?.({ ok: false, error: '扫码授权超时（3 分钟），请重新生成二维码' })
+    }, OAUTH_TIMEOUT_MS)
+
+    this.oauthSession = {
+      server,
+      timeout,
+      state,
+      appId,
+      appSecret,
+      domain,
+      redirectUri
+    }
+
+    return {
+      qr,
+      authorizeUrl,
+      redirectUri,
+      state,
+      expiresInMs: OAUTH_TIMEOUT_MS
+    }
+  }
+
+  cancelOAuthQr(): void {
+    const sess = this.oauthSession
+    if (!sess) return
+    this.oauthSession = null
+    clearTimeout(sess.timeout)
+    try {
+      sess.server.close()
+    } catch {
+      // ignore
+    }
+  }
+
+  private sendOAuthHtml(res: ServerResponse, statusCode: number, title: string, bodyHtml: string): void {
+    const safeTitle = escapeHtml(title)
+    const html = `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>${safeTitle}</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f1115; color: #f3f4f6; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 24px; box-sizing: border-box; }
+  .card { max-width: 420px; width: 100%; background: #181b22; border: 1px solid rgba(255,255,255,0.1); border-radius: 12px; padding: 24px; text-align: center; }
+  h1 { font-size: 18px; margin: 0 0 10px; }
+  p { font-size: 14px; line-height: 1.6; color: #9ca3af; margin: 0; }
+  code { display: inline-block; margin-top: 10px; padding: 4px 10px; border-radius: 6px; background: rgba(255,255,255,0.08); color: #e5e7eb; font-size: 13px; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>${safeTitle}</h1>
+    ${bodyHtml}
+  </div>
+</body>
+</html>`
+    res.writeHead(statusCode, { 'Content-Type': 'text/html; charset=utf-8' })
+    res.end(html)
+  }
+
+  private async handleOAuthCallback(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const sess = this.oauthSession
+    if (!sess) {
+      this.sendOAuthHtml(res, 410, '授权会话已关闭', '<p>请返回 MIR 重新发起扫码获取。</p>')
+      return
+    }
+    const rawUrl = req.url || '/'
+    const parsed = new URL(rawUrl, sess.redirectUri)
+    if (parsed.pathname !== '/feishu/oauth/callback') {
+      res.writeHead(404)
+      res.end('Not Found')
+      return
+    }
+
+    const errParam = parsed.searchParams.get('error')
+    const code = parsed.searchParams.get('code') || ''
+    const state = parsed.searchParams.get('state') || ''
+
+    if (errParam) {
+      this.cancelOAuthQr()
+      const msg = `飞书授权已取消或失败：${errParam}`
+      this.opts.onOAuthResult?.({ ok: false, error: msg })
+      this.sendOAuthHtml(res, 400, '授权失败', `<p>${escapeHtml(msg)}</p>`)
+      return
+    }
+
+    if (!code || state !== sess.state) {
+      this.cancelOAuthQr()
+      const msg = '无效的 OAuth 回调参数（state 不匹配或缺少 code）'
+      this.opts.onOAuthResult?.({ ok: false, error: msg })
+      this.sendOAuthHtml(res, 400, '授权校验失败', `<p>${escapeHtml(msg)}</p>`)
+      return
+    }
+
+    const { appId, appSecret, domain } = sess
+    this.cancelOAuthQr()
+
+    try {
+      const user = await this.exchangeOAuthCode(domain, appId, appSecret, code)
+      this.opts.onOAuthResult?.({ ok: true, openId: user.openId, name: user.name })
+      const safeName = escapeHtml(user.name || '')
+      const safeOpenId = escapeHtml(user.openId)
+      this.sendOAuthHtml(
+        res,
+        200,
+        '飞书账号绑定成功',
+        `<p>已获取你的 open_id${safeName ? `（${safeName}）` : ''}并自动同步到 MIR 白名单，可关闭此页面。</p><code>${safeOpenId}</code>`
+      )
+    } catch (err) {
+      const msg = errorText(err)
+      this.opts.onOAuthResult?.({ ok: false, error: msg })
+      this.sendOAuthHtml(res, 500, '获取用户信息失败', `<p>${escapeHtml(msg)}</p>`)
+    }
+  }
+
+  private async exchangeOAuthCode(
+    domain: FeishuDomain,
+    appId: string,
+    appSecret: string,
+    code: string
+  ): Promise<{ openId: string; name?: string }> {
+    const base = domainBase(domain)
+    const appTokenRes = await fetch(`${base}/open-apis/auth/v3/app_access_token/internal`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json; charset=utf-8' },
+      body: JSON.stringify({ app_id: appId, app_secret: appSecret }),
+      signal: AbortSignal.timeout(15_000)
+    })
+    if (!appTokenRes.ok) {
+      throw new Error(`获取 app_access_token 失败：HTTP ${appTokenRes.status}`)
+    }
+    const appTokenJson = (await appTokenRes.json()) as {
+      code?: number
+      msg?: string
+      app_access_token?: string
+    }
+    if (appTokenJson.code !== 0 || !appTokenJson.app_access_token) {
+      throw new Error(`获取 app_access_token 失败：${appTokenJson.msg || appTokenJson.code || 'unknown'}`)
+    }
+
+    const userRes = await fetch(`${base}/open-apis/authen/v1/oidc/access_token`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        Authorization: `Bearer ${appTokenJson.app_access_token}`
+      },
+      body: JSON.stringify({
+        grant_type: 'authorization_code',
+        code
+      }),
+      signal: AbortSignal.timeout(15_000)
+    })
+    if (!userRes.ok) {
+      throw new Error(`换取用户 access_token 失败：HTTP ${userRes.status}`)
+    }
+    const userJson = (await userRes.json()) as {
+      code?: number
+      msg?: string
+      data?: {
+        access_token?: string
+        open_id?: string
+        name?: string
+      }
+    }
+    if (userJson.code !== 0 || !userJson.data) {
+      throw new Error(`飞书 OAuth 换取用户信息失败：${userJson.msg || userJson.code || 'unknown'}`)
+    }
+
+    let openId = userJson.data.open_id || ''
+    let name = userJson.data.name || ''
+
+    if (!openId && userJson.data.access_token) {
+      const infoRes = await fetch(`${base}/open-apis/authen/v1/user_info`, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${userJson.data.access_token}` },
+        signal: AbortSignal.timeout(10_000)
+      })
+      if (infoRes.ok) {
+        const infoJson = (await infoRes.json()) as {
+          code?: number
+          data?: { open_id?: string; name?: string }
+        }
+        if (infoJson.code === 0 && infoJson.data) {
+          openId = infoJson.data.open_id || ''
+          name = infoJson.data.name || name
+        }
+      }
+    }
+
+    if (!openId) {
+      throw new Error('飞书未返回用户 open_id')
+    }
+    return { openId, ...(name ? { name } : {}) }
   }
 
   private stopInternal(userStopped: boolean): void {

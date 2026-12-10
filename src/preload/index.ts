@@ -45,6 +45,8 @@ import type {
 import type {
   FeishuBotConfigInput,
   FeishuBotStatusView,
+  FeishuOAuthQrInput,
+  FeishuOAuthQrStartResult,
   QqBotStatusView,
   RemoteConfig,
   RemoteEvent,
@@ -395,6 +397,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   remoteFeishuStart: (): Promise<FeishuBotStatusView> => ipcRenderer.invoke('remote:feishu-start'),
   remoteFeishuStop: (): Promise<FeishuBotStatusView> => ipcRenderer.invoke('remote:feishu-stop'),
   remoteFeishuClear: (): Promise<FeishuBotStatusView> => ipcRenderer.invoke('remote:feishu-clear'),
+  remoteFeishuOAuthQrStart: (input?: FeishuOAuthQrInput): Promise<FeishuOAuthQrStartResult> =>
+    ipcRenderer.invoke('remote:feishu-oauth-qr-start', input),
+  remoteFeishuOAuthQrCancel: (): Promise<void> =>
+    ipcRenderer.invoke('remote:feishu-oauth-qr-cancel'),
   remoteWechatQrLogin: (opts?: { baseUrl?: string; botType?: string }): Promise<WechatClawStatusView> =>
     ipcRenderer.invoke('remote:wechat-qr-login', opts),
   remoteWechatSave: (input: WechatClawCredsInput): Promise<WechatClawStatusView> =>

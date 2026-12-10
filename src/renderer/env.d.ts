@@ -238,6 +238,8 @@ interface ElectronAPI {
   remoteFeishuStart: () => Promise<import('@shared/remote').FeishuBotStatusView>
   remoteFeishuStop: () => Promise<import('@shared/remote').FeishuBotStatusView>
   remoteFeishuClear: () => Promise<import('@shared/remote').FeishuBotStatusView>
+  remoteFeishuOAuthQrStart: (input?: import('@shared/remote').FeishuOAuthQrInput) => Promise<import('@shared/remote').FeishuOAuthQrStartResult>
+  remoteFeishuOAuthQrCancel: () => Promise<void>
   remoteWechatQrLogin: (opts?: { baseUrl?: string; botType?: string }) => Promise<import('@shared/remote').WechatClawStatusView>
   remoteWechatSave: (input: import('@shared/remote').WechatClawCredsInput) => Promise<import('@shared/remote').WechatClawStatusView>
   remoteWechatStart: () => Promise<import('@shared/remote').WechatClawStatusView>
