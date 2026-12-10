@@ -12,6 +12,7 @@ import type {
   AcpPermissionRequest,
   AcpPersistedChatItem,
   AcpPromptBlock,
+  AcpQueueActionResult,
   AcpQueuedInputItem,
   AcpRegistryAgent,
   AcpRemoteSession,
@@ -618,10 +619,13 @@ export const useAcpStore = defineStore('acp', () => {
           item.disposition = event.disposition
           if (event.note) item.ackNote = event.note
         }
-        // 硬打断：先前排队的消息已经被新消息取代，队列清零；started 交由主进程权威 input-queue 快照驱动
+        // 硬打断：仅移除当前 preempted 的 inputId，其余排队项由权威 input-queue 快照同步
         if (event.disposition === 'preempted') {
-          state.queuedInputs = 0
-          state.queuedItems = []
+          const qIdx = state.queuedItems.findIndex((q) => q.inputId === event.inputId)
+          if (qIdx >= 0) {
+            state.queuedItems.splice(qIdx, 1)
+            state.queuedInputs = state.queuedItems.length
+          }
         }
         break
       }
@@ -1654,7 +1658,7 @@ export const useAcpStore = defineStore('acp', () => {
           }
           scheduleSaveChat(sessionId)
         } else if (result.disposition === 'preempted') {
-          // 硬打断：主进程已清空旧队列，待 drainAfterRun 触发 input-delivered 上屏
+          // 硬打断：仅移除当前 preempted 条目，其余排队项保留并由权威 input-queue 快照同步
           state.queuedItems = state.queuedItems.filter((q) => q.inputId !== inputId)
           state.queuedInputs = state.queuedItems.length
         } else {
@@ -1699,6 +1703,65 @@ export const useAcpStore = defineStore('acp', () => {
       scheduleSaveChat(sessionId)
     } catch (e) {
       pushNotice(state, 'error', i18n.global.t('acp.notice.sendFailed', { error: (e as Error).message }))
+    }
+  }
+
+  /** 移除单条排队消息 */
+  async function removeQueuedInput(sessionId: string, inputId: string): Promise<AcpQueueActionResult> {
+    try {
+      return await window.electronAPI.acpRemoveQueuedInput(sessionId, inputId)
+    } catch {
+      return { ok: false, reason: 'session_missing' }
+    }
+  }
+
+  /** 更新单条排队消息文本 */
+  async function updateQueuedInput(
+    sessionId: string,
+    inputId: string,
+    text: string
+  ): Promise<AcpQueueActionResult> {
+    try {
+      return await window.electronAPI.acpUpdateQueuedInput(sessionId, inputId, text)
+    } catch {
+      return { ok: false, reason: 'session_missing' }
+    }
+  }
+
+  /** 重排排队消息顺序 */
+  async function reorderQueuedInputs(
+    sessionId: string,
+    orderedInputIds: string[]
+  ): Promise<AcpQueueActionResult> {
+    try {
+      return await window.electronAPI.acpReorderQueuedInputs(sessionId, orderedInputIds)
+    } catch {
+      return { ok: false, reason: 'session_missing' }
+    }
+  }
+
+  /** 原子插队立即发送指定排队消息 */
+  async function promoteQueuedInput(
+    sessionId: string,
+    inputId: string
+  ): Promise<AcpQueueActionResult> {
+    try {
+      return await window.electronAPI.acpPromoteQueuedInput(sessionId, inputId)
+    } catch {
+      return { ok: false, reason: 'session_missing' }
+    }
+  }
+
+  /** 设置/释放排队消息的原地编辑锁 */
+  async function setQueuedInputEditing(
+    sessionId: string,
+    inputId: string,
+    editing: boolean
+  ): Promise<AcpQueueActionResult> {
+    try {
+      return await window.electronAPI.acpSetQueuedInputEditing(sessionId, inputId, editing)
+    } catch {
+      return { ok: false, reason: 'session_missing' }
     }
   }
 
@@ -1932,6 +1995,11 @@ export const useAcpStore = defineStore('acp', () => {
     // chat
     sendPrompt,
     withdrawInputs,
+    removeQueuedInput,
+    updateQueuedInput,
+    reorderQueuedInputs,
+    promoteQueuedInput,
+    setQueuedInputEditing,
     cancelPrompt,
     retryAgentNow,
     respondPermission,

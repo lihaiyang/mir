@@ -285,6 +285,15 @@ export interface AcpQueuedInputItem {
   channelLabel?: string
   disposition: AcpInputDisposition
   at: number
+  /** 主进程 queuedInputs 托管项为 true；内核 agentQueuedMeta 项为 false */
+  editable?: boolean
+  /** 是否正被原地编辑锁定 */
+  editing?: boolean
+}
+
+export interface AcpQueueActionResult {
+  ok: boolean
+  reason?: 'not_found' | 'not_editable' | 'empty_content' | 'session_missing'
 }
 
 export interface AcpPersistedChatItem {

@@ -19,6 +19,7 @@ import type {
   AcpPersistedChatItem,
   AcpPromptBlock,
   AcpPromptMeta,
+  AcpQueueActionResult,
   AcpRegistryAgent,
   AcpRemoteSession,
   AcpSessionDetail,
@@ -62,6 +63,11 @@ import {
   sendPrompt,
   submitInput,
   withdrawInputs,
+  removeQueuedInput,
+  updateQueuedInput,
+  reorderQueuedInputs,
+  promoteQueuedInput,
+  setQueuedInputEditing,
   setConfigOption,
   setMode,
   setModel,
@@ -216,6 +222,72 @@ export function registerAcpIpc(): void {
   ipcMain.handle(
     'acp:withdraw-inputs',
     (_event, sessionId: string): Promise<{ withdrawn: string[] }> => withdrawInputs(sessionId)
+  )
+
+  ipcMain.handle(
+    'acp:remove-queued-input',
+    (
+      _event,
+      params: { sessionId?: string; inputId?: string } | undefined
+    ): AcpQueueActionResult => {
+      const sessionId = requireSessionId(params)
+      const inputId = typeof params?.inputId === 'string' ? params.inputId : ''
+      if (!inputId) return { ok: false, reason: 'not_found' }
+      return removeQueuedInput(sessionId, inputId)
+    }
+  )
+
+  ipcMain.handle(
+    'acp:update-queued-input',
+    (
+      _event,
+      params: { sessionId?: string; inputId?: string; text?: string } | undefined
+    ): AcpQueueActionResult => {
+      const sessionId = requireSessionId(params)
+      const inputId = typeof params?.inputId === 'string' ? params.inputId : ''
+      const text = typeof params?.text === 'string' ? params.text : ''
+      if (!inputId) return { ok: false, reason: 'not_found' }
+      return updateQueuedInput(sessionId, inputId, text)
+    }
+  )
+
+  ipcMain.handle(
+    'acp:reorder-queued-inputs',
+    (
+      _event,
+      params: { sessionId?: string; orderedInputIds?: string[] } | undefined
+    ): AcpQueueActionResult => {
+      const sessionId = requireSessionId(params)
+      const orderedInputIds = Array.isArray(params?.orderedInputIds)
+        ? params.orderedInputIds.filter((id): id is string => typeof id === 'string')
+        : []
+      return reorderQueuedInputs(sessionId, orderedInputIds)
+    }
+  )
+
+  ipcMain.handle(
+    'acp:promote-queued-input',
+    (
+      _event,
+      params: { sessionId?: string; inputId?: string } | undefined
+    ): Promise<AcpQueueActionResult> => {
+      const sessionId = requireSessionId(params)
+      const inputId = typeof params?.inputId === 'string' ? params.inputId : ''
+      if (!inputId) return Promise.resolve({ ok: false, reason: 'not_found' })
+      return promoteQueuedInput(sessionId, inputId)
+    }
+  )
+
+  ipcMain.handle(
+    'acp:set-queued-input-editing',
+    (
+      _event,
+      params: { sessionId?: string; inputId?: string; editing?: boolean } | undefined
+    ): AcpQueueActionResult => {
+      const sessionId = requireSessionId(params)
+      const inputId = typeof params?.inputId === 'string' ? params.inputId : ''
+      return setQueuedInputEditing(sessionId, inputId, Boolean(params?.editing))
+    }
   )
 
   /* ---------------------------- 会话配置项 ---------------------------- */

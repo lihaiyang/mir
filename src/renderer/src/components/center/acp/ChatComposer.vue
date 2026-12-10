@@ -61,9 +61,14 @@
 
     <div v-if="queuedItems.length > 0" class="composer-queue">
       <div class="composer-queue-header">
-        <span class="composer-queue-title">
-          {{ t('acp.composer.queueTitle', { count: queuedItems.length }, '排队中 · {count} 条') }}
-        </span>
+        <div class="composer-queue-header-left">
+          <span class="composer-queue-title">
+            {{ t('acp.composer.queueTitle', { count: queuedItems.length }, '排队中 · {count} 条') }}
+          </span>
+          <span v-if="hasEditingLock" class="composer-queue-editing-badge">
+            {{ t('acp.composer.queueEditingPaused', '编辑中 · 已暂停自动发送') }}
+          </span>
+        </div>
         <button type="button" class="composer-queue-withdraw" @click="emit('withdraw')">
           {{ t('acp.composer.withdrawAll', '全部撤回') }}
         </button>
@@ -73,11 +78,147 @@
           v-for="(item, idx) in queuedItems"
           :key="item.inputId"
           class="composer-queue-item"
-          :title="queuedItemTitle(item)"
+          :class="{
+            'is-editing': editingId === item.inputId,
+            'is-expanded': expandedIds.has(item.inputId),
+            'is-dragging': draggingId === item.inputId,
+            'is-drop-before': dropTarget?.inputId === item.inputId && dropTarget.position === 'before',
+            'is-drop-after': dropTarget?.inputId === item.inputId && dropTarget.position === 'after',
+            'is-draggable': canDragItem(item)
+          }"
+          :draggable="canDragItem(item)"
+          @dragstart="onQueueDragStart($event, item)"
+          @dragover="onQueueDragOver($event, item)"
+          @dragleave="onQueueDragLeave($event, item)"
+          @drop.prevent.stop="onQueueDrop($event, item)"
+          @dragend="onQueueDragEnd"
         >
-          <span class="composer-queue-idx">{{ idx + 1 }}</span>
-          <span class="composer-queue-channel">{{ queuedChannelLabel(item) }}</span>
-          <span class="composer-queue-preview">{{ queuedItemPreview(item) }}</span>
+          <template v-if="editingId === item.inputId">
+            <div class="composer-queue-edit-wrap">
+              <div class="composer-queue-edit-meta">
+                <span class="composer-queue-idx">{{ idx + 1 }}</span>
+                <span class="composer-queue-channel">{{ queuedChannelLabel(item) }}</span>
+                <span v-if="item.images && item.images.length > 0" class="composer-queue-img-badge">
+                  {{ queuedImageTag(item.images.length) }}
+                </span>
+              </div>
+              <textarea
+                ref="queueEditInputEl"
+                v-model="editingDraft"
+                class="composer-queue-edit-input"
+                rows="1"
+                :placeholder="t('acp.composer.queueEditPlaceholder', '编辑排队内容…')"
+                @input="resizeQueueEditInput"
+                @keydown="onQueueEditKeydown($event, item)"
+              />
+              <div class="composer-queue-edit-footer">
+                <span class="composer-queue-edit-hint">
+                  {{ t('acp.composer.queueEditHint', 'Enter 保存 · Shift+Enter 换行 · Esc 取消') }}
+                </span>
+                <div class="composer-queue-edit-actions">
+                  <button
+                    type="button"
+                    class="composer-queue-edit-btn"
+                    @click="cancelQueueEdit()"
+                  >
+                    {{ t('acp.composer.queueCancelEdit', '取消') }}
+                  </button>
+                  <button
+                    type="button"
+                    class="composer-queue-edit-btn is-primary"
+                    :disabled="!canSaveQueueEdit(item)"
+                    @click="saveQueueEdit(item)"
+                  >
+                    {{ t('acp.composer.queueSaveEdit', '保存') }}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </template>
+          <template v-else>
+            <span
+              v-if="canDragItem(item)"
+              class="composer-queue-drag-handle"
+              :title="t('acp.composer.queueDragHint', '拖动调整顺序')"
+              aria-hidden="true"
+            >
+              <svg width="10" height="12" viewBox="0 0 10 12" fill="currentColor">
+                <circle cx="3" cy="2.5" r="1.1" />
+                <circle cx="7" cy="2.5" r="1.1" />
+                <circle cx="3" cy="6" r="1.1" />
+                <circle cx="7" cy="6" r="1.1" />
+                <circle cx="3" cy="9.5" r="1.1" />
+                <circle cx="7" cy="9.5" r="1.1" />
+              </svg>
+            </span>
+            <span class="composer-queue-idx">{{ idx + 1 }}</span>
+            <span class="composer-queue-channel">{{ queuedChannelLabel(item) }}</span>
+            <div
+              class="composer-queue-body"
+              :title="queuedItemTitle(item)"
+              @click="toggleQueueExpand(item.inputId)"
+              @dblclick.stop="startQueueEdit(item)"
+            >
+              <span
+                class="composer-queue-preview"
+                :class="{ 'is-expanded': expandedIds.has(item.inputId) }"
+              >{{ item.text }}</span>
+              <span v-if="item.images && item.images.length > 0" class="composer-queue-img-badge">
+                {{ queuedImageTag(item.images.length) }}
+              </span>
+            </div>
+            <div v-if="item.editable !== false" class="composer-queue-actions">
+              <button
+                type="button"
+                class="composer-queue-action is-promote"
+                :title="t('acp.composer.queuePromote', '插队立即发送（打断当前推理）')"
+                :aria-label="t('acp.composer.queuePromote', '插队立即发送（打断当前推理）')"
+                @click.stop="onPromoteQueueItem(item)"
+              >
+                <Icon name="zap" :size="12" />
+              </button>
+              <button
+                type="button"
+                class="composer-queue-action"
+                :title="t('acp.composer.queueEdit', '编辑')"
+                :aria-label="t('acp.composer.queueEdit', '编辑')"
+                @click.stop="startQueueEdit(item)"
+              >
+                <Icon name="edit" :size="12" />
+              </button>
+              <button
+                v-if="editableCount > 1"
+                type="button"
+                class="composer-queue-action"
+                :disabled="!canMoveUp(idx)"
+                :title="t('acp.composer.queueMoveUp', '上移')"
+                :aria-label="t('acp.composer.queueMoveUp', '上移')"
+                @click.stop="moveQueueItem(idx, -1)"
+              >
+                <Icon name="arrow-up" :size="12" />
+              </button>
+              <button
+                v-if="editableCount > 1"
+                type="button"
+                class="composer-queue-action"
+                :disabled="!canMoveDown(idx)"
+                :title="t('acp.composer.queueMoveDown', '下移')"
+                :aria-label="t('acp.composer.queueMoveDown', '下移')"
+                @click.stop="moveQueueItem(idx, 1)"
+              >
+                <Icon name="arrow-down" :size="12" />
+              </button>
+              <button
+                type="button"
+                class="composer-queue-action is-danger"
+                :title="t('acp.composer.queueRemove', '撤回此条')"
+                :aria-label="t('acp.composer.queueRemove', '撤回此条')"
+                @click.stop="onRemoveQueueItem(item)"
+              >
+                <Icon name="x" :size="12" />
+              </button>
+            </div>
+          </template>
         </div>
       </div>
     </div>
@@ -85,7 +226,7 @@
     <div
       class="composer-box"
       :class="{ 'is-dragover': dragOver }"
-      @dragover.prevent="dragOver = true"
+      @dragover.prevent="onComposerDragOver"
       @dragleave.prevent="dragOver = false"
       @drop.prevent="onDrop"
     >
@@ -217,6 +358,11 @@ const emit = defineEmits<{
   send: [payload: { text: string; images: ComposerImage[]; mode: InputMode }]
   cancel: []
   withdraw: []
+  'remove-queued': [inputId: string]
+  'update-queued': [payload: { inputId: string; text: string }]
+  'reorder-queued': [orderedInputIds: string[]]
+  'promote-queued': [inputId: string]
+  'set-queued-editing': [payload: { inputId: string; editing: boolean }]
 }>()
 
 /** auto = 交给 Agent 自己判断；其余是用户的显式手势 */
@@ -225,13 +371,16 @@ type InputMode = 'auto' | 'steer' | 'preempt' | 'defer'
 const { t } = useI18n()
 
 const MAX_TEXTAREA_HEIGHT = 160
+const MAX_QUEUE_EDIT_HEIGHT = 120
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024
 const MENTION_LIMIT = 30
 const MENTION_DEBOUNCE_MS = 90
+const QUEUE_DRAG_MIME = 'application/x-mir-queue-item'
 
 const inputEl = ref<HTMLTextAreaElement | null>(null)
 const fileInputEl = ref<HTMLInputElement | null>(null)
 const mentionListEl = ref<HTMLElement | null>(null)
+const queueEditInputEl = ref<HTMLTextAreaElement | HTMLTextAreaElement[] | null>(null)
 const text = ref('')
 const cursorPos = ref(0)
 const isComposing = ref(false)
@@ -239,6 +388,13 @@ const images = ref<ComposerImage[]>([])
 const dragOver = ref(false)
 const activeIndex = ref(0)
 const dismissed = ref(false)
+
+/** 排队项交互态：展开 / 原地编辑 / 拖拽重排 */
+const expandedIds = ref<Set<string>>(new Set())
+const editingId = ref<string | null>(null)
+const editingDraft = ref('')
+const draggingId = ref<string | null>(null)
+const dropTarget = ref<{ inputId: string; position: 'before' | 'after' } | null>(null)
 
 const mentionDismissed = ref(false)
 const mentionItems = ref<PathMentionEntry[]>([])
@@ -296,19 +452,200 @@ function queuedImageTag(count: number): string {
     : t('acp.composer.imageTagMultiple', { count }, '[图片×{count}]')
 }
 
-function queuedItemPreview(item: AcpQueuedInputItem): string {
-  const textPart = (item.text ?? '').replace(/\s+/g, ' ').trim()
-  const imgTag = queuedImageTag(item.images?.length ?? 0)
-  if (textPart && imgTag) return `${textPart} ${imgTag}`
-  return textPart || imgTag
-}
-
 function queuedItemTitle(item: AcpQueuedInputItem): string {
   const channel = queuedChannelLabel(item)
   const textPart = (item.text ?? '').trim()
   const imgTag = queuedImageTag(item.images?.length ?? 0)
   const body = textPart && imgTag ? `${textPart} ${imgTag}` : textPart || imgTag
   return `[${channel}] ${body}`
+}
+
+const editableCount = computed(
+  () => props.queuedItems.filter((item) => item.editable !== false).length
+)
+
+const hasEditingLock = computed(
+  () => editingId.value !== null || props.queuedItems.some((item) => item.editing)
+)
+
+function getQueueEditTextarea(): HTMLTextAreaElement | null {
+  const el = queueEditInputEl.value
+  if (Array.isArray(el)) return el[0] ?? null
+  return el
+}
+
+function resizeQueueEditInput(): void {
+  const el = getQueueEditTextarea()
+  if (!el) return
+  el.style.height = 'auto'
+  el.style.height = `${Math.min(el.scrollHeight, MAX_QUEUE_EDIT_HEIGHT)}px`
+  el.style.overflowY = el.scrollHeight > MAX_QUEUE_EDIT_HEIGHT ? 'auto' : 'hidden'
+}
+
+function toggleQueueExpand(inputId: string): void {
+  const next = new Set(expandedIds.value)
+  if (next.has(inputId)) next.delete(inputId)
+  else next.add(inputId)
+  expandedIds.value = next
+}
+
+function canDragItem(item: AcpQueuedInputItem): boolean {
+  return item.editable !== false && editableCount.value > 1 && editingId.value !== item.inputId
+}
+
+function canMoveUp(idx: number): boolean {
+  if (idx <= 0) return false
+  const prev = props.queuedItems[idx - 1]
+  return Boolean(prev && prev.editable !== false)
+}
+
+function canMoveDown(idx: number): boolean {
+  if (idx >= props.queuedItems.length - 1) return false
+  const next = props.queuedItems[idx + 1]
+  return Boolean(next && next.editable !== false)
+}
+
+function startQueueEdit(item: AcpQueuedInputItem): void {
+  if (item.editable === false) return
+  if (editingId.value && editingId.value !== item.inputId) {
+    emit('set-queued-editing', { inputId: editingId.value, editing: false })
+  }
+  editingId.value = item.inputId
+  editingDraft.value = item.text ?? ''
+  emit('set-queued-editing', { inputId: item.inputId, editing: true })
+  void nextTick(() => {
+    const el = getQueueEditTextarea()
+    if (el) {
+      resizeQueueEditInput()
+      el.focus()
+      el.setSelectionRange(el.value.length, el.value.length)
+    }
+  })
+}
+
+function canSaveQueueEdit(item: AcpQueuedInputItem): boolean {
+  const hasImages = Boolean(item.images && item.images.length > 0)
+  return editingDraft.value.trim().length > 0 || hasImages
+}
+
+function saveQueueEdit(item: AcpQueuedInputItem): void {
+  if (!canSaveQueueEdit(item)) return
+  const nextText = editingDraft.value.trim()
+  editingId.value = null
+  editingDraft.value = ''
+  emit('update-queued', { inputId: item.inputId, text: nextText })
+}
+
+function cancelQueueEdit(releaseLock = true): void {
+  const prev = editingId.value
+  editingId.value = null
+  editingDraft.value = ''
+  if (releaseLock && prev) {
+    emit('set-queued-editing', { inputId: prev, editing: false })
+  }
+}
+
+function onQueueEditKeydown(event: KeyboardEvent, item: AcpQueuedInputItem): void {
+  if (event.isComposing) return
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    event.stopPropagation()
+    cancelQueueEdit()
+    return
+  }
+  if (event.key === 'Enter' && !event.shiftKey) {
+    event.preventDefault()
+    event.stopPropagation()
+    saveQueueEdit(item)
+  }
+}
+
+function onRemoveQueueItem(item: AcpQueuedInputItem): void {
+  if (editingId.value === item.inputId) {
+    cancelQueueEdit(false)
+  }
+  emit('remove-queued', item.inputId)
+}
+
+function onPromoteQueueItem(item: AcpQueuedInputItem): void {
+  if (editingId.value === item.inputId) {
+    cancelQueueEdit(false)
+  }
+  emit('promote-queued', item.inputId)
+}
+
+function moveQueueItem(idx: number, delta: -1 | 1): void {
+  const targetIdx = idx + delta
+  if (targetIdx < 0 || targetIdx >= props.queuedItems.length) return
+  const list = props.queuedItems.filter((item) => item.editable !== false)
+  const item = props.queuedItems[idx]
+  if (!item || item.editable === false) return
+  const editableIdx = list.findIndex((q) => q.inputId === item.inputId)
+  const nextEditableIdx = editableIdx + delta
+  if (editableIdx < 0 || nextEditableIdx < 0 || nextEditableIdx >= list.length) return
+  const ids = list.map((q) => q.inputId)
+  const [moved] = ids.splice(editableIdx, 1)
+  ids.splice(nextEditableIdx, 0, moved)
+  emit('reorder-queued', ids)
+}
+
+function onQueueDragStart(event: DragEvent, item: AcpQueuedInputItem): void {
+  if (!canDragItem(item)) {
+    event.preventDefault()
+    return
+  }
+  draggingId.value = item.inputId
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData(QUEUE_DRAG_MIME, item.inputId)
+    event.dataTransfer.setData('text/plain', item.inputId)
+  }
+}
+
+function onQueueDragOver(event: DragEvent, item: AcpQueuedInputItem): void {
+  if (!draggingId.value || draggingId.value === item.inputId || item.editable === false) return
+  if (!event.dataTransfer?.types.includes(QUEUE_DRAG_MIME)) return
+  event.preventDefault()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+  const el = event.currentTarget as HTMLElement | null
+  if (!el) return
+  const rect = el.getBoundingClientRect()
+  const position: 'before' | 'after' = event.clientY < rect.top + rect.height / 2 ? 'before' : 'after'
+  dropTarget.value = { inputId: item.inputId, position }
+}
+
+function onQueueDragLeave(event: DragEvent, item: AcpQueuedInputItem): void {
+  const el = event.currentTarget as HTMLElement | null
+  const related = event.relatedTarget as Node | null
+  if (el && related && el.contains(related)) return
+  if (dropTarget.value?.inputId === item.inputId) {
+    dropTarget.value = null
+  }
+}
+
+function onQueueDrop(event: DragEvent, item: AcpQueuedInputItem): void {
+  const draggedId = event.dataTransfer?.getData(QUEUE_DRAG_MIME) || draggingId.value
+  const target = dropTarget.value
+  draggingId.value = null
+  dropTarget.value = null
+  if (!draggedId || draggedId === item.inputId || item.editable === false) return
+
+  const editableIds = props.queuedItems
+    .filter((q) => q.editable !== false)
+    .map((q) => q.inputId)
+  const fromIdx = editableIds.indexOf(draggedId)
+  if (fromIdx < 0) return
+  editableIds.splice(fromIdx, 1)
+  const targetIdx = editableIds.indexOf(item.inputId)
+  if (targetIdx < 0) return
+  const insertIdx = target?.position === 'after' ? targetIdx + 1 : targetIdx
+  editableIds.splice(insertIdx, 0, draggedId)
+  emit('reorder-queued', editableIds)
+}
+
+function onQueueDragEnd(): void {
+  draggingId.value = null
+  dropTarget.value = null
 }
 
 /** Current `/xxx` query while the user is typing a command name. */
@@ -407,6 +744,38 @@ watch(
   { deep: false }
 )
 
+watch(
+  () => props.queuedItems,
+  (items) => {
+    const idSet = new Set(items.map((item) => item.inputId))
+    if (editingId.value && !idSet.has(editingId.value)) {
+      editingId.value = null
+      editingDraft.value = ''
+    }
+    if (expandedIds.value.size > 0) {
+      let changed = false
+      const next = new Set<string>()
+      for (const id of expandedIds.value) {
+        if (idSet.has(id)) next.add(id)
+        else changed = true
+      }
+      if (changed) expandedIds.value = next
+    }
+  }
+)
+
+watch(
+  () => props.sessionId,
+  () => {
+    if (editingId.value) {
+      cancelQueueEdit(false)
+    }
+    expandedIds.value = new Set()
+    draggingId.value = null
+    dropTarget.value = null
+  }
+)
+
 onMounted(() => {
   resize()
   focusInput()
@@ -415,6 +784,9 @@ onMounted(() => {
 
 onUnmounted(() => {
   cancelMentionFetch()
+  if (editingId.value) {
+    emit('set-queued-editing', { inputId: editingId.value, editing: false })
+  }
 })
 
 function cancelMentionFetch(): void {
@@ -565,9 +937,18 @@ function onPaste(event: ClipboardEvent): void {
   }
 }
 
+function onComposerDragOver(event: DragEvent): void {
+  if (event.dataTransfer?.types.includes(QUEUE_DRAG_MIME)) {
+    dragOver.value = false
+    return
+  }
+  dragOver.value = true
+}
+
 function onDrop(event: DragEvent): void {
   dragOver.value = false
   if (props.disabled) return
+  if (event.dataTransfer?.types.includes(QUEUE_DRAG_MIME)) return
   const files = event.dataTransfer?.files
   if (files?.length) void addImageFiles(files)
 }
@@ -791,9 +1172,9 @@ function onKeydown(event: KeyboardEvent): void {
 .composer-queue {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
   margin: 0 2px 6px;
-  padding: 5px var(--space-3);
+  padding: 6px var(--space-3);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   background: var(--bg-secondary);
@@ -807,16 +1188,34 @@ function onKeydown(event: KeyboardEvent): void {
   gap: var(--space-2);
   line-height: 1.3;
 }
+.composer-queue-header-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
 .composer-queue-title {
   font-size: var(--text-2xs);
   font-weight: 500;
   color: var(--text-faint);
+}
+.composer-queue-editing-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  white-space: nowrap;
 }
 .composer-queue-withdraw {
   padding: 1px var(--space-2);
   border-radius: var(--radius-xs);
   font-size: var(--text-2xs);
   color: var(--text-secondary);
+  flex-shrink: 0;
 }
 .composer-queue-withdraw:hover {
   background: var(--bg-hover);
@@ -826,16 +1225,71 @@ function onKeydown(event: KeyboardEvent): void {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  max-height: 120px;
+  max-height: 180px;
   overflow-y: auto;
 }
 .composer-queue-item {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
-  padding: 2px 0;
+  padding: 3px 4px;
+  border-radius: var(--radius-xs);
   line-height: 1.4;
+  transition: background var(--transition-fast) ease, opacity var(--transition-fast) ease;
+}
+.composer-queue-item:hover {
+  background: var(--bg-hover);
+}
+.composer-queue-item.is-expanded {
+  align-items: flex-start;
+}
+.composer-queue-item.is-editing {
+  align-items: stretch;
+  padding: 5px 6px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--accent);
+  box-shadow: 0 0 0 1px var(--accent-soft);
+}
+.composer-queue-item.is-dragging {
+  opacity: 0.45;
+}
+.composer-queue-item.is-drop-before::before,
+.composer-queue-item.is-drop-after::after {
+  content: '';
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+  pointer-events: none;
+}
+.composer-queue-item.is-drop-before::before {
+  top: -1px;
+}
+.composer-queue-item.is-drop-after::after {
+  bottom: -1px;
+}
+.composer-queue-drag-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 12px;
+  height: 16px;
+  color: var(--text-faint);
+  cursor: grab;
+  opacity: 0.6;
+  transition: opacity var(--transition-fast) ease, color var(--transition-fast) ease;
+}
+.composer-queue-item:hover .composer-queue-drag-handle {
+  opacity: 1;
+  color: var(--text-secondary);
+}
+.composer-queue-drag-handle:active {
+  cursor: grabbing;
 }
 .composer-queue-idx {
   flex-shrink: 0;
@@ -854,6 +1308,14 @@ function onKeydown(event: KeyboardEvent): void {
   color: var(--text-secondary);
   line-height: 1.4;
 }
+.composer-queue-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  cursor: pointer;
+}
 .composer-queue-preview {
   flex: 1;
   min-width: 0;
@@ -861,6 +1323,135 @@ function onKeydown(event: KeyboardEvent): void {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.composer-queue-preview.is-expanded {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.composer-queue-img-badge {
+  flex-shrink: 0;
+  padding: 0 4px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  font-size: var(--text-2xs);
+  line-height: 1.4;
+}
+.composer-queue-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  opacity: 0.35;
+  transition: opacity var(--transition-fast) ease;
+}
+.composer-queue-item:hover .composer-queue-actions,
+.composer-queue-item:focus-within .composer-queue-actions {
+  opacity: 1;
+}
+.composer-queue-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: var(--radius-xs);
+  color: var(--text-secondary);
+  transition: background var(--transition-fast) ease, color var(--transition-fast) ease;
+}
+.composer-queue-action:hover:not(:disabled) {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+.composer-queue-action:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+.composer-queue-action.is-promote {
+  color: var(--accent-strong);
+}
+.composer-queue-action.is-promote:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+.composer-queue-action.is-danger:hover:not(:disabled) {
+  background: var(--bg-tertiary);
+  color: var(--text-danger);
+}
+.composer-queue-edit-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: 100%;
+  min-width: 0;
+}
+.composer-queue-edit-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.composer-queue-edit-input {
+  width: 100%;
+  min-height: 28px;
+  max-height: 120px;
+  padding: 4px 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-xs);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: var(--text-xs);
+  line-height: 1.45;
+  resize: none;
+  overflow-y: hidden;
+}
+.composer-queue-edit-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.composer-queue-edit-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.composer-queue-edit-hint {
+  font-size: var(--text-2xs);
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.composer-queue-edit-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.composer-queue-edit-btn {
+  padding: 2px 8px;
+  border-radius: var(--radius-xs);
+  font-size: var(--text-2xs);
+  color: var(--text-secondary);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-subtle);
+}
+.composer-queue-edit-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.composer-queue-edit-btn.is-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--text-on-accent, #fff);
+}
+.composer-queue-edit-btn.is-primary:hover:not(:disabled) {
+  opacity: 0.9;
+}
+.composer-queue-edit-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 .composer-file-input { display: none; }

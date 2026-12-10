@@ -19,6 +19,7 @@ import type {
   AcpPermissionRequest,
   AcpPersistedChatItem,
   AcpPromptBlock,
+  AcpQueueActionResult,
   AcpRemoteSession,
   AcpRegistryAgent,
   AcpSessionDetail,
@@ -257,6 +258,27 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('acp:submit-input', { sessionId, blocks, mode, inputId }),
   acpWithdrawInputs: (sessionId: string): Promise<{ withdrawn: string[] }> =>
     ipcRenderer.invoke('acp:withdraw-inputs', sessionId),
+  acpRemoveQueuedInput: (sessionId: string, inputId: string): Promise<AcpQueueActionResult> =>
+    ipcRenderer.invoke('acp:remove-queued-input', { sessionId, inputId }),
+  acpUpdateQueuedInput: (
+    sessionId: string,
+    inputId: string,
+    text: string
+  ): Promise<AcpQueueActionResult> =>
+    ipcRenderer.invoke('acp:update-queued-input', { sessionId, inputId, text }),
+  acpReorderQueuedInputs: (
+    sessionId: string,
+    orderedInputIds: string[]
+  ): Promise<AcpQueueActionResult> =>
+    ipcRenderer.invoke('acp:reorder-queued-inputs', { sessionId, orderedInputIds }),
+  acpPromoteQueuedInput: (sessionId: string, inputId: string): Promise<AcpQueueActionResult> =>
+    ipcRenderer.invoke('acp:promote-queued-input', { sessionId, inputId }),
+  acpSetQueuedInputEditing: (
+    sessionId: string,
+    inputId: string,
+    editing: boolean
+  ): Promise<AcpQueueActionResult> =>
+    ipcRenderer.invoke('acp:set-queued-input-editing', { sessionId, inputId, editing }),
   acpSetConfigOption: (sessionId: string, configId: string, value: string | boolean): Promise<SessionConfigOption[]> =>
     ipcRenderer.invoke('acp:set-config-option', { sessionId, configId, value }),
   acpSetMode: (sessionId: string, modeId: string): Promise<void> =>
