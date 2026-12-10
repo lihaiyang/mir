@@ -76,7 +76,12 @@ import QuickOpenModal from './components/QuickOpenModal.vue'
 import WorkspaceModal from './components/WorkspaceModal.vue'
 import SettingsOverlay from './components/SettingsOverlay.vue'
 import { registerCommand } from './composables/useCommandPalette'
-import { openSettings, openPluginManager } from './composables/useGlobalActions'
+import {
+  openSettings,
+  openPluginManager,
+  settingsOverlayIsOpen,
+  settingsOverlayOwnsKeyboard
+} from './composables/useGlobalActions'
 import { initRendererPlugins, reloadRendererPlugin, unloadRendererPlugin } from './plugins/loader'
 import { initAssistantBridge, disposeAssistantBridge } from './utils/assistantBridge'
 import { activateView, persistCurrentActiveView, resolveAndApplyStartupView } from './utils/viewNavigation'
@@ -543,6 +548,11 @@ function handleBrowserAction(payload: { action: string; index?: number }) {
 function handleGlobalKey(e: KeyboardEvent) {
   const s = settingsStore.settings.shortcuts
 
+  // 设置浮层是模态的：它开着时，App 级全局快捷键（打开设置 / 命令面板 / 浏览器快捷键 /
+  // 快速打开 / 布局切换…）一律不处理，交给设置面板自己的键盘处理
+  // （SettingsShell 的 ⌘K 搜索与 Esc 关闭、SettingDirtyBar 的 ⌘S 保存）。
+  if (settingsOverlayOwnsKeyboard()) return
+
   if (matchesShortcut(e, s.settings)) { e.preventDefault(); openSettings(); return }
   if (matchesShortcut(e, s.commandPalette)) { e.preventDefault(); showPalette.value = true; return }
 
@@ -575,8 +585,20 @@ function handleGlobalKey(e: KeyboardEvent) {
     }
   }
 
-  if (matchesShortcut(e, s.find)) { e.preventDefault(); dispatchEditorAction('editor-find'); return }
-  if (matchesShortcut(e, s.save)) { e.preventDefault(); dispatchEditorAction('editor-save'); return }
+  // 写盘类快捷键：只要设置浮层开着（含 live preview 侧栏模式）就绝不打到背景编辑器，
+  // 否则「保存设置」会顺带把背景文件写盘并弹「Saved xxx」。
+  if (matchesShortcut(e, s.find)) {
+    if (settingsOverlayIsOpen()) return
+    e.preventDefault()
+    dispatchEditorAction('editor-find')
+    return
+  }
+  if (matchesShortcut(e, s.save)) {
+    if (settingsOverlayIsOpen()) return
+    e.preventDefault()
+    dispatchEditorAction('editor-save')
+    return
+  }
 
   // Hardcoded global shortcuts not yet exposed in settings
   if (mod && e.shiftKey && e.key === 'F') { e.preventDefault(); layout.rightActivePanel = 'search'; layout.rightCollapsed = false; layout.persist(); return }

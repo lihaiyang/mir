@@ -28,7 +28,6 @@ import type {
   PluginThemePreview
 } from '../shared/plugins'
 import {
-  getBuiltinMarketThemeEntries,
   hasBuiltinMarketTheme,
   materializeBuiltinThemeToTempDir
 } from './builtinMarketThemes'
@@ -511,20 +510,10 @@ export async function listMarketPlugins(options?: {
     }
   }
 
-  // 合并内置精选市场主题（若远端市场源已包含同 id 条目，则以远端为准去重）
-  for (const builtinEntry of getBuiltinMarketThemeEntries()) {
-    if (merged.has(builtinEntry.id)) continue
-    const local = installedById.get(builtinEntry.id)
-    const installedVersion = local?.manifest.version
-    const updateAvailable = local ? compareVersions(builtinEntry.version, installedVersion) > 0 : false
-    merged.set(builtinEntry.id, {
-      ...builtinEntry,
-      installed: Boolean(local),
-      ...(installedVersion ? { installedVersion } : {}),
-      updateAvailable,
-      ...(local ? { enabled: local.enabled } : {})
-    })
-  }
+  // 市场列表只展示「从市场源 URL 拉取到的远程索引」：
+  // 这里曾无条件合入 getBuiltinMarketThemeEntries() 的内置主题条目
+  // （sourceId: 'mir-builtin-themes'），属于内置离线兜底，违反市场只展示远程索引的约定，已移除。
+  // 存量/已安装的内置主题仍可正常安装：installFromMarket 里的 builtinThemeId 分支（下方）保持不变。
 
   let entries = Array.from(merged.values())
 

@@ -241,3 +241,9 @@ export const KNOWN_GRANTS: readonly string[] = [
   'GM_info',
   'unsafeWindow'
 ]
+
+/**
+ * 每个脚本最多保留的历史快照数（超出后清理最旧的）。
+ * 单一来源：主进程清理逻辑与设置面板的文案提示都读这个常量，避免双写漂移。
+ */
+export const MAX_USERSCRIPT_BACKUPS = 30
