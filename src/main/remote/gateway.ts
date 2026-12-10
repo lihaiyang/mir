@@ -760,9 +760,14 @@ function onAcpEvent(event: AcpEvent): void {
     bufferedText.delete(event.sessionId)
     const activity = turnActivity.get(event.sessionId)
     turnActivity.delete(event.sessionId)
-    if (isInternalWorkerCoordinationTurn(event, activity)) {
+    const turnCheckActivity = {
+      calledTaskDispatch: activity?.calledTaskDispatch,
+      hasUserDecision: activity?.hasUserDecision,
+      replyText: reply
+    }
+    if (isInternalWorkerCoordinationTurn(event, turnCheckActivity)) {
       console.debug(
-        `[remote] skip pushing internal worker turn to IM channels (source=${event.source}, wakeKind=${event.wakeKind ?? 'none'}, taskId=${event.taskId ?? 'none'}, calledTaskDispatch=${Boolean(activity?.calledTaskDispatch)}, hasUserDecision=${Boolean(activity?.hasUserDecision)})`
+        `[remote] skip pushing internal worker turn to IM channels (source=${event.source}, wakeKind=${event.wakeKind ?? 'none'}, taskId=${event.taskId ?? 'none'}, calledTaskDispatch=${Boolean(activity?.calledTaskDispatch)}, hasUserDecision=${Boolean(activity?.hasUserDecision)}, replyLen=${reply.trim().length})`
       )
       return
     }

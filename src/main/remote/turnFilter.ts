@@ -1,4 +1,5 @@
 import type { AcpEvent } from '../../shared/acp'
+import { isSilentBackgroundPlaceholderText } from '../../shared/silentTurn'
 
 type PromptEndEvent = Extract<AcpEvent, { type: 'prompt-end' }>
 
@@ -7,6 +8,7 @@ const SCHEDULE_WAKE_KINDS = new Set(['schedule_trigger', 'schedule_webhook'])
 export interface TurnActivity {
   calledTaskDispatch?: boolean
   hasUserDecision?: boolean
+  replyText?: string
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -57,7 +59,8 @@ export function isUserDecisionToolCall(title: string | null | undefined, rawInpu
  * - `wakeKind === 'queue_blocked'`，必须放行提醒用户；
  * - `activity?.hasUserDecision === true`（显式标记需用户决策/审批），必须放行；
  * - `activity?.calledTaskDispatch === true`（纯后台中间调度：继续派发了下一步/返工），静音不打扰 IM；
- * - 其余情况（例如 `assistant-wake` + 未继续调用 `mir_task_dispatch`，即最终正式汇报）放行推送到 QQ/飞书/微信。
+ * - `activity?.replyText` 命中 `isSilentBackgroundPlaceholderText`（如 `（后台继续等待...）` 类内部静默占位句），静音不打扰 IM；
+ * - 其余情况（例如 `assistant-wake` + 未继续调用 `mir_task_dispatch` 且产出正式汇报）放行推送到 QQ/飞书/微信。
  */
 export function isInternalWorkerCoordinationTurn(
   event: Pick<PromptEndEvent, 'source' | 'wakeKind' | 'hasRemoteInput' | 'error'>,
@@ -71,5 +74,8 @@ export function isInternalWorkerCoordinationTurn(
   if (event.wakeKind === 'queue_blocked') return false
   if (activity?.hasUserDecision) return false
   if (activity?.calledTaskDispatch) return true
+  if (typeof activity?.replyText === 'string' && isSilentBackgroundPlaceholderText(activity.replyText)) {
+    return true
+  }
   return false
 }
