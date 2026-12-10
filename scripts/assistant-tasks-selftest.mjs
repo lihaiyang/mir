@@ -648,6 +648,88 @@ async function run() {
     'empty desktopPromptPreview should return body unchanged'
   )
 
+  // 10. QQ 投递加固单测：URL 拦截识别、文本脱敏、被动回复过期/超限区分、5 分钟窗口（含 msgReceivedAt）
+  const qqBotMod = await import(
+    pathToFileURL(
+      bundle('src/main/remote/qqBot.ts', 'qqBot.mjs', [
+        `--alias:electron=${electronStubPath}`,
+        '--banner:js=import { createRequire as __mirCreateRequire } from "node:module"; const require = __mirCreateRequire(import.meta.url);'
+      ])
+    ).href
+  )
+  const {
+    PASSIVE_REPLY_TTL_MS,
+    PASSIVE_REPLY_LIMIT,
+    isQqUrlBlockedError,
+    isQqPassiveReplyExpiredOrLimitError,
+    sanitizeTextForQqUrlPolicy,
+    evaluatePassiveReplyWindow,
+    QqBotService
+  } = qqBotMod
+
+  assert(PASSIVE_REPLY_TTL_MS === 5 * 60 * 1000, 'PASSIVE_REPLY_TTL_MS should be 5 minutes')
+
+  // 10.1 isQqUrlBlockedError & isQqPassiveReplyExpiredOrLimitError
+  assert(isQqUrlBlockedError({ bizCode: 40054005, message: 'API Error: 不允许发送URL' }) === true, 'bizCode 40054005 should be detected as URL blocked')
+  assert(isQqUrlBlockedError({ bizCode: 11254, message: 'blocked' }) === true, 'bizCode 11254 should be detected as URL blocked')
+  assert(isQqUrlBlockedError(new Error('不允许发送URL链接')) === true, 'Chinese URL blocked text should be detected')
+  assert(isQqUrlBlockedError(new Error('not allowed to send url in plain text')) === true, 'English URL blocked text should be detected')
+  assert(isQqUrlBlockedError({ bizCode: 11253, message: '主动消息配额已用完' }) === false, 'quota error should not be treated as URL blocked')
+  assert(isQqUrlBlockedError({ bizCode: 304022, message: 'passive reply limit reached' }) === false, 'passive limit should not be treated as URL blocked')
+
+  assert(isQqPassiveReplyExpiredOrLimitError({ bizCode: 40054005, message: '不允许发送URL' }) === false, 'URL blocked error must not be classified as passive expired/limit')
+  assert(isQqPassiveReplyExpiredOrLimitError({ bizCode: 304022, message: '超过回复次数' }) === true, 'bizCode 304022 should be passive expired/limit')
+  assert(isQqPassiveReplyExpiredOrLimitError(new Error('msg_id expired')) === true, 'msg_id expired should be passive expired/limit')
+
+  // 10.2 sanitizeTextForQqUrlPolicy（可读、幂等、不破坏普通非 URL 文本）
+  const rawWithUrls = '请查看 https://github.com/lihaiyang/mir/pull/123?tab=files#diff-1，以及 http://127.0.0.1:8080/health。版本 v0.3.47 和文件 src/main/remote/qqBot.ts 不受影响。'
+  const sanitizedOnce = sanitizeTextForQqUrlPolicy(rawWithUrls)
+  assert(!/https?:\/\//i.test(sanitizedOnce), 'sanitized text should not contain http(s)://')
+  assert(sanitizedOnce.includes('github．com/lihaiyang/mir/pull/123?tab=files#diff-1，'), 'should keep path/query/hash and trailing punctuation intact')
+  assert(sanitizedOnce.includes('127．0．0．1:8080/health。'), 'should replace dots in IP host and keep port/path')
+  assert(sanitizedOnce.includes('版本 v0.3.47 和文件 src/main/remote/qqBot.ts 不受影响。'), 'should not alter non-URL text with dots')
+  assert(sanitizeTextForQqUrlPolicy(sanitizedOnce) === sanitizedOnce, 'sanitizeTextForQqUrlPolicy should be idempotent')
+
+  // 10.3 evaluatePassiveReplyWindow & QqBotService.canUsePassiveReply（5 分钟窗口 + msgReceivedAt + 次数上限）
+  const t0Ms = 1_700_000_000_000
+  // 从未回复过，但入站已满 5 分钟 -> 必须拒绝，不白打一次失效被动回复
+  const expiredUnreplied = evaluatePassiveReplyWindow({
+    msgId: 'm-expired-unreplied',
+    msgReceivedAt: t0Ms,
+    now: t0Ms + PASSIVE_REPLY_TTL_MS
+  })
+  assert(expiredUnreplied.allowed === false, 'unreplied msgId older than 5m should be disallowed')
+
+  // 入站 4 分 59 秒，未超次 -> 允许
+  const withinWindow = evaluatePassiveReplyWindow({
+    msgId: 'm-valid',
+    msgReceivedAt: t0Ms,
+    usage: { count: PASSIVE_REPLY_LIMIT - 1, firstUsedAt: t0Ms + 1000 },
+    now: t0Ms + PASSIVE_REPLY_TTL_MS - 1000
+  })
+  assert(withinWindow.allowed === true, 'msgId within 5m and under count limit should be allowed')
+
+  // 达到次数上限 -> 拒绝
+  const overCount = evaluatePassiveReplyWindow({
+    msgId: 'm-limit',
+    msgReceivedAt: t0Ms,
+    usage: { count: PASSIVE_REPLY_LIMIT, firstUsedAt: t0Ms + 1000 },
+    now: t0Ms + 5000
+  })
+  assert(overCount.allowed === false, 'msgId reaching passive reply count limit should be disallowed')
+
+  // 通过 QqBotService 实例直接校验 canUsePassiveReply
+  const qqSvc = new QqBotService({
+    loadCreds: () => null,
+    saveCreds: () => {},
+    isOwnerOnly: () => true,
+    getSessionMeta: () => ({ sessionId: '', primarySessionId: '', agentId: 'mir-harness', cwd: '' }),
+    onStatusChange: () => {},
+    onInboundMessage: async () => {}
+  })
+  assert(qqSvc.canUsePassiveReply('m-svc-1', t0Ms, t0Ms + 60_000).allowed === true, 'service canUsePassiveReply should allow within 5m')
+  assert(qqSvc.canUsePassiveReply('m-svc-1', t0Ms, t0Ms + PASSIVE_REPLY_TTL_MS + 1).allowed === false, 'service canUsePassiveReply should reject after 5m using msgReceivedAt')
+
   console.log('✓ assistant-tasks-selftest passed all assertions!')
 }
 

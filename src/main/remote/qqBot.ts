@@ -11,6 +11,7 @@ import { createDecipheriv, randomBytes } from 'node:crypto'
 import QRCode from 'qrcode'
 import { QQBot, contentSanitizer, mentionGate, messageFilter } from '@tencent-connect/qqbot-nodejs'
 import type { QqBotStatusView, RemoteLoginState } from '../../shared/remote'
+import { writeRemoteGatewayLog } from './remoteLogger'
 
 const DEFAULT_BIND_HOST = 'https://q.qq.com'
 const BIND_PATH = '/qqbot/openclaw/connect.html'
@@ -22,9 +23,26 @@ const TYPING_DURATION_SEC = 30
 const TYPING_REFRESH_MS = 25_000
 const TYPING_MAX_MS = 600_000
 const MAX_TEXT_CHUNK = 1800
-const PASSIVE_REPLY_LIMIT = 4
-const PASSIVE_REPLY_TTL_MS = 60 * 60 * 1000
+export const PASSIVE_REPLY_LIMIT = 4
+export const PASSIVE_REPLY_TTL_MS = 5 * 60 * 1000
 const PASSIVE_REPLY_MAX_TRACKED = 1000
+const SEND_FAIL_ERROR_PREFIX = 'QQ 发送失败'
+
+const URL_PATTERN = /https?:\/\/[^\s<>()[\]{}"'`\u4e00-\u9fff]+/gi
+const QQ_URL_BLOCKED_BIZ_CODES = new Set([40054005, 11254])
+const QQ_PASSIVE_EXPIRED_OR_LIMIT_BIZ_CODES = new Set([
+  11251, // 被动回复超时/过期
+  11252, // 被动回复次数超限
+  304003, // msg_id 无效/超时
+  304022, // 被动消息回复次数超限
+  40034001, // 被动回复超时
+  40034002 // 被动回复次数超限
+])
+const QQ_PROACTIVE_QUOTA_BIZ_CODES = new Set([
+  11253, // 主动消息配额/频控超限
+  304023, // 主动消息频控/配额超限
+  22009 // 消息发送频控
+])
 
 export interface QqBotCreds {
   version: 1
@@ -38,6 +56,7 @@ export interface QqPeer {
   scope: 'c2c' | 'group'
   targetId: string
   msgId?: string
+  msgReceivedAt?: number
 }
 
 export interface QqInboundMessage {
@@ -162,6 +181,158 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+interface QqApiErrorMeta {
+  httpStatus?: number
+  bizCode?: number
+  bizMessage?: string
+  message: string
+}
+
+function extractQqApiErrorMeta(err: unknown): QqApiErrorMeta {
+  const message = errorText(err)
+  if (!err || typeof err !== 'object') {
+    return { message }
+  }
+  const rec = err as Record<string, unknown>
+  const httpStatus = typeof rec.httpStatus === 'number' ? rec.httpStatus : undefined
+  const rawBizCode = rec.bizCode ?? rec.code ?? rec.err_code
+  const bizCode =
+    typeof rawBizCode === 'number' && Number.isFinite(rawBizCode)
+      ? rawBizCode
+      : typeof rawBizCode === 'string' && /^\d+$/.test(rawBizCode)
+        ? Number(rawBizCode)
+        : undefined
+  const bizMessage = typeof rec.bizMessage === 'string' ? rec.bizMessage : undefined
+  return { httpStatus, bizCode, bizMessage, message }
+}
+
+function containsUrl(text: string): boolean {
+  URL_PATTERN.lastIndex = 0
+  return URL_PATTERN.test(text)
+}
+
+/**
+ * 识别 QQ 开放平台 URL 策略拦截错误（非 msgId 失效类错误）。
+ */
+export function isQqUrlBlockedError(err: unknown): boolean {
+  const meta = extractQqApiErrorMeta(err)
+  if (meta.bizCode !== undefined && QQ_URL_BLOCKED_BIZ_CODES.has(meta.bizCode)) {
+    return true
+  }
+  const combined = `${meta.bizMessage ?? ''} ${meta.message}`.toLowerCase()
+  return (
+    combined.includes('不允许发送url') ||
+    combined.includes('不允许发送链接') ||
+    combined.includes('禁止发送url') ||
+    combined.includes('url is not allowed') ||
+    combined.includes('not allowed to send url') ||
+    (combined.includes('url') && (combined.includes('不允许') || combined.includes('禁止') || combined.includes('not allowed') || combined.includes('blocked')))
+  )
+}
+
+/**
+ * 区分被动回复过期 / 次数超限 / msgId 无效类错误，与内容风控类错误隔离开。
+ */
+export function isQqPassiveReplyExpiredOrLimitError(err: unknown): boolean {
+  if (isQqUrlBlockedError(err)) return false
+  const meta = extractQqApiErrorMeta(err)
+  if (meta.bizCode !== undefined && QQ_PASSIVE_EXPIRED_OR_LIMIT_BIZ_CODES.has(meta.bizCode)) {
+    return true
+  }
+  const combined = `${meta.bizMessage ?? ''} ${meta.message}`.toLowerCase()
+  return (
+    combined.includes('msg_id') ||
+    combined.includes('msgid') ||
+    combined.includes('被动回复') ||
+    combined.includes('passive') ||
+    combined.includes('回复次数') ||
+    combined.includes('reply limit') ||
+    combined.includes('expired') ||
+    combined.includes('超时') ||
+    combined.includes('过期')
+  )
+}
+
+function isQqProactiveQuotaOrRateLimitError(err: unknown): boolean {
+  if (isQqUrlBlockedError(err)) return false
+  const meta = extractQqApiErrorMeta(err)
+  if (meta.httpStatus === 429) return true
+  if (meta.bizCode !== undefined && QQ_PROACTIVE_QUOTA_BIZ_CODES.has(meta.bizCode)) {
+    return true
+  }
+  const combined = `${meta.bizMessage ?? ''} ${meta.message}`.toLowerCase()
+  return (
+    combined.includes('配额') ||
+    combined.includes('频控') ||
+    combined.includes('限流') ||
+    combined.includes('频率') ||
+    combined.includes('quota') ||
+    combined.includes('rate limit') ||
+    combined.includes('too many requests') ||
+    combined.includes('exceed')
+  )
+}
+
+/**
+ * 将纯文本中的 `http://` / `https://` URL 转为可读且不被 QQ 判定为外链的形式：
+ * - 去除协议前缀 `https://` / `http://`
+ * - 将 host（域名 / IP）中的 `.` 替换为全角 `．`
+ * - 保持路径、查询串、锚点可读；对普通非 URL 文本（如版本号 v1.2.3、文件名 foo.ts）无影响；幂等。
+ */
+export function sanitizeTextForQqUrlPolicy(text: string): string {
+  if (!text) return text
+  return text.replace(/https?:\/\/[^\s<>()[\]{}"'`\u4e00-\u9fff]+/gi, (rawUrl) => {
+    // 剥离尾部常见中英文标点，避免误吞句末标点
+    let url = rawUrl
+    let trailing = ''
+    while (url.length > 0 && /[.,;:!?，。；：！？、]$/.test(url)) {
+      trailing = url.slice(-1) + trailing
+      url = url.slice(0, -1)
+    }
+    const withoutScheme = url.replace(/^https?:\/\//i, '')
+    const sepIdx = withoutScheme.search(/[/?#]/)
+    const authority = sepIdx >= 0 ? withoutScheme.slice(0, sepIdx) : withoutScheme
+    const rest = sepIdx >= 0 ? withoutScheme.slice(sepIdx) : ''
+    const safeAuthority = authority.replace(/\./g, '．')
+    return `${safeAuthority}${rest}${trailing}`
+  })
+}
+
+export interface PassiveReplyCheckResult {
+  allowed: boolean
+  reason?: string
+}
+
+/**
+ * 校验被动回复窗口（5 分钟 TTL + 单消息回复次数上限）。
+ * 同时支持独立单测调用（可注入 now / usage map）。
+ */
+export function evaluatePassiveReplyWindow(params: {
+  msgId: string
+  msgReceivedAt?: number
+  usage?: { count: number; firstUsedAt: number }
+  now?: number
+}): PassiveReplyCheckResult {
+  const now = params.now ?? Date.now()
+  const { msgReceivedAt, usage } = params
+  const windowStart = msgReceivedAt ?? usage?.firstUsedAt
+  if (windowStart !== undefined && now - windowStart >= PASSIVE_REPLY_TTL_MS) {
+    return { allowed: false, reason: `msgId expired (>= ${PASSIVE_REPLY_TTL_MS / 60_000}m)` }
+  }
+  if (usage && usage.count >= PASSIVE_REPLY_LIMIT) {
+    return { allowed: false, reason: `passive reply limit reached (${usage.count}/${PASSIVE_REPLY_LIMIT})` }
+  }
+  return { allowed: true }
+}
+
+function formatQqSendFailureError(err: unknown): string {
+  const meta = extractQqApiErrorMeta(err)
+  const codePart = meta.bizCode !== undefined ? ` (${meta.bizCode})` : meta.httpStatus ? ` (HTTP ${meta.httpStatus})` : ''
+  const rawDetail = (meta.bizMessage || meta.message || '未知错误').replace(/[\r\n]+/g, ' ').trim()
+  const detail = rawDetail.length > 120 ? `${rawDetail.slice(0, 120)}…` : rawDetail
+  return `${SEND_FAIL_ERROR_PREFIX}${codePart}: ${detail}`
 }
 
 function splitChunks(text: string, limit = MAX_TEXT_CHUNK): string[] {
@@ -492,7 +663,8 @@ export class QqBotService {
       }
     }
 
-    const peer: QqPeer = { scope, targetId, ...(id ? { msgId: id } : {}) }
+    const receivedAt = Date.now()
+    const peer: QqPeer = { scope, targetId, ...(id ? { msgId: id, msgReceivedAt: receivedAt } : {}) }
     this.peer = peer
 
     const text = typeof message.content === 'string' ? message.content.trim() : ''
@@ -509,31 +681,23 @@ export class QqBotService {
     })
   }
 
-  private canUsePassiveReply(msgId: string): { allowed: boolean; reason?: string } {
-    const now = Date.now()
+  canUsePassiveReply(msgId: string, msgReceivedAt?: number, now = Date.now()): PassiveReplyCheckResult {
     if (this.passiveReplyUsage.size > PASSIVE_REPLY_MAX_TRACKED) {
       for (const [id, rec] of this.passiveReplyUsage) {
-        if (now - rec.firstUsedAt > PASSIVE_REPLY_TTL_MS) {
+        if (now - rec.firstUsedAt >= PASSIVE_REPLY_TTL_MS) {
           this.passiveReplyUsage.delete(id)
         }
       }
     }
     const rec = this.passiveReplyUsage.get(msgId)
-    if (!rec) return { allowed: true }
-    if (now - rec.firstUsedAt > PASSIVE_REPLY_TTL_MS) {
-      return { allowed: false, reason: `msgId expired (> ${PASSIVE_REPLY_TTL_MS / 60_000}m)` }
-    }
-    if (rec.count >= PASSIVE_REPLY_LIMIT) {
-      return { allowed: false, reason: `passive reply limit reached (${rec.count}/${PASSIVE_REPLY_LIMIT})` }
-    }
-    return { allowed: true }
+    return evaluatePassiveReplyWindow({ msgId, msgReceivedAt, usage: rec, now })
   }
 
-  private recordPassiveReply(msgId: string): void {
+  private recordPassiveReply(msgId: string, msgReceivedAt?: number): void {
     const now = Date.now()
     const rec = this.passiveReplyUsage.get(msgId)
-    if (!rec || now - rec.firstUsedAt > PASSIVE_REPLY_TTL_MS) {
-      this.passiveReplyUsage.set(msgId, { count: 1, firstUsedAt: now })
+    if (!rec || now - rec.firstUsedAt >= PASSIVE_REPLY_TTL_MS) {
+      this.passiveReplyUsage.set(msgId, { count: 1, firstUsedAt: msgReceivedAt ?? now })
     } else {
       rec.count += 1
     }
@@ -542,6 +706,76 @@ export class QqBotService {
   private clearExpiredPeerMsgId(msgId: string): void {
     if (this.peer?.msgId === msgId) {
       this.peer = { scope: this.peer.scope, targetId: this.peer.targetId }
+    }
+  }
+
+  private markSendSuccess(): void {
+    if (this.lastError.startsWith(SEND_FAIL_ERROR_PREFIX)) {
+      this.lastError = ''
+      this.emitStatus()
+    }
+  }
+
+  private markSendFailure(err: unknown): void {
+    this.lastError = formatQqSendFailureError(err)
+    this.emitStatus()
+  }
+
+  private logSendAttempt(params: {
+    event: string
+    mode: 'passive' | 'proactive' | 'wakeup'
+    chunk: string
+    sanitized?: boolean
+    err?: unknown
+    note?: string
+  }): void {
+    const meta = params.err ? extractQqApiErrorMeta(params.err) : undefined
+    writeRemoteGatewayLog({
+      channel: 'qq',
+      event: params.event,
+      mode: params.mode,
+      httpStatus: meta?.httpStatus,
+      bizCode: meta?.bizCode,
+      error: meta ? meta.bizMessage || meta.message : undefined,
+      textLen: params.chunk.length,
+      hasUrl: containsUrl(params.chunk),
+      sanitized: params.sanitized,
+      note: params.note
+    })
+  }
+
+  private async trySendWakeup(session: ActiveSession, peer: QqPeer, chunk: string): Promise<boolean> {
+    if (peer.scope !== 'c2c') return false
+    const botWithWakeup = session.bot as QQBot & {
+      sendWakeup?: (target: { scope: 'c2c' | 'group'; targetId: string }, content: string) => Promise<unknown>
+    }
+    if (typeof botWithWakeup.sendWakeup !== 'function') {
+      return false
+    }
+    const target = { scope: 'c2c' as const, targetId: peer.targetId }
+    try {
+      await botWithWakeup.sendWakeup(target, chunk)
+      this.logSendAttempt({ event: 'send_ok', mode: 'wakeup', chunk })
+      return true
+    } catch (wakeupErr) {
+      if (isQqUrlBlockedError(wakeupErr)) {
+        const sanitized = sanitizeTextForQqUrlPolicy(chunk)
+        if (sanitized !== chunk) {
+          this.logSendAttempt({ event: 'url_blocked_retry', mode: 'wakeup', chunk, err: wakeupErr })
+          try {
+            await botWithWakeup.sendWakeup(target, sanitized)
+            this.logSendAttempt({ event: 'send_ok', mode: 'wakeup', chunk: sanitized, sanitized: true })
+            return true
+          } catch (retryErr) {
+            this.logSendAttempt({ event: 'send_failed', mode: 'wakeup', chunk: sanitized, sanitized: true, err: retryErr })
+            console.error('[qq-bot] wakeup sanitized retry failed:', errorText(retryErr))
+            return false
+          }
+        }
+      }
+      this.logSendAttempt({ event: 'send_failed', mode: 'wakeup', chunk, err: wakeupErr })
+      console.error('[qq-bot] wakeup fallback failed:', errorText(wakeupErr))
+      return false
     }
   }
 
@@ -558,41 +792,131 @@ export class QqBotService {
     await this.withTypingLock(key, async () => {
       this.stopTypingLocked(key)
       let activeMsgId = peer.msgId
-      for (const chunk of chunks) {
-        if (activeMsgId) {
-          const check = this.canUsePassiveReply(activeMsgId)
-          if (check.allowed) {
-            try {
-              await session.bot.sendText(
-                { scope: peer.scope, targetId: peer.targetId, msgId: activeMsgId },
-                chunk
-              )
-              this.recordPassiveReply(activeMsgId)
-              continue
-            } catch (error) {
+      const msgReceivedAt = peer.msgReceivedAt
+      try {
+        for (const chunk of chunks) {
+          if (activeMsgId) {
+            const check = this.canUsePassiveReply(activeMsgId, msgReceivedAt)
+            if (check.allowed) {
+              try {
+                await session.bot.sendText(
+                  { scope: peer.scope, targetId: peer.targetId, msgId: activeMsgId },
+                  chunk
+                )
+                this.recordPassiveReply(activeMsgId, msgReceivedAt)
+                this.logSendAttempt({ event: 'send_ok', mode: 'passive', chunk })
+                continue
+              } catch (error) {
+                if (isQqUrlBlockedError(error)) {
+                  // 内容 URL 拦截：绝不清空 activeMsgId，脱敏后使用同一个 msgId 重试
+                  const sanitized = sanitizeTextForQqUrlPolicy(chunk)
+                  this.logSendAttempt({ event: 'url_blocked_retry', mode: 'passive', chunk, err: error })
+                  if (sanitized !== chunk) {
+                    try {
+                      await session.bot.sendText(
+                        { scope: peer.scope, targetId: peer.targetId, msgId: activeMsgId },
+                        sanitized
+                      )
+                      this.recordPassiveReply(activeMsgId, msgReceivedAt)
+                      this.logSendAttempt({ event: 'send_ok', mode: 'passive', chunk: sanitized, sanitized: true })
+                      continue
+                    } catch (retryErr) {
+                      this.logSendAttempt({
+                        event: 'send_failed',
+                        mode: 'passive',
+                        chunk: sanitized,
+                        sanitized: true,
+                        err: retryErr
+                      })
+                      if (!isQqPassiveReplyExpiredOrLimitError(retryErr)) {
+                        throw retryErr
+                      }
+                      console.warn(
+                        '[qq-bot] passive reply expired/limited on sanitized retry, falling back to proactive send:',
+                        errorText(retryErr)
+                      )
+                      this.clearExpiredPeerMsgId(activeMsgId)
+                      activeMsgId = undefined
+                    }
+                  } else {
+                    throw error
+                  }
+                } else {
+                  const isPassiveExpiredOrLimit = isQqPassiveReplyExpiredOrLimitError(error)
+                  this.logSendAttempt({
+                    event: 'passive_fallback',
+                    mode: 'passive',
+                    chunk,
+                    err: error,
+                    note: isPassiveExpiredOrLimit ? 'passive_expired_or_limit' : 'passive_other_error'
+                  })
+                  console.warn(
+                    '[qq-bot] passive reply limited/failed, falling back to proactive send:',
+                    errorText(error)
+                  )
+                  this.clearExpiredPeerMsgId(activeMsgId)
+                  activeMsgId = undefined
+                }
+              }
+            } else {
+              this.logSendAttempt({
+                event: 'passive_skipped',
+                mode: 'passive',
+                chunk,
+                note: check.reason
+              })
               console.warn(
                 '[qq-bot] passive reply limited/failed, falling back to proactive send:',
-                errorText(error)
+                check.reason
               )
               this.clearExpiredPeerMsgId(activeMsgId)
               activeMsgId = undefined
             }
-          } else {
-            console.warn(
-              '[qq-bot] passive reply limited/failed, falling back to proactive send:',
-              check.reason
-            )
-            this.clearExpiredPeerMsgId(activeMsgId)
-            activeMsgId = undefined
+          }
+
+          // 主动推送（含 URL 拦截脱敏重试 + 配额/频控时的 C2C sendWakeup 兜底）
+          let proactiveChunk = chunk
+          try {
+            await session.bot.sendText({ scope: peer.scope, targetId: peer.targetId }, proactiveChunk)
+            this.logSendAttempt({ event: 'send_ok', mode: 'proactive', chunk: proactiveChunk })
+          } catch (error) {
+            if (isQqUrlBlockedError(error)) {
+              const sanitized = sanitizeTextForQqUrlPolicy(proactiveChunk)
+              this.logSendAttempt({ event: 'url_blocked_retry', mode: 'proactive', chunk: proactiveChunk, err: error })
+              if (sanitized !== proactiveChunk) {
+                proactiveChunk = sanitized
+                try {
+                  await session.bot.sendText({ scope: peer.scope, targetId: peer.targetId }, proactiveChunk)
+                  this.logSendAttempt({
+                    event: 'send_ok',
+                    mode: 'proactive',
+                    chunk: proactiveChunk,
+                    sanitized: true
+                  })
+                  continue
+                } catch (retryErr) {
+                  error = retryErr
+                }
+              }
+            }
+
+            this.logSendAttempt({ event: 'send_failed', mode: 'proactive', chunk: proactiveChunk, err: error })
+
+            if (isQqProactiveQuotaOrRateLimitError(error)) {
+              const woke = await this.trySendWakeup(session, peer, proactiveChunk)
+              if (woke) {
+                continue
+              }
+            }
+
+            console.error('[qq-bot] proactive send failed:', errorText(error))
+            throw error
           }
         }
-
-        try {
-          await session.bot.sendText({ scope: peer.scope, targetId: peer.targetId }, chunk)
-        } catch (error) {
-          console.error('[qq-bot] proactive send failed:', errorText(error))
-          throw error
-        }
+        this.markSendSuccess()
+      } catch (err) {
+        this.markSendFailure(err)
+        throw err
       }
     })
   }
