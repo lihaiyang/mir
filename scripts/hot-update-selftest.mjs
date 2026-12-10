@@ -187,6 +187,71 @@ async function run() {
     )
 
     // =========================================================================
+    // 1b. vendor 桶二进制差分补丁（微调 vendor chunk 触发补丁生成、还原及损坏回退校验）
+    // =========================================================================
+    const vendor1Gz = fs.readFileSync(path.join(bundle1Dir, res1.manifest.vendorGzFile))
+    const vendor1Tar = zlib.gunzipSync(vendor1Gz)
+    assert.equal(sha256(vendor1Tar), res1.manifest.vendorTarSha256, 'v1 vendor.tar sha256 match')
+
+    const outVendorV2 = path.join(tmpRoot, 'out-vendor-v2')
+    copyDirRecursive(OUT_DIR, outVendorV2)
+    const vendorAssetsV2 = path.join(outVendorV2, 'renderer', 'assets')
+    const vendorJs = fs.readdirSync(vendorAssetsV2).find((f) => /^vendor-[^.]+\.js$/.test(f))
+    assert.ok(vendorJs, 'renderer vendor-*.js chunk should exist')
+    fs.appendFileSync(path.join(vendorAssetsV2, vendorJs), '\n/* vendor import tweak v0.3.48 */\n')
+
+    const bundleVendor2Dir = path.join(tmpRoot, 'bundle-vendor-v2')
+    const resVendor2 = buildHotBundle({
+      rootDir: ROOT,
+      outDir: outVendorV2,
+      destDir: bundleVendor2Dir,
+      prevCore: path.join(bundle1Dir, res1.manifest.coreGzFile),
+      prevVendor: path.join(bundle1Dir, res1.manifest.vendorGzFile),
+      prevVersion: '0.3.47'
+    })
+    assert.notEqual(resVendor2.manifest.vendorHash, res1.manifest.vendorHash, 'vendorHash must change when vendor asset changes')
+    assert.equal(resVendor2.manifest.vendorPatches.length, 1, 'should emit 1 vendor binary patch')
+
+    const vPatchMeta = resVendor2.manifest.vendorPatches[0]
+    const vPatchBuf = fs.readFileSync(path.join(bundleVendor2Dir, vPatchMeta.file))
+    assert.equal(sha256(vPatchBuf), vPatchMeta.sha256, 'vendor patch file sha256 match')
+    assert.equal(vPatchMeta.fromVendorSha256, res1.manifest.vendorTarSha256, 'fromVendorSha256 must match v1 vendor.tar')
+
+    const vendor2TarExpected = zlib.gunzipSync(fs.readFileSync(path.join(bundleVendor2Dir, resVendor2.manifest.vendorGzFile)))
+    const vendor2TarReconstructed = applyPatchStrict(vendor1Tar, vPatchBuf)
+    assert.equal(sha256(vendor2TarReconstructed), sha256(vendor2TarExpected), 'reconstructed vendor.tar must be 100% byte-identical')
+    assert.equal(sha256(vendor2TarReconstructed), resVendor2.manifest.vendorTarSha256, 'reconstructed vendor.tar must match manifest.vendorTarSha256')
+    assert.ok(
+      vPatchBuf.length < resVendor2.vendorGzSize * 0.2,
+      `expected small vendor patch (<20% of vendor.tar.gz), got ${(vPatchBuf.length / 1024).toFixed(1)} KB vs ${(resVendor2.vendorGzSize / 1024).toFixed(1)} KB`
+    )
+
+    // 损坏补丁校验失败（触发客户端安全回退到 hot-vendor.tar.gz）
+    const corruptedVPatch = Buffer.from(vPatchBuf)
+    corruptedVPatch[corruptedVPatch.length - 1] ^= 0xff
+    assert.throws(
+      () => applyPatchStrict(vendor1Tar, corruptedVPatch),
+      'corrupted vendor patch must throw so updater falls back to hot-vendor.tar.gz'
+    )
+
+    // vendorHash 未变化时不生成冗余 vendorPatches
+    const bundleVendorSameDir = path.join(tmpRoot, 'bundle-vendor-same')
+    const resVendorSame = buildHotBundle({
+      rootDir: ROOT,
+      outDir: OUT_DIR,
+      destDir: bundleVendorSameDir,
+      prevVendor: path.join(bundle1Dir, res1.manifest.vendorGzFile),
+      prevVersion: '0.3.47'
+    })
+    assert.equal(resVendorSame.manifest.vendorPatches.length, 0, 'unchanged vendor must not emit redundant vendorPatches')
+
+    console.log(
+      `[PASS] 1b. vendor binary diff: vendor.tar=${(vendor2TarExpected.length / 1024).toFixed(1)} KB, ` +
+      `vendor.tar.gz=${(resVendor2.vendorGzSize / 1024).toFixed(1)} KB, ` +
+      `vendorPatch=${(vPatchBuf.length / 1024).toFixed(2)} KB (${((vPatchBuf.length / resVendor2.vendorGzSize) * 100).toFixed(2)}% of vendor.tar.gz), corruption fallback verified`
+    )
+
+    // =========================================================================
     // 2. Tar 打包/解包确定性与完整性校验
     // =========================================================================
     const tarEntries = [

@@ -2,7 +2,7 @@
  * 构建 MIR 热更新增量包（hot-core.tar.gz + hot-vendor.tar.gz + 可选 .mirpatch + hot-manifest.json[.sig]）。
  *
  * 用法：
- *   node scripts/build-hot-bundle.mjs [--out-dir out] [--dest release/hot-update] [--prev-core /path/to/prev-core.tar] [--prev-version 0.3.46]
+ *   node scripts/build-hot-bundle.mjs [--out-dir out] [--dest release/hot-update] [--prev-core /path/to/prev-core.tar] [--prev-vendor /path/to/prev-vendor.tar] [--prev-version 0.3.46]
  *
  * 环境变量：
  *   MIR_HOT_UPDATE_PRIVATE_KEY  可选 Ed25519 PKCS#8 PEM 私钥，存在时额外输出 hot-manifest.json.sig
@@ -273,6 +273,7 @@ function parseArgs(argv) {
     outDir: path.join(process.cwd(), 'out'),
     destDir: path.join(process.cwd(), 'release', 'hot-update'),
     prevCore: '',
+    prevVendor: '',
     prevVersion: ''
   }
   for (let i = 0; i < argv.length; i++) {
@@ -280,13 +281,14 @@ function parseArgs(argv) {
     if (arg === '--out-dir' && argv[i + 1]) opts.outDir = path.resolve(argv[++i])
     else if (arg === '--dest' && argv[i + 1]) opts.destDir = path.resolve(argv[++i])
     else if (arg === '--prev-core' && argv[i + 1]) opts.prevCore = path.resolve(argv[++i])
+    else if (arg === '--prev-vendor' && argv[i + 1]) opts.prevVendor = path.resolve(argv[++i])
     else if (arg === '--prev-version' && argv[i + 1]) opts.prevVersion = argv[++i]
   }
   return opts
 }
 
 export function buildHotBundle(options) {
-  const { rootDir, outDir, destDir, prevCore, prevVersion } = options
+  const { rootDir, outDir, destDir, prevCore, prevVendor, prevVersion } = options
   if (!fs.existsSync(outDir)) {
     throw new Error(`Build output directory not found: ${outDir} (run npm run build first)`)
   }
@@ -326,6 +328,7 @@ export function buildHotBundle(options) {
   fs.writeFileSync(path.join(destDir, coreGzFile), coreGz)
 
   const vendorTar = createTarBuffer(vendorEntries)
+  const vendorTarSha256 = sha256Hex(vendorTar)
   const vendorGz = zlib.gzipSync(vendorTar, { level: 9 })
   const vendorGzFile = 'hot-vendor.tar.gz'
   fs.writeFileSync(path.join(destDir, vendorGzFile), vendorGz)
@@ -351,6 +354,31 @@ export function buildHotBundle(options) {
     })
   }
 
+  const vendorPatches = []
+  if (prevVendor && fs.existsSync(prevVendor)) {
+    let prevVendorTar = fs.readFileSync(prevVendor)
+    if (prevVendorTar.length >= 2 && prevVendorTar[0] === 0x1f && prevVendorTar[1] === 0x8b) {
+      prevVendorTar = zlib.gunzipSync(prevVendorTar)
+    }
+    const prevVendorSha256 = sha256Hex(prevVendorTar)
+    if (prevVendorSha256 !== vendorTarSha256) {
+      const fromVer = prevVersion || 'prev'
+      const patchBuf = createBinaryPatch(prevVendorTar, vendorTar)
+      // 仅当补丁体积明显小于全量 hot-vendor.tar.gz（< 80%）时才输出并写入 manifest
+      if (patchBuf.length < vendorGz.length * 0.8) {
+        const patchFile = `hot-vendor-patch-${fromVer}-to-${meta.version}.mirpatch`
+        fs.writeFileSync(path.join(destDir, patchFile), patchBuf)
+        vendorPatches.push({
+          fromVersion: fromVer,
+          fromVendorSha256: prevVendorSha256,
+          file: patchFile,
+          size: patchBuf.length,
+          sha256: sha256Hex(patchBuf)
+        })
+      }
+    }
+  }
+
   const manifest = {
     formatVersion: 1,
     version: meta.version,
@@ -361,10 +389,12 @@ export function buildHotBundle(options) {
     coreGzFile,
     coreGzSha256: sha256Hex(coreGz),
     coreGzSize: coreGz.length,
+    vendorTarSha256,
     vendorGzFile,
     vendorGzSha256: sha256Hex(vendorGz),
     vendorGzSize: vendorGz.length,
     patches,
+    vendorPatches,
     files: manifestFiles,
     builtAt: new Date().toISOString()
   }
@@ -400,7 +430,10 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   console.log(`  core.tar.gz : ${(res.coreGzSize / 1024).toFixed(1)} KB (${res.manifest.coreGzFile})`)
   console.log(`  vendor.tar.gz: ${(res.vendorGzSize / 1024).toFixed(1)} KB (${res.manifest.vendorGzFile})`)
   for (const p of res.manifest.patches) {
-    console.log(`  patch       : ${(p.size / 1024).toFixed(1)} KB (${p.file})`)
+    console.log(`  core patch  : ${(p.size / 1024).toFixed(1)} KB (${p.file})`)
+  }
+  for (const p of res.manifest.vendorPatches || []) {
+    console.log(`  vendor patch: ${(p.size / 1024).toFixed(1)} KB (${p.file})`)
   }
   console.log(`  signed      : ${res.signed}`)
   console.log(`  dest        : ${res.destDir}`)
