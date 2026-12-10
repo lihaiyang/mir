@@ -1,12 +1,13 @@
 <template>
   <div class="md-preview-wrapper">
-    <div class="md-preview" v-html="html" />
+    <div class="md-preview" v-html="html" @click="handleMarkdownLinkClick" />
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref, watch, onMounted } from 'vue'
 import MarkdownIt from 'markdown-it'
+import { handleMarkdownLinkClick } from '../../utils/markdownLink'
 
 const props = defineProps<{ content: string }>()
 

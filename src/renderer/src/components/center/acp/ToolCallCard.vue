@@ -25,7 +25,7 @@
       <template v-for="(block, index) in blocks" :key="index">
         <!-- plain text content -->
         <div v-if="block.type === 'text'" class="tool-block">
-          <div class="tool-text" v-html="block.html" />
+          <div class="tool-text" v-html="block.html" @click="handleMarkdownLinkClick" />
         </div>
 
         <!-- resource link -->
@@ -129,6 +129,7 @@ import Icon from '../../ui/Icon.vue'
 import { useTabStore } from '../../../stores/tabs'
 import { useProjectStore } from '../../../stores/projects'
 import { renderChatMarkdown } from '../../../utils/markdown'
+import { handleMarkdownLinkClick } from '../../../utils/markdownLink'
 import type { ToolCall } from '@shared/acp'
 
 type ToolContent = NonNullable<ToolCall['content']>[number]
@@ -446,6 +447,8 @@ function openTerminalTab(): void {
 .tool-text :deep(ol) { margin: 0.35em 0; padding-left: 1.5em; }
 .tool-text :deep(ul) { list-style: disc; }
 .tool-text :deep(ol) { list-style: decimal; }
+.tool-text :deep(a) { color: var(--accent-strong); text-decoration: none; cursor: pointer; }
+.tool-text :deep(a:hover) { text-decoration: underline; }
 
 .tool-resource {
   display: flex;

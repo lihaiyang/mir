@@ -163,6 +163,18 @@ export function setupIpcHandlers(): void {
     await shell.openPath(p)
   })
 
+  ipcMain.handle('shell:openExternal', async (_e, url: string) => {
+    if (typeof url !== 'string' || !url.trim()) return
+    let parsed: URL
+    try {
+      parsed = new URL(url)
+    } catch {
+      return
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return
+    await shell.openExternal(parsed.toString())
+  })
+
   ipcMain.handle('shell:showItemInFolder', (_e, p: string) => {
     shell.showItemInFolder(p)
   })
