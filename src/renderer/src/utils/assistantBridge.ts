@@ -17,6 +17,7 @@ import { useSettingsStore, type Settings } from '../stores/settings'
 import { useTabStore } from '../stores/tabs'
 import { useUIStore } from '../stores/ui'
 import { useWebPageStore } from '../stores/webPages'
+import { activateView } from './viewNavigation'
 
 type WebviewEl = HTMLElement & {
   getURL?: () => string
@@ -125,20 +126,14 @@ async function runAction(req: AssistantCommandRequest): Promise<unknown> {
       const target = String(p.target || '')
       const proj = findProject(target)
       if (!proj) throw new Error(`未找到项目：${target}`)
-      remoteStore.deactivate()
-      browserStore.deactivate()
-      webPageStore.selectWebPage(null)
-      await projectStore.setActiveProject(proj.id)
+      activateView({ kind: 'project', id: proj.id })
       return { id: proj.id, name: proj.name, path: proj.path }
     }
 
     case 'add_project': {
       const folderPath = String(p.path || '')
       const proj = await projectStore.addProject(folderPath)
-      remoteStore.deactivate()
-      browserStore.deactivate()
-      webPageStore.selectWebPage(null)
-      await projectStore.setActiveProject(proj.id)
+      activateView({ kind: 'project', id: proj.id })
       return { id: proj.id, name: proj.name, path: proj.path }
     }
 
@@ -174,10 +169,7 @@ async function runAction(req: AssistantCommandRequest): Promise<unknown> {
       const line = typeof p.line === 'number' ? p.line : undefined
       const proj = (p.projectId ? findProject(String(p.projectId)) : null) ?? activeProjectOrFirst()
       if (!proj) throw new Error('当前没有可用的项目')
-      remoteStore.deactivate()
-      browserStore.deactivate()
-      webPageStore.selectWebPage(null)
-      await projectStore.setActiveProject(proj.id)
+      activateView({ kind: 'project', id: proj.id })
       const existing = tabStore.getAllTabs(proj.id).find((t) => t.type === 'file' && t.filePath === filePath)
       if (existing) {
         if (line) await tabStore.updateTab(proj.id, existing.id, { fileLine: line })
@@ -198,10 +190,7 @@ async function runAction(req: AssistantCommandRequest): Promise<unknown> {
       const staged = Boolean(p.staged)
       const proj = (p.projectId ? findProject(String(p.projectId)) : null) ?? activeProjectOrFirst()
       if (!proj) throw new Error('当前没有可用的项目')
-      remoteStore.deactivate()
-      browserStore.deactivate()
-      webPageStore.selectWebPage(null)
-      await projectStore.setActiveProject(proj.id)
+      activateView({ kind: 'project', id: proj.id })
       const tab = await tabStore.addTab(proj.id, 'diff', {
         diffFilePath: filePath,
         diffStaged: staged
@@ -224,10 +213,7 @@ async function runAction(req: AssistantCommandRequest): Promise<unknown> {
       const tabId = String(p.tabId || '')
       if (op === 'activate') {
         if (!tabId) throw new Error('缺少 tabId')
-        remoteStore.deactivate()
-        browserStore.deactivate()
-        webPageStore.selectWebPage(null)
-        await projectStore.setActiveProject(proj.id)
+        activateView({ kind: 'project', id: proj.id })
         await tabStore.setActiveTab(proj.id, tabId)
         return { activated: tabId }
       }
@@ -290,18 +276,12 @@ async function runAction(req: AssistantCommandRequest): Promise<unknown> {
         return { closed: true }
       }
       if (action === 'open_remote_panel') {
-        webPageStore.selectWebPage(null)
-        browserStore.deactivate()
-        await projectStore.setActiveProject(null)
-        remoteStore.activate()
+        activateView({ kind: 'mir' })
         return { opened: 'remote-panel' }
       }
       if (action === 'open_browser') {
-        remoteStore.deactivate()
-        webPageStore.selectWebPage(null)
-        await projectStore.setActiveProject(null)
         const bpId = browserStore.activeProjectId ?? PINNED_BROWSER_PROJECT_ID
-        await browserStore.activateProject(bpId)
+        activateView({ kind: 'browser', id: bpId })
         return { opened: 'browser', projectId: bpId }
       }
       if (action === 'open_command_palette') {
@@ -346,10 +326,7 @@ async function runAction(req: AssistantCommandRequest): Promise<unknown> {
       const proj = (p.projectId ? findProject(String(p.projectId)) : null) ?? activeProjectOrFirst()
       if (!proj) throw new Error('当前没有可用的项目')
 
-      remoteStore.deactivate()
-      browserStore.deactivate()
-      webPageStore.selectWebPage(null)
-      await projectStore.setActiveProject(proj.id)
+      activateView({ kind: 'project', id: proj.id })
 
       const existing = tabStore.getAllTabs(proj.id).find((t) => t.type === 'terminal')
       const termTab = existing ?? (await tabStore.addTab(proj.id, 'terminal', { terminalCwd: proj.path }))
@@ -378,10 +355,8 @@ async function runAction(req: AssistantCommandRequest): Promise<unknown> {
     case 'browser_open': {
       const url = String(p.url || '').trim()
       if (!url) throw new Error('URL 不能为空')
-      remoteStore.deactivate()
-      webPageStore.selectWebPage(null)
-      await projectStore.setActiveProject(null)
-      await browserStore.activateProject(browserStore.activeProjectId ?? PINNED_BROWSER_PROJECT_ID)
+      const bpId = browserStore.activeProjectId ?? PINNED_BROWSER_PROJECT_ID
+      activateView({ kind: 'browser', id: bpId })
       const tab = browserStore.openTab(url)
       return { tabId: tab.id, url: tab.url }
     }
@@ -419,10 +394,7 @@ async function runAction(req: AssistantCommandRequest): Promise<unknown> {
       const tabId = String(p.tabId || '')
       if (!tabId) throw new Error('缺少 tabId')
       if (op === 'activate') {
-        remoteStore.deactivate()
-        webPageStore.selectWebPage(null)
-        await projectStore.setActiveProject(null)
-        await browserStore.activateProject(bpId)
+        activateView({ kind: 'browser', id: bpId })
         browserStore.setActiveTab(tabId, bpId)
         return { activated: tabId }
       }
@@ -473,10 +445,7 @@ async function runAction(req: AssistantCommandRequest): Promise<unknown> {
         webPageStore.webPages.find((w) => w.title.toLowerCase().includes(q)) ??
         webPageStore.webPages.find((w) => w.url.toLowerCase().includes(q))
       if (!wp) throw new Error(`未找到独立网页：${String(p.target || '')}`)
-      remoteStore.deactivate()
-      browserStore.deactivate()
-      await projectStore.setActiveProject(null)
-      await webPageStore.selectWebPage(wp.id)
+      activateView({ kind: 'webpage', id: wp.id })
       return { id: wp.id, title: wp.title, url: wp.url }
     }
 

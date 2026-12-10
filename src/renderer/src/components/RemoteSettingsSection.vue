@@ -445,14 +445,14 @@
 
       <div class="remote-row">
         <div class="row-info">
-          <div class="row-label">启动 MIR 时默认进入 Mir 助理</div>
-          <div class="row-hint">开启后每次启动应用自动打开左侧顶部的 Mir 助理界面</div>
+          <div class="row-label">{{ t('remote.launchIntoMirMovedTitle') }}</div>
+          <div class="row-hint">{{ t('remote.launchIntoMirMovedHint') }}</div>
         </div>
-        <input
-          type="checkbox"
-          :checked="config.launchIntoMir"
-          @change="updateConfig({ launchIntoMir: ($event.target as HTMLInputElement).checked })"
-        />
+        <button
+          type="button"
+          class="btn-secondary"
+          @click="openStartupPageSettings"
+        >{{ t('remote.launchIntoMirMovedAction') }}</button>
       </div>
 
       <div class="remote-row">
@@ -936,6 +936,10 @@ async function logoutWechat(): Promise<void> {
   } finally {
     busy.value = false
   }
+}
+
+function openStartupPageSettings(): void {
+  window.dispatchEvent(new CustomEvent('mir-settings-section', { detail: 'appearance' }))
 }
 
 async function updateConfig(patch: Partial<RemoteConfig>): Promise<void> {

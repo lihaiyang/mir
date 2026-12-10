@@ -248,16 +248,15 @@ import { useProjectStore, type Project } from '../../stores/projects'
 import { useWebPageStore, type WebPage } from '../../stores/webPages'
 import { useBrowserStore, type BrowserProject, PINNED_BROWSER_PROJECT_ID } from '../../stores/browser'
 import { useRemoteStore } from '../../stores/remote'
-import { useLayoutStore } from '../../stores/layout'
 import { useTabStore } from '../../stores/tabs'
 import { useAcpStore } from '../../stores/acp'
 import { useContextMenu } from '../../composables/useContextMenu'
 import { openSettings } from '../../composables/useGlobalActions'
 import {
   getAllGlobalViews,
-  getActiveGlobalViewId,
-  setActiveGlobalViewId
+  getActiveGlobalViewId
 } from '../../plugins/registries'
+import { activateView } from '../../utils/viewNavigation'
 import AgentCommandsModal from './AgentCommandsModal.vue'
 import Icon from '../ui/Icon.vue'
 
@@ -266,9 +265,6 @@ const { t } = useI18n()
 const projectStore = useProjectStore()
 const webPageStore = useWebPageStore()
 const browserStore = useBrowserStore()
-const layout = useLayoutStore()
-// Remember right-pane collapse state before entering webpage mode
-let rightCollapsedSnapshot = false
 const tabStore = useTabStore()
 const remoteStore = useRemoteStore()
 const acpStore = useAcpStore()
@@ -326,25 +322,11 @@ const globalViews = computed(() =>
 const activeGlobalViewId = computed(() => getActiveGlobalViewId())
 
 function openGlobalView(id: string): void {
-  if (projectStore.activeProject) rightCollapsedSnapshot = layout.rightCollapsed
-  layout.rightCollapsed = true
-  layout.persist()
-  remoteStore.deactivate()
-  browserStore.deactivate()
-  webPageStore.selectWebPage(null)
-  projectStore.setActiveProject(null)
-  setActiveGlobalViewId(id)
+  activateView({ kind: 'plugin', id }, { userInitiated: true })
 }
 
 function openRemoteSession(): void {
-  if (projectStore.activeProject) rightCollapsedSnapshot = layout.rightCollapsed
-  layout.rightCollapsed = true
-  layout.persist()
-  setActiveGlobalViewId(null)
-  browserStore.deactivate()
-  webPageStore.selectWebPage(null)
-  projectStore.setActiveProject(null)
-  remoteStore.activate()
+  activateView({ kind: 'mir' }, { userInitiated: true })
 }
 
 onMounted(() => {
@@ -490,35 +472,12 @@ function unreadTitle(item: OrderedItem): string {
 }
 
 function onItemClick(item: OrderedItem) {
-  remoteStore.deactivate()
-  setActiveGlobalViewId(null)
   if (item.type === 'project') {
-    // Restore right-pane state that was saved before entering webpage mode
-    layout.rightCollapsed = rightCollapsedSnapshot
-    browserStore.deactivate()
-    projectStore.setActiveProject((item.data as Project).id)
-    webPageStore.selectWebPage(null)
-    layout.persist()
+    activateView({ kind: 'project', id: (item.data as Project).id }, { userInitiated: true })
   } else if (item.type === 'browser') {
-    // Leave project / web page mode, then activate the chosen browser project.
-    // The browser project's panel stays mounted in CenterPane, so its webviews
-    // keep their state and are not reloaded on switching back.
-    if (projectStore.activeProject) rightCollapsedSnapshot = layout.rightCollapsed
-    layout.rightCollapsed = true
-    layout.persist()
-    webPageStore.selectWebPage(null)
-    projectStore.setActiveProject(null)
-    browserStore.activateProject((item.data as BrowserProject).id)
+    activateView({ kind: 'browser', id: (item.data as BrowserProject).id }, { userInitiated: true })
   } else {
-    // Save the project's right-pane state only when actually leaving project
-    // mode; keep the snapshot intact when hopping between web page / browser.
-    if (projectStore.activeProject) rightCollapsedSnapshot = layout.rightCollapsed
-    layout.rightCollapsed = true
-    layout.persist()
-    browserStore.deactivate()
-    const wp = item.data as WebPage
-    webPageStore.selectWebPage(wp.id)
-    projectStore.setActiveProject(null)
+    activateView({ kind: 'webpage', id: (item.data as WebPage).id }, { userInitiated: true })
   }
 }
 
@@ -669,9 +628,8 @@ async function onDrop(e: DragEvent) {
     const f = files[i] as any
     const path: string = f.path
     if (path) {
-      browserStore.deactivate()
-      await projectStore.addProject(path)
-      webPageStore.selectWebPage(null)
+      const proj = await projectStore.addProject(path)
+      activateView({ kind: 'project', id: proj.id }, { userInitiated: true })
     }
   }
 }
@@ -685,9 +643,8 @@ async function addProject() {
   showAddMenu.value = false
   const path = await window.electronAPI.openFolder()
   if (path) {
-    browserStore.deactivate()
-    await projectStore.addProject(path)
-    webPageStore.selectWebPage(null)
+    const proj = await projectStore.addProject(path)
+    activateView({ kind: 'project', id: proj.id }, { userInitiated: true })
   }
 }
 
@@ -758,9 +715,8 @@ async function confirmNewFolder() {
   // Remember this parent path for next time
   await window.electronAPI.storeSet('lastNewFolderParentPath', newFolderParentPath.value)
   showNewFolderModal.value = false
-  browserStore.deactivate()
-  await projectStore.addProject(fullPath)
-  webPageStore.selectWebPage(null)
+  const proj = await projectStore.addProject(fullPath)
+  activateView({ kind: 'project', id: proj.id }, { userInitiated: true })
 }
 
 // Context menu
@@ -790,13 +746,7 @@ function pinLabel(item: OrderedItem): string {
 }
 
 async function startAgentForProject(project: Project) {
-  remoteStore.deactivate()
-  setActiveGlobalViewId(null)
-  layout.rightCollapsed = rightCollapsedSnapshot
-  browserStore.deactivate()
-  await projectStore.setActiveProject(project.id)
-  webPageStore.selectWebPage(null)
-  layout.persist()
+  activateView({ kind: 'project', id: project.id }, { userInitiated: true })
   try {
     const detail = await acpStore.startQuickSession(project.path, undefined, project.id)
     if (!detail) {

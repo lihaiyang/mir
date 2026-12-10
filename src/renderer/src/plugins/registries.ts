@@ -34,6 +34,7 @@ const _rightPanels = reactive(new Map<string, RightPanelRegistration>())
 const _globalViews = reactive(new Map<string, GlobalViewRegistration>())
 const _activeGlobalViewId = ref<string | null>(null)
 const _mountedGlobalViewIds = reactive(new Set<string>())
+const _globalViewRegisteredListeners = new Set<(id: string) => void>()
 
 export function registerTabType(reg: TabTypeRegistration): void {
   _tabTypes.set(reg.type, { ...reg, component: reg.component ? markRaw(reg.component) : null })
@@ -79,6 +80,20 @@ export function getAllRightPanels(): RightPanelRegistration[] {
 
 export function registerGlobalView(reg: GlobalViewRegistration): void {
   _globalViews.set(reg.id, { ...reg, component: markRaw(reg.component) })
+  for (const listener of Array.from(_globalViewRegisteredListeners)) {
+    try {
+      listener(reg.id)
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
+export function onGlobalViewRegistered(listener: (id: string) => void): () => void {
+  _globalViewRegisteredListeners.add(listener)
+  return () => {
+    _globalViewRegisteredListeners.delete(listener)
+  }
 }
 
 export function unregisterGlobalView(id: string): void {

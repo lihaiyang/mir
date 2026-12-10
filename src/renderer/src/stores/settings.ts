@@ -2,6 +2,42 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { toPlainObject } from '../utils'
 
+export type StartupPageMode =
+  | 'restore'   // 恢复上次关闭时的页面（默认）
+  | 'mir'       // Mir 助理（主会话）
+  | 'project'   // 项目工作区
+  | 'browser'   // 浏览器
+  | 'webpage'   // 独立网页
+  | 'plugin'    // 插件视图（如 Cloud Dev / Mail 等）
+  | 'welcome'   // 欢迎页
+
+export interface StartupPageConfig {
+  mode: StartupPageMode
+  targetId?: string
+}
+
+const VALID_STARTUP_PAGE_MODES = new Set<StartupPageMode>([
+  'restore',
+  'mir',
+  'project',
+  'browser',
+  'webpage',
+  'plugin',
+  'welcome'
+])
+
+export function normalizeStartupPage(raw: unknown): StartupPageConfig {
+  if (raw && typeof raw === 'object') {
+    const obj = raw as Record<string, unknown>
+    if (typeof obj.mode === 'string' && VALID_STARTUP_PAGE_MODES.has(obj.mode as StartupPageMode)) {
+      const mode = obj.mode as StartupPageMode
+      const targetId = typeof obj.targetId === 'string' && obj.targetId.trim() ? obj.targetId.trim() : undefined
+      return targetId ? { mode, targetId } : { mode }
+    }
+  }
+  return { mode: 'restore' }
+}
+
 export interface Settings {
   theme: 'dark' | 'light'
   accentColor?: 'default' | 'indigo' | 'emerald' | 'rose' | 'amber'
@@ -23,6 +59,7 @@ export interface Settings {
   autoUpdate: boolean
   showPanelIcons: boolean
   markdownPreview: boolean
+  startupPage: StartupPageConfig
 }
 
 const defaults: Settings = {
@@ -54,7 +91,8 @@ const defaults: Settings = {
   editorWordWrapColumn: 80,
   autoUpdate: true,
   showPanelIcons: true,
-  markdownPreview: true
+  markdownPreview: true,
+  startupPage: { mode: 'restore' }
 }
 
 function log(msg: string) {
@@ -66,7 +104,8 @@ function log(msg: string) {
 }
 
 export const useSettingsStore = defineStore('settings', () => {
-  const settings = ref<Settings>({ ...defaults })
+  const settings = ref<Settings>({ ...defaults, startupPage: { ...defaults.startupPage } })
+  const hasStoredStartupPage = ref(false)
 
   async function load() {
     const stored = await window.electronAPI.storeGet('settings')
@@ -85,7 +124,16 @@ export const useSettingsStore = defineStore('settings', () => {
       // 14 is just the old default and would now shrink the whole UI. Treat it
       // as unset; any deliberate value the user re-picks is applied verbatim.
       if ((cleaned as any).fontSize === 14) (cleaned as any).fontSize = 15
-      settings.value = { ...defaults, ...(cleaned as Partial<Settings>) }
+      const rawStartupPage = (cleaned as Record<string, unknown>).startupPage
+      hasStoredStartupPage.value = rawStartupPage !== undefined && rawStartupPage !== null
+      settings.value = {
+        ...defaults,
+        ...(cleaned as Partial<Settings>),
+        startupPage: normalizeStartupPage(rawStartupPage)
+      }
+    } else {
+      hasStoredStartupPage.value = false
+      settings.value = { ...defaults, startupPage: { ...defaults.startupPage } }
     }
     log('load: after merge, settings.value.editorWordWrap=' + settings.value.editorWordWrap)
     log('load: all settings keys=' + Object.keys(settings.value).join(','))
@@ -100,6 +148,10 @@ export const useSettingsStore = defineStore('settings', () => {
     // Remove any stale keys that might be in the patch
     const cleanPatch = { ...patch }
     delete (cleanPatch as any).wordWrap
+    if ('startupPage' in cleanPatch) {
+      cleanPatch.startupPage = normalizeStartupPage(cleanPatch.startupPage)
+      hasStoredStartupPage.value = true
+    }
     log('update called with patch keys=' + Object.keys(cleanPatch).join(',') + ' editorWordWrap=' + (cleanPatch as any).editorWordWrap)
     log('update: BEFORE settings.value.editorWordWrap=' + settings.value.editorWordWrap)
     settings.value = { ...settings.value, ...cleanPatch }
@@ -185,5 +237,5 @@ export const useSettingsStore = defineStore('settings', () => {
     }
   }
 
-  return { settings, defaults, load, save, update, applyTheme }
+  return { settings, defaults, hasStoredStartupPage, load, save, update, applyTheme }
 })

@@ -137,7 +137,8 @@ import { useSettingsStore } from '../../stores/settings'
 import { useTabStore, type TreeNode } from '../../stores/tabs'
 import { matchesShortcut } from '../../utils'
 import { startDragShield, endDragShield } from '../../utils/dragShield'
-import { getTabType, getActiveGlobalViewId, getMountedGlobalViews, setActiveGlobalViewId } from '../../plugins/registries'
+import { getTabType, getActiveGlobalViewId, getMountedGlobalViews } from '../../plugins/registries'
+import { activateView } from '../../utils/viewNavigation'
 import PaneGroup from './PaneGroup.vue'
 import EmptyPaneHint from './EmptyPaneHint.vue'
 import BrowserTab from './BrowserTab.vue'
@@ -157,11 +158,7 @@ const activeGlobalViewId = computed(() => getActiveGlobalViewId())
 const mountedGlobalViews = computed(() => getMountedGlobalViews())
 
 function openMirAssistant(): void {
-  setActiveGlobalViewId(null)
-  browserStore.deactivate()
-  webPageStore.selectWebPage(null)
-  projectStore.setActiveProject(null)
-  remoteStore.activate()
+  activateView({ kind: 'mir' }, { userInitiated: true })
 }
 
 // Pre-mount all browser panels and standalone web pages on startup so their
@@ -523,8 +520,8 @@ onUnmounted(() => {
 async function openFolder() {
   const path = await window.electronAPI.openFolder()
   if (path) {
-    await projectStore.addProject(path)
-    webPageStore.selectWebPage(null)
+    const proj = await projectStore.addProject(path)
+    activateView({ kind: 'project', id: proj.id }, { userInitiated: true })
   }
 }
 </script>
