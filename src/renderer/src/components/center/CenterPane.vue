@@ -22,18 +22,19 @@
       v-show="isProjectPaneVisible(s.projectId)"
     />
 
-    <!-- KeepAlive: all non-browser tabs across all projects -->
-    <KeepAlive>
-      <template v-for="tab in allTeleportTabs" :key="tab.id">
-        <Teleport :to="`#pane-content-${tabToGroup[tab.id]}`" :disabled="!tabToGroup[tab.id]">
-          <component
-            :is="getTabType(tab.type)?.component"
-            :tab="tab"
-            v-show="isTabVisibleInGroup(tab)"
-          />
-        </Teleport>
-      </template>
-    </KeepAlive>
+    <!-- Non-browser tabs across all projects.
+         Only mount a Teleport once its target PaneGroup (#pane-content-<groupId>)
+         is rendered in allRegions; `defer` provides an additional safety net so
+         Teleport resolves targets after the current render flush. -->
+    <template v-for="tab in readyTeleportTabs" :key="tab.id">
+      <Teleport :to="`#pane-content-${tabToGroup[tab.id]}`" defer>
+        <component
+          :is="getTabType(tab.type)?.component"
+          :tab="tab"
+          v-show="isTabVisibleInGroup(tab)"
+        />
+      </Teleport>
+    </template>
 
     <!-- Standalone browser: one webview per mounted page, hidden ones keep compositor state -->
     <div class="standalone-browser">
@@ -166,9 +167,6 @@ const tabStore = useTabStore()
 
 const activeGlobalViewId = computed(() => getActiveGlobalViewId())
 const mountedGlobalViews = computed(() => getMountedGlobalViews())
-const isRemoteVisible = computed(
-  () => remoteStore.active && !activeGlobalViewId.value && !browserStore.active && !selectedWebPage.value && !activeProject.value
-)
 
 function openMirAssistant(): void {
   activateView({ kind: 'mir' }, { userInitiated: true })
@@ -179,8 +177,8 @@ function openMirAssistant(): void {
 // and instant switching), and keep them alive across switches via visibility.
 const mountedBrowserProjects = computed(() => browserStore.projects)
 
-// Collect all non-browser tabs across ALL projects, so KeepAlive never evicts them
-// when switching between projects
+// Collect all non-browser tabs across ALL projects so they stay mounted
+// (hidden via v-show) when switching between projects
 const allTeleportTabs = computed(() => {
   const tabs: import('../../stores/tabs').Tab[] = []
   for (const p of projectStore.projects) {
@@ -218,6 +216,9 @@ const selectedWebPage = computed(() => {
   if (!webPageStore.selectedWebPageId) return null
   return webPageStore.webPages.find(w => w.id === webPageStore.selectedWebPageId) ?? null
 })
+const isRemoteVisible = computed(
+  () => remoteStore.active && !activeGlobalViewId.value && !browserStore.active && !selectedWebPage.value && !activeProject.value
+)
 
 function isProjectPaneVisible(projectId: string): boolean {
   return (
@@ -414,12 +415,21 @@ const containerW = ref(0)
 const containerH = ref(0)
 let resizeObserver: ResizeObserver | null = null
 
+function updateContainerSize(width: number, height: number) {
+  // Ignore degenerate 0×0 dimensions (e.g. minimized/hidden window) so existing
+  // PaneGroup targets and teleported tabs are never torn down.
+  if (width <= 0 || height <= 0) return
+  containerW.value = width
+  containerH.value = height
+}
+
 onMounted(() => {
   if (containerRef.value) {
+    const rect = containerRef.value.getBoundingClientRect()
+    updateContainerSize(rect.width, rect.height)
     resizeObserver = new ResizeObserver(entries => {
       for (const entry of entries) {
-        containerW.value = entry.contentRect.width
-        containerH.value = entry.contentRect.height
+        updateContainerSize(entry.contentRect.width, entry.contentRect.height)
       }
     })
     resizeObserver.observe(containerRef.value)
@@ -500,6 +510,15 @@ const allRegions = computed(() => {
   }
   return result
 })
+
+const renderedGroupIds = computed(() => new Set(allRegions.value.map(r => r.groupId)))
+
+const readyTeleportTabs = computed(() =>
+  allTeleportTabs.value.filter(tab => {
+    const gid = tabToGroup.value[tab.id]
+    return Boolean(gid && renderedGroupIds.value.has(gid))
+  })
+)
 
 const allSplitters = computed(() => {
   const result: SplitterInfo[] = []
