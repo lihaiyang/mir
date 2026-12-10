@@ -1,6 +1,7 @@
 import { app, BrowserWindow, session, nativeImage, Menu, MenuItemConstructorOptions, clipboard, protocol } from 'electron'
 import { join } from 'path'
 import { existsSync } from 'fs'
+import { getActiveOutRoot, getMirVersion, markHotBootOk } from './hotRuntime'
 
 // Dev builds must use a separate userData directory so they do NOT share the
 // same mir-state.json as an installed (release) instance running at the same
@@ -86,7 +87,7 @@ function setupBrowserSession(): void {
 // Updater menu state — tracked in variables so buildAppMenu always uses
 // the latest label. We rebuild the menu on each state change (reliable for
 // closed menus) AND try to mutate the item in place (for open menus).
-  let updaterLabel = `检查更新… (v${app.getVersion()}) ✓`
+  let updaterLabel = `检查更新… (v${getMirVersion()}) ✓`
   let updaterEnabled = true
   let appMenu: Electron.Menu | null = null
 
@@ -316,7 +317,7 @@ function setupMenu(): void {
 
 function updateMenuForState(e: UpdaterEvent): void {
   if (process.platform !== 'darwin') return
-  let label = `检查更新… (v${app.getVersion()}) ✓`
+  let label = `检查更新… (v${getMirVersion()}) ✓`
   let enabled = true
   if (e.status === 'checking') {
     label = '正在检查更新…'
@@ -327,6 +328,9 @@ function updateMenuForState(e: UpdaterEvent): void {
   } else if (e.status === 'extracting') {
     label = `正在解压 v${e.version ?? ''}…`
     enabled = false
+  } else if (e.status === 'ready') {
+    label = `更新已就绪 (v${e.version ?? ''}) — 点击重启`
+    enabled = true
   }
   if (label === updaterLabel && enabled === updaterEnabled) return
   updaterLabel = label
@@ -378,7 +382,7 @@ function createWindow(): void {
     titleBarStyle: 'hiddenInset',
     ...(existsSync(ICON_PATH) ? { icon: ICON_PATH } : {}),
     webPreferences: {
-      preload: join(__dirname, '../preload/index.js'),
+      preload: join(getActiveOutRoot(), 'preload/index.js'),
       nodeIntegration: false,
       contextIsolation: true,
       webviewTag: true,
@@ -423,7 +427,7 @@ function createWindow(): void {
   // backgroundThrottling so hidden/background webview tabs (e.g. IM/mail/music)
   // keep running timers, WebSockets, and title updates without sleeping.
   win.webContents.on('will-attach-webview', (_event, webPreferences) => {
-    webPreferences.preload = join(__dirname, '../preload/webview.js')
+    webPreferences.preload = join(getActiveOutRoot(), 'preload/webview.js')
     webPreferences.backgroundThrottling = false
   })
 
@@ -438,10 +442,11 @@ function createWindow(): void {
   if (process.env.ELECTRON_RENDERER_URL) {
     win.loadURL(process.env.ELECTRON_RENDERER_URL)
   } else {
-    win.loadFile(join(__dirname, '../renderer/index.html'))
+    win.loadFile(join(getActiveOutRoot(), 'renderer/index.html'))
   }
 
   win.webContents.once('did-finish-load', () => {
+    markHotBootOk()
     flushPendingExternalUrls()
   })
 }
@@ -627,6 +632,11 @@ app.whenReady().then(async () => {
   registerDocPreviewProtocol()
   await initMainPlugins()
   createWindow()
+  // 无窗口/慢渲染兜底：若主进程稳定存活 5 秒仍未收到 did-finish-load，也标记热更启动成功
+  const bootOkFallbackTimer = setTimeout(() => {
+    markHotBootOk()
+  }, 5000)
+  bootOkFallbackTimer.unref?.()
   initUpdater(() => mainWindow)
   setUpdaterStateListener(updateMenuForState)
 

@@ -12,6 +12,7 @@ import { basename } from 'node:path'
 import { app } from 'electron'
 import type { AcpAgentConfig } from '../../shared/acp'
 import { buildAugmentedPathEnv, getShellPath } from '../../shared/commandPath'
+import { buildAugmentedNodePath, getActiveOutRoot } from '../hotRuntime'
 
 /** 仓库内脚本（如内置 Agent bundle）不在会话 cwd 下，用该占位符展开成 app path */
 export const APP_PATH_TOKEN = '{{APP_PATH}}'
@@ -62,7 +63,10 @@ export function shellEscape(arg: string): string {
 
 export function expandAppPath(value: string): string {
   if (!value.includes(APP_PATH_TOKEN)) return value
-  return value.split(APP_PATH_TOKEN).join(app.getAppPath())
+  // 若引用的是 {{APP_PATH}}/out/...，热更新激活时优先指向活跃的 hot-updates/<ver> 根目录
+  const activeOut = getActiveOutRoot()
+  const replacedOut = value.split(`${APP_PATH_TOKEN}/out/`).join(`${activeOut}/`)
+  return replacedOut.split(APP_PATH_TOKEN).join(app.getAppPath())
 }
 
 /** 展开内置 Agent 的可执行文件占位符（command / args / env 都可能用到） */
@@ -116,6 +120,12 @@ function buildEnv(agent: AcpAgentConfig): NodeJS.ProcessEnv {
 
   for (const [key, value] of Object.entries(agent.env ?? {})) {
     env[key] = expandPlaceholders(value)
+  }
+  // 透传活跃 out 根目录与 app.asar/node_modules 到 ELECTRON_RUN_AS_NODE=1 子进程，
+  // 确保热更新后的内置 agent/index.js 能够 require 外壳依赖（如 @earendil-works/pi-coding-agent）。
+  env.MIR_ACTIVE_OUT_ROOT = getActiveOutRoot()
+  if (env.ELECTRON_RUN_AS_NODE === '1') {
+    env.NODE_PATH = buildAugmentedNodePath(env.NODE_PATH)
   }
   return env
 }

@@ -4,7 +4,7 @@
  * 只在 logTraffic 打开时挂 tap，避免正常运行时每条消息都做一次 JSON.parse。
  */
 import { Readable, Writable } from 'node:stream'
-import { app } from 'electron'
+import { getMirVersion } from '../hotRuntime'
 import { ClientSideConnection, PROTOCOL_VERSION, ndJsonStream } from '@agentclientprotocol/sdk'
 import type {
   AgentCapabilities,
@@ -237,7 +237,7 @@ export async function openAcpConnection(
     init = await withTimeout(
       connection.initialize({
         protocolVersion: PROTOCOL_VERSION,
-        clientInfo: { name: 'mir', version: app.getVersion() },
+        clientInfo: { name: 'mir', version: getMirVersion() },
         clientCapabilities: {
           fs: { readTextFile: true, writeTextFile: true },
           terminal: true
