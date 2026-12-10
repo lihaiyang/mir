@@ -39,7 +39,11 @@ import {
   setSessionTaskTitle
 } from '../acp/sessionManager'
 import { sanitizePromptForTitle } from '../acp/titleGenerator'
-import { ensurePrimaryAssistantSession, getActiveAssistantSessionId } from '../remote/gateway'
+import {
+  ensurePrimaryAssistantSession,
+  getActiveAssistantSessionId,
+  getCurrentViewingSessionId
+} from '../remote/gateway'
 import { AssistantOutbox, OUTBOX_TICK_MS, type OutboxEntry } from './outbox'
 import { pumpOutboxEntries } from './outboxBatch'
 import { isTerminalStatus, MAX_RECOVERY_ATTEMPTS, TaskStore, TaskStoreError } from './taskStore'
@@ -53,6 +57,9 @@ export { buildBatchedWakePrompt } from './outboxBatch'
 
 const WORKER_IDLE_THROTTLE_MS = 15_000
 const DISPATCH_CONFIRM_TIMEOUT_MS = 60_000
+export const BRANCH_AUTO_ARCHIVE_GRACE_MS = 2 * 60 * 60 * 1000
+export const BRANCH_KEEP_RECENT = 5
+const BRANCH_ARCHIVE_SWEEP_INTERVAL_MS = 60_000
 
 let store: TaskStore | null = null
 let outbox: AssistantOutbox | null = null
@@ -60,6 +67,7 @@ let watchdog: AssistantWatchdog | null = null
 let disposeAcp: (() => void) | null = null
 let disposeMonitor: (() => void) | null = null
 let tickTimer: ReturnType<typeof setInterval> | null = null
+let lastArchiveSweepAt = 0
 let pumping: Promise<void> | null = null
 let pumpAgain = false
 let initialized = false
@@ -107,39 +115,142 @@ export function getTasksSnapshot(): AssistantTasksSnapshot {
   }
 }
 
-function autoArchiveTaskSession(task: AssistantTaskView | { status: AssistantTaskStatus; executorSessionId: string | null; executorAgentId: string }): void {
+export interface AutoArchiveSweepDeps {
+  tasks: Array<{
+    status: AssistantTaskStatus
+    executorSessionId: string | null
+    executorAgentId: string
+    closedAt: number | null
+    updatedAt: number
+  }>
+  history: Array<{
+    agentId: string
+    sessionId: string
+    role?: string
+    lastActiveAt: number
+    archived?: boolean
+  }>
+  now?: number
+  activeAssistantSessionId?: string | null
+  currentViewingSessionId?: string | null
+  pendingPermissionSessionIds?: Set<string>
+  isPrompting?: (sessionId: string) => boolean
+  getSessionRole?: (sessionId: string) => string | undefined
+  getSessionAgentId?: (sessionId: string) => string | undefined
+  archiveSession?: (agentId: string, sessionId: string, archived: boolean) => unknown
+}
+
+/**
+ * 巡检并静默归档满足全部宽限与保护条件的终态任务分支会话：
+ * 1. 关联任务已终态（done / cancelled）且 (closedAt ?? updatedAt) 距今超过 2h；
+ * 2. 非 assistant-main 主会话；
+ * 3. 不在 prompting 且无挂起权限请求；
+ * 4. 不是当前用户正在查看的会话；
+ * 5. 在所有未归档的任务分支会话中按 lastActiveAt 降序排在 BRANCH_KEEP_RECENT（第 5 条）之后。
+ */
+export function runBranchAutoArchiveSweep(deps: AutoArchiveSweepDeps): string[] {
+  const now = deps.now ?? Date.now()
+  const assistantId = deps.activeAssistantSessionId ?? null
+  const viewingId = deps.currentViewingSessionId ?? null
+  const pendingPerms = deps.pendingPermissionSessionIds ?? new Set<string>()
+  const isPrompting = deps.isPrompting ?? (() => false)
+  const getRole = deps.getSessionRole ?? (() => undefined)
+  const getAgentId = deps.getSessionAgentId ?? (() => undefined)
+  const doArchive = deps.archiveSession ?? (() => undefined)
+
+  const histById = new Map(deps.history.map((h) => [h.sessionId, h]))
+
+  // 统计每个分支会话关联任务中的最新状态（优先取未终态或最近更新时间，防止同一分支被后续新任务复用时误归档）
+  const latestTaskBySession = new Map<string, AutoArchiveSweepDeps['tasks'][number]>()
+  for (const t of deps.tasks) {
+    if (!t.executorSessionId) continue
+    const prev = latestTaskBySession.get(t.executorSessionId)
+    if (!prev) {
+      latestTaskBySession.set(t.executorSessionId, t)
+      continue
+    }
+    const prevTerminal = prev.status === 'done' || prev.status === 'cancelled'
+    const currTerminal = t.status === 'done' || t.status === 'cancelled'
+    if (prevTerminal && !currTerminal) {
+      latestTaskBySession.set(t.executorSessionId, t)
+    } else if (prevTerminal === currTerminal && t.updatedAt > prev.updatedAt) {
+      latestTaskBySession.set(t.executorSessionId, t)
+    }
+  }
+
+  // 按 lastActiveAt 降序排列所有仍未归档的任务分支会话（排除主会话）
+  const unarchivedTaskBranches: Array<{
+    sessionId: string
+    agentId: string
+    lastActiveAt: number
+    task: AutoArchiveSweepDeps['tasks'][number]
+  }> = []
+
+  for (const [sessionId, task] of latestTaskBySession.entries()) {
+    if (assistantId && sessionId === assistantId) continue
+    const role = getRole(sessionId)
+    const histEntry = histById.get(sessionId)
+    if (role === 'assistant-main' || histEntry?.role === 'assistant-main') continue
+    if (histEntry?.archived) continue
+    if (!histEntry) continue
+
+    unarchivedTaskBranches.push({
+      sessionId,
+      agentId: getAgentId(sessionId) || histEntry.agentId || task.executorAgentId || 'mir-harness',
+      lastActiveAt: histEntry.lastActiveAt,
+      task
+    })
+  }
+
+  unarchivedTaskBranches.sort((a, b) => b.lastActiveAt - a.lastActiveAt)
+
+  const archivedIds: string[] = []
+  for (let idx = 0; idx < unarchivedTaskBranches.length; idx += 1) {
+    // 最近 BRANCH_KEEP_RECENT 条未归档分支会话保底保留
+    if (idx < BRANCH_KEEP_RECENT) continue
+    const item = unarchivedTaskBranches[idx]
+    const { task, sessionId, agentId } = item
+    if (task.status !== 'done' && task.status !== 'cancelled') continue
+
+    const finishedAt = task.closedAt ?? task.updatedAt
+    if (now - finishedAt <= BRANCH_AUTO_ARCHIVE_GRACE_MS) continue
+    // 若用户最近手动取消归档或打开查看过导致 lastActiveAt 更新，同样享有 2 小时宽限保护
+    if (now - item.lastActiveAt <= BRANCH_AUTO_ARCHIVE_GRACE_MS) continue
+    if (viewingId && sessionId === viewingId) continue
+    if (isPrompting(sessionId)) continue
+    if (pendingPerms.has(sessionId)) continue
+
+    doArchive(agentId, sessionId, true)
+    archivedIds.push(sessionId)
+  }
+
+  return archivedIds
+}
+
+export function sweepAutoArchiveTaskSessions(now = Date.now()): string[] {
   try {
-    if (task.status !== 'done' && task.status !== 'cancelled') return
-    const sessionId = task.executorSessionId
-    if (!sessionId) return
-    const assistantId = getActiveAssistantSessionId()
-    if (assistantId && sessionId === assistantId) return
-
-    const detail = getSessionDetail(sessionId)
-    if (detail?.role === 'assistant-main') return
-    if (isSessionPrompting(sessionId)) return
-
-    const histEntry = getAcpHistory().find((h) => h.sessionId === sessionId)
-    if (histEntry?.role === 'assistant-main') return
-    if (histEntry?.archived) return
-
-    const agentId = detail?.agentId || histEntry?.agentId || task.executorAgentId || 'mir-harness'
-    archiveSession(agentId, sessionId, true)
+    const { store: s } = ensureTaskCoordinator()
+    const tasks = [...s.allTasks(), ...s.archivedTasks(200)]
+    const pendingPermissionSessionIds = new Set(getPendingPermissions().map((p) => p.sessionId))
+    return runBranchAutoArchiveSweep({
+      tasks,
+      history: getAcpHistory(),
+      now,
+      activeAssistantSessionId: getActiveAssistantSessionId(),
+      currentViewingSessionId: getCurrentViewingSessionId(),
+      pendingPermissionSessionIds,
+      isPrompting: (sid) => isSessionPrompting(sid),
+      getSessionRole: (sid) => getSessionDetail(sid)?.role,
+      getSessionAgentId: (sid) => getSessionDetail(sid)?.agentId,
+      archiveSession
+    })
   } catch {
-    // 静默执行，不阻塞任务关单
+    return []
   }
 }
 
 function broadcastTasksSnapshot(): void {
   const snap = getTasksSnapshot()
-  // 任务状态流转落盘后会触发 onCommitted -> broadcastTasksSnapshot；
-  // 此时顺带检查最近完结（done/cancelled）任务关联的 Worker 分支会话并自动归档，
-  // 且先完成归档再向渲染进程推送 assistant:tasks-updated（渲染端收到后会同步 refreshHistory）。
-  for (const task of snap.tasks) {
-    if (task.status === 'done' || task.status === 'cancelled') {
-      autoArchiveTaskSession(task)
-    }
-  }
   for (const win of BrowserWindow.getAllWindows()) {
     if (win.isDestroyed()) continue
     win.webContents.send('assistant:tasks-updated', snap)
@@ -222,6 +333,11 @@ export function initTaskCoordinator(): void {
   if (!tickTimer) {
     tickTimer = setInterval(() => {
       void pumpOutbox('tick')
+      const now = Date.now()
+      if (now - lastArchiveSweepAt >= BRANCH_ARCHIVE_SWEEP_INTERVAL_MS) {
+        lastArchiveSweepAt = now
+        sweepAutoArchiveTaskSessions(now)
+      }
     }, OUTBOX_TICK_MS)
     tickTimer.unref?.()
   }

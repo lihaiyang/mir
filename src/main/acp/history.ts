@@ -10,7 +10,7 @@ import { getStore } from '../store'
 import type { AcpHistoryEntry, AcpRemoteSession, AcpSessionOrigin, AcpSessionRole } from '../../shared/acp'
 
 const STORE_KEY = 'acp-history'
-const MAX_PER_AGENT = 50
+const MAX_PER_AGENT = 100
 
 let cache: AcpHistoryEntry[] | null = null
 
@@ -90,10 +90,15 @@ export function listHistory(): AcpHistoryEntry[] {
   return [...load()].sort((a, b) => b.lastActiveAt - a.lastActiveAt)
 }
 
-/** 每个 Agent 内按最近活跃降序裁剪 */
-function trimPerAgent(entries: AcpHistoryEntry[]): AcpHistoryEntry[] {
+/** 每个 Agent 内优先保留未归档条目，并按最近活跃降序裁剪 */
+export function trimPerAgent(entries: AcpHistoryEntry[]): AcpHistoryEntry[] {
   const counts = new Map<string, number>()
-  const sorted = [...entries].sort((a, b) => b.lastActiveAt - a.lastActiveAt)
+  const sorted = [...entries].sort((a, b) => {
+    const aArchived = a.archived === true ? 1 : 0
+    const bArchived = b.archived === true ? 1 : 0
+    if (aArchived !== bArchived) return aArchived - bArchived
+    return b.lastActiveAt - a.lastActiveAt
+  })
   const kept: AcpHistoryEntry[] = []
   for (const entry of sorted) {
     const count = counts.get(entry.agentId) ?? 0

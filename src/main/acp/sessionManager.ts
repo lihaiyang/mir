@@ -2507,7 +2507,10 @@ export async function forgetSession(agentId: string, sessionId: string): Promise
 
 /** 归档或取消归档一条会话历史 */
 export function archiveSession(agentId: string, sessionId: string, archived: boolean): AcpHistoryEntry | undefined {
-  const updated = patchHistory(agentId, sessionId, { archived })
+  const updated = patchHistory(agentId, sessionId, {
+    archived,
+    ...(archived ? {} : { lastActiveAt: Date.now() })
+  })
   if (updated) {
     emitAcpEvent({ type: 'history-updated', entry: updated })
   }
