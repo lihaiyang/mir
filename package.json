@@ -20,6 +20,8 @@
     "harness:steer-selftest": "node scripts/harness-steer-selftest.mjs",
     "harness:config-selftest": "node scripts/harness-config-switch-selftest.mjs",
     "harness:models-test": "node scripts/harness-models-test.mjs",
+    "harness-endpoint-probe:selftest": "node scripts/harness-endpoint-probe-selftest.mjs",
+    "mcp-probe:selftest": "node scripts/mcp-probe-selftest.mjs",
     "userscripts:selftest": "node scripts/userscripts-selftest.mjs",
     "i18n:check": "node scripts/i18n-check.mjs",
     "pack": "npm run build && electron-builder --mac --arm64",

@@ -1,0 +1,1097 @@
+<template>
+  <SettingPage
+    :title="t('settingsV2.nav.aiAgents')"
+    :subtitle="t('settingsV2.ai.agents.subtitle')"
+    :breadcrumbs="breadcrumbs"
+    width="wide"
+    :compact="compact"
+    setting-id="ai.agents"
+  >
+    <template #actions>
+      <SettingStatusPill
+        v-if="saved"
+        status="online"
+        :label="t('settingsV2.ai.common.saved')"
+        size="sm"
+      />
+      <button class="ag-btn" type="button" :disabled="refreshing" @click="refreshRuntime">
+        {{ t('settingsV2.ai.agents.refresh') }}
+      </button>
+      <button class="ag-btn" type="button" @click="addAgent">
+        {{ t('settingsV2.ai.agents.addAgent') }}
+      </button>
+      <button class="ag-btn ag-btn-primary" type="button" :disabled="saving" @click="saveAgents">
+        {{ saving ? t('settingsV2.ai.common.saving') : t('settingsV2.ai.common.save') }}
+      </button>
+    </template>
+
+    <div v-if="errorMsg" class="ag-error">{{ errorMsg }}</div>
+    <div v-if="saved" class="ag-success">{{ t('settingsV2.ai.agents.savedHint') }}</div>
+
+    <div class="ag-md">
+      <!-- 左：Agent 列表 ------------------------------------------------------ -->
+      <SettingSection
+        setting-id="ai.agents.list"
+        :title="t('settingsV2.ai.agents.listSection')"
+        :subtitle="t('settingsV2.ai.agents.listHint')"
+      >
+        <template #actions>
+          <button class="ag-btn ag-btn-sm" type="button" @click="toggleRegistry">
+            {{ showRegistry ? t('settingsV2.ai.agents.registryHide') : t('settingsV2.ai.agents.registryShow') }}
+          </button>
+        </template>
+
+        <div class="ag-list">
+          <div
+            v-for="agent in draft.agents"
+            :key="agent.id"
+            class="ag-list-item"
+            :class="{ 'is-active': agent.id === activeAgent?.id, 'is-disabled': agent.enabled === false }"
+            role="button"
+            tabindex="0"
+            @click="activeId = agent.id"
+            @keydown.enter="activeId = agent.id"
+            @keydown.space.prevent="activeId = agent.id"
+          >
+            <span
+              class="ag-dot"
+              :class="`ag-dot--${agentStatusTone(runtimeStatus(agent.id))}`"
+              :style="agentStatusColorVars(runtimeStatus(agent.id))"
+              :title="statusLabel(runtimeStatus(agent.id))"
+            />
+            <span class="ag-list-main">
+              <span class="ag-list-title">{{ agent.name.trim() || agent.id }}</span>
+              <span class="ag-list-sub">
+                {{ agent.command.trim() || t('settingsV2.ai.agents.commandEmpty') }}
+                · {{ statusLabel(runtimeStatus(agent.id)) }}
+                · {{ t('settingsV2.ai.agents.sessionCount', { count: acpStore.sessionsForAgent(agent.id).length }) }}
+              </span>
+            </span>
+            <SettingSwitch
+              :model-value="agent.enabled !== false"
+              :aria-label="t('settingsV2.ai.agents.enabled')"
+              @click.stop
+              @update:model-value="(value) => toggleAgent(agent, value)"
+            />
+          </div>
+          <p v-if="draft.agents.length === 0" class="ag-empty">{{ t('settingsV2.ai.agents.empty') }}</p>
+        </div>
+
+        <!-- 内联注册表 -->
+        <div v-if="showRegistry" class="ag-registry">
+          <div class="ag-registry-head">
+            <input
+              v-model="registryQuery"
+              class="ag-input"
+              type="text"
+              :placeholder="t('settingsV2.ai.agents.registrySearch')"
+            />
+          </div>
+          <div v-if="registryLoading" class="ag-hint">{{ t('settingsV2.ai.agents.registryLoading') }}</div>
+          <div v-else-if="registryError" class="ag-error">{{ registryError }}</div>
+          <div v-else-if="filteredRegistry.length === 0" class="ag-hint">
+            {{ t('settingsV2.ai.agents.registryEmpty') }}
+          </div>
+          <div v-else class="ag-registry-list">
+            <div v-for="item in filteredRegistry" :key="item.id" class="ag-registry-row">
+              <span class="ag-registry-name" :title="item.description || item.name">{{ item.name }}</span>
+              <span v-if="item.installed" class="ag-badge">{{ t('settingsV2.ai.agents.registryInstalled') }}</span>
+              <span v-if="item.unavailableReason" class="ag-registry-unavailable">{{ item.unavailableReason }}</span>
+              <button
+                class="ag-btn ag-btn-sm"
+                type="button"
+                :disabled="Boolean(item.unavailableReason) || isRegistryAgentAdded(item)"
+                @click="addFromRegistry(item)"
+              >
+                {{ isRegistryAgentAdded(item) ? t('settingsV2.ai.agents.registryAdded') : t('settingsV2.ai.agents.registryAdd') }}
+              </button>
+            </div>
+          </div>
+        </div>
+      </SettingSection>
+
+      <!-- 右：单 Agent 详情 --------------------------------------------------- -->
+      <SettingSection
+        :title="t('settingsV2.ai.agents.detailSection')"
+        :subtitle="t('settingsV2.ai.agents.detailHint')"
+      >
+        <div v-if="!activeAgent" class="ag-empty">{{ t('settingsV2.ai.agents.detailEmpty') }}</div>
+        <template v-else>
+          <SettingRow
+            setting-id="ai.agents.runtime"
+            :label="t('settingsV2.ai.agents.runtime')"
+            :description="t('settingsV2.ai.agents.runtimeHint')"
+          >
+            <div class="ag-runtime">
+              <span
+                class="ag-dot"
+                :class="`ag-dot--${agentStatusTone(runtimeStatus(activeAgent.id))}`"
+                :style="agentStatusColorVars(runtimeStatus(activeAgent.id))"
+              />
+              <span class="ag-runtime-text">{{ statusLabel(runtimeStatus(activeAgent.id)) }}</span>
+              <span v-if="runtimePid(activeAgent.id)" class="ag-meta">pid {{ runtimePid(activeAgent.id) }}</span>
+              <span class="ag-meta">
+                {{ t('settingsV2.ai.agents.sessionCount', { count: acpStore.sessionsForAgent(activeAgent.id).length }) }}
+              </span>
+            </div>
+          </SettingRow>
+
+          <SettingRow
+            setting-id="ai.agents.name"
+            :label="t('settingsV2.ai.agents.name')"
+            :description="t('settingsV2.ai.agents.nameHint')"
+            vertical
+          >
+            <input v-model="activeAgent.name" class="ag-input" type="text" :placeholder="activeAgent.id" />
+          </SettingRow>
+
+          <SettingRow
+            setting-id="ai.agents.enabled"
+            :label="t('settingsV2.ai.agents.enabled')"
+            :description="t('settingsV2.ai.agents.enabledHint')"
+          >
+            <SettingSwitch
+              :model-value="activeAgent.enabled !== false"
+              :aria-label="t('settingsV2.ai.agents.enabled')"
+              @update:model-value="(value) => toggleAgent(activeAgent, value)"
+            />
+          </SettingRow>
+
+          <SettingRow
+            setting-id="ai.agents.command"
+            :label="t('settingsV2.ai.agents.command')"
+            :description="t('settingsV2.ai.agents.commandHint')"
+            vertical
+          >
+            <input
+              v-model="activeAgent.command"
+              class="ag-input ag-mono"
+              type="text"
+              spellcheck="false"
+              placeholder="npx"
+            />
+          </SettingRow>
+
+          <SettingRow
+            setting-id="ai.agents.args"
+            :label="t('settingsV2.ai.agents.args')"
+            :description="t('settingsV2.ai.agents.argsHint')"
+            vertical
+          >
+            <textarea
+              v-model="activeAgent.argsText"
+              class="ag-input ag-textarea"
+              rows="3"
+              spellcheck="false"
+              placeholder="--yes&#10;@zed-industries/claude-code-acp"
+            />
+          </SettingRow>
+
+          <SettingRow
+            setting-id="ai.agents.env"
+            :label="t('settingsV2.ai.agents.env')"
+            :description="t('settingsV2.ai.agents.envHint')"
+            vertical
+          >
+            <textarea
+              v-model="activeAgent.envText"
+              class="ag-input ag-textarea"
+              rows="3"
+              spellcheck="false"
+              placeholder="KEY=VALUE"
+            />
+          </SettingRow>
+
+          <SettingRow
+            setting-id="ai.agents.description"
+            :label="t('settingsV2.ai.agents.description')"
+            :description="t('settingsV2.ai.agents.descriptionHint')"
+            vertical
+          >
+            <input v-model="activeAgent.description" class="ag-input" type="text" />
+          </SettingRow>
+
+          <SettingRow
+            setting-id="ai.agents.remove"
+            :label="t('settingsV2.ai.agents.remove')"
+            :description="t('settingsV2.ai.agents.removeHint')"
+          >
+            <button
+              class="ag-btn ag-btn-sm"
+              :class="pendingRemoveId === activeAgent.id ? 'ag-btn-danger-solid' : 'ag-btn-danger'"
+              type="button"
+              @click="removeAgent(activeAgent)"
+            >
+              {{ pendingRemoveId === activeAgent.id ? t('settingsV2.ai.agents.removeConfirm') : t('common.remove') }}
+            </button>
+          </SettingRow>
+        </template>
+      </SettingSection>
+    </div>
+
+    <!-- 全局权限与行为（v0.3.64 的 ACP「General」子页，改动即时生效） -->
+    <SettingSection
+      setting-id="ai.agents.general"
+      :title="t('settingsV2.ai.agents.generalSection')"
+      :subtitle="t('settingsV2.ai.agents.generalHint')"
+    >
+      <SettingRow
+        setting-id="ai.agents.permissionMode"
+        :label="t('settingsV2.ai.agents.permissionMode')"
+        :description="t('settingsV2.ai.agents.permissionModeHint')"
+      >
+        <SettingSegmented
+          :model-value="general.autoApprovePermissions"
+          :options="permissionOptions"
+          :aria-label="t('settingsV2.ai.agents.permissionMode')"
+          @update:model-value="setPermissionMode"
+        />
+      </SettingRow>
+
+      <SettingRow
+        setting-id="ai.agents.restrictFs"
+        :label="t('settingsV2.ai.agents.restrictFs')"
+        :description="t('settingsV2.ai.agents.restrictFsHint')"
+      >
+        <SettingSwitch
+          :model-value="general.restrictFsToWorkspace"
+          :aria-label="t('settingsV2.ai.agents.restrictFs')"
+          @update:model-value="(value) => setGeneral({ restrictFsToWorkspace: value })"
+        />
+      </SettingRow>
+
+      <SettingRow
+        setting-id="ai.agents.autoOpenModified"
+        :label="t('settingsV2.ai.agents.autoOpenModified')"
+        :description="t('settingsV2.ai.agents.autoOpenModifiedHint')"
+      >
+        <SettingSwitch
+          :model-value="general.autoOpenModifiedFiles"
+          :aria-label="t('settingsV2.ai.agents.autoOpenModified')"
+          @update:model-value="(value) => setGeneral({ autoOpenModifiedFiles: value })"
+        />
+      </SettingRow>
+
+      <SettingRow
+        setting-id="ai.agents.smoothStreaming"
+        :label="t('settingsV2.ai.agents.smoothStreaming')"
+        :description="t('settingsV2.ai.agents.smoothStreamingHint')"
+      >
+        <SettingSwitch
+          :model-value="general.smoothStreaming"
+          :aria-label="t('settingsV2.ai.agents.smoothStreaming')"
+          @update:model-value="(value) => setGeneral({ smoothStreaming: value })"
+        />
+      </SettingRow>
+
+      <SettingRow
+        setting-id="ai.agents.logTraffic"
+        :label="t('settingsV2.ai.agents.logTraffic')"
+        :description="t('settingsV2.ai.agents.logTrafficHint')"
+      >
+        <SettingSwitch
+          :model-value="general.logTraffic"
+          :aria-label="t('settingsV2.ai.agents.logTraffic')"
+          @update:model-value="(value) => setGeneral({ logTraffic: value })"
+        />
+      </SettingRow>
+
+      <SettingRow
+        setting-id="ai.agents.defaultCwd"
+        :label="t('settingsV2.ai.agents.defaultCwd')"
+        :description="t('settingsV2.ai.agents.defaultCwdHint')"
+        vertical
+      >
+        <div class="ag-cwd">
+          <input
+            v-model="general.defaultWorkingDirectory"
+            class="ag-input ag-mono"
+            type="text"
+            spellcheck="false"
+            :placeholder="t('settingsV2.ai.agents.defaultCwdHint')"
+            @blur="saveGeneral"
+            @keydown.enter="saveGeneral"
+          />
+          <button class="ag-btn ag-btn-sm" type="button" @click="browseWorkingDirectory">
+            {{ t('settingsV2.ai.agents.browse') }}
+          </button>
+        </div>
+      </SettingRow>
+    </SettingSection>
+
+    <SettingDirtyBar
+      :visible="dirty"
+      :saving="saving"
+      :message="t('settingsV2.ai.agents.unsaved')"
+      @save="saveAgents"
+      @discard="discard"
+    />
+  </SettingPage>
+</template>
+
+<script setup lang="ts">
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import type { AcpAgentConfig, AcpAgentStatus, AcpAutoApprove, AcpRegistryAgent } from '@shared/acp'
+import { agentStatusColorVars, agentStatusTone } from '@shared/statusColors'
+import { useUIStore } from '../../../stores/ui'
+import { useAcpStore } from '../../../stores/acp'
+import SettingPage from '../ui/SettingPage.vue'
+import SettingSection from '../ui/SettingSection.vue'
+import SettingRow from '../ui/SettingRow.vue'
+import SettingSwitch from '../ui/SettingSwitch.vue'
+import SettingSegmented from '../ui/SettingSegmented.vue'
+import SettingStatusPill from '../ui/SettingStatusPill.vue'
+import SettingDirtyBar from '../ui/SettingDirtyBar.vue'
+
+/** 草稿行：持久化配置 + textarea 友好的文本形态。 */
+interface AgentDraft extends AcpAgentConfig {
+  argsText: string
+  envText: string
+}
+
+const STATUS_KEY: Record<AcpAgentStatus, string> = {
+  idle: 'settingsV2.ai.agents.status.idle',
+  starting: 'settingsV2.ai.agents.status.starting',
+  ready: 'settingsV2.ai.agents.status.ready',
+  error: 'settingsV2.ai.agents.status.error',
+  closed: 'settingsV2.ai.agents.status.closed'
+}
+
+const { t } = useI18n()
+const uiStore = useUIStore()
+const acpStore = useAcpStore()
+
+const compact = computed(() => uiStore.settingsLivePreview)
+const breadcrumbs = computed(() => [
+  { label: t('settingsV2.groups.aiEngine') },
+  { label: t('settingsV2.nav.aiAgents') }
+])
+
+const saving = ref(false)
+const saved = ref(false)
+const errorMsg = ref('')
+const refreshing = ref(false)
+const activeId = ref('')
+const pendingRemoveId = ref<string | null>(null)
+
+const showRegistry = ref(false)
+const registryQuery = ref('')
+const registryLoading = ref(false)
+const registryLoaded = ref(false)
+const registryError = ref('')
+
+let savedTimer: ReturnType<typeof setTimeout> | null = null
+let removeTimer: ReturnType<typeof setTimeout> | null = null
+/**
+ * 上一次 seed / 保存时的 agents 签名，用于判断草稿有没有本地改动。
+ *
+ * 必须是 `ref`：`dirty` 是 computed，若基准是非响应式变量，computed 会把旧的
+ * `true` 缓存住（「勾选即保存」这类即时生效动作之后就再也算不回 false）。
+ */
+const seedSignature = ref('')
+
+/* ------------------------------- 转换层 -------------------------------- */
+
+function argsFromText(text: string): string[] {
+  return text
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+}
+
+function envFromText(text: string): Record<string, string> | undefined {
+  const env: Record<string, string> = {}
+  for (const raw of text.split('\n')) {
+    const line = raw.trim()
+    if (!line || line.startsWith('#')) continue
+    const index = line.indexOf('=')
+    if (index <= 0) continue
+    const key = line.slice(0, index).trim()
+    if (key) env[key] = line.slice(index + 1).trim()
+  }
+  return Object.keys(env).length > 0 ? env : undefined
+}
+
+function toDraft(agents: AcpAgentConfig[]): AgentDraft[] {
+  return agents.map((agent) => ({
+    ...agent,
+    args: [...(agent.args ?? [])],
+    env: { ...(agent.env ?? {}) },
+    argsText: (agent.args ?? []).join('\n'),
+    envText: Object.entries(agent.env ?? {})
+      .map(([key, value]) => `${key}=${value}`)
+      .join('\n')
+  }))
+}
+
+function normalizeAgent(agent: AgentDraft): AcpAgentConfig {
+  const command = agent.command.trim() || 'npx'
+  const description = agent.description?.trim()
+  const config: AcpAgentConfig = {
+    id: agent.id,
+    name: agent.name.trim() || command || agent.id,
+    command,
+    enabled: agent.enabled !== false
+  }
+  const args = argsFromText(agent.argsText)
+  if (args.length > 0) config.args = args
+  const env = envFromText(agent.envText)
+  if (env) config.env = env
+  if (description) config.description = description
+  return config
+}
+
+function toConfig(agents: AgentDraft[]): AcpAgentConfig[] {
+  return agents.map(normalizeAgent)
+}
+
+function agentSignature(agents: AcpAgentConfig[]): string {
+  return agents
+    .map((agent) =>
+      [
+        agent.id,
+        agent.name,
+        agent.command,
+        (agent.args ?? []).join('\u0000'),
+        JSON.stringify(agent.env ?? {}),
+        agent.description ?? '',
+        agent.enabled !== false ? '1' : '0'
+      ].join('\u0001')
+    )
+    .join('\u0002')
+}
+
+interface GeneralDraft {
+  autoApprovePermissions: AcpAutoApprove
+  restrictFsToWorkspace: boolean
+  autoOpenModifiedFiles: boolean
+  smoothStreaming: boolean
+  logTraffic: boolean
+  defaultWorkingDirectory: string
+}
+
+/** ACP「General」子页的全局设置（改动即时生效，不走草稿保存）。 */
+function seedGeneral(config: typeof acpStore.config): GeneralDraft {
+  return {
+    autoApprovePermissions: config.autoApprovePermissions,
+    restrictFsToWorkspace: config.restrictFsToWorkspace === true,
+    autoOpenModifiedFiles: config.autoOpenModifiedFiles !== false,
+    smoothStreaming: config.smoothStreaming,
+    logTraffic: config.logTraffic,
+    defaultWorkingDirectory: config.defaultWorkingDirectory ?? ''
+  }
+}
+
+const general = ref<GeneralDraft>(seedGeneral(acpStore.config))
+
+const permissionOptions = computed(() => [
+  { value: 'ask' as AcpAutoApprove, label: t('settingsV2.ai.agents.permissionAsk') },
+  { value: 'safe' as AcpAutoApprove, label: t('settingsV2.ai.agents.permissionSafe') },
+  { value: 'allowAll' as AcpAutoApprove, label: t('settingsV2.ai.agents.permissionAllowAll') }
+])
+
+/** 无改动时短路（旧实现 saveGeneral 的 unchanged 判断）。 */
+async function saveGeneral(): Promise<void> {
+  const current = acpStore.config
+  const next = general.value
+  const unchanged =
+    current.autoApprovePermissions === next.autoApprovePermissions &&
+    current.logTraffic === next.logTraffic &&
+    current.smoothStreaming === next.smoothStreaming &&
+    (current.autoOpenModifiedFiles !== false) === next.autoOpenModifiedFiles &&
+    (current.restrictFsToWorkspace === true) === next.restrictFsToWorkspace &&
+    (current.defaultWorkingDirectory ?? '') === next.defaultWorkingDirectory.trim()
+  if (unchanged) return
+  saving.value = true
+  errorMsg.value = ''
+  try {
+    await acpStore.saveConfig({
+      autoApprovePermissions: next.autoApprovePermissions,
+      logTraffic: next.logTraffic,
+      smoothStreaming: next.smoothStreaming,
+      autoOpenModifiedFiles: next.autoOpenModifiedFiles,
+      restrictFsToWorkspace: next.restrictFsToWorkspace,
+      defaultWorkingDirectory: next.defaultWorkingDirectory.trim()
+    })
+  } catch (e) {
+    errorMsg.value = errorText(e)
+  } finally {
+    saving.value = false
+  }
+}
+
+function setGeneral(patch: Partial<GeneralDraft>): void {
+  general.value = { ...general.value, ...patch }
+  void saveGeneral()
+}
+
+function setPermissionMode(value: AcpAutoApprove): void {
+  general.value = { ...general.value, autoApprovePermissions: value }
+  void saveGeneral()
+}
+
+async function browseWorkingDirectory(): Promise<void> {
+  try {
+    const directory = await window.electronAPI.openFolder()
+    if (!directory) return
+    general.value = { ...general.value, defaultWorkingDirectory: directory }
+    await saveGeneral()
+  } catch (e) {
+    errorMsg.value = errorText(e)
+  }
+}
+
+const draft = ref<{ agents: AgentDraft[] }>({ agents: [] })
+
+function seed(): void {
+  draft.value = { agents: toDraft(acpStore.config.agents) }
+  seedSignature.value = agentSignature(toConfig(draft.value.agents))
+  if (!draft.value.agents.some((agent) => agent.id === activeId.value)) {
+    activeId.value = draft.value.agents[0]?.id ?? ''
+  }
+}
+
+seed()
+
+const dirty = computed(
+  () => agentSignature(toConfig(draft.value.agents)) !== seedSignature.value
+)
+
+const activeAgent = computed<AgentDraft | undefined>(() => {
+  const agents = draft.value.agents
+  return agents.find((agent) => agent.id === activeId.value) ?? agents[0]
+})
+
+/* ------------------------------- helpers -------------------------------- */
+
+function errorText(e: unknown): string {
+  if (e instanceof Error) return e.message || e.name
+  return typeof e === 'string' ? e : String(e)
+}
+
+function flashSaved(): void {
+  saved.value = true
+  if (savedTimer) clearTimeout(savedTimer)
+  savedTimer = setTimeout(() => {
+    saved.value = false
+    savedTimer = null
+  }, 2000)
+}
+
+function statusLabel(status: AcpAgentStatus): string {
+  return t(STATUS_KEY[status])
+}
+
+function runtimeStatus(agentId: string): AcpAgentStatus {
+  return acpStore.runtimeFor(agentId)?.status ?? 'idle'
+}
+
+function runtimePid(agentId: string): number | undefined {
+  return acpStore.runtimeFor(agentId)?.pid
+}
+
+/* ------------------------------- persistence ---------------------------- */
+
+async function persist(patch: Partial<{ agents: AcpAgentConfig[] }>, flash: boolean): Promise<void> {
+  saving.value = true
+  errorMsg.value = ''
+  try {
+    await acpStore.saveConfig(patch)
+    // 落盘成功后**统一**同步脏检测基准（旧实现 checkbox @change="saveAgents" 走的也是
+    // 「保存 + 刷基准 + 闪已保存」这条完整路径）。漏掉这一步，`toggleAgent` 这类
+    // 即时生效动作会留下常驻的「有未保存的更改」误报。
+    if (patch.agents) seedSignature.value = agentSignature(acpStore.config.agents)
+    if (flash) flashSaved()
+  } catch (e) {
+    errorMsg.value = errorText(e)
+  } finally {
+    saving.value = false
+  }
+}
+
+async function saveAgents(): Promise<void> {
+  await persist({ agents: toConfig(draft.value.agents) }, true)
+}
+
+function discard(): void {
+  seed()
+}
+
+/* ------------------------------- agent CRUD ----------------------------- */
+
+function uniqueAgentId(base: string): string {
+  const used = new Set(draft.value.agents.map((agent) => agent.id))
+  let id = base
+  let suffix = 2
+  while (used.has(id)) {
+    id = `${base}-${suffix}`
+    suffix += 1
+  }
+  return id
+}
+
+function slugify(value: string): string {
+  const slug = value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+  return slug || 'agent'
+}
+
+function addAgent(): void {
+  const id = uniqueAgentId(crypto.randomUUID())
+  draft.value.agents.push({
+    id,
+    name: '',
+    command: 'npx',
+    args: [],
+    argsText: '',
+    envText: '',
+    enabled: true
+  })
+  activeId.value = id
+  pendingRemoveId.value = null
+}
+
+function toggleAgent(agent: AgentDraft | undefined, value: boolean): void {
+  if (!agent) return
+  agent.enabled = value
+  // 启停是即时生效的语义：旧实现 checkbox 的 @change 直接调 saveAgents，
+  // 因此这里同样走「落盘 + 刷基准 + 闪已保存」的完整路径。
+  void persist({ agents: toConfig(draft.value.agents) }, true)
+}
+
+function removeAgent(agent: AgentDraft): void {
+  if (pendingRemoveId.value !== agent.id) {
+    pendingRemoveId.value = agent.id
+    if (removeTimer) clearTimeout(removeTimer)
+    removeTimer = setTimeout(() => {
+      pendingRemoveId.value = null
+    }, 3000)
+    return
+  }
+  pendingRemoveId.value = null
+  if (removeTimer) {
+    clearTimeout(removeTimer)
+    removeTimer = null
+  }
+  const index = draft.value.agents.findIndex((item) => item.id === agent.id)
+  draft.value.agents = draft.value.agents.filter((item) => item.id !== agent.id)
+  const next = draft.value.agents[Math.min(Math.max(index, 0), Math.max(0, draft.value.agents.length - 1))]
+  activeId.value = next?.id ?? ''
+  void saveAgents()
+}
+
+/* ------------------------------- registry ------------------------------- */
+
+function registryCommand(agent: AcpRegistryAgent): { command: string; args: string[] } {
+  return { command: agent.command ?? 'npx', args: agent.args ?? [] }
+}
+
+function isRegistryAgentAdded(agent: AcpRegistryAgent): boolean {
+  const { command, args } = registryCommand(agent)
+  return draft.value.agents.some((configured) => {
+    if (configured.name === agent.name) return true
+    return (
+      configured.command === command &&
+      JSON.stringify(argsFromText(configured.argsText)) === JSON.stringify(args)
+    )
+  })
+}
+
+const filteredRegistry = computed<AcpRegistryAgent[]>(() => {
+  const query = registryQuery.value.trim().toLowerCase()
+  const rank = (agent: AcpRegistryAgent): number =>
+    agent.installed ? 0 : !agent.unavailableReason ? 1 : 2
+  const all = [...acpStore.registry].sort((a, b) => {
+    const diff = rank(a) - rank(b)
+    return diff !== 0 ? diff : a.name.localeCompare(b.name)
+  })
+  if (!query) return all
+  return all.filter((agent) => {
+    const haystack = `${agent.name} ${agent.id} ${agent.description ?? ''}`.toLowerCase()
+    return haystack.includes(query)
+  })
+})
+
+async function toggleRegistry(): Promise<void> {
+  showRegistry.value = !showRegistry.value
+  if (!showRegistry.value || registryLoaded.value) return
+  registryLoading.value = true
+  registryError.value = ''
+  try {
+    await acpStore.fetchRegistry()
+    registryLoaded.value = true
+  } catch (e) {
+    registryError.value = errorText(e)
+  } finally {
+    registryLoading.value = false
+  }
+}
+
+function addFromRegistry(agent: AcpRegistryAgent): void {
+  if (agent.unavailableReason || isRegistryAgentAdded(agent)) return
+  const { command, args } = registryCommand(agent)
+  const id = uniqueAgentId(slugify(agent.id || agent.name))
+  draft.value.agents.push({
+    id,
+    name: agent.name,
+    command,
+    description: agent.description,
+    args: [...args],
+    argsText: args.join('\n'),
+    env: {},
+    envText: '',
+    enabled: true
+  })
+  activeId.value = id
+}
+
+/* ------------------------------- runtime -------------------------------- */
+
+async function refreshRuntime(): Promise<void> {
+  refreshing.value = true
+  errorMsg.value = ''
+  try {
+    await Promise.all([acpStore.refreshAgents(), acpStore.refreshHistory()])
+  } catch (e) {
+    errorMsg.value = errorText(e)
+  } finally {
+    refreshing.value = false
+  }
+}
+
+watch(
+  () => acpStore.config,
+  (config) => {
+    // 全局设置跟随 store（即时生效项，没有草稿态）。
+    general.value = seedGeneral(config)
+    // 草稿没有本地改动时才跟随 store 重新 seed（与旧实现一致）。
+    if (agentSignature(toConfig(draft.value.agents)) === seedSignature.value) seed()
+  },
+  { deep: true }
+)
+
+onBeforeUnmount(() => {
+  if (savedTimer) {
+    clearTimeout(savedTimer)
+    savedTimer = null
+  }
+  if (removeTimer) {
+    clearTimeout(removeTimer)
+    removeTimer = null
+  }
+})
+</script>
+
+<style scoped>
+.ag-md {
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+@media (max-width: 980px) {
+  .ag-md {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.ag-input {
+  width: 100%;
+  min-width: 0;
+  padding: 5px 9px;
+  font-size: var(--text-sm);
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-color);
+  color: var(--text-primary);
+  border-radius: var(--radius-sm);
+}
+
+.ag-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+  outline: none;
+}
+
+.ag-mono {
+  font-family: var(--font-mono);
+}
+
+.ag-textarea {
+  resize: vertical;
+  min-height: 64px;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+.ag-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  padding: 4px 11px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background var(--transition-fast) ease, border-color var(--transition-fast) ease;
+}
+
+.ag-btn:not(:disabled):hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+.ag-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.ag-btn-primary {
+  background: var(--accent);
+  border-color: transparent;
+  color: var(--text-on-accent);
+}
+
+.ag-btn-primary:not(:disabled):hover {
+  background: var(--accent);
+  filter: brightness(1.08);
+}
+
+.ag-btn-sm {
+  padding: 2px 8px;
+  font-size: var(--text-2xs);
+}
+
+.ag-btn-danger {
+  color: var(--text-danger);
+}
+
+.ag-btn-danger:not(:disabled):hover {
+  background: var(--danger-soft);
+}
+
+.ag-btn-danger-solid {
+  background: var(--danger-soft);
+  border-color: transparent;
+  color: var(--text-danger);
+}
+
+.ag-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.ag-list-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--transition-fast) ease;
+}
+
+.ag-list-item:last-child {
+  border-bottom: none;
+}
+
+.ag-list-item:hover {
+  background: var(--bg-hover);
+}
+
+.ag-list-item.is-active {
+  background: var(--accent-soft);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.ag-list-item.is-disabled .ag-list-main {
+  opacity: 0.55;
+}
+
+.ag-list-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.ag-list-main {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+
+.ag-list-title {
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ag-list-sub {
+  font-size: var(--text-2xs);
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ag-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-pill);
+  flex-shrink: 0;
+  background: var(--status-color, var(--text-faint));
+}
+
+.ag-dot--inactive {
+  opacity: 0.6;
+}
+
+.ag-dot--active {
+  animation: ag-pulse 1s ease-in-out infinite;
+}
+
+@keyframes ag-pulse {
+  0%,
+  100% {
+    opacity: 0.3;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.ag-cwd {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ag-runtime {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ag-runtime-text {
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+
+.ag-meta {
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  color: var(--text-faint);
+}
+
+.ag-registry {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 14px 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.ag-registry-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ag-registry-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.ag-registry-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 3px 4px;
+  border-radius: var(--radius-sm);
+}
+
+.ag-registry-row:hover {
+  background: var(--bg-hover);
+}
+
+.ag-registry-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-sm);
+  color: var(--text-primary);
+}
+
+.ag-registry-unavailable {
+  flex-shrink: 0;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-2xs);
+  color: var(--text-warning);
+}
+
+.ag-badge {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--success-soft);
+  color: var(--text-success);
+  font-size: var(--text-3xs);
+  font-weight: 600;
+}
+
+.ag-hint {
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  color: var(--text-faint);
+}
+
+.ag-empty {
+  padding: 18px 14px;
+  font-size: var(--text-xs);
+  color: var(--text-faint);
+  text-align: center;
+}
+
+.ag-error {
+  padding: 5px 8px;
+  font-size: var(--text-xs);
+  color: var(--text-danger);
+  background: var(--danger-soft);
+  border-radius: var(--radius-sm);
+  word-break: break-word;
+  white-space: pre-wrap;
+}
+
+.ag-success {
+  font-size: var(--text-xs);
+  color: var(--text-success);
+}
+</style>

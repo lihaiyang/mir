@@ -1,3 +1,15 @@
+<!--
+  ⚠️ DEPRECATED（Phase 2 工作流 A/B，v0.3.65 起）
+
+  设置面板按子页拆平后，本组件的 tab 已各自有归属：
+  - `harness` 子页 → `settings/pages/AiModelsPage.vue`（工作流 A）
+  - `mcp` 子页     → `settings/pages/AiMcpPage.vue`（工作流 A）
+  - `agents` 子页  → `settings/pages/AiAgentsPage.vue`（工作流 A）
+  - `general` / `runtime` 子页目前仍只有本组件提供（尚无独立页面）。
+  本组件仅作为 `mir.settings.phase2.ai === '0'` 时的 **回退路径**保留：
+  - 渲染入口：`components/settings/modules/legacy.ts` 的 `LegacyAi*Module`；
+  - 本文件**禁止改动行为**，只在确认新页面完全覆盖后再考虑删除。
+-->
 <template>
   <div class="acp-settings">
     <header class="acp-settings-head">

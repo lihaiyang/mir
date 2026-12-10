@@ -1,14 +1,10 @@
 /**
  * MCP Server 探测 / Harness 接口连通性测试的共享契约。
  *
- * Phase 2 P0 只落地「类型 + 常量」，不含任何实现：
- *   - 渲染层（设置面板工作流 A）通过 preload 暴露的
- *     `acpTestHarnessEndpoint` / `acpProbeMcpServer` 调用；
- *   - 主进程 handler 目前返回 `{ ok: false, error: 'not implemented' }`，
- *     真实实现由工作流 A 补齐。
- *
- * 之所以把契约放在 shared：preload / main / renderer 三端共用同一份类型，
- * 避免 A、B 两条工作流同时改 preload 抢通道。
+ * - 类型与常量由 Phase 2 P0 定义（preload / main / renderer 三端共用同一份类型，
+ *   避免 A、B 两条工作流同时改 preload 抢通道）；
+ * - 真实实现由工作流 A 补齐：`src/main/acp/harnessProbe.ts` / `src/main/acp/mcpProbe.ts`；
+ * - 渲染层通过 preload 暴露的 `acpTestHarnessEndpoint` / `acpProbeMcpServer` 调用。
  */
 import type { AcpMcpServerConfig } from './acp'
 
@@ -66,6 +62,3 @@ export const MCP_PROBE_DEFAULT_TIMEOUT_MS = 10000
 
 /** 单次探测最多回传的工具名数量（防止超大 server 打爆 IPC） */
 export const MCP_PROBE_MAX_TOOLS = 200
-
-/** 统一的「尚未实现」错误文案（P0 阶段主进程 handler 直接返回） */
-export const PROBE_NOT_IMPLEMENTED_ERROR = 'not implemented'
