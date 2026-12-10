@@ -96,6 +96,7 @@ export const useRemoteStore = defineStore('remote', () => {
   let disposeListener: (() => void) | null = null
   let disposeTasksListener: (() => void) | null = null
   let disposeAcpListener: (() => void) | null = null
+  let initialStatePromise: Promise<void> | null = null
 
   const taskSessionIds = computed(() => {
     const ids = new Set<string>()
@@ -212,10 +213,43 @@ export const useRemoteStore = defineStore('remote', () => {
     }
   }
 
+  /**
+   * 若已知主会话（或当前活跃会话）ID，立即设为 `sessionId` 并从本地快照预加载历史，
+   * 让主会话聊天内容在 <300ms 内秒出，无需苦等 `remoteEnsureSession()` 启动 Agent/MCP。
+   */
+  function prewarmPrimarySession(preferredSid?: string): void {
+    const candidate =
+      preferredSid ||
+      sessionId.value ||
+      qqStatus.value.activeSessionId ||
+      qqStatus.value.primarySessionId ||
+      primarySessionId.value
+    if (!candidate) return
+
+    if (!sessionId.value) {
+      sessionId.value = candidate
+    }
+    const acpStore = useAcpStore()
+    const entry = history.value.find((h) => h.sessionId === candidate)
+    const isPrimary =
+      candidate === qqStatus.value.primarySessionId ||
+      candidate === primarySessionId.value ||
+      entry?.role === 'assistant-main'
+    void acpStore.preloadLocalSnapshot(candidate, {
+      agentId: entry?.agentId || qqStatus.value.activeAgentId || config.value.defaultAgentId || 'mir-harness',
+      cwd: entry?.cwd || qqStatus.value.activeCwd || '',
+      role: entry?.role ?? (isPrimary ? 'assistant-main' : undefined),
+      title: entry?.role === 'assistant-main' ? undefined : entry?.title,
+      firstPrompt: entry?.firstPrompt,
+      createdAt: entry?.createdAt,
+      updatedAt: entry?.lastActiveAt
+    })
+  }
+
   function init(): void {
     if (initialized) return
     initialized = true
-    void window.electronAPI
+    initialStatePromise = window.electronAPI
       .remoteGetState()
       .then((snap) => {
         config.value = snap.config
@@ -223,14 +257,28 @@ export const useRemoteStore = defineStore('remote', () => {
         feishuStatus.value = snap.feishu
         wechatStatus.value = snap.wechat
         webStatus.value = snap.web
+        const fastSid = snap.qq.activeSessionId || snap.qq.primarySessionId
+        if (fastSid && (active.value || mounted.value)) {
+          prewarmPrimarySession(fastSid)
+        }
       })
       .catch(() => {})
-    void refreshHistory()
+    void refreshHistory().then(() => {
+      if (!sessionId.value && (active.value || mounted.value) && primarySessionId.value) {
+        prewarmPrimarySession(primarySessionId.value)
+      }
+    })
     disposeListener = window.electronAPI.onRemoteEvent((event) => {
       if (event.type === 'qq-status') {
         qqStatus.value = event.status
+        const targetSid = event.status.activeSessionId || event.status.primarySessionId
         if (event.status.activeSessionId) {
           sessionId.value = event.status.activeSessionId
+        } else if (!sessionId.value && event.status.primarySessionId && (active.value || mounted.value)) {
+          sessionId.value = event.status.primarySessionId
+        }
+        if (targetSid && (active.value || mounted.value)) {
+          prewarmPrimarySession(targetSid)
         }
       } else if (event.type === 'feishu-status') {
         feishuStatus.value = event.status
@@ -265,6 +313,7 @@ export const useRemoteStore = defineStore('remote', () => {
     disposeTasksListener = null
     disposeAcpListener?.()
     disposeAcpListener = null
+    initialStatePromise = null
     initialized = false
   }
 
@@ -297,6 +346,9 @@ export const useRemoteStore = defineStore('remote', () => {
   async function switchSession(targetSessionId: string): Promise<string> {
     if (opening.value) return sessionId.value
     opening.value = true
+    // 先把目标会话设成当前显示态并预加载本地快照，不等后端 session/load 完毕即可秒看历史
+    sessionId.value = targetSessionId
+    prewarmPrimarySession(targetSessionId)
     try {
       const sid = await window.electronAPI.remoteSwitchSession(targetSessionId)
       sessionId.value = sid
@@ -369,8 +421,20 @@ export const useRemoteStore = defineStore('remote', () => {
     init()
     mounted.value = true
     active.value = true
-    void refreshHistory()
-    // 每次激活 Mir 时校验并确保对应会话已加载（按 sessionStartPolicy 恢复最近会话或新建）
+    // 1. 立即尝试用已拿到的 primarySessionId / activeSessionId 预加载本地快照秒开历史
+    prewarmPrimarySession()
+    // 若 remoteGetState() 尚未返回，等它一返回也立刻预热（不阻塞下方 ensureSession 并行启动）
+    if (!sessionId.value && initialStatePromise) {
+      void initialStatePromise.then(() => {
+        if (!sessionId.value) prewarmPrimarySession()
+      })
+    }
+    void refreshHistory().then(() => {
+      if (!sessionId.value && primarySessionId.value) {
+        prewarmPrimarySession(primarySessionId.value)
+      }
+    })
+    // 2. 后台并行执行 remoteEnsureSession()，就绪后自动切为 active 并解锁输入框
     void ensureSession()
   }
 

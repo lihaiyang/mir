@@ -124,11 +124,11 @@
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import MarkdownIt from 'markdown-it'
 import { useI18n } from 'vue-i18n'
 import Icon from '../../ui/Icon.vue'
 import { useTabStore } from '../../../stores/tabs'
 import { useProjectStore } from '../../../stores/projects'
+import { renderChatMarkdown } from '../../../utils/markdown'
 import type { ToolCall } from '@shared/acp'
 
 type ToolContent = NonNullable<ToolCall['content']>[number]
@@ -155,9 +155,6 @@ const durationText = computed(() => {
 const { t } = useI18n()
 const tabStore = useTabStore()
 const projectStore = useProjectStore()
-
-/** Shared markdown renderer for tool text blocks (safe options only). */
-const md = new MarkdownIt({ html: false, linkify: true, breaks: true })
 
 const MAX_DIFF_LINES = 400
 const MAX_RAW_CHARS = 20_000
@@ -252,7 +249,7 @@ function toRenderBlock(block: ToolContent, rawOutput: unknown): RenderBlock {
   if (block.type === 'content') {
     const content = block.content
     if (content.type === 'text') {
-      return { type: 'text', html: renderMarkdown(content.text) }
+      return { type: 'text', html: renderChatMarkdown(content.text) }
     }
     if (content.type === 'resource_link') {
       return { type: 'resource', name: content.name, uri: content.uri }
@@ -277,14 +274,6 @@ function toRenderBlock(block: ToolContent, rawOutput: unknown): RenderBlock {
 
 function toggle(): void {
   manualToggle.value = !expanded.value
-}
-
-function renderMarkdown(text: string): string {
-  try {
-    return md.render(text || '')
-  } catch {
-    return ''
-  }
 }
 
 /** Old lines as deletions then new lines as additions — a simple, library-free diff. */

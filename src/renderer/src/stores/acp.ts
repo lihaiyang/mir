@@ -410,9 +410,18 @@ export const useAcpStore = defineStore('acp', () => {
         if (event.session.status === 'loading') {
           replayingSessions.add(event.session.sessionId)
           state.loading = true
+          // 若前端已提前用本地快照预热了历史消息，则把后续 session/load 回放流导向独立缓冲区，
+          // 既保留界面已秒出的历史不被清空/重复追加，又能在回放结束时完整比对两份记录。
+          if (state.items.length > 0 && !replayBuffers.has(event.session.sessionId)) {
+            replayBuffers.set(event.session.sessionId, [])
+          }
           // 无论是由前端 loadSession 还是由主进程（如 switchRemoteSession / 助理恢复）触发的 load，
           // 都提前异步读取本地持久化快照，确保回放完成后可比对并保留更完整的一方。
           void ensureReplayLocalSnapshot(event.session.sessionId)
+        } else {
+          replayingSessions.delete(event.session.sessionId)
+          replayBuffers.delete(event.session.sessionId)
+          state.loading = false
         }
         break
       }
@@ -422,12 +431,29 @@ export const useAcpStore = defineStore('acp', () => {
         Object.assign(state.session, event.patch)
         if (event.patch.updatedAt) state.session.updatedAt = event.patch.updatedAt
         if (event.patch.title) syncTabTitle(event.sessionId, event.patch.title)
-        if (event.patch.status && event.patch.status !== 'loading' && replayingSessions.has(event.sessionId)) {
-          replayingSessions.delete(event.sessionId)
-          state.loading = false
-          finishStreaming(state)
-          const replayedCount = state.items.length
-          void reconcileReplayedItemsWithLocal(event.sessionId, replayedCount)
+        if (event.patch.status === 'loading' && !replayingSessions.has(event.sessionId)) {
+          replayingSessions.add(event.sessionId)
+          state.loading = true
+          if (state.items.length > 0 && !replayBuffers.has(event.sessionId)) {
+            replayBuffers.set(event.sessionId, [])
+          }
+          void ensureReplayLocalSnapshot(event.sessionId)
+        } else if (event.patch.status && event.patch.status !== 'loading') {
+          if (replayingSessions.has(event.sessionId)) {
+            replayingSessions.delete(event.sessionId)
+            state.loading = false
+            finishStreaming(state)
+            const buffered = replayBuffers.get(event.sessionId)
+            replayBuffers.delete(event.sessionId)
+            if (buffered) {
+              void reconcileBufferedReplayWithLocal(event.sessionId, buffered)
+            } else {
+              const replayedCount = state.items.length
+              void reconcileReplayedItemsWithLocal(event.sessionId, replayedCount)
+            }
+          } else if (state.loading) {
+            state.loading = false
+          }
         }
         break
       }
@@ -879,10 +905,14 @@ export const useAcpStore = defineStore('acp', () => {
 
   /** 正在做 session/load 回放的会话；回放产生的消息会打上 replay 标记 */
   const replayingSessions = new Set<string>()
+  /** 回放期间已通过本地快照预热展示的会话：回放流先写入独立缓冲区，避免混入/清空已预热的本地历史 */
+  const replayBuffers = new Map<string, ChatItem[]>()
   /** 回放已结束、但正在等待本地快照对齐的会话（期间禁止 scheduleSaveChat 写盘） */
   const reconcilingReplaySessions = new Set<string>()
   /** 正在/刚完成回放的会话对应的本地全文快照读取 Promise（覆盖主进程直接触发 loadSession 的路径） */
   const replayLocalSnapshots = new Map<string, Promise<ChatItem[] | null>>()
+  /** 正在预加载本地快照的去重 Promise 表（避免 activate / init 并发重复读盘） */
+  const preloadingSnapshots = new Map<string, Promise<boolean>>()
 
   interface ChatItemsCompleteness {
     messageCount: number
@@ -983,19 +1013,153 @@ export const useAcpStore = defineStore('acp', () => {
     }
   }
 
+  async function reconcileBufferedReplayWithLocal(
+    sessionId: string,
+    replayedItems: ChatItem[]
+  ): Promise<void> {
+    const state = sessions.value[sessionId]
+    if (!state) return
+    // 收尾缓冲区里的流式标记，保证 measure 与展示状态一致
+    const ts = now()
+    for (const item of replayedItems) {
+      if ((item.kind === 'agent' || item.kind === 'thought') && item.streaming) {
+        item.streaming = false
+        if (!item.endedAt) {
+          item.endedAt = ts
+          item.durationMs = Math.max(0, ts - item.at)
+        }
+      }
+    }
+    const snapshotPromise = replayLocalSnapshots.get(sessionId) ?? ensureReplayLocalSnapshot(sessionId)
+    reconcilingReplaySessions.add(sessionId)
+    try {
+      const localSnapshot = (await snapshotPromise) ?? (state.items.length > 0 ? state.items : null)
+      const current = sessions.value[sessionId]
+      if (!current) return
+      // 仅当 Agent 回放明确比本地快照更完整时，才用回放替换；否则保留已预热的本地全文
+      if (replayedItems.length > 0 && (!localSnapshot || !shouldPreferLocalSnapshot(localSnapshot, replayedItems))) {
+        current.items = replayedItems
+        finishStreaming(current)
+      }
+    } finally {
+      reconcilingReplaySessions.delete(sessionId)
+      if (replayLocalSnapshots.get(sessionId) === snapshotPromise) {
+        replayLocalSnapshots.delete(sessionId)
+      }
+    }
+  }
+
+  /**
+   * 从本地 `acp-chats/<sessionId>.json` 秒开预加载会话历史：
+   * - 若前端尚无该 session，先创建 `status: 'loading'` 的占位态并立即填入历史消息；
+   * - 若已有该 session 且已有消息，不覆盖也不清空；
+   * - 供主会话启动/切回时与后台 `remoteEnsureSession()` 并行，让历史在 <300ms 内首屏可见。
+   */
+  async function preloadLocalSnapshot(
+    sessionId: string,
+    meta?: {
+      agentId?: string
+      agentName?: string
+      cwd?: string
+      role?: AcpSessionDetail['role']
+      title?: string
+      firstPrompt?: string
+      createdAt?: number
+      updatedAt?: number
+    }
+  ): Promise<boolean> {
+    if (!sessionId) return false
+    const existing = sessions.value[sessionId]
+    if (existing && existing.items.length > 0) return true
+
+    const inflight = preloadingSnapshots.get(sessionId)
+    if (inflight) return inflight
+
+    const task = (async (): Promise<boolean> => {
+      // 先创建或复用 loading 占位会话，避免视图层落入空态
+      const state = existing ?? placeholderSession(sessionId)
+      if (meta) {
+        if (meta.agentId && !state.session.agentId) state.session.agentId = meta.agentId
+        if (meta.agentName && !state.session.agentName) state.session.agentName = meta.agentName
+        if (meta.cwd && !state.session.cwd) state.session.cwd = meta.cwd
+        if (meta.role && !state.session.role) state.session.role = meta.role
+        if (meta.title && !state.session.title && meta.role !== 'assistant-main') {
+          state.session.title = meta.title
+        }
+        if (meta.firstPrompt && !state.session.firstPrompt) state.session.firstPrompt = meta.firstPrompt
+        if (meta.createdAt) state.session.createdAt = meta.createdAt
+        if (meta.updatedAt) state.session.updatedAt = meta.updatedAt
+      }
+
+      try {
+        const saved = await window.electronAPI.acpLoadChatItems(sessionId)
+        const current = sessions.value[sessionId]
+        if (!current) return false
+        if (!saved || !Array.isArray(saved.items) || saved.items.length === 0) {
+          return current.items.length > 0
+        }
+
+        // 用快照里更完整的元信息补齐占位态，不覆盖已由主进程下发的字段
+        if (!current.session.agentId && saved.agentId) current.session.agentId = saved.agentId
+        if (!current.session.agentName) {
+          current.session.agentName =
+            saved.agentName ||
+            configuredAgent(current.session.agentId)?.name ||
+            current.session.agentId
+        }
+        if (!current.session.cwd && saved.cwd) current.session.cwd = saved.cwd
+        if (!current.session.title && saved.title && current.session.role !== 'assistant-main') {
+          current.session.title = saved.title
+        }
+        if (saved.updatedAt && saved.updatedAt > current.session.updatedAt) {
+          current.session.updatedAt = saved.updatedAt
+        }
+
+        const normalized = normalizeReplayedItems(
+          saved.items.map((item) => ({
+            ...(item as unknown as ChatItem),
+            replay: true
+          }))
+        )
+        // 同步填充到 replayLocalSnapshots，避免紧接着到来的 session/load 再读一次盘
+        replayLocalSnapshots.set(sessionId, Promise.resolve(normalized))
+
+        if (current.items.length === 0) {
+          current.items = normalized
+          finishStreaming(current)
+          // 如果此时已经进入 session/load 回放但还没开缓冲，立即切入缓冲，避免后续 chunk 叠在快照后面
+          if (replayingSessions.has(sessionId) && !replayBuffers.has(sessionId)) {
+            replayBuffers.set(sessionId, [])
+          }
+        }
+        return true
+      } catch {
+        return false
+      } finally {
+        preloadingSnapshots.delete(sessionId)
+      }
+    })()
+
+    preloadingSnapshots.set(sessionId, task)
+    return task
+  }
+
   function applyUpdate(sessionId: string, update: SessionUpdate): void {
     const state = sessions.value[sessionId] ?? placeholderSession(sessionId)
+    const isReplaying = replayingSessions.has(sessionId)
+    const bufferedReplay = isReplaying ? replayBuffers.get(sessionId) : undefined
+    const targetItems = bufferedReplay ?? state.items
 
     switch (update.sessionUpdate) {
       case 'agent_message_chunk': {
-        if (!replayingSessions.has(sessionId) && !state.currentTurnStartedAt) {
+        if (!isReplaying && !state.currentTurnStartedAt) {
           state.currentTurnStartedAt = now()
         }
         const text = textOfUpdate(update)
         if (!text) return
         // 正文开始输出说明之前的思考阶段已经结束
-        finishStreamingThoughts(state)
-        const last = state.items[state.items.length - 1]
+        if (!bufferedReplay) finishStreamingThoughts(state)
+        const last = targetItems[targetItems.length - 1]
         const messageId = (update as { messageId?: string | null }).messageId ?? undefined
         if (last && last.kind === 'agent' && last.streaming && (last.messageId ?? undefined) === messageId) {
           last.text += text
@@ -1007,30 +1171,30 @@ export const useAcpStore = defineStore('acp', () => {
               last.durationMs = Math.max(0, last.endedAt - last.at)
             }
           }
-          state.items.push({
+          targetItems.push({
             kind: 'agent',
             id: itemId(),
             at: now(),
             text,
             messageId,
             streaming: true,
-            replay: replayingSessions.has(sessionId) || undefined
+            replay: isReplaying || undefined
           })
         }
         break
       }
       case 'agent_thought_chunk': {
-        if (!replayingSessions.has(sessionId) && !state.currentTurnStartedAt) {
+        if (!isReplaying && !state.currentTurnStartedAt) {
           state.currentTurnStartedAt = now()
         }
         const text = textOfUpdate(update)
         if (!text) return
-        finishStreamingAgents(state)
-        const last = state.items[state.items.length - 1]
+        if (!bufferedReplay) finishStreamingAgents(state)
+        const last = targetItems[targetItems.length - 1]
         if (last && last.kind === 'thought' && last.streaming) {
           last.text += text
         } else {
-          state.items.push({ kind: 'thought', id: itemId(), at: now(), text, streaming: true })
+          targetItems.push({ kind: 'thought', id: itemId(), at: now(), text, streaming: true })
         }
         break
       }
@@ -1038,7 +1202,7 @@ export const useAcpStore = defineStore('acp', () => {
         // 只出现在 session/load 回放里
         const text = textOfUpdate(update)
         if (!text) return
-        const last = state.items[state.items.length - 1]
+        const last = targetItems[targetItems.length - 1]
         if (last && last.kind === 'user') {
           last.text += text
         } else if (last && last.kind === 'notice' && last.wakeMeta?.detail !== undefined) {
@@ -1051,7 +1215,7 @@ export const useAcpStore = defineStore('acp', () => {
         } else {
           const wakeMeta = parseSystemWakeReplay(text)
           if (wakeMeta) {
-            state.items.push({
+            targetItems.push({
               kind: 'notice',
               id: itemId(),
               at: now(),
@@ -1060,19 +1224,21 @@ export const useAcpStore = defineStore('acp', () => {
               wakeMeta
             })
           } else {
-            state.items.push({ kind: 'user', id: itemId(), at: now(), text })
+            targetItems.push({ kind: 'user', id: itemId(), at: now(), text })
           }
         }
         break
       }
       case 'tool_call': {
-        if (!replayingSessions.has(sessionId) && !state.currentTurnStartedAt) {
+        if (!isReplaying && !state.currentTurnStartedAt) {
           state.currentTurnStartedAt = now()
         }
         // 工具开始调用时，先结束之前的思考和流式文本
-        finishStreamingThoughts(state)
-        finishStreamingAgents(state)
-        const existing = state.items.find(
+        if (!bufferedReplay) {
+          finishStreamingThoughts(state)
+          finishStreamingAgents(state)
+        }
+        const existing = targetItems.find(
           (i): i is ToolChatItem => i.kind === 'tool' && i.toolCall.toolCallId === update.toolCallId
         )
         if (existing) {
@@ -1086,7 +1252,7 @@ export const useAcpStore = defineStore('acp', () => {
           delete (toolCall as { sessionUpdate?: string }).sessionUpdate
           const ts = now()
           const endedAt = (toolCall.status === 'completed' || toolCall.status === 'failed') ? ts : undefined
-          state.items.push({
+          targetItems.push({
             kind: 'tool',
             id: itemId(),
             at: ts,
@@ -1098,7 +1264,7 @@ export const useAcpStore = defineStore('acp', () => {
         break
       }
       case 'tool_call_update': {
-        const existing = state.items.find(
+        const existing = targetItems.find(
           (i): i is ToolChatItem => i.kind === 'tool' && i.toolCall.toolCallId === update.toolCallId
         )
         if (existing) {
@@ -1108,16 +1274,18 @@ export const useAcpStore = defineStore('acp', () => {
             existing.durationMs = Math.max(0, existing.endedAt - existing.at)
           }
         } else {
-          if (!replayingSessions.has(sessionId) && !state.currentTurnStartedAt) {
+          if (!isReplaying && !state.currentTurnStartedAt) {
             state.currentTurnStartedAt = now()
           }
-          finishStreamingThoughts(state)
-          finishStreamingAgents(state)
+          if (!bufferedReplay) {
+            finishStreamingThoughts(state)
+            finishStreamingAgents(state)
+          }
           const toolCall = { ...update } as ToolCall & { sessionUpdate?: string }
           delete (toolCall as { sessionUpdate?: string }).sessionUpdate
           const ts = now()
           const endedAt = (toolCall.status === 'completed' || toolCall.status === 'failed') ? ts : undefined
-          state.items.push({
+          targetItems.push({
             kind: 'tool',
             id: itemId(),
             at: ts,
@@ -1129,12 +1297,14 @@ export const useAcpStore = defineStore('acp', () => {
         break
       }
       case 'plan': {
-        if (!replayingSessions.has(sessionId) && !state.currentTurnStartedAt) {
+        if (!isReplaying && !state.currentTurnStartedAt) {
           state.currentTurnStartedAt = now()
         }
-        finishStreamingThoughts(state)
-        finishStreamingAgents(state)
-        state.items.push({ kind: 'plan', id: itemId(), at: now(), entries: update.entries })
+        if (!bufferedReplay) {
+          finishStreamingThoughts(state)
+          finishStreamingAgents(state)
+        }
+        targetItems.push({ kind: 'plan', id: itemId(), at: now(), entries: update.entries })
         break
       }
       case 'available_commands_update': {
@@ -1755,6 +1925,7 @@ export const useAcpStore = defineStore('acp', () => {
     disconnectAgent,
     forgetSession,
     authenticate,
+    preloadLocalSnapshot,
     openLocalHistory,
     searchChats,
     forkSession,
