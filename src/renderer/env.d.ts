@@ -183,6 +183,12 @@ interface ElectronAPI {
     apiBase: string
     apiKey?: string
   }) => Promise<import('@shared/harnessModels').HarnessModelDiscoveryResult>
+  acpTestHarnessEndpoint: (
+    payload: import('@shared/mcpProbe').HarnessEndpointTestPayload
+  ) => Promise<import('@shared/mcpProbe').HarnessEndpointTestResult>
+  acpProbeMcpServer: (
+    payload: import('@shared/mcpProbe').McpServerProbePayload
+  ) => Promise<import('@shared/mcpProbe').McpServerProbeResult>
   acpGetTraffic: () => Promise<import('@shared/acp').AcpTrafficEntry[]>
   acpGetPermissions: () => Promise<import('@shared/acp').AcpPermissionRequest[]>
   acpSaveChatItems: (params: {
