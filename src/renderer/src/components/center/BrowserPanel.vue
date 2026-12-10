@@ -838,6 +838,16 @@ function state(id: string): TabRuntimeState {
   }
   return tabState[id]
 }
+
+// Tabs currently mid server-redirect: their `did-navigate` must NOT overwrite the
+// intended (pre-redirect) URL — otherwise SSO/host wrappers like
+// sso.example.com/task-new?hostdomain=… would hijack the address bar.
+// NOTE: declared above the `immediate: true` bookkeeping watcher below — that
+// watcher runs during setup(), so a later `const` would hit the TDZ
+// ("Cannot access 'redirecting' before initialization") and abort both the
+// pruning pass and the tab-prewarm scheduling that follows it.
+const redirecting = new Set<string>()
+
 // Prune per-tab bookkeeping when browser tabs close, so long panel lifetimes
 // don't accumulate entries for dead tab ids. Also trigger staggered prewarm
 // for newly added background tabs.
@@ -1578,11 +1588,6 @@ function openNewTabAndFocus() {
   browserStore.openTab(undefined, props.projectId)
   void nextTick(() => addrInput.value?.focus())
 }
-
-// Tabs currently mid server-redirect: their `did-navigate` must NOT overwrite the
-// intended (pre-redirect) URL — otherwise SSO/host wrappers like
-// sso.example.com/task-new?hostdomain=… would hijack the address bar.
-const redirecting = new Set<string>()
 
 function normalizeUrl(raw: string): string {
   let u = raw.trim()
