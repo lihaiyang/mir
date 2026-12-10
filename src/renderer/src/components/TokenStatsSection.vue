@@ -25,16 +25,21 @@
     <div class="ts-kpis">
       <div class="ts-kpi">
         <div class="ts-kpi-label">{{ t('acp.tokenStats.totalTokens', '总 Token') }}</div>
-        <div class="ts-kpi-val">{{ fmt(summary.totalInputTokens + summary.totalOutputTokens) }}</div>
-        <div class="ts-kpi-sub">
+        <div class="ts-kpi-val" :title="fmtExactTokens(summary.totalInputTokens + summary.totalOutputTokens)">
+          {{ fmtTokens(summary.totalInputTokens + summary.totalOutputTokens) }}
+        </div>
+        <div
+          class="ts-kpi-sub"
+          :title="`${t('acp.tokenStats.input', '输入')} ${fmtExactTokens(summary.totalInputTokens)} · ${t('acp.tokenStats.output', '输出')} ${fmtExactTokens(summary.totalOutputTokens)}`"
+        >
           {{ t('acp.tokenStats.inOut', '输入 {in} · 输出 {out}', {
-            named: { in: fmt(summary.totalInputTokens), out: fmt(summary.totalOutputTokens) }
+            named: { in: fmtTokens(summary.totalInputTokens), out: fmtTokens(summary.totalOutputTokens) }
           }) }}
         </div>
       </div>
       <div class="ts-kpi">
         <div class="ts-kpi-label">{{ t('acp.tokenStats.totalTurns', '总轮次') }}</div>
-        <div class="ts-kpi-val">{{ fmt(summary.totalTurns) }}</div>
+        <div class="ts-kpi-val">{{ formatExactNumber(summary.totalTurns) }}</div>
         <div class="ts-kpi-sub">{{ t('acp.tokenStats.sessionsCount', '记录条目 {count}', { named: { count: summary.records.length } }) }}</div>
       </div>
       <div class="ts-kpi">
@@ -61,7 +66,9 @@
                 :style="{ width: `${Math.max(2, Math.round(((d.inputTokens + d.outputTokens) / maxDayTokens) * 100))}%` }"
               />
             </div>
-            <span class="ts-day-val">{{ fmt(d.inputTokens + d.outputTokens) }}</span>
+            <span class="ts-day-val" :title="fmtExactTokens(d.inputTokens + d.outputTokens)">
+              {{ fmtTokens(d.inputTokens + d.outputTokens) }}
+            </span>
             <span class="ts-day-turns">{{ d.turns }} 轮</span>
           </div>
         </div>
@@ -83,10 +90,10 @@
           <tbody>
             <tr v-for="m in summary.byModel" :key="m.modelId">
               <td class="mono">{{ m.modelId }}</td>
-              <td class="num">{{ m.turns }}</td>
-              <td class="num">{{ fmt(m.inputTokens) }}</td>
-              <td class="num">{{ fmt(m.outputTokens) }}</td>
-              <td class="num strong">{{ fmt(m.inputTokens + m.outputTokens) }}</td>
+              <td class="num">{{ formatExactNumber(m.turns) }}</td>
+              <td class="num" :title="fmtExactTokens(m.inputTokens)">{{ fmtTokens(m.inputTokens) }}</td>
+              <td class="num" :title="fmtExactTokens(m.outputTokens)">{{ fmtTokens(m.outputTokens) }}</td>
+              <td class="num strong" :title="fmtExactTokens(m.inputTokens + m.outputTokens)">{{ fmtTokens(m.inputTokens + m.outputTokens) }}</td>
             </tr>
           </tbody>
         </table>
@@ -108,10 +115,10 @@
           <tbody>
             <tr v-for="a in summary.byAgent" :key="a.agentId">
               <td>{{ a.agentName || a.agentId }}</td>
-              <td class="num">{{ a.turns }}</td>
-              <td class="num">{{ fmt(a.inputTokens) }}</td>
-              <td class="num">{{ fmt(a.outputTokens) }}</td>
-              <td class="num strong">{{ fmt(a.inputTokens + a.outputTokens) }}</td>
+              <td class="num">{{ formatExactNumber(a.turns) }}</td>
+              <td class="num" :title="fmtExactTokens(a.inputTokens)">{{ fmtTokens(a.inputTokens) }}</td>
+              <td class="num" :title="fmtExactTokens(a.outputTokens)">{{ fmtTokens(a.outputTokens) }}</td>
+              <td class="num strong" :title="fmtExactTokens(a.inputTokens + a.outputTokens)">{{ fmtTokens(a.inputTokens + a.outputTokens) }}</td>
             </tr>
           </tbody>
         </table>
@@ -124,6 +131,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { AcpTokenStatsSummary } from '@shared/acp'
+import { formatExactNumber, formatTokenCount } from '@shared/tokenFormat'
 import Icon from './ui/Icon.vue'
 
 const { t } = useI18n()
@@ -139,9 +147,12 @@ const summary = ref<AcpTokenStatsSummary>({
   records: []
 })
 
-const numFmt = new Intl.NumberFormat()
-function fmt(n: number): string {
-  return numFmt.format(Math.round(n || 0))
+function fmtTokens(n: number): string {
+  return formatTokenCount(n || 0)
+}
+
+function fmtExactTokens(n: number): string {
+  return `${formatExactNumber(n || 0)} tokens`
 }
 
 function fmtDur(ms: number): string {

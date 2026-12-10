@@ -53,6 +53,7 @@ import type {
   ToolCallContent
 } from '@agentclientprotocol/sdk'
 import type { HarnessConfig } from '../shared/harness'
+import { formatExactNumber, formatTokenCount } from '../shared/tokenFormat'
 import { loadHarnessConfig, modelChoices, resolveModelForSession } from './config'
 import { createOpenAiLlmClient } from './llm'
 import {
@@ -1107,9 +1108,16 @@ export class HarnessAgent implements Agent {
 
     const resolved = config ? resolveModelForSession(config, session.config.model) : null
     const contextUsed = this.currentContextTokens(session)
+    const contextWindow = resolved?.contextWindow ?? 0
+    const maxTokens = resolved?.maxTokens ?? 0
     const totalInput = Math.max(0, Math.round(session.usage.inputTokens))
     const totalOutput = Math.max(0, Math.round(session.usage.outputTokens))
     const totalUsed = totalInput + totalOutput
+    const fmtTok = (n: number): string => {
+      const compact = formatTokenCount(n)
+      const exact = formatExactNumber(n)
+      return compact === exact ? compact : `${compact} (${exact})`
+    }
     const lines = [
       '当前会话状态：',
       `- 模型：${resolved?.label ?? session.config.model}（${resolved?.id ?? session.config.model}）`,
@@ -1117,9 +1125,9 @@ export class HarnessAgent implements Agent {
       `- 推理强度：${session.config.thoughtLevel}`,
       `- 模式：${session.config.mode}`,
       `- 历史消息：${session.messages.length} 条`,
-      `- 当前上下文占用：${contextUsed} / ${resolved?.contextWindow ?? 0} tokens`,
-      `- 历史累计消耗：${totalUsed} tokens（输入 ${totalInput} / 输出 ${totalOutput}）`,
-      `- 最大输出：${resolved?.maxTokens ?? 0} tokens`,
+      `- 当前上下文占用：${fmtTok(contextUsed)} / ${fmtTok(contextWindow)} tokens`,
+      `- 历史累计消耗：${fmtTok(totalUsed)} tokens（输入 ${fmtTok(totalInput)} / 输出 ${fmtTok(totalOutput)}）`,
+      `- 最大输出：${fmtTok(maxTokens)} tokens`,
       `- 工作目录：${session.cwd}`,
       `- 配置文件：${configPath || '(未知)'}`
     ]

@@ -166,6 +166,7 @@ import { useAcpStore } from '../../../stores/acp'
 import { openSettings } from '../../../composables/useGlobalActions'
 import type { AcpSessionDetail, AcpSessionMetrics, SessionConfigOption } from '@shared/acp'
 import { ACP_AGENT_STATUS_TONE, toneColor } from '@shared/statusColors'
+import { formatExactNumber, formatTokenCount } from '@shared/tokenFormat'
 
 type SelectOption = Extract<SessionConfigOption, { type: 'select' }>
 type SelectChoice = { value: string; name: string; group?: string }
@@ -188,7 +189,6 @@ const emit = defineEmits<{ cancel: [] }>()
 const { t } = useI18n()
 const acpStore = useAcpStore()
 
-const numberFormat = new Intl.NumberFormat()
 const moreOpen = ref(false)
 
 const agentName = computed(() => props.agentName || t('acp.header.unknownAgent', 'Agent'))
@@ -229,7 +229,7 @@ const cwdName = computed(() => basename(props.session.cwd))
 const usageText = computed(() => {
   const usage = props.session.usage
   if (!usage || (!usage.used && !usage.size)) return ''
-  return `${formatCompactTokens(usage.used)}/${formatCompactTokens(usage.size)}`
+  return `${formatTokenCount(usage.used)}/${formatTokenCount(usage.size)}`
 })
 
 const usagePercent = computed<number | null>(() => {
@@ -242,7 +242,7 @@ const usageTitle = computed(() => {
   const usage = props.session.usage
   if (!usage) return ''
   const base = t('acp.header.usageTitle', 'Context: {used} / {size} tokens (auto-compact at 65%)', {
-    named: { used: numberFormat.format(usage.used), size: numberFormat.format(usage.size) }
+    named: { used: formatExactNumber(usage.used), size: formatExactNumber(usage.size) }
   })
   if (!usage.cost) return base
   return `${base} · ${usage.cost.amount.toFixed(2)} ${usage.cost.currency}`
@@ -268,7 +268,7 @@ const totalUsageStats = computed(() => {
 const totalUsageText = computed(() => {
   const { total } = totalUsageStats.value
   if (total <= 0) return ''
-  return formatCompactTokens(total)
+  return formatTokenCount(total)
 })
 
 const totalUsageTitle = computed(() => {
@@ -276,18 +276,12 @@ const totalUsageTitle = computed(() => {
   if (total <= 0) return ''
   return t('acp.header.cumulativeTitle', 'Cumulative: {total} tokens (In {in} · Out {out})', {
     named: {
-      total: numberFormat.format(total),
-      in: numberFormat.format(input),
-      out: numberFormat.format(output)
+      total: formatExactNumber(total),
+      in: formatExactNumber(input),
+      out: formatExactNumber(output)
     }
   })
 })
-
-function formatCompactTokens(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`
-  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`
-  return String(n)
-}
 
 function formatMs(ms: number): string {
   if (ms < 1000) return `${Math.round(ms)}ms`
@@ -311,7 +305,7 @@ const metricsChips = computed(() => {
       key: 'tps',
       label: 'TPS',
       value: `${last.tps}/s`,
-      title: `最近一轮输出 ${numberFormat.format(last.outputTokens)} tokens · ${last.tps} tok/s`
+      title: `最近一轮输出 ${formatExactNumber(last.outputTokens)} tokens · ${last.tps} tok/s`
     })
   }
   if (last && last.modelDurationMs > 0) {
