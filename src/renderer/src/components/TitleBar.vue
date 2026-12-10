@@ -369,7 +369,11 @@ function stopResize() {
 }
 
 /* ── Right panel ── */
-.tl-right { display: flex; align-items: center; gap: 2px; flex-shrink: 0; height: 100%; padding: 0 2px; }
+/* margin-left:auto keeps the right-sidebar toggle pinned to the window's right
+   edge even when the centre row (.tl-center) is not rendered — global views
+   (e.g. the Mir assistant view) and remote mode render no tab-bar row, which
+   previously let this toggle slide over next to the LEFT toggle. */
+.tl-right { display: flex; align-items: center; gap: 2px; flex-shrink: 0; height: 100%; padding: 0 2px; margin-left: auto; }
 .tl-right.collapsed { width: auto; }
 .tl-right-spacer { flex: 1; height: 100%; -webkit-app-region: drag; }
 .tl-btn {
