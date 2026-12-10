@@ -1,6 +1,6 @@
 import * as fs from 'fs'
 import { execFile } from 'child_process'
-import { extname } from 'path'
+import { basename, extname } from 'path'
 import { promisify } from 'util'
 import { protocol, net } from 'electron'
 import { pathToFileURL } from 'url'
@@ -59,7 +59,22 @@ export function registerDocPreviewProtocol(): void {
         return new Response('Not a file', { status: 400 })
       }
       const fileUrl = pathToFileURL(filePath).href
-      return net.fetch(fileUrl)
+      const rangeHeader = request.headers.get('range')
+      const upstream = await net.fetch(
+        fileUrl,
+        rangeHeader ? { headers: { range: rangeHeader } } : undefined
+      )
+      if (extname(filePath).toLowerCase() === '.pdf') {
+        const headers = new Headers(upstream.headers)
+        headers.set('content-type', 'application/pdf')
+        headers.set('content-disposition', 'inline')
+        return new Response(upstream.body, {
+          status: upstream.status,
+          statusText: upstream.statusText,
+          headers
+        })
+      }
+      return upstream
     } catch (err) {
       return new Response(err instanceof Error ? err.message : String(err), { status: 500 })
     }
@@ -67,7 +82,8 @@ export function registerDocPreviewProtocol(): void {
 }
 
 export function buildPdfPreviewUrl(filePath: string): string {
-  return `${DOC_PREVIEW_SCHEME}://local/file?path=${encodeURIComponent(filePath)}`
+  const fileName = encodeURIComponent(basename(filePath) || 'document.pdf')
+  return `${DOC_PREVIEW_SCHEME.scheme}://local/${fileName}?path=${encodeURIComponent(filePath)}`
 }
 
 export function getDocumentPreviewKind(filePath: string): PreviewDocumentKind | null {
