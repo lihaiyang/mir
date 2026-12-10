@@ -516,7 +516,7 @@ const TOOLS: ToolDescriptor[] = [
   },
   {
     name: 'mir_settings_set',
-    description: '修改 MIR 设置（传入需要更新的字段，如 theme、language、fontSize、terminalShell 等）。',
+    description: '修改 MIR 设置（传入需要更新的字段，如 theme、themePreset、language、fontSize、terminalShell 等）。',
     inputSchema: {
       type: 'object',
       properties: {

@@ -29,6 +29,7 @@ import { useRecentStore } from '../../stores/recent'
 import { useFileMetaStore } from '../../stores/fileMeta'
 import type { Tab } from '../../stores/tabs'
 import { acquireModel, releaseModel } from '../../utils/monacoModels'
+import { ensureMirMonacoThemes, getMonacoThemeName } from '../../utils/monacoTheme'
 import { isPreviewableDocument } from '../../utils/docPreview'
 import MarkdownPreview from './MarkdownPreview.vue'
 import DocumentPreview from './DocumentPreview.vue'
@@ -138,9 +139,10 @@ function initEditor(content: string) {
     previewContent.value = cleanContent
   }
 
+  ensureMirMonacoThemes(monaco)
   editor = monaco.editor.create(monacoEl.value, {
     model,
-    theme: settingsStore.settings.theme === 'dark' ? 'vs-dark' : 'vs',
+    theme: getMonacoThemeName(settingsStore.settings.themePreset, settingsStore.settings.theme),
     fontSize: settingsStore.settings.fontSize,
     automaticLayout: false,
     minimap: { enabled: false },
@@ -259,9 +261,13 @@ function scheduleAutoSave() {
   }, settingsStore.settings.autoSaveInterval * 1000)
 }
 
-watch(() => settingsStore.settings.theme, (t) => {
-  monaco.editor.setTheme(t === 'dark' ? 'vs-dark' : 'vs')
-})
+watch(
+  () => [settingsStore.settings.themePreset, settingsStore.settings.theme] as const,
+  ([preset, base]) => {
+    ensureMirMonacoThemes(monaco)
+    monaco.editor.setTheme(getMonacoThemeName(preset, base))
+  }
+)
 watch(() => settingsStore.settings.fontSize, (s) => {
   editor?.updateOptions({ fontSize: s })
 })

@@ -1,0 +1,442 @@
+/* ============================================================================
+   Built-in Theme Presets (4 Dark + 2 Light)
+   Applied via [data-theme-preset='...'] on <html>
+   ============================================================================ */
+
+/* 1. Obsidian (Dark — default) */
+[data-theme-preset='obsidian'] {
+  --bg-primary: #101012;
+  --bg-secondary: #17171a;
+  --bg-tertiary: #1d1d21;
+  --bg-elevated: #202024;
+  --bg-hover: #26262b;
+  --bg-active: rgba(86, 134, 254, 0.18);
+  --bg-selected: rgba(86, 134, 254, 0.12);
+  --bg-sunken: #0b0b0d;
+
+  --border-color: rgba(255, 255, 255, 0.10);
+  --border-subtle: rgba(255, 255, 255, 0.07);
+  --border-strong: rgba(255, 255, 255, 0.18);
+  --border-hairline: rgba(255, 255, 255, 0.09);
+
+  --text-primary: #f9fafb;
+  --text-secondary: #adb2b8;
+  --text-faint: #81858c;
+  --text-accent: #7aaaff;
+  --text-on-accent: #ffffff;
+  --text-danger: #f25a5a;
+  --text-success: #22c55e;
+  --text-warning: #f59e0b;
+  --text-violet: #a78bfa;
+
+  --accent: #3f6ae0;
+  --accent-strong: #7aaaff;
+  --accent-soft: rgba(86, 134, 254, 0.16);
+  --accent-ring: rgba(122, 170, 255, 0.55);
+  --on-accent-soft: rgba(255, 255, 255, 0.16);
+  --success-soft: rgba(34, 197, 94, 0.13);
+  --danger-soft: rgba(242, 90, 90, 0.13);
+  --warning-soft: rgba(245, 158, 11, 0.13);
+  --violet-soft: rgba(167, 139, 250, 0.14);
+
+  --diff-add-bg: #1f3124;
+  --diff-add-text: #4ade80;
+  --diff-del-bg: #3c1f1b;
+  --diff-del-text: #f87171;
+
+  --terminal-bg: #0b0b0d;
+  --terminal-fg: #e6e8ee;
+  --terminal-cursor: #7aaaff;
+  --terminal-selection: rgba(86, 134, 254, 0.30);
+  --terminal-selection-fg: #f9fafb;
+  --ansi-black: #1e1e1e;
+  --ansi-red: #f25a5a;
+  --ansi-green: #4ade80;
+  --ansi-yellow: #e5c07b;
+  --ansi-blue: #7aaaff;
+  --ansi-magenta: #c084fc;
+  --ansi-cyan: #67e8f9;
+  --ansi-white: #d4d4d4;
+  --ansi-bright-black: #8b8f96;
+  --ansi-bright-red: #ff8a8a;
+  --ansi-bright-green: #86efac;
+  --ansi-bright-yellow: #fde68a;
+  --ansi-bright-blue: #a5c4ff;
+  --ansi-bright-magenta: #d8b4fe;
+  --ansi-bright-cyan: #a5f3fc;
+  --ansi-bright-white: #ffffff;
+
+  --overlay: rgba(0, 0, 0, 0.62);
+  --scrollbar-track: transparent;
+  --scrollbar-thumb: #3c3c3d;
+  --scrollbar-thumb-hover: #545557;
+  --shadow-1: 0 1px 3px rgba(0, 0, 0, 0.22);
+  --shadow-2: 0 8px 24px rgba(0, 0, 0, 0.34), 0 2px 6px rgba(0, 0, 0, 0.22);
+  --shadow-3: 0 28px 70px rgba(0, 0, 0, 0.58), 0 8px 20px rgba(0, 0, 0, 0.35);
+  --shadow-panel: 0 0 0 1px var(--border-hairline), 0 12px 32px rgba(0, 0, 0, 0.28);
+}
+
+/* 2. Tokyo Night (Dark — deep indigo night sky) */
+[data-theme-preset='tokyo-night'] {
+  --bg-primary: #161822;
+  --bg-secondary: #1c1f2e;
+  --bg-tertiary: #23273a;
+  --bg-elevated: #262b40;
+  --bg-hover: #2d334c;
+  --bg-active: rgba(91, 124, 250, 0.20);
+  --bg-selected: rgba(91, 124, 250, 0.14);
+  --bg-sunken: #11131b;
+
+  --border-color: rgba(160, 184, 255, 0.12);
+  --border-subtle: rgba(160, 184, 255, 0.07);
+  --border-strong: rgba(160, 184, 255, 0.22);
+  --border-hairline: rgba(160, 184, 255, 0.10);
+
+  --text-primary: #dbe4ff;
+  --text-secondary: #9aa5ce;
+  --text-faint: #6c77a3;
+  --text-accent: #7aa2f7;
+  --text-on-accent: #ffffff;
+  --text-danger: #f7768e;
+  --text-success: #9ece6a;
+  --text-warning: #e0af68;
+  --text-violet: #bb9af7;
+
+  --accent: #5b7cfa;
+  --accent-strong: #7aa2f7;
+  --accent-soft: rgba(91, 124, 250, 0.18);
+  --accent-ring: rgba(122, 162, 247, 0.55);
+  --on-accent-soft: rgba(255, 255, 255, 0.18);
+  --success-soft: rgba(158, 206, 106, 0.14);
+  --danger-soft: rgba(247, 118, 142, 0.14);
+  --warning-soft: rgba(224, 175, 104, 0.14);
+  --violet-soft: rgba(187, 154, 247, 0.15);
+
+  --diff-add-bg: #1c3329;
+  --diff-add-text: #9ece6a;
+  --diff-del-bg: #3d1e28;
+  --diff-del-text: #f7768e;
+
+  --terminal-bg: #11131b;
+  --terminal-fg: #c8d3f5;
+  --terminal-cursor: #7aa2f7;
+  --terminal-selection: rgba(91, 124, 250, 0.30);
+  --terminal-selection-fg: #eaf0ff;
+  --ansi-black: #1d202f;
+  --ansi-red: #f7768e;
+  --ansi-green: #9ece6a;
+  --ansi-yellow: #e0af68;
+  --ansi-blue: #7aa2f7;
+  --ansi-magenta: #bb9af7;
+  --ansi-cyan: #7dcfff;
+  --ansi-white: #a9b1d6;
+  --ansi-bright-black: #565f89;
+  --ansi-bright-red: #ff899d;
+  --ansi-bright-green: #b9f27c;
+  --ansi-bright-yellow: #f0c674;
+  --ansi-bright-blue: #9dbbff;
+  --ansi-bright-magenta: #d2b6ff;
+  --ansi-bright-cyan: #a4e4ff;
+  --ansi-bright-white: #eaf0ff;
+
+  --overlay: rgba(8, 10, 18, 0.66);
+  --scrollbar-track: transparent;
+  --scrollbar-thumb: #363d5c;
+  --scrollbar-thumb-hover: #4b547d;
+  --shadow-1: 0 1px 3px rgba(6, 8, 16, 0.28);
+  --shadow-2: 0 8px 24px rgba(6, 8, 16, 0.40), 0 2px 6px rgba(6, 8, 16, 0.26);
+  --shadow-3: 0 28px 70px rgba(4, 6, 14, 0.64), 0 8px 20px rgba(4, 6, 14, 0.40);
+  --shadow-panel: 0 0 0 1px var(--border-hairline), 0 12px 32px rgba(6, 8, 16, 0.34);
+}
+
+/* 3. Everforest (Dark — eye-care warm forest slate) */
+[data-theme-preset='everforest'] {
+  --bg-primary: #232a2e;
+  --bg-secondary: #293236;
+  --bg-tertiary: #313b40;
+  --bg-elevated: #364146;
+  --bg-hover: #3d494f;
+  --bg-active: rgba(90, 138, 103, 0.24);
+  --bg-selected: rgba(90, 138, 103, 0.16);
+  --bg-sunken: #1c2225;
+
+  --border-color: rgba(211, 198, 170, 0.12);
+  --border-subtle: rgba(211, 198, 170, 0.07);
+  --border-strong: rgba(211, 198, 170, 0.22);
+  --border-hairline: rgba(211, 198, 170, 0.10);
+
+  --text-primary: #e4dac4;
+  --text-secondary: #a8b2a5;
+  --text-faint: #7e8a80;
+  --text-accent: #a7c080;
+  --text-on-accent: #ffffff;
+  --text-danger: #e67e80;
+  --text-success: #a7c080;
+  --text-warning: #dbbc7f;
+  --text-violet: #d699b6;
+
+  --accent: #5a8a67;
+  --accent-strong: #a7c080;
+  --accent-soft: rgba(90, 138, 103, 0.20);
+  --accent-ring: rgba(167, 192, 128, 0.50);
+  --on-accent-soft: rgba(255, 255, 255, 0.18);
+  --success-soft: rgba(167, 192, 128, 0.15);
+  --danger-soft: rgba(230, 126, 128, 0.15);
+  --warning-soft: rgba(219, 188, 127, 0.15);
+  --violet-soft: rgba(214, 153, 182, 0.15);
+
+  --diff-add-bg: #2a3c2f;
+  --diff-add-text: #a7c080;
+  --diff-del-bg: #44282b;
+  --diff-del-text: #e67e80;
+
+  --terminal-bg: #1c2225;
+  --terminal-fg: #d3c6aa;
+  --terminal-cursor: #a7c080;
+  --terminal-selection: rgba(90, 138, 103, 0.34);
+  --terminal-selection-fg: #efe6d2;
+  --ansi-black: #2b3339;
+  --ansi-red: #e67e80;
+  --ansi-green: #a7c080;
+  --ansi-yellow: #dbbc7f;
+  --ansi-blue: #7fbbb3;
+  --ansi-magenta: #d699b6;
+  --ansi-cyan: #83c092;
+  --ansi-white: #d3c6aa;
+  --ansi-bright-black: #7a8478;
+  --ansi-bright-red: #f09597;
+  --ansi-bright-green: #bed698;
+  --ansi-bright-yellow: #ead098;
+  --ansi-bright-blue: #99cfc8;
+  --ansi-bright-magenta: #e6b3cc;
+  --ansi-bright-cyan: #9ed4ab;
+  --ansi-bright-white: #efe6d2;
+
+  --overlay: rgba(15, 20, 22, 0.62);
+  --scrollbar-track: transparent;
+  --scrollbar-thumb: #465359;
+  --scrollbar-thumb-hover: #5b6b72;
+  --shadow-1: 0 1px 3px rgba(12, 16, 18, 0.26);
+  --shadow-2: 0 8px 24px rgba(12, 16, 18, 0.36), 0 2px 6px rgba(12, 16, 18, 0.24);
+  --shadow-3: 0 28px 70px rgba(10, 14, 16, 0.58), 0 8px 20px rgba(10, 14, 16, 0.36);
+  --shadow-panel: 0 0 0 1px var(--border-hairline), 0 12px 32px rgba(12, 16, 18, 0.30);
+}
+
+/* 4. Catppuccin Mocha (Dark — soft deep violet-espresso) */
+[data-theme-preset='catppuccin'] {
+  --bg-primary: #181825;
+  --bg-secondary: #1e1e2e;
+  --bg-tertiary: #262637;
+  --bg-elevated: #2b2b3e;
+  --bg-hover: #333348;
+  --bg-active: rgba(124, 92, 230, 0.22);
+  --bg-selected: rgba(124, 92, 230, 0.14);
+  --bg-sunken: #11111b;
+
+  --border-color: rgba(205, 214, 244, 0.12);
+  --border-subtle: rgba(205, 214, 244, 0.07);
+  --border-strong: rgba(205, 214, 244, 0.22);
+  --border-hairline: rgba(205, 214, 244, 0.10);
+
+  --text-primary: #cdd6f4;
+  --text-secondary: #a6adc8;
+  --text-faint: #7f849c;
+  --text-accent: #b4befe;
+  --text-on-accent: #ffffff;
+  --text-danger: #f38ba8;
+  --text-success: #a6e3a1;
+  --text-warning: #f9e2af;
+  --text-violet: #cba6f7;
+
+  --accent: #7c5ce6;
+  --accent-strong: #b4befe;
+  --accent-soft: rgba(124, 92, 230, 0.18);
+  --accent-ring: rgba(180, 190, 254, 0.55);
+  --on-accent-soft: rgba(255, 255, 255, 0.18);
+  --success-soft: rgba(166, 227, 161, 0.14);
+  --danger-soft: rgba(243, 139, 168, 0.14);
+  --warning-soft: rgba(249, 226, 175, 0.14);
+  --violet-soft: rgba(203, 166, 247, 0.15);
+
+  --diff-add-bg: #1f362c;
+  --diff-add-text: #a6e3a1;
+  --diff-del-bg: #3f2030;
+  --diff-del-text: #f38ba8;
+
+  --terminal-bg: #11111b;
+  --terminal-fg: #cdd6f4;
+  --terminal-cursor: #b4befe;
+  --terminal-selection: rgba(124, 92, 230, 0.32);
+  --terminal-selection-fg: #f0f4ff;
+  --ansi-black: #313244;
+  --ansi-red: #f38ba8;
+  --ansi-green: #a6e3a1;
+  --ansi-yellow: #f9e2af;
+  --ansi-blue: #89b4fa;
+  --ansi-magenta: #cba6f7;
+  --ansi-cyan: #94e2d5;
+  --ansi-white: #bac2de;
+  --ansi-bright-black: #6c7086;
+  --ansi-bright-red: #f7a6bd;
+  --ansi-bright-green: #bff0ba;
+  --ansi-bright-yellow: #fcecc8;
+  --ansi-bright-blue: #a8c7fc;
+  --ansi-bright-magenta: #dcc0fa;
+  --ansi-bright-cyan: #b1ece2;
+  --ansi-bright-white: #f5f7ff;
+
+  --overlay: rgba(10, 10, 18, 0.64);
+  --scrollbar-track: transparent;
+  --scrollbar-thumb: #45475a;
+  --scrollbar-thumb-hover: #585b70;
+  --shadow-1: 0 1px 3px rgba(8, 8, 16, 0.26);
+  --shadow-2: 0 8px 24px rgba(8, 8, 16, 0.38), 0 2px 6px rgba(8, 8, 16, 0.25);
+  --shadow-3: 0 28px 70px rgba(6, 6, 14, 0.62), 0 8px 20px rgba(6, 6, 14, 0.38);
+  --shadow-panel: 0 0 0 1px var(--border-hairline), 0 12px 32px rgba(8, 8, 16, 0.32);
+}
+
+/* 5. Paper Light (Light — crisp high-contrast daylight) */
+[data-theme-preset='paper-light'] {
+  --bg-primary: #ffffff;
+  --bg-secondary: #f8f9fb;
+  --bg-tertiary: #eef0f4;
+  --bg-elevated: #ffffff;
+  --bg-hover: #eaedf2;
+  --bg-active: rgba(11, 109, 169, 0.12);
+  --bg-selected: rgba(11, 109, 169, 0.08);
+  --bg-sunken: #eceef2;
+
+  --border-color: rgba(15, 23, 42, 0.10);
+  --border-subtle: rgba(15, 23, 42, 0.06);
+  --border-strong: rgba(15, 23, 42, 0.20);
+  --border-hairline: rgba(15, 23, 42, 0.08);
+
+  --text-primary: #16181d;
+  --text-secondary: #5c6470;
+  --text-faint: #636b78;
+  --text-accent: #0b6da9;
+  --text-on-accent: #ffffff;
+  --text-danger: #d64545;
+  --text-success: #007462;
+  --text-warning: #8a6d1a;
+  --text-violet: #6d28d9;
+
+  --accent: #0b6da9;
+  --accent-strong: #095c8f;
+  --accent-soft: rgba(11, 109, 169, 0.12);
+  --accent-ring: rgba(11, 109, 169, 0.35);
+  --on-accent-soft: rgba(255, 255, 255, 0.22);
+  --success-soft: rgba(0, 116, 98, 0.12);
+  --danger-soft: rgba(214, 69, 69, 0.12);
+  --warning-soft: rgba(138, 109, 26, 0.12);
+  --violet-soft: rgba(109, 40, 217, 0.10);
+
+  --diff-add-bg: #e8f6ec;
+  --diff-add-text: #1a7f37;
+  --diff-del-bg: #fdeceb;
+  --diff-del-text: #b42318;
+
+  --terminal-bg: #e3e6ea;
+  --terminal-fg: #1a1d21;
+  --terminal-cursor: #0b5cad;
+  --terminal-selection: rgba(14, 128, 200, 0.22);
+  --terminal-selection-fg: #0b1b2a;
+  --ansi-black: #24292f;
+  --ansi-red: #b42318;
+  --ansi-green: #1a6b30;
+  --ansi-yellow: #7a5200;
+  --ansi-blue: #0757a8;
+  --ansi-magenta: #7038c8;
+  --ansi-cyan: #14666c;
+  --ansi-white: #57606a;
+  --ansi-bright-black: #4b5563;
+  --ansi-bright-red: #a40e26;
+  --ansi-bright-green: #116329;
+  --ansi-bright-yellow: #7a4d00;
+  --ansi-bright-blue: #0550ae;
+  --ansi-bright-magenta: #6639ba;
+  --ansi-bright-cyan: #0f5f66;
+  --ansi-bright-white: #1f2328;
+
+  --overlay: rgba(15, 23, 42, 0.32);
+  --scrollbar-track: transparent;
+  --scrollbar-thumb: rgba(15, 23, 42, 0.20);
+  --scrollbar-thumb-hover: rgba(15, 23, 42, 0.32);
+  --shadow-1: 0 1px 2px rgba(16, 24, 40, 0.06);
+  --shadow-2: 0 4px 16px rgba(16, 24, 40, 0.10), 0 1px 3px rgba(16, 24, 40, 0.06);
+  --shadow-3: 0 16px 48px rgba(16, 24, 40, 0.16), 0 4px 12px rgba(16, 24, 40, 0.08);
+  --shadow-panel: 0 0 0 0.5px var(--border-hairline), 0 8px 24px rgba(16, 24, 40, 0.08);
+}
+
+/* 6. Solarized Warm (Light — low-glare parchment & terracotta) */
+[data-theme-preset='solarized-warm'] {
+  --bg-primary: #faf6ef;
+  --bg-secondary: #f3ede2;
+  --bg-tertiary: #eae2d3;
+  --bg-elevated: #fdfaf5;
+  --bg-hover: #e5dbc9;
+  --bg-active: rgba(184, 86, 43, 0.13);
+  --bg-selected: rgba(184, 86, 43, 0.09);
+  --bg-sunken: #e7decb;
+
+  --border-color: rgba(92, 68, 42, 0.13);
+  --border-subtle: rgba(92, 68, 42, 0.08);
+  --border-strong: rgba(92, 68, 42, 0.24);
+  --border-hairline: rgba(92, 68, 42, 0.10);
+
+  --text-primary: #3b2f24;
+  --text-secondary: #6d5d4e;
+  --text-faint: #847362;
+  --text-accent: #9a421c;
+  --text-on-accent: #ffffff;
+  --text-danger: #c43b31;
+  --text-success: #3e6e35;
+  --text-warning: #9a6312;
+  --text-violet: #6e4596;
+
+  --accent: #b8562b;
+  --accent-strong: #9a421c;
+  --accent-soft: rgba(184, 86, 43, 0.13);
+  --accent-ring: rgba(184, 86, 43, 0.38);
+  --on-accent-soft: rgba(255, 255, 255, 0.22);
+  --success-soft: rgba(62, 110, 53, 0.12);
+  --danger-soft: rgba(196, 59, 49, 0.12);
+  --warning-soft: rgba(154, 99, 18, 0.12);
+  --violet-soft: rgba(110, 69, 150, 0.11);
+
+  --diff-add-bg: #e2f0dd;
+  --diff-add-text: #2f6b29;
+  --diff-del-bg: #f8e3dc;
+  --diff-del-text: #b23228;
+
+  --terminal-bg: #e6ddcb;
+  --terminal-fg: #362a20;
+  --terminal-cursor: #b8562b;
+  --terminal-selection: rgba(184, 86, 43, 0.22);
+  --terminal-selection-fg: #261d15;
+  --ansi-black: #3b2f24;
+  --ansi-red: #b5342a;
+  --ansi-green: #386b2e;
+  --ansi-yellow: #8c5a0e;
+  --ansi-blue: #235d82;
+  --ansi-magenta: #743e8f;
+  --ansi-cyan: #1e6c69;
+  --ansi-white: #6d5d4e;
+  --ansi-bright-black: #5c4d3e;
+  --ansi-bright-red: #9c281f;
+  --ansi-bright-green: #2c5924;
+  --ansi-bright-yellow: #754a09;
+  --ansi-bright-blue: #1a4b6b;
+  --ansi-bright-magenta: #5f3078;
+  --ansi-bright-cyan: #165956;
+  --ansi-bright-white: #2a2018;
+
+  --overlay: rgba(59, 47, 36, 0.32);
+  --scrollbar-track: transparent;
+  --scrollbar-thumb: rgba(92, 68, 42, 0.22);
+  --scrollbar-thumb-hover: rgba(92, 68, 42, 0.36);
+  --shadow-1: 0 1px 2px rgba(68, 48, 28, 0.08);
+  --shadow-2: 0 4px 16px rgba(68, 48, 28, 0.12), 0 1px 3px rgba(68, 48, 28, 0.07);
+  --shadow-3: 0 16px 48px rgba(68, 48, 28, 0.18), 0 4px 12px rgba(68, 48, 28, 0.10);
+  --shadow-panel: 0 0 0 0.5px var(--border-hairline), 0 8px 24px rgba(68, 48, 28, 0.10);
+}

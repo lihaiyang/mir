@@ -26,6 +26,7 @@ import { ref, onMounted, onBeforeUnmount, onActivated, watch, nextTick } from 'v
 import * as monaco from 'monaco-editor'
 import { useProjectStore } from '../../stores/projects'
 import { useSettingsStore } from '../../stores/settings'
+import { ensureMirMonacoThemes, getMonacoThemeName } from '../../utils/monacoTheme'
 import type { Tab } from '../../stores/tabs'
 
 const props = defineProps<{ tab: Tab }>()
@@ -107,8 +108,9 @@ onMounted(async () => {
       modifiedModel = monaco.editor.createModel(modifiedContent, lang, modUri)
     }
 
+    ensureMirMonacoThemes(monaco)
     diffEditor = monaco.editor.createDiffEditor(diffEl.value, {
-      theme: settingsStore.settings.theme === 'dark' ? 'vs-dark' : 'vs',
+      theme: getMonacoThemeName(settingsStore.settings.themePreset, settingsStore.settings.theme),
       fontSize: settingsStore.settings.fontSize,
       automaticLayout: false,
       minimap: { enabled: false },
@@ -143,9 +145,13 @@ watch(viewMode, (mode) => {
   diffEditor?.updateOptions({ renderSideBySide: mode === 'sideBySide' })
 })
 
-watch(() => settingsStore.settings.theme, (t) => {
-  monaco.editor.setTheme(t === 'dark' ? 'vs-dark' : 'vs')
-})
+watch(
+  () => [settingsStore.settings.themePreset, settingsStore.settings.theme] as const,
+  ([preset, base]) => {
+    ensureMirMonacoThemes(monaco)
+    monaco.editor.setTheme(getMonacoThemeName(preset, base))
+  }
+)
 
 watch(() => settingsStore.settings.fontSize, (s) => {
   diffEditor?.updateOptions({ fontSize: s })
