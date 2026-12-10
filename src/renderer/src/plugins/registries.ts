@@ -27,6 +27,8 @@ export interface GlobalViewRegistration {
   order?: number
   /** 右侧快捷齿轮/设置按钮回调（可选） */
   onSettings?: () => void
+  /** 是否允许在启动后于后台错峰预热挂载（默认 true） */
+  prewarm?: boolean
 }
 
 const _tabTypes = reactive(new Map<string, TabTypeRegistration>())
@@ -123,6 +125,18 @@ export function setActiveGlobalViewId(id: string | null): void {
   } else {
     _activeGlobalViewId.value = null
   }
+}
+
+export function prewarmGlobalView(id: string): boolean {
+  const reg = _globalViews.get(id)
+  if (!reg || reg.prewarm === false) return false
+  if (_mountedGlobalViewIds.has(id)) return false
+  _mountedGlobalViewIds.add(id)
+  return true
+}
+
+export function isGlobalViewMounted(id: string): boolean {
+  return _mountedGlobalViewIds.has(id)
 }
 
 export function getMountedGlobalViews(): GlobalViewRegistration[] {

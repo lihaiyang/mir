@@ -318,7 +318,7 @@
         :class="{ hidden: tab.id !== activeTabId }"
       >
         <webview
-          v-if="tab.url !== NEWTAB_URL"
+          v-if="tab.url !== NEWTAB_URL && isTabWebviewMounted(tab.id)"
           :ref="(el: unknown) => setWebview(tab.id, el)"
           class="bp-webview"
           :src="getInitialSrc(tab.id)"
@@ -333,6 +333,8 @@
           @did-stop-loading="() => onStopLoading(tab.id)"
           @dom-ready="() => onDomReady(tab.id)"
           @did-fail-load="(e: DidFailLoadEvent) => onFailLoad(tab.id, e)"
+          @render-process-gone="(e: any) => onRenderProcessGone(tab.id, e)"
+          @crashed="(e: any) => onRenderProcessGone(tab.id, e)"
           @page-title-updated="(e: PageTitleUpdatedEvent) => onTitleUpdated(tab.id, e)"
           @page-favicon-updated="(e: PageFaviconUpdatedEvent) => onFaviconUpdated(tab.id, e)"
           @found-in-page="(e: FoundInPageEvent) => onFoundInPage(tab.id, e)"
@@ -552,10 +554,12 @@ import { useI18n } from 'vue-i18n'
 import { useBrowserStore, browserReloadBus, browserActionBus, PINNED_BROWSER_PROJECT_ID, NEWTAB_URL, type BrowserTabState } from '../../stores/browser'
 import { useWebPageStore, parseUnreadCount } from '../../stores/webPages'
 import { useProjectStore } from '../../stores/projects'
+import { useRemoteStore } from '../../stores/remote'
 import { useBookmarkStore, type BookmarkItem } from '../../stores/bookmarks'
 import { useBrowserHistoryStore, extractHostname, type BrowserSuggestionItem } from '../../stores/browserHistory'
 import { useSettingsStore } from '../../stores/settings'
 import { openSettings, openPluginManager } from '../../composables/useGlobalActions'
+import { getActiveGlobalViewId } from '../../plugins/registries'
 import type {
   WebviewTag,
   WillNavigateEvent,
@@ -585,6 +589,7 @@ const { t } = useI18n()
 const browserStore = useBrowserStore()
 const webPageStore = useWebPageStore()
 const projectStore = useProjectStore()
+const remoteStore = useRemoteStore()
 const bookmarkStore = useBookmarkStore()
 const browserHistoryStore = useBrowserHistoryStore()
 const settingsStore = useSettingsStore()
@@ -663,11 +668,92 @@ const { show: showMenu } = useContextMenu()
 const activeTabId = computed(() => browserStore.getActiveTabId(props.projectId))
 const activeTab = computed(() => tabs.value.find(t => t.id === activeTabId.value) ?? null)
 
+// Staggered background webview mounting: active tab mounts immediately,
+// background tabs mount one-by-one (pinned first, then most recent, capped at 8)
+// to avoid spawning 10+ Chromium guest processes simultaneously at startup.
+const TAB_PREWARM_INITIAL_DELAY_MS = 1200
+const TAB_PREWARM_INTERVAL_MS = 400
+const TAB_PREWARM_MAX = 8
+
+const mountedTabIds = ref<Set<string>>(new Set())
+const recentTabIds = ref<string[]>([])
+let tabPrewarmTimer: ReturnType<typeof setTimeout> | null = null
+let tabPrewarmStarted = false
+
+function isTabWebviewMounted(tabId: string): boolean {
+  return tabId === activeTabId.value || mountedTabIds.value.has(tabId)
+}
+
+function mountTabWebview(tabId: string) {
+  if (!tabId) return
+  if (mountedTabIds.value.has(tabId)) return
+  const next = new Set(mountedTabIds.value)
+  next.add(tabId)
+  mountedTabIds.value = next
+}
+
+function recordRecentTab(tabId: string | null) {
+  if (!tabId) return
+  const next = [tabId, ...recentTabIds.value.filter(id => id !== tabId)].slice(0, 32)
+  recentTabIds.value = next
+}
+
+function getTabPrewarmCandidates(): BrowserTabState[] {
+  const realTabs = tabs.value.filter(t => t.url && t.url !== NEWTAB_URL)
+  const pinned = realTabs.filter(t => t.pinned)
+  const unpinned = realTabs.filter(t => !t.pinned)
+  const recentOrder = new Map(recentTabIds.value.map((id, idx) => [id, idx]))
+  const sortedUnpinned = [...unpinned].sort((a, b) => {
+    const ra = recentOrder.has(a.id) ? recentOrder.get(a.id)! : Number.MAX_SAFE_INTEGER
+    const rb = recentOrder.has(b.id) ? recentOrder.get(b.id)! : Number.MAX_SAFE_INTEGER
+    if (ra !== rb) return ra - rb
+    // Fallback: tabs later in the list are typically more recently opened
+    return unpinned.indexOf(b) - unpinned.indexOf(a)
+  })
+  return [...pinned, ...sortedUnpinned].slice(0, TAB_PREWARM_MAX)
+}
+
+function clearTabPrewarmTimer() {
+  if (tabPrewarmTimer) {
+    clearTimeout(tabPrewarmTimer)
+    tabPrewarmTimer = null
+  }
+}
+
+function scheduleTabPrewarm(delayMs: number) {
+  if (tabPrewarmTimer) return
+  tabPrewarmTimer = setTimeout(() => {
+    tabPrewarmTimer = null
+    tabPrewarmStarted = true
+    const candidates = getTabPrewarmCandidates()
+    const nextTab = candidates.find(t => !mountedTabIds.value.has(t.id))
+    if (!nextTab) return
+    mountTabWebview(nextTab.id)
+    const hasMore = candidates.some(t => !mountedTabIds.value.has(t.id))
+    if (hasMore) {
+      scheduleTabPrewarm(TAB_PREWARM_INTERVAL_MS)
+    }
+  }, delayMs)
+}
+
+watch(activeTabId, (id) => {
+  if (id) {
+    recordRecentTab(id)
+    // Immediate cut-in mount when user switches to any un-prewarmed tab
+    mountTabWebview(id)
+  }
+}, { immediate: true })
+
 // Webview registry: tabId → webview element
 const webviews = reactive<Record<string, WebviewTag | null>>({})
 function setWebview(id: string, el: unknown) {
-  if (el) webviews[id] = el as WebviewTag
-  else delete webviews[id]
+  if (el) {
+    webviews[id] = el as WebviewTag
+    const st = state(id)
+    if (!st.mountedAt) st.mountedAt = Date.now()
+  } else {
+    delete webviews[id]
+  }
 }
 
 // Frozen per-tab initial src. Unlike BrowserTab, we must NOT bind :src to the
@@ -688,8 +774,51 @@ interface TabRuntimeState {
   isLoading: boolean
   zoomFactor: number
   domReadyOnce: boolean
+  didStartLoadingOnce: boolean
+  mountedAt: number
+  crashed: boolean
+  crashRecoveryCount: number
+  networkRetryCount: number
   loadError: { code: number; description: string; url: string } | null
 }
+const MAX_CRASH_RECOVERIES = 2
+const CRASH_FOREGROUND_RELOAD_DELAY_MS = 300
+const NETWORK_RETRY_DELAYS_MS = [3000, 10000]
+const STUCK_MOUNT_TIMEOUT_MS = 8000
+
+const crashReloadTimers = new Map<string, ReturnType<typeof setTimeout>>()
+const networkRetryTimers = new Map<string, ReturnType<typeof setTimeout>>()
+
+function clearCrashReloadTimer(id: string) {
+  const timer = crashReloadTimers.get(id)
+  if (timer) {
+    clearTimeout(timer)
+    crashReloadTimers.delete(id)
+  }
+}
+
+function clearNetworkRetryTimer(id: string) {
+  const timer = networkRetryTimers.get(id)
+  if (timer) {
+    clearTimeout(timer)
+    networkRetryTimers.delete(id)
+  }
+}
+
+function clearAllTabTimers(id: string) {
+  clearCrashReloadTimer(id)
+  clearNetworkRetryTimer(id)
+}
+
+function isTabVisibleInForeground(id: string): boolean {
+  return (
+    browserStore.activeProjectId === props.projectId &&
+    activeTabId.value === id &&
+    !getActiveGlobalViewId() &&
+    !remoteStore.active
+  )
+}
+
 const tabState = reactive<Record<string, TabRuntimeState>>({})
 function state(id: string): TabRuntimeState {
   if (!tabState[id]) {
@@ -699,25 +828,52 @@ function state(id: string): TabRuntimeState {
       isLoading: false,
       zoomFactor: 1,
       domReadyOnce: false,
+      didStartLoadingOnce: false,
+      mountedAt: 0,
+      crashed: false,
+      crashRecoveryCount: 0,
+      networkRetryCount: 0,
       loadError: null
     }
   }
   return tabState[id]
 }
 // Prune per-tab bookkeeping when browser tabs close, so long panel lifetimes
-// don't accumulate entries for dead tab ids.
-watch(() => tabs.value.map(t => t.id).join(','), () => {
+// don't accumulate entries for dead tab ids. Also trigger staggered prewarm
+// for newly added background tabs.
+watch(() => tabs.value.map(t => `${t.id}:${t.pinned ? 1 : 0}:${t.url === NEWTAB_URL ? 0 : 1}`).join(','), () => {
   const alive = new Set(tabs.value.map(t => t.id))
   for (const id of Object.keys(initialSrcs)) {
     if (!alive.has(id)) delete initialSrcs[id]
   }
   for (const id of Object.keys(tabState)) {
-    if (!alive.has(id)) delete tabState[id]
+    if (!alive.has(id)) {
+      clearAllTabTimers(id)
+      delete tabState[id]
+    }
   }
   for (const id of Array.from(redirecting)) {
     if (!alive.has(id)) redirecting.delete(id)
   }
-})
+  let pruned = false
+  const nextMounted = new Set<string>()
+  for (const id of mountedTabIds.value) {
+    if (alive.has(id)) nextMounted.add(id)
+    else pruned = true
+  }
+  if (pruned) mountedTabIds.value = nextMounted
+  const nextRecent = recentTabIds.value.filter(id => alive.has(id))
+  if (nextRecent.length !== recentTabIds.value.length) {
+    recentTabIds.value = nextRecent
+  }
+
+  const candidates = getTabPrewarmCandidates()
+  if (candidates.some(t => !mountedTabIds.value.has(t.id))) {
+    scheduleTabPrewarm(
+      tabPrewarmStarted ? TAB_PREWARM_INTERVAL_MS : TAB_PREWARM_INITIAL_DELAY_MS
+    )
+  }
+}, { immediate: true })
 const activeState = computed(() => activeTab.value ? state(activeTab.value.id) : { canGoBack: false, canGoForward: false, isLoading: false, zoomFactor: 1 })
 
 const addrInput = ref<HTMLInputElement | null>(null)
@@ -813,6 +969,24 @@ function ensureTabLoadedOnActivate(tabId: string) {
   const wv = webviews[tabId]
   if (!wv) return
   const st = state(tabId)
+
+  if (st.crashed) {
+    clearCrashReloadTimer(tabId)
+    st.crashed = false
+    st.loadError = null
+    if (st.crashRecoveryCount < MAX_CRASH_RECOVERIES) {
+      st.crashRecoveryCount += 1
+    }
+    retryTabLoad(tabId)
+    return
+  }
+
+  if (st.loadError) {
+    clearNetworkRetryTimer(tabId)
+    retryTabLoad(tabId)
+    return
+  }
+
   let currentUrl = ''
   if (st.domReadyOnce) {
     try {
@@ -822,11 +996,20 @@ function ensureTabLoadedOnActivate(tabId: string) {
     }
   }
   const isBlankOrEmpty = !currentUrl || currentUrl === 'about:blank'
-  if (st.loadError || (st.domReadyOnce && isBlankOrEmpty && !st.isLoading)) {
+  if (st.domReadyOnce && isBlankOrEmpty && !st.isLoading) {
     retryTabLoad(tabId)
     return
   }
-  if (!st.domReadyOnce && !st.isLoading) {
+
+  // Only fall back to loadURL if mounted for > 8s without ever starting or reaching dom-ready.
+  // Never interrupt a freshly mounted webview that is still attaching.
+  if (
+    !st.domReadyOnce &&
+    !st.didStartLoadingOnce &&
+    !st.isLoading &&
+    st.mountedAt > 0 &&
+    Date.now() - st.mountedAt > STUCK_MOUNT_TIMEOUT_MS
+  ) {
     try {
       const liveUrl = wv.getURL?.() || ''
       if (!liveUrl || liveUrl === 'about:blank') {
@@ -839,12 +1022,17 @@ function ensureTabLoadedOnActivate(tabId: string) {
 }
 
 watch(
-  [activeTabId, () => browserStore.activeProjectId === props.projectId],
-  ([tabId, isPanelActive]) => {
+  [
+    activeTabId,
+    () => browserStore.activeProjectId === props.projectId,
+    () => !getActiveGlobalViewId(),
+    () => !remoteStore.active
+  ],
+  ([tabId, isPanelActive, noGlobalView, noRemote]) => {
     hoverUrl.value = ''
     popoverOpen.value = false
     if (findOpen.value) closeFind()
-    if (isPanelActive && tabId) {
+    if (isPanelActive && noGlobalView && noRemote && tabId) {
       ensureTabLoadedOnActivate(tabId)
     }
   },
@@ -862,7 +1050,21 @@ const isBookmarked = computed(() => {
 })
 const rootBookmarks = computed(() => bookmarkStore.bookmarks.filter(b => !b.folder))
 
+function handleWindowOnline() {
+  for (const tab of tabs.value) {
+    if (!tab.url || tab.url === NEWTAB_URL) continue
+    if (!webviews[tab.id]) continue
+    const st = state(tab.id)
+    if (st.loadError || st.crashed) {
+      st.networkRetryCount = 0
+      clearNetworkRetryTimer(tab.id)
+      retryTabLoad(tab.id)
+    }
+  }
+}
+
 onMounted(async () => {
+  window.addEventListener('online', handleWindowOnline)
   await bookmarkStore.load()
   await browserHistoryStore.load()
 })
@@ -1393,13 +1595,17 @@ function normalizeUrl(raw: string): string {
 
 function navigate(tabId: string, url: string) {
   const trimmed = url.trim()
+  clearAllTabTimers(tabId)
+  const st = state(tabId)
+  st.crashed = false
   if (trimmed === NEWTAB_URL) {
-    state(tabId).loadError = null
+    st.loadError = null
     browserStore.updateTab(tabId, { url: NEWTAB_URL, title: '' }, props.projectId)
     return
   }
   const u = normalizeUrl(url)
-  state(tabId).loadError = null
+  st.loadError = null
+  mountTabWebview(tabId)
   const curTab = tabs.value.find(t => t.id === tabId)
   // If transitioning out of the built-in Start Page, seed initialSrcs before
   // updating tab.url so the newly mounted <webview> loads `u` immediately.
@@ -1416,7 +1622,9 @@ function navigate(tabId: string, url: string) {
 }
 
 function retryTabLoad(tabId: string) {
+  clearAllTabTimers(tabId)
   const st = state(tabId)
+  st.crashed = false
   st.loadError = null
   const t = tabs.value.find(tab => tab.id === tabId)
   const wv = webviews[tabId]
@@ -1575,7 +1783,9 @@ function showUserScriptMenu(e: MouseEvent) {
 function openDevTools() { webviews[activeTabId.value ?? '']?.openDevTools() }
 
 function onStartLoading(id: string) {
-  state(id).isLoading = true
+  const st = state(id)
+  st.didStartLoadingOnce = true
+  st.isLoading = true
   // 新文档开始加载：上一页的脚本菜单作废，等本页脚本重新注册
   userScriptCommandsByTab[id] = []
 }
@@ -1583,6 +1793,10 @@ function onStopLoading(id: string) { state(id).isLoading = false }
 function onDomReady(id: string) {
   const st = state(id)
   st.domReadyOnce = true
+  st.crashed = false
+  st.crashRecoveryCount = 0
+  st.networkRetryCount = 0
+  clearAllTabTimers(id)
   injectSlimScrollbar(webviews[id])
   const tab = tabs.value.find(t => t.id === id)
   if (tab && tab.url && tab.url !== NEWTAB_URL && !st.loadError) {
@@ -1597,6 +1811,36 @@ function onDomReady(id: string) {
   }
 }
 
+function onRenderProcessGone(id: string, e?: any) {
+  const reason = e?.details?.reason || e?.reason || 'crashed'
+  if (reason === 'clean-exit') return
+  const st = state(id)
+  if (st.crashed) return
+  st.isLoading = false
+  st.crashed = true
+
+  if (st.crashRecoveryCount >= MAX_CRASH_RECOVERIES) {
+    st.loadError = {
+      code: -1,
+      description: `Renderer process ${reason}`,
+      url: tabs.value.find(t => t.id === id)?.url || ''
+    }
+    return
+  }
+
+  if (isTabVisibleInForeground(id)) {
+    st.crashRecoveryCount += 1
+    clearCrashReloadTimer(id)
+    const timer = setTimeout(() => {
+      crashReloadTimers.delete(id)
+      if (!state(id).crashed) return
+      retryTabLoad(id)
+    }, CRASH_FOREGROUND_RELOAD_DELAY_MS)
+    crashReloadTimers.set(id, timer)
+  }
+  // If in background, keep st.crashed = true so ensureTabLoadedOnActivate() reloads seamlessly on switch-back.
+}
+
 function onFailLoad(id: string, e: DidFailLoadEvent) {
   if (!e.isMainFrame || e.errorCode === -3) return
   const st = state(id)
@@ -1605,6 +1849,19 @@ function onFailLoad(id: string, e: DidFailLoadEvent) {
     code: Number(e.errorCode) || 0,
     description: String(e.errorDescription || ''),
     url: String(e.validatedURL || tabs.value.find(t => t.id === id)?.url || '')
+  }
+
+  // Exponential backoff auto-retry for transient network failures in background
+  if (!isTabVisibleInForeground(id) && st.networkRetryCount < NETWORK_RETRY_DELAYS_MS.length) {
+    const delay = NETWORK_RETRY_DELAYS_MS[st.networkRetryCount]
+    st.networkRetryCount += 1
+    clearNetworkRetryTimer(id)
+    const timer = setTimeout(() => {
+      networkRetryTimers.delete(id)
+      if (!state(id).loadError) return
+      retryTabLoad(id)
+    }, delay)
+    networkRetryTimers.set(id, timer)
   }
 }
 
@@ -1629,6 +1886,10 @@ function onNavigated(id: string, e: DidNavigateEvent) {
   const url = e?.url
   const st = state(id)
   if (url && url !== 'about:blank') {
+    st.crashed = false
+    st.crashRecoveryCount = 0
+    st.networkRetryCount = 0
+    clearAllTabTimers(id)
     st.loadError = null
     if (redirecting.has(id)) {
       redirecting.delete(id)
@@ -1705,6 +1966,12 @@ watch(() => browserActionBus.nonce, () => {
 })
 
 onUnmounted(() => {
+  window.removeEventListener('online', handleWindowOnline)
+  clearTabPrewarmTimer()
+  for (const timer of crashReloadTimers.values()) clearTimeout(timer)
+  crashReloadTimers.clear()
+  for (const timer of networkRetryTimers.values()) clearTimeout(timer)
+  networkRetryTimers.clear()
   cleanupTabDrag()
   for (const id of Object.keys(webviews)) delete webviews[id]
 })
@@ -2726,8 +2993,15 @@ onUnmounted(() => {
 .bp-webview-slot {
   position: absolute;
   inset: 0;
+  visibility: visible;
+  pointer-events: auto;
+  z-index: 2;
 }
-.bp-webview-slot.hidden { visibility: hidden; pointer-events: none; }
+.bp-webview-slot.hidden {
+  visibility: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
 .bp-webview { width: 100%; height: 100%; }
 .bp-error-overlay {
   position: absolute;

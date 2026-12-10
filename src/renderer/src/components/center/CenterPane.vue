@@ -1,14 +1,15 @@
 <template>
   <div class="center-pane-inner" ref="containerRef">
-    <!-- PaneGroups for ALL projects (always in DOM to keep Teleport targets alive) -->
+    <!-- PaneGroups for ALL projects (always in DOM to keep Teleport targets alive;
+         hidden via visibility/z-index instead of display:none so project <webview>s keep compositor state) -->
     <PaneGroup
       v-for="r in allRegions"
       :key="r.groupId"
       :project-id="r.projectId"
       :group-id="r.groupId"
-      :focused="r.projectId === activeProject?.id && tabStore.getFocusedGroupId(r.projectId) === r.groupId"
+      :focused="isProjectPaneVisible(r.projectId) && tabStore.getFocusedGroupId(r.projectId) === r.groupId"
+      :class="['project-pane-layer', isProjectPaneVisible(r.projectId) ? 'project-pane-active' : 'project-pane-hidden']"
       :style="regionStyle(r)"
-      v-show="r.projectId === activeProject?.id"
     />
     <div
       v-for="s in allSplitters"
@@ -18,7 +19,7 @@
       :style="splitterStyle(s)"
       @mousedown="startResize(s, $event)"
       @dblclick="resetSplit(s.nodeId)"
-      v-show="s.projectId === activeProject?.id"
+      v-show="isProjectPaneVisible(s.projectId)"
     />
 
     <!-- KeepAlive: all non-browser tabs across all projects -->
@@ -34,12 +35,12 @@
       </template>
     </KeepAlive>
 
-    <!-- Standalone browser: one webview per page, hidden ones keep compositor state -->
+    <!-- Standalone browser: one webview per mounted page, hidden ones keep compositor state -->
     <div class="standalone-browser">
-      <template v-for="(tab, wpId) in standaloneTabCache" :key="wpId">
+      <template v-for="(tab, wpId) in mountedStandaloneTabs" :key="wpId">
         <div
           class="standalone-browser-slot"
-          :class="{ 'standalone-hidden': wpId !== selectedWebPage?.id }"
+          :class="{ 'standalone-hidden': !isStandaloneWebPageVisible(wpId) }"
         >
           <BrowserTab :tab="tab" />
         </div>
@@ -52,7 +53,7 @@
     <template v-for="bp in mountedBrowserProjects" :key="bp.id">
       <div
         class="browser-panel-host"
-        :class="{ 'browser-panel-hidden': browserStore.activeProjectId !== bp.id }"
+        :class="{ 'browser-panel-hidden': browserStore.activeProjectId !== bp.id || !!activeGlobalViewId }"
       >
         <BrowserPanel :project-id="bp.id" />
       </div>
@@ -137,7 +138,15 @@ import { useSettingsStore } from '../../stores/settings'
 import { useTabStore, type TreeNode } from '../../stores/tabs'
 import { matchesShortcut } from '../../utils'
 import { startDragShield, endDragShield } from '../../utils/dragShield'
-import { getTabType, getActiveGlobalViewId, getMountedGlobalViews } from '../../plugins/registries'
+import {
+  getTabType,
+  getActiveGlobalViewId,
+  getMountedGlobalViews,
+  getAllGlobalViews,
+  prewarmGlobalView,
+  isGlobalViewMounted,
+  setActiveGlobalViewId
+} from '../../plugins/registries'
 import { activateView } from '../../utils/viewNavigation'
 import PaneGroup from './PaneGroup.vue'
 import EmptyPaneHint from './EmptyPaneHint.vue'
@@ -206,11 +215,81 @@ const selectedWebPage = computed(() => {
   return webPageStore.webPages.find(w => w.id === webPageStore.selectedWebPageId) ?? null
 })
 
-// Keep a BrowserTab per web page so switching doesn't reload the webview, and
-// pre-populate for all configured web pages on startup so they load right away.
+function isProjectPaneVisible(projectId: string): boolean {
+  return (
+    projectId === activeProject.value?.id &&
+    !browserStore.active &&
+    !selectedWebPage.value &&
+    !remoteStore.active &&
+    !activeGlobalViewId.value
+  )
+}
+
+function isStandaloneWebPageVisible(wpId: string): boolean {
+  return (
+    wpId === selectedWebPage.value?.id &&
+    !browserStore.active &&
+    !remoteStore.active &&
+    !activeGlobalViewId.value
+  )
+}
+
+// Keep a BrowserTab per web page so switching doesn't reload the webview.
+// Active web page mounts immediately; background web pages are staggered via a
+// lightweight prewarm scheduler to avoid startup guest-process storms.
+const STANDALONE_PREWARM_INITIAL_DELAY_MS = 1200
+const STANDALONE_PREWARM_INTERVAL_MS = 400
+const STANDALONE_PREWARM_MAX = 8
+
 const standaloneTabCache = ref<Record<string, {
   id: string; projectId: string; type: 'browser'; title: string; browserUrl: string
 }>>({})
+const mountedStandaloneIds = ref<Set<string>>(new Set())
+
+function mountStandalonePage(wpId: string) {
+  if (!standaloneTabCache.value[wpId]) return
+  if (mountedStandaloneIds.value.has(wpId)) return
+  const next = new Set(mountedStandaloneIds.value)
+  next.add(wpId)
+  mountedStandaloneIds.value = next
+}
+
+const mountedStandaloneTabs = computed(() => {
+  const result: Record<string, {
+    id: string; projectId: string; type: 'browser'; title: string; browserUrl: string
+  }> = {}
+  for (const wpId of mountedStandaloneIds.value) {
+    const tab = standaloneTabCache.value[wpId]
+    if (tab) result[wpId] = tab
+  }
+  return result
+})
+
+let standalonePrewarmTimer: ReturnType<typeof setTimeout> | null = null
+let standalonePrewarmStarted = false
+
+function clearStandalonePrewarmTimer() {
+  if (standalonePrewarmTimer) {
+    clearTimeout(standalonePrewarmTimer)
+    standalonePrewarmTimer = null
+  }
+}
+
+function scheduleStandalonePrewarm(delayMs: number) {
+  if (standalonePrewarmTimer) return
+  standalonePrewarmTimer = setTimeout(() => {
+    standalonePrewarmTimer = null
+    standalonePrewarmStarted = true
+    const candidates = webPageStore.webPages.slice(0, STANDALONE_PREWARM_MAX)
+    const nextWp = candidates.find(wp => !mountedStandaloneIds.value.has(wp.id))
+    if (!nextWp) return
+    mountStandalonePage(nextWp.id)
+    const hasMore = candidates.some(wp => !mountedStandaloneIds.value.has(wp.id))
+    if (hasMore) {
+      scheduleStandalonePrewarm(STANDALONE_PREWARM_INTERVAL_MS)
+    }
+  }, delayMs)
+}
 
 watch(() => webPageStore.webPages, (pages) => {
   let changed = false
@@ -243,15 +322,83 @@ watch(() => webPageStore.webPages, (pages) => {
     }
   }
   if (changed) standaloneTabCache.value = next
+
+  // Prune removed web pages from mountedStandaloneIds
+  let pruned = false
+  const nextMounted = new Set<string>()
+  for (const id of mountedStandaloneIds.value) {
+    if (alive.has(id)) nextMounted.add(id)
+    else pruned = true
+  }
+  if (pruned) mountedStandaloneIds.value = nextMounted
+
+  // Ensure currently selected web page is mounted immediately
+  if (selectedWebPage.value && alive.has(selectedWebPage.value.id)) {
+    mountStandalonePage(selectedWebPage.value.id)
+  }
+
+  // Trigger staggered prewarm for remaining pages (up to cap)
+  const candidates = pages.slice(0, STANDALONE_PREWARM_MAX)
+  if (candidates.some(wp => !mountedStandaloneIds.value.has(wp.id))) {
+    scheduleStandalonePrewarm(
+      standalonePrewarmStarted ? STANDALONE_PREWARM_INTERVAL_MS : STANDALONE_PREWARM_INITIAL_DELAY_MS
+    )
+  }
 }, { immediate: true, deep: true })
 
 watch(selectedWebPage, (wp) => {
-  // Sync navBus when switching to an already-cached page so TitleBar updates
   if (wp) {
-    standaloneNavBus.url = wp.url
-    standaloneNavBus.isLoading = false
+    // Immediate cut-in mount when user clicks an un-prewarmed web page
+    mountStandalonePage(wp.id)
+    // Only seed url for TitleBar before BrowserTab syncs its live state;
+    // do NOT clobber standaloneNavBus.isLoading here (BrowserTab owns it).
+    if (!standaloneNavBus.url) {
+      standaloneNavBus.url = wp.url
+    }
   }
-})
+}, { immediate: true })
+
+// Staggered background prewarm for global plugin views (e.g. mir-mail, mir-cloud-dev)
+const GLOBAL_VIEW_PREWARM_INITIAL_DELAY_MS = 1500
+const GLOBAL_VIEW_PREWARM_INTERVAL_MS = 500
+let globalViewPrewarmTimer: ReturnType<typeof setTimeout> | null = null
+let globalViewPrewarmStarted = false
+
+function clearGlobalViewPrewarmTimer() {
+  if (globalViewPrewarmTimer) {
+    clearTimeout(globalViewPrewarmTimer)
+    globalViewPrewarmTimer = null
+  }
+}
+
+function scheduleGlobalViewPrewarm(delayMs: number) {
+  if (globalViewPrewarmTimer) return
+  globalViewPrewarmTimer = setTimeout(() => {
+    globalViewPrewarmTimer = null
+    globalViewPrewarmStarted = true
+    const candidates = getAllGlobalViews().filter(v => v.prewarm !== false)
+    const nextView = candidates.find(v => !isGlobalViewMounted(v.id))
+    if (!nextView) return
+    prewarmGlobalView(nextView.id)
+    const hasMore = candidates.some(v => !isGlobalViewMounted(v.id))
+    if (hasMore) {
+      scheduleGlobalViewPrewarm(GLOBAL_VIEW_PREWARM_INTERVAL_MS)
+    }
+  }, delayMs)
+}
+
+watch(
+  () => getAllGlobalViews().map(v => `${v.id}:${v.prewarm !== false ? 1 : 0}`).join(','),
+  () => {
+    const candidates = getAllGlobalViews().filter(v => v.prewarm !== false)
+    if (candidates.some(v => !isGlobalViewMounted(v.id))) {
+      scheduleGlobalViewPrewarm(
+        globalViewPrewarmStarted ? GLOBAL_VIEW_PREWARM_INTERVAL_MS : GLOBAL_VIEW_PREWARM_INITIAL_DELAY_MS
+      )
+    }
+  },
+  { immediate: true }
+)
 
 const paneTree = computed(() => {
   if (!activeProject.value) return null
@@ -515,6 +662,8 @@ onUnmounted(() => {
   window.removeEventListener('keydown', handleKey)
   window.removeEventListener('mousemove', onMouseMove)
   endDragShield()
+  clearStandalonePrewarmTimer()
+  clearGlobalViewPrewarmTimer()
 })
 
 async function openFolder() {
@@ -539,6 +688,7 @@ async function openFolder() {
 .welcome-screen {
   position: absolute;
   inset: 0;
+  z-index: 1;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -588,6 +738,19 @@ async function openFolder() {
 .welcome-sc-item span:nth-child(2) { flex: 1; }
 .welcome-btn { margin-top: 14px; display: inline-flex; align-items: center; gap: 6px; }
 
+/* Project PaneGroup stacking: visibility-hidden (not display:none) so project
+   <webview> tabs keep compositor frames and non-zero bounds across switches. */
+.project-pane-layer.project-pane-active {
+  visibility: visible;
+  pointer-events: auto;
+  z-index: 2;
+}
+.project-pane-layer.project-pane-hidden {
+  visibility: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
+
 .standalone-browser {
   position: absolute;
   inset: 0;
@@ -601,6 +764,9 @@ async function openFolder() {
 .browser-panel-host {
   position: absolute;
   inset: 0;
+  visibility: visible;
+  pointer-events: auto;
+  z-index: 2;
 }
 .welcome-actions {
   display: flex;
@@ -615,6 +781,7 @@ async function openFolder() {
 .browser-panel-host.browser-panel-hidden {
   visibility: hidden;
   pointer-events: none;
+  z-index: 0;
 }
 /* Each web page gets its own absolutely-positioned slot */
 .standalone-browser-slot {
@@ -622,12 +789,15 @@ async function openFolder() {
   inset: 0;
   display: flex;
   flex-direction: column;
+  visibility: visible;
   pointer-events: auto;
+  z-index: 2;
 }
 /* visibility:hidden instead of display:none — preserves webview compositor state */
 .standalone-hidden {
   visibility: hidden;
   pointer-events: none;
+  z-index: 0;
 }
 
 .splitter {
