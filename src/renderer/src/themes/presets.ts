@@ -691,21 +691,6 @@ export function findPluginTheme(presetId?: string): ThemePreset | undefined {
   return dynamicThemeLookup?.(presetId)
 }
 
-/** Any preset by id: builtin families, legacy ids, or plugin themes. */
-export function findThemePresetById(presetId?: string, base: ThemeBase = 'dark'): ThemePreset | undefined {
-  if (!presetId) return undefined
-  const family = findThemeFamily(presetId)
-  if (family) return familyPreset(family, base)
-  const plugin = findPluginTheme(presetId)
-  if (plugin) return plugin
-  const legacy = migrateLegacyThemePreset(presetId)
-  if (legacy) {
-    const legacyFamily = findThemeFamily(legacy.preset)
-    if (legacyFamily) return familyPreset(legacyFamily, base)
-  }
-  return undefined
-}
-
 /**
  * The single entry point for "what should the DOM look like".
  *

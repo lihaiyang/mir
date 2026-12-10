@@ -231,7 +231,13 @@ export const useSettingsStore = defineStore('settings', () => {
       const rawTheme = (merged as { theme?: unknown }).theme
       const themeWasDirty = rawTheme !== 'dark' && rawTheme !== 'light'
       merged.theme = normalizeThemeBase(rawTheme)
-      let persistMigrated = themeWasDirty
+      // The preset axis needs the same treatment: a stored non-string / blank
+      // value (e.g. 123) is corrected in memory below, so it must be persisted
+      // too — otherwise every launch re-runs the fallback while disk keeps 123.
+      const presetWasDirty =
+        rawStoredPreset !== undefined &&
+        !(typeof rawStoredPreset === 'string' && rawStoredPreset.trim().length > 0)
+      let persistMigrated = themeWasDirty || presetWasDirty
       if (typeof rawStoredPreset === 'string' && rawStoredPreset.trim()) {
         const presetId = rawStoredPreset.trim()
         const legacy = migrateLegacyThemePreset(presetId)
