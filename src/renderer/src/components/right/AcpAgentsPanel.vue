@@ -23,7 +23,7 @@
       <Icon name="robot" :size="24" />
       <div class="acp-empty-title">{{ t('acp.settings.noAgents') }}</div>
       <div class="acp-empty-hint">{{ t('acp.settings.description') }}</div>
-      <button class="acp-btn acp-btn-primary" @click="openSettings">{{ t('acp.openSettings') }}</button>
+      <button class="acp-btn acp-btn-primary" @click="openSettings('ai.agents')">{{ t('acp.openSettings') }}</button>
     </div>
 
     <template v-else>

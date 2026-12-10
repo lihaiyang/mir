@@ -1300,9 +1300,9 @@ async function startSession(): Promise<void> {
 
 function openAcpSettings(): void {
   openSettings()
-  setTimeout(() => {
-    window.dispatchEvent(new CustomEvent('mir-settings-section', { detail: 'acp' }))
-  }, 30)
+  // The ui store registers the `mir-settings-section` listener at app boot,
+  // so this can be dispatched synchronously — no setTimeout race.
+  window.dispatchEvent(new CustomEvent('mir-settings-section', { detail: 'acp' }))
 }
 </script>
 

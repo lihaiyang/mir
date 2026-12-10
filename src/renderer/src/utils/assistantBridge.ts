@@ -4,7 +4,6 @@
  * 接收主进程 `assistant:command` 指令，直接操作 Pinia Store、Monaco 编辑器、
  * 可见 xterm 终端与内置 <webview>，并将结果通过 `assistant:result` 回传。
  */
-import { nextTick } from 'vue'
 import * as monaco from 'monaco-editor'
 import type { AssistantCommandRequest, AssistantCommandResult } from '@shared/assistant'
 import { getRegistry } from '../composables/useCommandPalette'
@@ -262,7 +261,7 @@ async function runAction(req: AssistantCommandRequest): Promise<unknown> {
         openSettings()
         const section = typeof p.section === 'string' ? p.section.trim() : ''
         if (section) {
-          await nextTick()
+          // Handled by the ui store's boot-time listener — no nextTick needed.
           window.dispatchEvent(new CustomEvent('mir-settings-section', { detail: section }))
         }
         return { opened: 'settings', section: section || null }

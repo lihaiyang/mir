@@ -38,7 +38,7 @@
      </ToastHost>
      <QuickOpenModal v-if="showQuickOpen" @close="showQuickOpen = false" @open="openQuickOpenFile" />
      <WorkspaceModal v-if="showWorkspaces" @close="showWorkspaces = false" />
-     <SettingsOverlay v-if="uiStore.overlayMode" :mode="uiStore.overlayMode" @close="uiStore.closeOverlay()" />
+     <SettingsOverlay v-if="uiStore.overlayMode" @close="uiStore.closeOverlay()" />
   </div>
 </template>
 

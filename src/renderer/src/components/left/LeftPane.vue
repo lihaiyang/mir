@@ -171,7 +171,7 @@
     </div>
 
     <div class="left-footer">
-      <button class="left-settings-btn" type="button" :title="$t('common.settings')" @click="openSettings" :aria-label="$t('common.settings')">
+      <button class="left-settings-btn" type="button" :title="$t('common.settings')" @click="openSettings()" :aria-label="$t('common.settings')">
         <Icon name="settings" :size="16" />
         <span class="left-settings-label">{{ $t('common.settings') }}</span>
       </button>
@@ -329,9 +329,9 @@ const remoteTooltip = computed(() => {
 
 function openRemoteSettings(): void {
   openSettings()
-  setTimeout(() => {
-    window.dispatchEvent(new CustomEvent('mir-settings-section', { detail: 'remote' }))
-  }, 30)
+  // The ui store registers the `mir-settings-section` listener at app boot,
+  // so this can be dispatched synchronously — no setTimeout race.
+  window.dispatchEvent(new CustomEvent('mir-settings-section', { detail: 'remote' }))
 }
 
 const globalViews = computed(() =>
@@ -952,9 +952,9 @@ async function startAgentForProject(project: Project) {
     const detail = await acpStore.startQuickSession(project.path, undefined, project.id)
     if (!detail) {
       openSettings()
-      setTimeout(() => {
-        window.dispatchEvent(new CustomEvent('mir-settings-section', { detail: 'acp' }))
-      }, 30)
+      // The ui store registers the `mir-settings-section` listener at app boot,
+      // so this can be dispatched synchronously — no setTimeout race.
+      window.dispatchEvent(new CustomEvent('mir-settings-section', { detail: 'acp' }))
       window.dispatchEvent(new CustomEvent('mir-notification', {
         detail: { type: 'info', text: t('acp.noAgentConfigured') }
       }))

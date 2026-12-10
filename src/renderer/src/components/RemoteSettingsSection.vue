@@ -217,16 +217,13 @@
               autocomplete="off"
             />
           </label>
-          <label class="channel-field">
+          <div class="channel-field">
             <span class="info-label">{{ t('remote.feishuAppSecret') }}</span>
-            <input
+            <SettingSecretInput
               v-model="feishuForm.appSecret"
-              type="password"
-              class="channel-input"
               :placeholder="feishu.hasSecret ? t('remote.feishuAppSecretKeep') : 'App Secret'"
-              autocomplete="new-password"
             />
-          </label>
+          </div>
           <div class="channel-field">
             <span class="info-label">{{ t('remote.feishuAllowFrom') }}</span>
             <div class="feishu-allow-row">
@@ -427,16 +424,13 @@
       <!-- 手动 Token / BaseURL / BotType 配置 -->
       <div v-if="wechatManualOpen" class="channel-form" style="margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08))">
         <div class="channel-grid">
-          <label class="channel-field">
+          <div class="channel-field">
             <span class="info-label">{{ t('remote.wechatToken') }}</span>
-            <input
+            <SettingSecretInput
               v-model="wechatForm.token"
-              type="password"
-              class="channel-input"
               placeholder="ilink bot_token"
-              autocomplete="new-password"
             />
-          </label>
+          </div>
           <label class="channel-field">
             <span class="info-label">{{ t('remote.wechatBaseUrl') }}</span>
             <input
@@ -585,6 +579,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import SettingSecretInput from './settings/ui/SettingSecretInput.vue'
 import type { AcpAgentConfig } from '@shared/acp'
 import { DEFAULT_ACP_AGENTS } from '@shared/acp'
 import {
@@ -1085,7 +1080,8 @@ async function logoutWechat(): Promise<void> {
 }
 
 function openStartupPageSettings(): void {
-  window.dispatchEvent(new CustomEvent('mir-settings-section', { detail: 'appearance' }))
+  // 启动页设置已迁移到「常规与启动」页（GeneralPage），不能再落到外观页。
+  window.dispatchEvent(new CustomEvent('mir-settings-section', { detail: 'general' }))
 }
 
 async function updateConfig(patch: Partial<RemoteConfig>): Promise<void> {

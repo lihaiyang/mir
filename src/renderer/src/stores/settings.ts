@@ -108,6 +108,84 @@ function log(msg: string) {
   // try { window.electronAPI.debugLog(msg).catch(() => {}) } catch {}
 }
 
+interface AccentTokens {
+  /** Fill colour: always readable under white text (>= 4.5:1). */
+  accent: string
+  /** Text / icon colour for the current theme's canvas. */
+  strong: string
+  soft: string
+  ring: string
+  activeBg: string
+  selectedBg: string
+  onAccent: string
+}
+
+function hexToRgba(hex: string, alpha: number): string {
+  const h = hex.replace('#', '')
+  const r = parseInt(h.slice(0, 2), 16)
+  const g = parseInt(h.slice(2, 4), 16)
+  const b = parseInt(h.slice(4, 6), 16)
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`
+}
+
+function tokens(accent: string, strong: string, onAccent = '#ffffff'): AccentTokens {
+  return {
+    accent,
+    strong,
+    onAccent,
+    soft: hexToRgba(accent, 0.16),
+    ring: hexToRgba(strong, 0.55),
+    activeBg: hexToRgba(accent, 0.18),
+    selectedBg: hexToRgba(accent, 0.12)
+  }
+}
+
+// One entry per theme: the fill is dark enough for white text in both
+// themes, while --strong is tuned to read as text on that theme's canvas.
+const ACCENT_MAP: Record<string, Record<'dark' | 'light', AccentTokens>> = {
+  indigo: {
+    dark: tokens('#4f46e5', '#a5b4fc'),
+    light: tokens('#4f46e5', '#4338ca')
+  },
+  emerald: {
+    dark: tokens('#047857', '#34d399'),
+    light: tokens('#047857', '#065f46')
+  },
+  rose: {
+    dark: tokens('#be123c', '#fb7185'),
+    light: tokens('#be123c', '#9f1239')
+  },
+  amber: {
+    dark: tokens('#b45309', '#fbbf24'),
+    light: tokens('#b45309', '#92400e')
+  }
+}
+
+export type AccentColorId = Exclude<NonNullable<Settings['accentColor']>, 'default'>
+
+export interface AccentSwatch {
+  id: AccentColorId
+  /** i18n key for the swatch label. */
+  labelKey: string
+  /** Preview fill — identical for dark and light, taken straight from ACCENT_MAP. */
+  color: string
+}
+
+/**
+ * Single source of truth for the accent palette.
+ *
+ * The settings UI must not re-declare these hex values: deriving the swatches
+ * from {@link ACCENT_MAP} keeps the preview and the applied theme tokens from
+ * drifting apart when the palette is tuned.
+ */
+export const ACCENT_SWATCHES: AccentSwatch[] = (Object.keys(ACCENT_MAP) as AccentColorId[]).map(
+  (id) => ({
+    id,
+    labelKey: `settingsV2.appearance.accent${id[0].toUpperCase()}${id.slice(1)}`,
+    color: ACCENT_MAP[id].dark.accent
+  })
+)
+
 export const useSettingsStore = defineStore('settings', () => {
   const settings = ref<Settings>({ ...defaults, startupPage: { ...defaults.startupPage } })
   const hasStoredStartupPage = ref(false)
@@ -192,59 +270,6 @@ export const useSettingsStore = defineStore('settings', () => {
     settings.value = { ...settings.value, ...cleanPatch }
     log('update: AFTER settings.value.editorWordWrap=' + settings.value.editorWordWrap)
     await save()
-  }
-
-  interface AccentTokens {
-    /** Fill colour: always readable under white text (>= 4.5:1). */
-    accent: string
-    /** Text / icon colour for the current theme's canvas. */
-    strong: string
-    soft: string
-    ring: string
-    activeBg: string
-    selectedBg: string
-    onAccent: string
-  }
-
-  function hexToRgba(hex: string, alpha: number): string {
-    const h = hex.replace('#', '')
-    const r = parseInt(h.slice(0, 2), 16)
-    const g = parseInt(h.slice(2, 4), 16)
-    const b = parseInt(h.slice(4, 6), 16)
-    return `rgba(${r}, ${g}, ${b}, ${alpha})`
-  }
-
-  function tokens(accent: string, strong: string, onAccent = '#ffffff'): AccentTokens {
-    return {
-      accent,
-      strong,
-      onAccent,
-      soft: hexToRgba(accent, 0.16),
-      ring: hexToRgba(strong, 0.55),
-      activeBg: hexToRgba(accent, 0.18),
-      selectedBg: hexToRgba(accent, 0.12)
-    }
-  }
-
-  // One entry per theme: the fill is dark enough for white text in both
-  // themes, while --strong is tuned to read as text on that theme's canvas.
-  const ACCENT_MAP: Record<string, Record<'dark' | 'light', AccentTokens>> = {
-    indigo: {
-      dark: tokens('#4f46e5', '#a5b4fc'),
-      light: tokens('#4f46e5', '#4338ca')
-    },
-    emerald: {
-      dark: tokens('#047857', '#34d399'),
-      light: tokens('#047857', '#065f46')
-    },
-    rose: {
-      dark: tokens('#be123c', '#fb7185'),
-      light: tokens('#be123c', '#9f1239')
-    },
-    amber: {
-      dark: tokens('#b45309', '#fbbf24'),
-      light: tokens('#b45309', '#92400e')
-    }
   }
 
   function applyTheme() {

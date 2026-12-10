@@ -436,7 +436,7 @@
                 <span class="bp-dial-title">{{ $t('browser.addBookmark') }}</span>
               </div>
             </div>
-            <button class="bp-newtab-settings-link" @click="openSettings" :aria-label="$t('browser.customizeHomepage')">
+            <button class="bp-newtab-settings-link" @click="openSettings('browser')" :aria-label="$t('browser.customizeHomepage')">
               <Icon name="settings" :size="12" />
               <span>{{ $t('browser.customizeHomepage') }}</span>
             </button>

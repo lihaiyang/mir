@@ -82,9 +82,9 @@ async function createAgentSession() {
     const detail = await acpStore.startQuickSession(project?.path, props.groupId, projectId)
     if (!detail) {
       openSettings()
-      setTimeout(() => {
-        window.dispatchEvent(new CustomEvent('mir-settings-section', { detail: 'acp' }))
-      }, 30)
+      // The ui store registers the `mir-settings-section` listener at app boot,
+      // so this can be dispatched synchronously — no setTimeout race.
+      window.dispatchEvent(new CustomEvent('mir-settings-section', { detail: 'acp' }))
       window.dispatchEvent(new CustomEvent('mir-notification', {
         detail: { type: 'info', text: t('acp.noAgentConfigured') }
       }))
