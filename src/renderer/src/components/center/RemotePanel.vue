@@ -105,12 +105,12 @@
       <aside
         v-if="sidebarOpen"
         class="session-sidebar"
-        :class="`ss-mode-${statusStyle}`"
+        :class="[`ss-mode-${statusStyle}`, { 'ss--narrow': narrowSidebar }]"
         :style="{ width: layout.remoteSidebarWidth + 'px' }"
         aria-label="Mir 会话侧边栏"
       >
         <div class="sidebar-head" :class="{ 'sidebar-head--searching': searchExpanded && sectionTab !== 'schedules' }">
-          <template v-if="!searchExpanded || sectionTab === 'schedules'">
+          <template v-if="headShowsTabs">
             <div class="sidebar-tabs">
               <button
                 type="button"
@@ -127,71 +127,6 @@
                 @click="setHistoryTab('archived')"
               >
                 已归档
-              </button>
-            </div>
-            <div class="sidebar-head-actions">
-              <button
-                v-if="sectionTab !== 'schedules'"
-                type="button"
-                class="sidebar-search-trigger"
-                :class="{ active: hasSearchQuery }"
-                :title="t('remote.searchOpen')"
-                :aria-label="t('remote.searchOpen')"
-                @click="openSearch"
-              >
-                <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.45">
-                  <circle cx="7" cy="7" r="4.5" />
-                  <path d="M10.5 10.5L13.5 13.5" stroke-linecap="round" />
-                </svg>
-                <span v-if="hasSearchQuery" class="sidebar-search-dot" />
-              </button>
-              <button type="button" class="pop-refresh" title="刷新会话列表" @click="remoteStore.refreshHistory()">刷新</button>
-
-              <!-- 状态样式快速循环切换：胶囊 → 圆点 → 色条（同时可在设置里修改） -->
-              <button
-                type="button"
-                class="sidebar-search-trigger status-style-trigger"
-                :title="statusStyleTitle"
-                :aria-label="statusStyleTitle"
-                @click="cycleStatusStyle"
-              >
-                <svg
-                  v-if="statusStyle === 'capsule'"
-                  viewBox="0 0 16 16"
-                  width="13"
-                  height="13"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.35"
-                >
-                  <rect x="1.6" y="5.4" width="12.8" height="5.2" rx="2" />
-                  <circle cx="4.6" cy="8" r="1.1" fill="currentColor" stroke="none" />
-                  <path d="M7.4 8h4.8" stroke-linecap="round" />
-                </svg>
-                <svg
-                  v-else-if="statusStyle === 'dotText'"
-                  viewBox="0 0 16 16"
-                  width="13"
-                  height="13"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.35"
-                >
-                  <circle cx="3.1" cy="8" r="1.9" fill="currentColor" stroke="none" />
-                  <path d="M7.2 8h5.4" stroke-linecap="round" />
-                </svg>
-                <svg
-                  v-else
-                  viewBox="0 0 16 16"
-                  width="13"
-                  height="13"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.35"
-                >
-                  <rect x="1.4" y="3.2" width="2.4" height="9.6" rx="1.2" fill="currentColor" stroke="none" />
-                  <path d="M7.2 5.4h5.6M7.2 8h5.6M7.2 10.6h4" stroke-linecap="round" />
-                </svg>
               </button>
             </div>
           </template>
@@ -231,6 +166,75 @@
             >
               <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.45">
                 <path d="M4.5 4.5L11.5 11.5M11.5 4.5L4.5 11.5" stroke-linecap="round" />
+              </svg>
+            </button>
+          </div>
+
+          <!-- 常驻操作区：状态样式切换按钮在搜索展开时也要可用（设置项承诺「随时可切换」） -->
+          <div class="sidebar-head-actions">
+            <template v-if="headShowsTabs">
+              <button
+                v-if="sectionTab !== 'schedules'"
+                type="button"
+                class="sidebar-search-trigger"
+                :class="{ active: hasSearchQuery }"
+                :title="t('remote.searchOpen')"
+                :aria-label="t('remote.searchOpen')"
+                @click="openSearch"
+              >
+                <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.45">
+                  <circle cx="7" cy="7" r="4.5" />
+                  <path d="M10.5 10.5L13.5 13.5" stroke-linecap="round" />
+                </svg>
+                <span v-if="hasSearchQuery" class="sidebar-search-dot" />
+              </button>
+              <button type="button" class="pop-refresh" title="刷新会话列表" @click="remoteStore.refreshHistory()">刷新</button>
+            </template>
+
+            <!-- 状态样式快速循环切换：胶囊 → 圆点 → 色条（同时可在设置里修改） -->
+            <button
+              type="button"
+              class="sidebar-search-trigger status-style-trigger"
+              :title="statusStyleTitle"
+              :aria-label="statusStyleTitle"
+              @click="cycleStatusStyle"
+            >
+              <svg
+                v-if="statusStyle === 'capsule'"
+                viewBox="0 0 16 16"
+                width="13"
+                height="13"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.35"
+              >
+                <rect x="1.6" y="5.4" width="12.8" height="5.2" rx="2" />
+                <circle cx="4.6" cy="8" r="1.1" fill="currentColor" stroke="none" />
+                <path d="M7.4 8h4.8" stroke-linecap="round" />
+              </svg>
+              <svg
+                v-else-if="statusStyle === 'dotText'"
+                viewBox="0 0 16 16"
+                width="13"
+                height="13"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.35"
+              >
+                <circle cx="3.1" cy="8" r="1.9" fill="currentColor" stroke="none" />
+                <path d="M7.2 8h5.4" stroke-linecap="round" />
+              </svg>
+              <svg
+                v-else
+                viewBox="0 0 16 16"
+                width="13"
+                height="13"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.35"
+              >
+                <rect x="1.4" y="3.2" width="2.4" height="9.6" rx="1.2" fill="currentColor" stroke="none" />
+                <path d="M7.2 5.4h5.6M7.2 8h5.6M7.2 10.6h4" stroke-linecap="round" />
               </svg>
             </button>
           </div>
@@ -902,6 +906,10 @@ const searchQuery = ref('')
 const searchExpanded = ref(false)
 const searchInputRef = ref<HTMLInputElement | null>(null)
 const hasSearchQuery = computed(() => searchQuery.value.trim().length > 0)
+/** 头部是否显示「进行中/已归档」tab（否则显示内联搜索框） */
+const headShowsTabs = computed(() => !searchExpanded.value || sectionTab.value === 'schedules')
+/** 最小侧栏宽（200px）下压缩行内留白，把宽度让给标题 */
+const narrowSidebar = computed(() => layout.remoteSidebarWidth <= 220)
 let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null
 let pollTimer: ReturnType<typeof setInterval> | null = null
 let nowTickTimer: ReturnType<typeof setInterval> | null = null
@@ -2014,6 +2022,25 @@ onUnmounted(() => {
   align-items: flex-start;
   gap: 7px;
   min-width: 0;
+  /*
+   * 状态徽章按「行内可用宽度」降级（见 StatusBadge.vue 的 @container 规则）：
+   * 窄行先隐去徽章文字、再只留圆点，保证标题永远优先、行高不被撑高。
+   * 只用 inline-size containment，不改变自身宽高计算（宽度仍由父级决定）。
+   */
+  container-type: inline-size;
+}
+
+/*
+ * 窄侧栏（拖到 ≤220px）压缩行内留白，把省下来的宽度全部让给标题。
+ * 只改左右内边距、不碰行高与字号，视觉上仅是列表更贴边一点。
+ */
+.ss--narrow .session-item {
+  padding-left: 4px;
+  padding-right: 4px;
+}
+
+.ss--narrow .session-item-top {
+  gap: 5px;
 }
 
 .session-title {
@@ -2639,5 +2666,42 @@ onUnmounted(() => {
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
+}
+
+/* -------------------------------------------------------------------------- */
+/* 任务行带「阶段 / 进度」标签时的降级                                          */
+/*                                                                             */
+/* 这类行里状态徽章 + 标签会一起挤压标题：状态只保留形状图标（文字交给           */
+/* tooltip），保证标题不被状态徽章挤到换行。                                    */
+/*                                                                             */
+/* 放在样式末尾：容器查询不提升特异性，靠后才会覆盖前面的基础规则。              */
+/* -------------------------------------------------------------------------- */
+@container (min-width: 206px) and (max-width: 250px) {
+  /* 只隐去形状图标、保留文字（文字是最强的可读信息），省出 10~13px 让给标题 */
+  .session-item-top:has(.task-stage-tag) :deep(.sb-ico) {
+    display: none;
+  }
+
+  .session-item-top:has(.task-stage-tag) .sb {
+    min-width: 0;
+    gap: 2px;
+  }
+
+  .session-item-top:has(.task-stage-tag) .sb--capsule {
+    padding: 0 4px;
+  }
+
+  /* 行里同时有「阶段 + 进度」两个标签时更挤：连文字也让位，只留形状图标 */
+  .session-item-top:has(.task-progress-tag) :deep(.sb-txt) {
+    display: none;
+  }
+
+  .session-item-top:has(.task-progress-tag) :deep(.sb-ico) {
+    display: inline-block;
+  }
+
+  .session-item-top:has(.task-progress-tag) .sb--capsule {
+    padding: 0 5px;
+  }
 }
 </style>
