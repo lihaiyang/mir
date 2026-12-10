@@ -2,18 +2,19 @@
   <div class="file-tab">
     <DocumentPreview v-if="isDocPreview" :file-path="filePath" />
     <template v-else>
-      <div class="editor-split" :class="{ 'show-preview': isMarkdown && showPreview }">
+      <div class="editor-split" :class="{ 'show-preview': hasSplitPreview }">
         <div ref="monacoEl" class="monaco-container" />
-        <div v-if="isMarkdown && showPreview" class="md-preview-pane">
-          <MarkdownPreview :content="previewContent" />
+        <div v-if="hasSplitPreview" class="split-preview-pane">
+          <MarkdownPreview v-if="isMarkdown" :content="previewContent" />
+          <DocumentPreview v-else :file-path="filePath" />
         </div>
       </div>
       <button
-        v-if="isMarkdown"
+        v-if="isMarkdown || isHtml"
         class="preview-toggle-btn"
-        :title="showPreview ? t('editor.hidePreview') : t('editor.showPreview')"
+        :title="togglePreviewTitle"
         @click="togglePreview"
-       :aria-label="showPreview ? t('editor.hidePreview') : t('editor.showPreview')">{{ showPreview ? '📊' : '📖' }}</button>
+       :aria-label="togglePreviewTitle">{{ showPreview ? '📊' : '📖' }}</button>
     </template>
   </div>
 </template>
@@ -49,8 +50,16 @@ const previewContent = ref('')
 
 const filePath = props.tab.filePath || ''
 const fileName = filePath.split('/').pop() || filePath
-const isDocPreview = computed(() => isPreviewableDocument(filePath))
+const isDocPreview = computed(() => isPreviewableDocument(filePath) && !isHtml.value)
 const isMarkdown = computed(() => filePath.endsWith('.md') || filePath.endsWith('.markdown') || filePath.endsWith('.mdx'))
+const isHtml = computed(() => isHtmlPath(filePath))
+const hasSplitPreview = computed(() => (isMarkdown.value || isHtml.value) && showPreview.value)
+const togglePreviewTitle = computed(() => {
+  if (isHtml.value) {
+    return showPreview.value ? t('docPreview.source') : t('docPreview.preview')
+  }
+  return showPreview.value ? t('editor.hidePreview') : t('editor.showPreview')
+})
 
 let editor: monaco.editor.IStandaloneCodeEditor | null = null
 let model: monaco.editor.ITextModel | null = null
@@ -134,7 +143,7 @@ function initEditor(content: string) {
 
   cleanContent = model.getValue()
 
-  showPreview.value = settingsStore.settings.markdownPreview !== false
+  showPreview.value = isHtml.value ? true : settingsStore.settings.markdownPreview !== false
   if (isMarkdown.value && showPreview.value) {
     previewContent.value = cleanContent
   }
@@ -224,6 +233,12 @@ function toggleWordWrap() {
   const next: 'off' | 'on' = currentWordWrap === 'off' ? 'on' : 'off'
   currentWordWrap = next
   editor.updateOptions({ wordWrap: next })
+}
+
+/** HTML documents are edited as source with a live preview pane next to it. */
+function isHtmlPath(fp: string): boolean {
+  const lower = (fp || '').toLowerCase()
+  return lower.endsWith('.html') || lower.endsWith('.htm')
 }
 
 function detectLanguage(fp: string): string {
@@ -323,7 +338,7 @@ onBeforeUnmount(() => {
   min-height: 0;
   overflow: hidden;
 }
-.md-preview-pane {
+.split-preview-pane {
   flex: 1;
   min-width: 0;
   border-left: 1px solid var(--border-color);

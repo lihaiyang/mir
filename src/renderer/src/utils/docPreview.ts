@@ -1,17 +1,18 @@
 /**
- * Helper for detecting document previewable file formats (.pdf, .docx, .doc).
+ * Renderer-side wrapper around the shared document-preview whitelist
+ * (`.pdf`, `.docx`, `.doc`, `.html`, `.htm`).
+ *
+ * The authoritative list lives in `src/shared/docPreview.ts` so the main
+ * process, the renderer and the IPC typings cannot drift apart. This module
+ * only re-exports it under the names the renderer already imports.
  */
-export type PreviewDocKind = 'pdf' | 'docx' | 'doc'
+export type { PreviewDocumentKind } from '@shared/docPreview'
+export {
+  PREVIEW_DOC_KIND_MAP,
+  getDocumentPreviewKind,
+  isPreviewableDocument,
+  isFramePreviewKind
+} from '@shared/docPreview'
 
-export function getPreviewDocKind(filePath: string): PreviewDocKind | null {
-  if (!filePath) return null
-  const lower = filePath.trim().toLowerCase()
-  if (lower.endsWith('.pdf')) return 'pdf'
-  if (lower.endsWith('.docx')) return 'docx'
-  if (lower.endsWith('.doc')) return 'doc'
-  return null
-}
-
-export function isPreviewableDocument(filePath: string): boolean {
-  return getPreviewDocKind(filePath) !== null
-}
+/** @deprecated Use `getDocumentPreviewKind` from `@shared/docPreview`. */
+export { getDocumentPreviewKind as getPreviewDocKind } from '@shared/docPreview'

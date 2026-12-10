@@ -30,7 +30,8 @@
     "pack:linux": "npm run build && electron-builder --linux",
     "build:plugins": "MIR_DEV=1 vite build --config plugins-src/com.mir.agent-manager/vite.config.ts",
     "dev:quiet": "nohup env -u ELECTRON_RUN_AS_NODE electron-vite dev > /dev/null 2>&1 &",
-    "predev:quiet": "install-electron && node scripts/fix-node-pty-helper.js"
+    "predev:quiet": "install-electron && node scripts/fix-node-pty-helper.js",
+    "doc-preview:selftest": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/doc-preview-selftest.mjs"
   },
   "keywords": [],
   "author": {
