@@ -1084,6 +1084,17 @@
     "quoteDesktopPromptHint": "Prepend a brief quote of the desktop user prompt to replies pushed to QQ / Feishu / WeChat IM channels (does not affect desktop panel or Web console)",
     "cmdsTitle": "Remote Slash Commands",
     "sessionOriginUser": "Manual",
-    "sessionOriginUserTitle": "Created manually by you"
+    "sessionOriginUserTitle": "Created manually by you",
+    "searchBranchesPlaceholder": "Search branches (title / dir / ID)",
+    "searchTasksPlaceholder": "Search tasks (goal / ID / Agent / summary)",
+    "searchClear": "Clear search",
+    "noSearchMatch": "No matching records",
+    "groupToday": "Today",
+    "groupYesterday": "Yesterday",
+    "groupThisWeek": "This Week",
+    "groupEarlier": "Earlier",
+    "showMore": "Show more ({count} remaining)",
+    "loadMoreColdTasks": "Load earlier archived tasks",
+    "loadingColdTasks": "Loading archived tasks..."
   }
 }

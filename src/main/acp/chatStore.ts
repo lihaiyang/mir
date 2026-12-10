@@ -101,6 +101,71 @@ export function deleteChatItems(sessionId: string): void {
   }
 }
 
+export interface AcpChatContentMatch {
+  snippet: string
+  updatedAt: number
+}
+
+/**
+ * 在指定 sessionIds（若不传则扫描目录下全部文件）的 `<userData>/acp-chats/*.json` 中
+ * 检索对话正文（user / agent 文本），返回 sessionId -> 命中的片段。
+ */
+export function searchChatContentsMap(
+  query: string,
+  sessionIds?: Iterable<string>
+): Map<string, AcpChatContentMatch> {
+  const q = query.trim().toLowerCase()
+  const matches = new Map<string, AcpChatContentMatch>()
+  if (!q) return matches
+
+  const dir = getChatsDir()
+  let candidateIds: string[]
+  if (sessionIds) {
+    candidateIds = Array.from(new Set(sessionIds)).filter((id) => Boolean(id && SAFE_ID_RE.test(id)))
+  } else {
+    try {
+      candidateIds = readdirSync(dir)
+        .filter((f) => f.endsWith('.json'))
+        .map((f) => f.slice(0, -5))
+    } catch {
+      return matches
+    }
+  }
+
+  for (const sid of candidateIds) {
+    const filePath = join(dir, `${sid}.json`)
+    if (!existsSync(filePath)) continue
+    try {
+      const raw = readFileSync(filePath, 'utf-8')
+      if (!raw.toLowerCase().includes(q)) continue
+      const data = JSON.parse(raw) as PersistedChatFile
+      if (!data || !Array.isArray(data.items)) continue
+      let snippet = ''
+      for (const item of data.items) {
+        if ((item.kind === 'user' || item.kind === 'agent') && item.text) {
+          const idx = item.text.toLowerCase().indexOf(q)
+          if (idx >= 0) {
+            const start = Math.max(0, idx - 30)
+            const end = Math.min(item.text.length, idx + q.length + 50)
+            snippet =
+              (start > 0 ? '…' : '') +
+              item.text.slice(start, end).replace(/\s+/g, ' ') +
+              (end < item.text.length ? '…' : '')
+            break
+          }
+        }
+      }
+      if (snippet) {
+        matches.set(sid, { snippet, updatedAt: data.updatedAt })
+      }
+    } catch {
+      // skip corrupt files
+    }
+  }
+
+  return matches
+}
+
 export function searchChatItems(query: string): AcpChatSearchResult[] {
   const q = query.trim().toLowerCase()
   if (!q) return []

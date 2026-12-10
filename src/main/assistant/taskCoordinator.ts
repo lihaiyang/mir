@@ -1056,7 +1056,17 @@ export function getTaskRelatedIdForSession(sessionId: string): string | undefine
   return s.activeTasks().find((t) => t.executorSessionId === sessionId)?.taskId
 }
 
-export function listTasksForMcp(scope: 'active' | 'all' | 'history' = 'active', taskId?: string) {
+export interface ListTasksForMcpOptions {
+  query?: string
+  limit?: number
+  offset?: number
+}
+
+export function listTasksForMcp(
+  scope: 'active' | 'all' | 'history' = 'active',
+  taskId?: string,
+  opts?: ListTasksForMcpOptions
+) {
   const { store: s, outbox: o } = ensureTaskCoordinator()
   if (taskId) {
     const found = s.findKnownTask(taskId)
@@ -1067,9 +1077,32 @@ export function listTasksForMcp(scope: 'active' | 'all' | 'history' = 'active', 
     }
   }
   if (scope === 'history') {
+    const q = typeof opts?.query === 'string' ? opts.query.trim().toLowerCase() : ''
+    const limit = Math.min(100, Math.max(1, Math.floor(typeof opts?.limit === 'number' && Number.isFinite(opts.limit) ? opts.limit : 30)))
+    const offset = Math.max(0, Math.floor(typeof opts?.offset === 'number' && Number.isFinite(opts.offset) ? opts.offset : 0))
+    const allArchived = s.archivedTasks(500)
+    const filtered = q
+      ? allArchived.filter((t) => {
+          const summary =
+            t.resolution && typeof t.resolution === 'object' && 'summary' in t.resolution
+              ? String((t.resolution as { summary?: string }).summary || '')
+              : ''
+          return (
+            t.goal.toLowerCase().includes(q) ||
+            t.taskId.toLowerCase().includes(q) ||
+            summary.toLowerCase().includes(q) ||
+            (t.executorSessionId || '').toLowerCase().includes(q)
+          )
+        })
+      : allArchived
+    const sliced = filtered.slice(offset, offset + limit)
     return {
       scope: 'history',
-      tasks: s.archivedTasks(50).map((t) => s.toView(t, true)),
+      total: filtered.length,
+      offset,
+      limit,
+      hasMore: offset + sliced.length < filtered.length,
+      tasks: sliced.map((t) => s.toView(t, true)),
       outbox: o.summary()
     }
   }
