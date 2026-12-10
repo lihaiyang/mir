@@ -7,6 +7,9 @@
  * - `src/agent/mcp.ts` 注入的 MCP 工具（含 `mir-ide` 控制桥）
  * - ACP 权限审批（拦截 `write` / `edit` / `bash`）与流式事件映射
  */
+import * as fs from 'node:fs'
+import * as path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import type {
   AgentSession,
   AgentSessionEvent,
@@ -31,10 +34,67 @@ type PiFileEntry = NonNullable<Parameters<PiModule['SessionManager']['inMemory']
 
 let cachedPi: PiModule | null = null
 
+function pickExportTarget(entry: unknown): string | undefined {
+  if (typeof entry === 'string') return entry
+  if (!entry || typeof entry !== 'object') return undefined
+  const record = entry as Record<string, unknown>
+  return (
+    pickExportTarget(record.import) ??
+    pickExportTarget(record.node) ??
+    pickExportTarget(record.default)
+  )
+}
+
+/**
+ * Node ESM `import()` ignores `NODE_PATH`. When `agent/index.js` runs from a
+ * hot-update directory outside `app.asar`, resolve the ESM entry via `NODE_PATH`
+ * (which points to `app.asar/node_modules`) and import its `file://` URL.
+ */
+function resolveEsmEntryFromNodePath(pkgName: string): string | null {
+  const rawNodePath = process.env.NODE_PATH
+  if (!rawNodePath) return null
+
+  const parts = rawNodePath.split(path.delimiter).filter(Boolean)
+  const pkgSegments = pkgName.split('/')
+
+  for (const baseDir of parts) {
+    const pkgDir = path.join(baseDir, ...pkgSegments)
+    const pkgJsonPath = path.join(pkgDir, 'package.json')
+    if (!fs.existsSync(pkgJsonPath)) continue
+
+    try {
+      const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8')) as {
+        main?: string
+        module?: string
+        exports?: Record<string, unknown> | string
+      }
+      const rootExport =
+        pkg.exports && typeof pkg.exports === 'object' && '.' in pkg.exports
+          ? pkg.exports['.']
+          : pkg.exports
+      const entryRel = pickExportTarget(rootExport) || pkg.module || pkg.main || 'index.js'
+      const entryPath = path.resolve(pkgDir, entryRel)
+      if (fs.existsSync(entryPath)) {
+        return pathToFileURL(entryPath).href
+      }
+    } catch {
+      // Ignore malformed package.json and continue searching NODE_PATH
+    }
+  }
+
+  return null
+}
+
 async function loadPi(): Promise<PiModule> {
   if (!cachedPi) {
     const dynamicImport = new Function('m', 'return import(m)') as (m: string) => Promise<PiModule>
-    cachedPi = await dynamicImport('@earendil-works/pi-coding-agent')
+    try {
+      cachedPi = await dynamicImport('@earendil-works/pi-coding-agent')
+    } catch (err) {
+      const resolvedUrl = resolveEsmEntryFromNodePath('@earendil-works/pi-coding-agent')
+      if (!resolvedUrl) throw err
+      cachedPi = await dynamicImport(resolvedUrl)
+    }
   }
   return cachedPi
 }
