@@ -400,7 +400,22 @@
     "restartNow": "立即重启",
     "onQuit": "退出时更新",
     "upToDate": "已是最新版本。",
-    "checkError": "检查更新失败：{message}"
+    "checkError": "检查更新失败：{message}",
+    "pillChecking": "检查中",
+    "pillUpToDate": "✓ 已是最新",
+    "pillAvailable": "新版本 v{version}",
+    "pillDownloading": "更新 {progress}%",
+    "pillRestartToUpdate": "重启更新",
+    "pillUpdateAvailable": "可更新 v{version}",
+    "pillError": "检查失败",
+    "pillTitleIdle": "当前版本 {version}，点击检查更新",
+    "pillTitleChecking": "正在检查更新…",
+    "pillTitleUpToDate": "当前版本 {version} 已是最新",
+    "pillTitleAvailable": "发现新版本 v{version}，正在准备更新",
+    "pillTitleDownloading": "正在下载更新 v{version}（{progress}%）",
+    "pillTitleReadyAuto": "新版本 v{version} 已自动下载就绪，点击立即重启应用",
+    "pillTitleReadyManual": "新版本 v{version} 已就绪，点击立即重启更新",
+    "pillTitleError": "检查更新失败：{message}"
   },
   "plugins": {
     "title": "插件",

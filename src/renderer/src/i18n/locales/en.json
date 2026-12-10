@@ -400,7 +400,22 @@
     "restartNow": "Restart now",
     "onQuit": "On quit",
     "upToDate": "You're up to date.",
-    "checkError": "Update check failed: {message}"
+    "checkError": "Update check failed: {message}",
+    "pillChecking": "Checking",
+    "pillUpToDate": "✓ Latest",
+    "pillAvailable": "New v{version}",
+    "pillDownloading": "Update {progress}%",
+    "pillRestartToUpdate": "Restart",
+    "pillUpdateAvailable": "Update v{version}",
+    "pillError": "Check failed",
+    "pillTitleIdle": "Current version {version}, click to check for updates",
+    "pillTitleChecking": "Checking for updates…",
+    "pillTitleUpToDate": "Current version {version} is up to date",
+    "pillTitleAvailable": "New version v{version} available, preparing update",
+    "pillTitleDownloading": "Downloading update v{version} ({progress}%)",
+    "pillTitleReadyAuto": "New version v{version} is downloaded and ready, click to restart now",
+    "pillTitleReadyManual": "New version v{version} is ready, click to restart and update",
+    "pillTitleError": "Update check failed: {message}"
   },
   "plugins": {
     "title": "Plugins",
