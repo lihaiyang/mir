@@ -1435,6 +1435,77 @@ export function normalizeGitRepoUrl(rawInput: string): NormalizedGitRepoUrl {
   }
 }
 
+export function formatGitInstallError(err: unknown, repoUrl: string, branch?: string): string {
+  const errObj = err && typeof err === 'object' ? (err as Record<string, unknown>) : null
+  const stderr = typeof errObj?.stderr === 'string' ? errObj.stderr : ''
+  const stdout = typeof errObj?.stdout === 'string' ? errObj.stdout : ''
+  const message =
+    err instanceof Error
+      ? err.message
+      : typeof errObj?.message === 'string'
+        ? errObj.message
+        : typeof err === 'string'
+          ? err
+          : String(err ?? '')
+
+  // Prefer stderr if available (execFile puts git's real output in stderr),
+  // and fall back to message / stdout.
+  const combined = [stderr, message, stdout].filter((s) => s.trim().length > 0).join('\n')
+
+  // Strip noisy `Command failed: git ...` and `Cloning into '...'...` lines
+  const cleanedLines = combined
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^Command failed:\s*git\b.*$/i, '').trim())
+    .filter((line) => line.length > 0 && !/^Cloning into\s+['"].*['"]\.\.\.$/i.test(line))
+
+  const cleanedText = cleanedLines.join('\n') || message.trim()
+
+  // 1. Branch not found (check before generic "not found")
+  if (/Remote branch\b.*\bnot found/i.test(cleanedText) || /couldn't find remote ref/i.test(cleanedText)) {
+    return `未找到目标分支${branch ? ` (${branch})` : ''}，请检查分支名称是否正确。`
+  }
+
+  // 2. Authentication / SSH key / Host key failure
+  if (
+    /Authentication failed/i.test(cleanedText) ||
+    /could not read Username/i.test(cleanedText) ||
+    /Permission denied\s*\(publickey\)/i.test(cleanedText) ||
+    /Host key verification failed/i.test(cleanedText)
+  ) {
+    return `仓库鉴权失败 (${repoUrl})：请检查 SSH 密钥配置、主机指纹信任或改用公开 HTTPS 地址。`
+  }
+
+  // 3. Repository not found or private repo without access
+  if (
+    /Repository not found/i.test(cleanedText) ||
+    /\b404\b/.test(cleanedText) ||
+    (/\bnot found\b/i.test(cleanedText) && !/Remote branch\b.*\bnot found/i.test(cleanedText))
+  ) {
+    return `无法访问仓库 (${repoUrl})：仓库不存在或为私有仓库未公开，请检查地址或仓库权限。`
+  }
+
+  // 4. Network timeout / DNS / connection failure
+  if (
+    /Could not resolve host/i.test(cleanedText) ||
+    /Failed to connect/i.test(cleanedText) ||
+    /Connection timed out/i.test(cleanedText) ||
+    /timed out/i.test(cleanedText) ||
+    /ETIMEDOUT/i.test(cleanedText) ||
+    errObj?.killed === true
+  ) {
+    return `连接 Git 仓库超时或网络不可达 (${repoUrl})，请检查网络或代理设置后重试。`
+  }
+
+  // 5. Fallback: extract concise key error lines (<= 220 chars)
+  const keyLines = cleanedLines.filter((line) => /^(?:fatal|error|remote|ssh):/i.test(line))
+  const summarySource = (keyLines.length > 0 ? keyLines : cleanedLines).join(' ').replace(/\s+/g, ' ').trim()
+  const fallback = summarySource || `Git 操作失败 (${repoUrl})`
+  if (fallback.length > 220) {
+    return `${fallback.slice(0, 217)}...`
+  }
+  return fallback
+}
+
 export async function installPluginFromGit(
   gitUrl: string,
   subPath: string,
@@ -1442,9 +1513,12 @@ export async function installPluginFromGit(
   sourceMeta?: { sourceId?: string; marketUrl?: string }
 ): Promise<{ success: boolean; error?: string; pluginId?: string }> {
   const tmpDir = join(app.getPath('temp'), `mir-plugin-git-${Date.now()}`)
+  let effectiveRepoUrl = gitUrl
+  let effectiveBranch = branch?.trim() || ''
   try {
     const normalized = normalizeGitRepoUrl(gitUrl)
-    const effectiveBranch = branch?.trim() || normalized.inferredBranch || ''
+    effectiveRepoUrl = normalized.repoUrl
+    effectiveBranch = branch?.trim() || normalized.inferredBranch || ''
     const effectiveSubPath = subPath?.trim() || normalized.inferredSubPath || ''
 
     // Shallow clone (with optional branch)
@@ -1515,8 +1589,8 @@ export async function installPluginFromGit(
 
     notifyPluginsChanged({ action: 'install', pluginId: manifest.id })
     return { success: true, pluginId: manifest.id }
-  } catch (e: any) {
-    return { success: false, error: e?.message ? String(e.message) : String(e) }
+  } catch (e: unknown) {
+    return { success: false, error: formatGitInstallError(e, effectiveRepoUrl, effectiveBranch || undefined) }
   } finally {
     if (existsSync(tmpDir)) rmSync(tmpDir, { recursive: true, force: true })
   }
