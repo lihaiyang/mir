@@ -148,6 +148,22 @@ interface ElectronAPI {
     inputId?: string
   ) => Promise<import('@shared/acp').AcpSubmitInputResult>
   acpWithdrawInputs: (sessionId: string) => Promise<{ withdrawn: string[] }>
+  acpRemoveQueuedInput: (sessionId: string, inputId: string) => Promise<import('@shared/acp').AcpQueueActionResult>
+  acpUpdateQueuedInput: (
+    sessionId: string,
+    inputId: string,
+    text: string
+  ) => Promise<import('@shared/acp').AcpQueueActionResult>
+  acpReorderQueuedInputs: (
+    sessionId: string,
+    orderedInputIds: string[]
+  ) => Promise<import('@shared/acp').AcpQueueActionResult>
+  acpPromoteQueuedInput: (sessionId: string, inputId: string) => Promise<import('@shared/acp').AcpQueueActionResult>
+  acpSetQueuedInputEditing: (
+    sessionId: string,
+    inputId: string,
+    editing: boolean
+  ) => Promise<import('@shared/acp').AcpQueueActionResult>
   acpSetConfigOption: (sessionId: string, configId: string, value: string | boolean) => Promise<import('@shared/acp').SessionConfigOption[]>
   acpSetMode: (sessionId: string, modeId: string) => Promise<void>
   acpSetModel: (sessionId: string, modelId: string) => Promise<void>

@@ -34,6 +34,7 @@ import type {
   AcpPromptBlock,
   AcpPromptMeta,
   AcpPromptSource,
+  AcpQueueActionResult,
   AcpQueuedInputItem,
   AcpRemoteSession,
   AcpSessionDetail,
@@ -120,6 +121,8 @@ interface SessionRuntime {
   queuedInputs: QueuedPromptEntry[]
   /** Agent 硬打断后，等本轮收尾完成就要立刻重开的一轮 */
   pendingRestart: QueuedPromptEntry | null
+  /** 当前正被原地编辑锁定的排队项 inputId（锁定期间若位于队首则暂缓自动出队） */
+  editingInputId: string | null
   /** 该 Agent 是否已经确认不支持 mir/session/submit_input 扩展（避免每次都试一次） */
   steeringUnsupported?: boolean
   /** 最近一轮提示词（用于彻底 error 后的一键重跑） */
@@ -171,6 +174,7 @@ function newSessionRuntime(
     agentQueuedMeta: [],
     queuedInputs: [],
     pendingRestart: null,
+    editingInputId: null,
     runState: 'idle',
     lastActivityAt: detail.updatedAt || Date.now(),
     titleCustomized: Boolean(detail.titleCustomized),
@@ -1489,10 +1493,20 @@ function isUserFacingQueueSource(source: AcpPromptSource | undefined): boolean {
 /** 推送当前会话的权威排队列表快照（agentQueuedMeta + queuedInputs 有序合并，仅含用户/远程来源） */
 function emitQueueSnapshot(session: SessionRuntime): void {
   const items: AcpQueuedInputItem[] = [
-    ...session.agentQueuedMeta.filter((item) => isUserFacingQueueSource(item.source)),
+    ...session.agentQueuedMeta
+      .filter((item) => isUserFacingQueueSource(item.source))
+      .map((item) => ({
+        ...item,
+        editable: false,
+        editing: false
+      })),
     ...session.queuedInputs
       .filter((entry) => isUserFacingQueueSource(entry.item.source))
-      .map((entry) => entry.item)
+      .map((entry) => ({
+        ...entry.item,
+        editable: true,
+        editing: session.editingInputId === entry.inputId
+      }))
   ]
   emitAcpEvent({
     type: 'input-queue',
@@ -1509,14 +1523,24 @@ function drainAfterRun(session: SessionRuntime, connection: AcpConnection): void
   if (session.prompting) return
 
   const restart = session.pendingRestart
+  if (!restart) {
+    if (session.queuedInputs.length === 0) return
+    // 队首正被原地编辑锁定：暂缓出队，等用户保存或取消编辑解锁后再自动续跑
+    if (session.editingInputId && session.queuedInputs[0].inputId === session.editingInputId) {
+      return
+    }
+  }
+
   const queued = [...session.queuedInputs]
-  if (!restart && queued.length === 0) return
   session.pendingRestart = null
   session.queuedInputs = []
 
   const next = restart ?? queued[0]
   const rest = restart ? queued : queued.slice(1)
   session.queuedInputs = rest
+  if (session.editingInputId === next.inputId) {
+    session.editingInputId = null
+  }
 
   emitQueueSnapshot(session)
   emitAcpEvent({
@@ -1581,14 +1605,53 @@ export async function submitInput(
   if (!connection) throw new Error('Agent 未连接')
   if (blocks.length === 0) throw new Error('提示词内容为空')
 
+  // Mir 全局主会话（assistant-main）在忙碌时默认采用严格 FIFO 排队（defer），
+  // 避免桌面端默认 mode='auto' 被下游 Agent 判定为 steer 而打断/插话当前轮次；
+  // 若调用方显式指定 'steer' 或 'preempt'，则尊重显式意图。
+  const effectiveMode: AcpInputMode =
+    session.detail.role === 'assistant-main' && mode === 'auto' ? 'defer' : mode
+
   if (!session.prompting) {
+    if (session.queuedInputs.length > 0) {
+      if (effectiveMode === 'preempt') {
+        // 保留未消费的 queuedInputs（如队首处于编辑锁暂缓出队），直接开跑新消息，
+        // 本轮结束后由 drainAfterRun 继续按序消费队列。
+        emitAcpEvent({ type: 'input-ack', sessionId, inputId, disposition: 'started' })
+        void startRun(session, connection, blocks, meta).catch((error) => {
+          console.warn('[acp] 发起对话失败:', error)
+        })
+        return { inputId, disposition: 'started' }
+      }
+      // 存在未消费队列时绝不清空：将新消息追加到队尾，若队首未锁定则尝试自动出队
+      ensureTitleFromPrompt(session, blocks)
+      const queuedItem = buildQueuedItem(inputId, blocks, 'deferred', meta)
+      queuedItem.editable = true
+      session.queuedInputs.push({ inputId, blocks, meta, item: queuedItem })
+      if (isUserFacingQueueSource(meta?.source)) {
+        emitQueueSnapshot(session)
+      } else if (meta?.source === 'assistant-wake' || meta?.source === 'worker-dispatch') {
+        const wakeDetail = textOfBlocks(blocks)
+        emitAcpEvent({
+          type: 'notice',
+          level: 'info',
+          sessionId,
+          message: meta.wakeLabel || '后台任务通知已排队等待本轮结束',
+          ...(wakeDetail ? { wakeDetail } : {})
+        })
+      }
+      const note = '已排队，做完本轮接着看'
+      emitAcpEvent({ type: 'input-ack', sessionId, inputId, disposition: 'deferred', note })
+      scheduleDrainIfIdle(session)
+      return { inputId, disposition: 'deferred', note }
+    }
+
     const hadPendingQueue =
-      session.queuedInputs.length > 0 ||
       session.pendingRestart !== null ||
-      session.agentQueuedMeta.length > 0
-    session.queuedInputs = []
+      session.agentQueuedMeta.length > 0 ||
+      session.editingInputId !== null
     session.pendingRestart = null
     session.agentQueuedMeta = []
+    session.editingInputId = null
     if (hadPendingQueue) {
       emitQueueSnapshot(session)
     }
@@ -1601,29 +1664,52 @@ export async function submitInput(
 
   ensureTitleFromPrompt(session, blocks)
 
-  // Mir 全局主会话（assistant-main）在忙碌时默认采用严格 FIFO 排队（defer），
-  // 避免桌面端默认 mode='auto' 被下游 Agent 判定为 steer 而打断/插话当前轮次；
-  // 若调用方显式指定 'steer' 或 'preempt'，则尊重显式意图。
-  const effectiveMode: AcpInputMode =
-    session.detail.role === 'assistant-main' && mode === 'auto' ? 'defer' : mode
-
-  // 显式要求打断但 Agent 不支持扩展：主进程代为 cancel + 重开；
-  // 其余（包括 'defer'）均走 queuedInputs 严格排队，不打断当前轮次。
-  if (session.steeringUnsupported) {
-    if (effectiveMode === 'preempt') {
-      const preemptItem = buildQueuedItem(inputId, blocks, 'preempted', meta)
-      session.pendingRestart = { inputId, blocks, meta, item: preemptItem }
-      session.queuedInputs = []
-      session.agentQueuedMeta = []
+  // 单源排队：effectiveMode === 'defer' 统一收口到主进程 session.queuedInputs，
+  // 不再提前通过 EXT_SUBMIT_INPUT 交给 Agent 内核 followUp，从而支持编辑、重排、单条撤回、插队。
+  if (effectiveMode === 'defer') {
+    const queuedItem = buildQueuedItem(inputId, blocks, 'deferred', meta)
+    queuedItem.editable = true
+    session.queuedInputs.push({ inputId, blocks, meta, item: queuedItem })
+    if (isUserFacingQueueSource(meta?.source)) {
       emitQueueSnapshot(session)
-      try {
-        await connection.cancel({ sessionId })
-      } catch {
-        // 忽略：本轮可能已经结束
-      }
-      return { inputId, disposition: 'preempted', note: '已打断，做完这一步就按新消息重来。' }
+    } else if (meta?.source === 'assistant-wake' || meta?.source === 'worker-dispatch') {
+      const wakeDetail = textOfBlocks(blocks)
+      emitAcpEvent({
+        type: 'notice',
+        level: 'info',
+        sessionId,
+        message: meta.wakeLabel || '后台任务通知已排队等待本轮结束',
+        ...(wakeDetail ? { wakeDetail } : {})
+      })
     }
+    const note = '已排队，做完本轮接着看'
+    emitAcpEvent({ type: 'input-ack', sessionId, inputId, disposition: 'deferred', note })
+    return { inputId, disposition: 'deferred', note }
+  }
+
+  // 强制打断（preempt）：走 pendingRestart + cancel，保留其余 queuedInputs 原样继续等待。
+  if (effectiveMode === 'preempt') {
+    const preemptItem = buildQueuedItem(inputId, blocks, 'preempted', meta)
+    preemptItem.editable = true
+    if (session.pendingRestart) {
+      session.queuedInputs.unshift(session.pendingRestart)
+    }
+    session.pendingRestart = { inputId, blocks, meta, item: preemptItem }
+    emitQueueSnapshot(session)
+    const note = '已打断，做完这一步就按新消息重来。'
+    emitAcpEvent({ type: 'input-ack', sessionId, inputId, disposition: 'preempted', note })
+    try {
+      await connection.cancel({ sessionId })
+    } catch {
+      // 忽略：本轮可能已经结束
+    }
+    return { inputId, disposition: 'preempted', note }
+  }
+
+  // Agent 不支持扩展：降级为主进程排队，不打断当前轮次。
+  if (session.steeringUnsupported) {
     const queuedItem = buildQueuedItem(inputId, blocks, 'queued', meta)
+    queuedItem.editable = true
     session.queuedInputs.push({ inputId, blocks, meta, item: queuedItem })
     if (isUserFacingQueueSource(meta?.source)) {
       emitQueueSnapshot(session)
@@ -1646,9 +1732,11 @@ export async function submitInput(
     const queuedItem = buildQueuedItem(inputId, blocks, disposition, meta)
 
     if (disposition === 'preempted') {
+      if (session.pendingRestart) {
+        session.queuedInputs.unshift(session.pendingRestart)
+      }
+      queuedItem.editable = true
       session.pendingRestart = { inputId, blocks, meta, item: queuedItem }
-      session.queuedInputs = []
-      session.agentQueuedMeta = []
       emitQueueSnapshot(session)
     } else if (disposition === 'started') {
       session.pendingRestart = { inputId, blocks, meta, item: queuedItem }
@@ -1666,6 +1754,7 @@ export async function submitInput(
         }
       }
       if (isUserFacingQueueSource(meta?.source)) {
+        queuedItem.editable = false
         session.agentQueuedMeta.push(queuedItem)
         emitQueueSnapshot(session)
       }
@@ -1688,6 +1777,7 @@ export async function submitInput(
     // Agent 不认识这个扩展方法（或中途出错）：降级为主进程排队，绝不丢消息
     session.steeringUnsupported = true
     const queuedItem = buildQueuedItem(inputId, blocks, 'queued', meta)
+    queuedItem.editable = true
     session.queuedInputs.push({ inputId, blocks, meta, item: queuedItem })
     if (isUserFacingQueueSource(meta?.source)) {
       emitQueueSnapshot(session)
@@ -1711,6 +1801,7 @@ export async function withdrawInputs(sessionId: string): Promise<{ withdrawn: st
   const hadRestart = Boolean(session.pendingRestart)
   session.pendingRestart = null
   session.agentQueuedMeta = []
+  session.editingInputId = null
   const withdrawn = local.map((item) => textOfBlocks(item.blocks)).filter(Boolean)
   if (hadRestart) withdrawn.push('(正在重开的那一轮)')
 
@@ -1726,6 +1817,195 @@ export async function withdrawInputs(sessionId: string): Promise<{ withdrawn: st
   }
   emitQueueSnapshot(session)
   return { withdrawn }
+}
+
+function scheduleDrainIfIdle(session: SessionRuntime): void {
+  if (session.prompting || session.queuedInputs.length === 0) return
+  const runtime = agents.get(session.agentId)
+  const connection = runtime?.connection
+  if (!connection) return
+  queueMicrotask(() => drainAfterRun(session, connection))
+}
+
+/** 原子移除主进程托管队列中的单条消息 */
+export function removeQueuedInput(sessionId: string, inputId: string): AcpQueueActionResult {
+  const session = sessions.get(sessionId)
+  if (!session) return { ok: false, reason: 'session_missing' }
+  const idx = session.queuedInputs.findIndex((entry) => entry.inputId === inputId)
+  if (idx < 0) {
+    if (session.agentQueuedMeta.some((item) => item.inputId === inputId)) {
+      return { ok: false, reason: 'not_editable' }
+    }
+    return { ok: false, reason: 'not_found' }
+  }
+  session.queuedInputs.splice(idx, 1)
+  if (session.editingInputId === inputId) {
+    session.editingInputId = null
+  }
+  emitQueueSnapshot(session)
+  scheduleDrainIfIdle(session)
+  return { ok: true }
+}
+
+/** 原子更新主进程托管队列中单条消息的文本（保留所有图片 / resource_link 等非文本块） */
+export function updateQueuedInput(
+  sessionId: string,
+  inputId: string,
+  text: string
+): AcpQueueActionResult {
+  const session = sessions.get(sessionId)
+  if (!session) return { ok: false, reason: 'session_missing' }
+  const entry = session.queuedInputs.find((e) => e.inputId === inputId)
+  if (!entry) {
+    if (session.agentQueuedMeta.some((item) => item.inputId === inputId)) {
+      return { ok: false, reason: 'not_editable' }
+    }
+    return { ok: false, reason: 'not_found' }
+  }
+  const trimmed = text.trim()
+  const nonTextBlocks = entry.blocks.filter((b) => b.type !== 'text')
+  if (!trimmed && nonTextBlocks.length === 0) {
+    return { ok: false, reason: 'empty_content' }
+  }
+  const nextBlocks: AcpPromptBlock[] = []
+  if (trimmed) {
+    nextBlocks.push({ type: 'text', text: trimmed })
+  }
+  nextBlocks.push(...nonTextBlocks)
+  entry.blocks = nextBlocks
+  entry.item.text = trimmed
+  if (entry.meta && entry.meta.displayText !== undefined) {
+    entry.meta = { ...entry.meta, displayText: trimmed }
+  }
+  if (session.editingInputId === inputId) {
+    session.editingInputId = null
+  }
+  emitQueueSnapshot(session)
+  scheduleDrainIfIdle(session)
+  return { ok: true }
+}
+
+/** 原子重排主进程托管队列（并发新入队且不在 orderedInputIds 中的条目保留在末尾） */
+export function reorderQueuedInputs(
+  sessionId: string,
+  orderedInputIds: string[]
+): AcpQueueActionResult {
+  const session = sessions.get(sessionId)
+  if (!session) return { ok: false, reason: 'session_missing' }
+  if (session.queuedInputs.length <= 1) {
+    return { ok: true }
+  }
+  const byId = new Map<string, QueuedPromptEntry>()
+  for (const entry of session.queuedInputs) {
+    byId.set(entry.inputId, entry)
+  }
+  const reordered: QueuedPromptEntry[] = []
+  const seen = new Set<string>()
+  for (const id of orderedInputIds) {
+    if (seen.has(id)) continue
+    const entry = byId.get(id)
+    if (entry) {
+      reordered.push(entry)
+      seen.add(id)
+    }
+  }
+  for (const entry of session.queuedInputs) {
+    if (!seen.has(entry.inputId)) {
+      reordered.push(entry)
+    }
+  }
+  session.queuedInputs = reordered
+  emitQueueSnapshot(session)
+  scheduleDrainIfIdle(session)
+  return { ok: true }
+}
+
+/** 原子插队：立即发送指定排队项（若当前正在推理，则打断当前轮次并保留其余队列） */
+export async function promoteQueuedInput(
+  sessionId: string,
+  inputId: string
+): Promise<AcpQueueActionResult> {
+  const session = sessions.get(sessionId)
+  if (!session) return { ok: false, reason: 'session_missing' }
+  const runtime = agents.get(session.agentId)
+  const connection = runtime ? requireConnection(runtime) : null
+  if (!connection) return { ok: false, reason: 'session_missing' }
+
+  const idx = session.queuedInputs.findIndex((entry) => entry.inputId === inputId)
+  if (idx < 0) {
+    if (session.agentQueuedMeta.some((item) => item.inputId === inputId)) {
+      return { ok: false, reason: 'not_editable' }
+    }
+    return { ok: false, reason: 'not_found' }
+  }
+
+  const [target] = session.queuedInputs.splice(idx, 1)
+  if (session.editingInputId === inputId) {
+    session.editingInputId = null
+  }
+
+  if (session.prompting) {
+    if (session.pendingRestart) {
+      session.queuedInputs.unshift(session.pendingRestart)
+    }
+    target.item.disposition = 'preempted'
+    session.pendingRestart = target
+    emitQueueSnapshot(session)
+    try {
+      await connection.cancel({ sessionId })
+    } catch {
+      // 忽略：本轮可能已经结束
+    }
+    return { ok: true }
+  }
+
+  emitQueueSnapshot(session)
+  emitAcpEvent({
+    type: 'input-delivered',
+    sessionId,
+    inputId: target.inputId,
+    item: target.item
+  })
+  emitAcpEvent({
+    type: 'input-ack',
+    sessionId,
+    inputId: target.inputId,
+    disposition: 'started'
+  })
+  void startRun(session, connection, target.blocks, target.meta).catch((error) => {
+    console.warn('[acp] 插队启动失败:', error)
+  })
+  return { ok: true }
+}
+
+/** 设置或清除排队项的原地编辑锁；解锁后若空闲且队列非空则自动续跑 */
+export function setQueuedInputEditing(
+  sessionId: string,
+  inputId: string,
+  editing: boolean
+): AcpQueueActionResult {
+  const session = sessions.get(sessionId)
+  if (!session) return { ok: false, reason: 'session_missing' }
+
+  if (editing) {
+    const exists = session.queuedInputs.some((entry) => entry.inputId === inputId)
+    if (!exists) {
+      if (session.agentQueuedMeta.some((item) => item.inputId === inputId)) {
+        return { ok: false, reason: 'not_editable' }
+      }
+      return { ok: false, reason: 'not_found' }
+    }
+    session.editingInputId = inputId
+    emitQueueSnapshot(session)
+    return { ok: true }
+  }
+
+  if (session.editingInputId === inputId || !inputId) {
+    session.editingInputId = null
+    emitQueueSnapshot(session)
+    scheduleDrainIfIdle(session)
+  }
+  return { ok: true }
 }
 
 function textOfBlocks(blocks: AcpPromptBlock[]): string {

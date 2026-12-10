@@ -209,6 +209,11 @@
         @send="onSend"
         @cancel="onCancel"
         @withdraw="onWithdraw"
+        @remove-queued="onRemoveQueued"
+        @update-queued="onUpdateQueued"
+        @reorder-queued="onReorderQueued"
+        @promote-queued="onPromoteQueued"
+        @set-queued-editing="onSetQueuedEditing"
       />
     </template>
 
@@ -994,7 +999,14 @@ watch(loading, (value) => {
 
 watch(
   sessionId,
-  () => {
+  (_nextId, prevId) => {
+    if (prevId) {
+      const prevState = acpStore.sessions[prevId]
+      const editingItem = prevState?.queuedItems.find((q) => q.editing)
+      if (editingItem) {
+        acpStore.setQueuedInputEditing(prevId, editingItem.inputId, false).catch(() => undefined)
+      }
+    }
     viewEnteredAt.value = Date.now()
     stick.value = true
     showJump.value = false
@@ -1222,6 +1234,38 @@ function onWithdraw(): void {
   const current = session.value
   if (!current) return
   acpStore.withdrawInputs(current.sessionId).catch(() => undefined)
+}
+
+function onRemoveQueued(inputId: string): void {
+  const current = session.value
+  if (!current) return
+  acpStore.removeQueuedInput(current.sessionId, inputId).catch(() => undefined)
+}
+
+function onUpdateQueued(payload: { inputId: string; text: string }): void {
+  const current = session.value
+  if (!current) return
+  acpStore.updateQueuedInput(current.sessionId, payload.inputId, payload.text).catch(() => undefined)
+}
+
+function onReorderQueued(orderedInputIds: string[]): void {
+  const current = session.value
+  if (!current) return
+  acpStore.reorderQueuedInputs(current.sessionId, orderedInputIds).catch(() => undefined)
+}
+
+function onPromoteQueued(inputId: string): void {
+  const current = session.value
+  if (!current) return
+  acpStore.promoteQueuedInput(current.sessionId, inputId).catch(() => undefined)
+}
+
+function onSetQueuedEditing(payload: { inputId: string; editing: boolean }): void {
+  const current = session.value
+  if (!current) return
+  acpStore
+    .setQueuedInputEditing(current.sessionId, payload.inputId, payload.editing)
+    .catch(() => undefined)
 }
 
 function onCancel(): void {
