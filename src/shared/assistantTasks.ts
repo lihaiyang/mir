@@ -130,11 +130,22 @@ export type AssistantQueueState =
   | 'blocked'
   | 'none'
 
+export interface AssistantTaskRefs {
+  parentTaskId: string | null
+  childTaskIds: string[]
+  dependsOn: string[]
+  blockedBy: string[]
+  dependents: string[]
+  executorSessionId: string | null
+  worktreePath: string | null
+}
+
 export interface AssistantTaskView extends AssistantTask {
   checklistProgress: string
   queueState: AssistantQueueState
   queueText: string
   queueToken: string | null
+  refs: AssistantTaskRefs
   archived?: boolean
 }
 

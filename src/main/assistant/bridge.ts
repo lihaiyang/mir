@@ -19,7 +19,7 @@ import type { AssistantCommandRequest, AssistantCommandResult } from '../../shar
 import type { AssistantTaskStage } from '../../shared/assistantTasks'
 import type { ScheduleCreateInput, ScheduleKind, ScheduleUpdateInput } from '../../shared/schedules'
 import { getAcpConfig } from '../acp/config'
-import { searchChatItems } from '../acp/chatStore'
+import { loadChatItems, searchChatItems } from '../acp/chatStore'
 import { addAcpEventListener } from '../acp/events'
 import { readHarnessConfig } from '../acp/harnessConfig'
 import { classifyPermissionRisk, getPendingPermissions, respondPermission as settlePermission } from '../acp/handlers/permission'
@@ -30,7 +30,9 @@ import {
   getAgentMonitorSnapshot,
   getAgents as getAcpAgents,
   getHistory as getAcpHistory,
+  getSessionDetail,
   getState as getAcpState,
+  isSessionPrompting,
   retrySessionNow,
   sendPrompt as sendAcpPrompt
 } from '../acp/sessionManager'
@@ -99,9 +101,9 @@ import {
   initTaskCoordinator,
   listTasksForMcp,
   performUiTaskAction,
-  readAgentConversation,
   shutdownTaskCoordinator
 } from './taskCoordinator'
+import { sliceAgentConversationMessages, type ReadAgentPaginationOptions } from './readAgentSpill'
 import { TASK_STAGES, TASK_STATUSES, TaskStoreError } from './taskStore'
 import { createManagedWorktree, listManagedWorktrees, removeManagedWorktree } from './worktree'
 import {
@@ -955,13 +957,21 @@ const TOOLS: ToolDescriptor[] = [
   {
     name: 'mir_read_agent',
     description:
-      '只读查看任意 ACP 会话（含已关闭/冷会话的持久化记录）最近消息、运行状态（prompting）与挂起权限，用于收到 Worker 空闲通知后核查成果，绝不唤醒冷会话。',
+      '只读查看任意 ACP 会话（含已关闭/冷会话的持久化记录）最近消息、运行状态（prompting）、挂起权限及关联任务引用（refs.linkedTaskIds），支持 Inline & Spill 分页续读（beforeIndex 向前翻页、messageIndex 精确放大截断消息），绝不唤醒冷会话。',
     inputSchema: {
       type: 'object',
       properties: {
         sessionId: { type: 'string', description: '目标会话 ID' },
-        limit: { type: 'number', description: '返回最近消息条数，默认 20' },
-        maxChars: { type: 'number', description: '单条消息最大返回字符数，默认 8000，范围 200-50000' }
+        limit: { type: 'number', description: '返回消息条数，默认 20，范围 1-80' },
+        maxChars: { type: 'number', description: '单条消息最大返回字符数，默认 8000，范围 200-50000' },
+        beforeIndex: {
+          type: 'number',
+          description: '可选：0-based 消息索引上界，传入后向前翻页取 [max(0, beforeIndex - limit), beforeIndex)'
+        },
+        messageIndex: {
+          type: 'number',
+          description: '可选：指定单条消息的 0-based 索引精确放大读取，配合更大 maxChars 续读被截断的长输出'
+        }
       },
       required: ['sessionId']
     }
@@ -1351,6 +1361,56 @@ async function askAgentAndWait(sessionId: string, prompt: string): Promise<strin
   }
 
   return waitPromise
+}
+
+function findLinkedTaskIdsForSession(sessionId: string): string[] {
+  try {
+    const { store } = ensureTaskCoordinator()
+    const ids: string[] = []
+    const seen = new Set<string>()
+    for (const task of store.allTasks()) {
+      if (task.executorSessionId === sessionId && !seen.has(task.taskId)) {
+        seen.add(task.taskId)
+        ids.push(task.taskId)
+      }
+    }
+    for (const task of store.archivedTasks(200)) {
+      if (task.executorSessionId === sessionId && !seen.has(task.taskId)) {
+        seen.add(task.taskId)
+        ids.push(task.taskId)
+      }
+    }
+    return ids
+  } catch {
+    return []
+  }
+}
+
+function readAgentConversationWithSpill(sessionId: string, options: ReadAgentPaginationOptions = {}) {
+  const detail = getSessionDetail(sessionId)
+  const persisted = loadChatItems(sessionId)
+  const rawItems = persisted?.items ?? []
+  const { pagination, messages } = sliceAgentConversationMessages(rawItems, options)
+
+  const pendingPermissions = getPendingPermissions()
+    .filter((p) => p.sessionId === sessionId)
+    .map((p) => ({ requestId: p.requestId, title: p.toolCall.title, kind: p.toolCall.kind }))
+
+  return {
+    sessionId,
+    live: Boolean(detail && detail.status === 'active'),
+    status: detail?.status ?? (persisted ? 'persisted_only' : 'unknown'),
+    prompting: isSessionPrompting(sessionId),
+    agentId: detail?.agentId ?? persisted?.agentId,
+    cwd: detail?.cwd ?? persisted?.cwd,
+    pendingPermissions,
+    messageCount: rawItems.length,
+    pagination,
+    refs: {
+      linkedTaskIds: findLinkedTaskIdsForSession(sessionId)
+    },
+    messages
+  }
 }
 
 async function executeTool(name: string, args: Record<string, unknown>): Promise<{ text: string; isError?: boolean }> {
@@ -1887,7 +1947,12 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
         const sessionId = strArg(args, 'sessionId')
         if (!sessionId) return errText('缺少 sessionId')
         return okText(
-          readAgentConversation(sessionId, numArg(args, 'limit') ?? 20, numArg(args, 'maxChars'))
+          readAgentConversationWithSpill(sessionId, {
+            limit: numArg(args, 'limit'),
+            maxChars: numArg(args, 'maxChars'),
+            beforeIndex: numArg(args, 'beforeIndex'),
+            messageIndex: numArg(args, 'messageIndex')
+          })
         )
       }
 
