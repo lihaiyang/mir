@@ -246,8 +246,15 @@ export class SessionMcpRegistry {
   async init(servers: McpServer[] | undefined, cwd: string): Promise<void> {
     if (!servers || servers.length === 0) return
 
+    // 按原始配置顺序准备候选连接（仅 stdio 形态直接带 command/args），并发执行冷启动，
+    // 最后仍严格按原配置顺序登记连接与工具，避免破坏 prompt cache 的工具序列稳定性。
+    const tasks: Array<{
+      server: McpServer & { command: string }
+      conn: StdioMcpConnection
+      promise: Promise<McpToolDescriptor[]>
+    }> = []
+
     for (const server of servers) {
-      // ACP McpServer 联合类型里只有 stdio 形态直接带 command/args
       if (!('command' in server) || typeof server.command !== 'string' || !server.command.trim()) {
         continue
       }
@@ -265,64 +272,82 @@ export class SessionMcpRegistry {
         args: Array.isArray(server.args) ? server.args : [],
         env
       })
-      try {
-        const descriptors = await conn.connect(cwd)
-        this.connections.push(conn)
-        const serverSlug = sanitizeName(conn.serverName)
-        for (const desc of descriptors) {
-          if (!desc?.name) continue
-          const fullName = `mcp__${serverSlug}__${sanitizeName(desc.name)}`
-          const parameters: Record<string, unknown> =
-            desc.inputSchema && typeof desc.inputSchema === 'object'
-              ? desc.inputSchema
-              : { type: 'object', properties: {} }
-          const def: ToolDefinition = {
-            spec: {
-              name: fullName,
-              description: `[MCP ${conn.serverName}] ${desc.description || desc.name}`,
-              parameters
-            },
-            run: async (_call, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> => {
-              const title = `MCP: ${conn.serverName}/${desc.name}`
-              const allowanceKey = `mcp:${conn.serverName}`
-              if (ctx.mode === 'readonly') {
-                return {
-                  title: `MCP · ${server.name}/${desc.name}`,
-                  kind: 'other',
-                  text: '当前处于只读模式，禁止调用外部 MCP 工具。',
-                  isError: true
-                }
+      tasks.push({
+        server,
+        conn,
+        promise: conn.connect(cwd)
+      })
+    }
+
+    if (tasks.length === 0) return
+
+    const results = await Promise.allSettled(tasks.map((t) => t.promise))
+
+    for (let i = 0; i < results.length; i += 1) {
+      const outcome = results[i]
+      const { server, conn } = tasks[i]
+      if (outcome.status === 'rejected') {
+        const err = outcome.reason
+        process.stderr.write(
+          `[mir-harness] Failed to connect MCP "${server.name}": ${err instanceof Error ? err.message : String(err)}\n`
+        )
+        conn.dispose()
+        continue
+      }
+
+      const descriptors = outcome.value
+      this.connections.push(conn)
+      const serverSlug = sanitizeName(conn.serverName)
+      for (const desc of descriptors) {
+        if (!desc?.name) continue
+        const fullName = `mcp__${serverSlug}__${sanitizeName(desc.name)}`
+        const parameters: Record<string, unknown> =
+          desc.inputSchema && typeof desc.inputSchema === 'object'
+            ? desc.inputSchema
+            : { type: 'object', properties: {} }
+        const def: ToolDefinition = {
+          spec: {
+            name: fullName,
+            description: `[MCP ${conn.serverName}] ${desc.description || desc.name}`,
+            parameters
+          },
+          run: async (_call, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> => {
+            const title = `MCP: ${conn.serverName}/${desc.name}`
+            const allowanceKey = `mcp:${conn.serverName}`
+            if (ctx.mode === 'readonly') {
+              return {
+                title: `MCP · ${server.name}/${desc.name}`,
+                kind: 'other',
+                text: '当前处于只读模式，禁止调用外部 MCP 工具。',
+                isError: true
               }
-              if (ctx.mode === 'workspace' && !ctx.hasAllowance(allowanceKey)) {
-                const outcome = await ctx.requestPermission({
-                  title: `运行 MCP 工具 ${conn.serverName}/${desc.name}`,
-                  kind: 'fetch',
-                  rawInput: args
-                })
-                if (outcome === 'reject') {
-                  return { title, kind: 'fetch', text: '用户拒绝执行该 MCP 工具', isError: true }
-                }
-                if (outcome === 'allow_always') {
-                  ctx.rememberAllowance(allowanceKey)
-                }
+            }
+            if (ctx.mode === 'workspace' && !ctx.hasAllowance(allowanceKey)) {
+              const outcomePerm = await ctx.requestPermission({
+                title: `运行 MCP 工具 ${conn.serverName}/${desc.name}`,
+                kind: 'fetch',
+                rawInput: args
+              })
+              if (outcomePerm === 'reject') {
+                return { title, kind: 'fetch', text: '用户拒绝执行该 MCP 工具', isError: true }
               }
-              try {
-                return await conn.callTool(desc.name, args, ctx.signal)
-              } catch (err) {
-                return {
-                  title,
-                  kind: 'fetch',
-                  text: `MCP 工具执行失败：${err instanceof Error ? err.message : String(err)}`,
-                  isError: true
-                }
+              if (outcomePerm === 'allow_always') {
+                ctx.rememberAllowance(allowanceKey)
+              }
+            }
+            try {
+              return await conn.callTool(desc.name, args, ctx.signal)
+            } catch (err) {
+              return {
+                title,
+                kind: 'fetch',
+                text: `MCP 工具执行失败：${err instanceof Error ? err.message : String(err)}`,
+                isError: true
               }
             }
           }
-          this.tools.set(fullName, def)
         }
-      } catch (err) {
-        process.stderr.write(`[mir-harness] Failed to connect MCP "${server.name}": ${err instanceof Error ? err.message : String(err)}\n`)
-        conn.dispose()
+        this.tools.set(fullName, def)
       }
     }
   }

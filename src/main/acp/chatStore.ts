@@ -73,6 +73,24 @@ export function loadChatItems(sessionId: string): PersistedChatFile | null {
   }
 }
 
+/**
+ * 轻量判断指定会话是否存在非空本地聊天快照（`<userData>/acp-chats/<sessionId>.json`）。
+ * 仅做最小校验，避免为判断存在性而重复构造或序列化完整对象。
+ */
+export function hasNonEmptyChatSnapshot(sessionId: string): boolean {
+  const filePath = chatFilePath(sessionId)
+  if (!filePath || !existsSync(filePath)) return false
+  try {
+    const raw = readFileSync(filePath, 'utf-8')
+    if (!raw || raw.length < 16) return false
+    // 快速短路：若 JSON 中直接是 `"items":[]` 且无其他 items 字段，说明为空快照
+    const parsed = JSON.parse(raw) as { items?: unknown }
+    return Boolean(parsed && Array.isArray(parsed.items) && parsed.items.length > 0)
+  } catch {
+    return false
+  }
+}
+
 export function deleteChatItems(sessionId: string): void {
   const filePath = chatFilePath(sessionId)
   if (!filePath || !existsSync(filePath)) return

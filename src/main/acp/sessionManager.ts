@@ -51,7 +51,7 @@ import { getAcpConfig, getAgentConfig } from './config'
 import { getEnabledPluginMcpServers } from '../plugins'
 import { buildAugmentedPathEnv, getShellPath } from '../../shared/commandPath'
 import { recordTokenUsage } from './tokenStats'
-import { deleteChatItems } from './chatStore'
+import { deleteChatItems, hasNonEmptyChatSnapshot } from './chatStore'
 import { inferSessionRole, listHistory, patchHistory, reconcile, removeHistory, upsertHistory } from './history'
 import {
   generateSessionTitleWithLlm,
@@ -942,11 +942,34 @@ export async function loadSession(
 
   try {
     const mcpServers = await resolveSessionMcpServers(agentId, role, options?.extraMcpServers)
-    const response = await connection.loadSession({
-      sessionId,
-      cwd: workingDirectory,
-      mcpServers
-    })
+
+    // 性能优化：若 Agent 支持 session/resume 且本地 acp-chats/<sessionId>.json 已有非空快照，
+    // 优先走 resumeSession 跳过逐条 replayHistory()（Agent 侧仍会 seedEngineHistory 恢复完整模型上下文）；
+    // 若不支持、本地无快照或 resumeSession 失败，则自动降级走原有的 connection.loadSession(...)。
+    let response: SessionConfigSource
+    const canFastResume = Boolean(runtime.capabilities.resumeSession && hasNonEmptyChatSnapshot(sessionId))
+    if (canFastResume) {
+      try {
+        response = await connection.resumeSession({
+          sessionId,
+          cwd: workingDirectory,
+          mcpServers
+        })
+      } catch (resumeErr) {
+        console.warn(`[acp] fast resumeSession failed for ${sessionId}, falling back to loadSession:`, resumeErr)
+        response = await connection.loadSession({
+          sessionId,
+          cwd: workingDirectory,
+          mcpServers
+        })
+      }
+    } else {
+      response = await connection.loadSession({
+        sessionId,
+        cwd: workingDirectory,
+        mcpServers
+      })
+    }
 
     const current = sessions.get(sessionId)
     const target = current?.detail ?? detail
@@ -961,7 +984,7 @@ export async function loadSession(
 
     // 关键：模式 / 模型 / 推理强度必须随这次事件一起下发给渲染进程。
     // loadSession 之前登记的占位会话（detail.status === 'loading'）是空壳——它没有
-    // modes / configOptions（Agent 要等 session/load 返回才给），所以 header 上的
+    // modes / configOptions（Agent 要等 session/load 或 session/resume 返回才给），所以 header 上的
     // 三个下拉在回放期间一直是空的；只发 status/updatedAt 的话，渲染进程永远补不上。
     const patch: Partial<AcpSessionDetail> = { status: 'active', updatedAt: target.updatedAt }
     if (target.modes) patch.modes = target.modes
@@ -969,6 +992,7 @@ export async function loadSession(
     if (target.availableCommands) patch.availableCommands = target.availableCommands
     emitAcpEvent({ type: 'session-updated', sessionId, patch })
     upsertHistory(historyEntryFromDetail(target))
+    scheduleAgentMonitorBroadcast(false)
     return target
   } catch (error) {
     sessions.delete(sessionId)
@@ -2136,7 +2160,9 @@ export function applySessionUpdate(notification: SessionNotification): void {
 
   emitAcpEvent({ type: 'session-update', sessionId: notification.sessionId, update })
   if (monitorChanged) {
-    scheduleAgentMonitorBroadcast(monitorImmediate)
+    // 历史回放期间（status === 'loading'）抑制 immediate 同步广播，避免数百条 tool_call 回放引发 monitor 广播洪峰
+    const immediate = session.detail.status === 'loading' ? false : monitorImmediate
+    scheduleAgentMonitorBroadcast(immediate)
   }
 }
 

@@ -11,7 +11,7 @@
  * 3. `buildAugmentedPathEnv`：构造补全了常见 bin 目录的 PATH 字符串（不覆盖原有顺序，仅追加缺失目录）。
  */
 import { accessSync, constants, existsSync, readdirSync } from 'node:fs'
-import { execFileSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { homedir } from 'node:os'
 import { basename, delimiter, isAbsolute, join } from 'node:path'
 
@@ -19,16 +19,9 @@ const WIN_DEFAULT_PATHEXT = ['.EXE', '.CMD', '.BAT', '.COM']
 
 const PATH_MARKER = '__MIR_SHELL_PATH__'
 let cachedShellPath: string | null | undefined
+let shellPathWarmupPromise: Promise<string | undefined> | null = null
 
-/**
- * 在 macOS / Linux 下探测用户交互式登录 shell 的完整 PATH（读取 `.zprofile` + `.zshrc` / `.bash_profile` + `.bashrc`）。
- * 结果做进程内缓存（包含失败时），避免重复启动 shell；超时 2s 兜底，绝不卡死。
- * Windows 直接返回 undefined。
- */
-export function getShellPath(): string | undefined {
-  if (process.platform === 'win32') return undefined
-  if (cachedShellPath !== undefined) return cachedShellPath ?? undefined
-
+function buildShellPathCandidates(): Array<{ shell: string; args: string[] }> {
   const candidates: Array<{ shell: string; args: string[] }> = []
   const envShell = process.env.SHELL?.trim()
   const addShell = (sh: string): void => {
@@ -45,38 +38,89 @@ export function getShellPath(): string | undefined {
   for (const fallback of ['/bin/zsh', '/bin/bash', '/bin/sh']) {
     if (fallback !== envShell && existsSync(fallback)) addShell(fallback)
   }
+  return candidates
+}
 
-  for (const cand of candidates) {
-    try {
-      const stdout = execFileSync(cand.shell, cand.args, {
+function extractMarkedPath(stdout: string): string | undefined {
+  const lines = stdout.split(/\r?\n/)
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const idx = lines[i].indexOf(`${PATH_MARKER}=`)
+    if (idx >= 0) {
+      const extracted = lines[i].slice(idx + PATH_MARKER.length + 1).trim()
+      if (extracted) return extracted
+    }
+  }
+  return undefined
+}
+
+function probeShellPathAsync(shell: string, args: string[]): Promise<string | undefined> {
+  return new Promise((resolve) => {
+    execFile(
+      shell,
+      args,
+      {
         encoding: 'utf8',
         timeout: 2000,
-        stdio: ['ignore', 'pipe', 'ignore'],
         env: {
           ...process.env,
           // 避免部分 oh-my-zsh / p10k / prompt 插件在非 TTY 下交互卡住或等待自动更新
           DISABLE_AUTO_UPDATE: 'true',
           ZSH_DISABLE_COMPFIX: 'true'
         }
-      })
-      const lines = stdout.split(/\r?\n/)
-      for (let i = lines.length - 1; i >= 0; i -= 1) {
-        const idx = lines[i].indexOf(`${PATH_MARKER}=`)
-        if (idx >= 0) {
-          const extracted = lines[i].slice(idx + PATH_MARKER.length + 1).trim()
-          if (extracted) {
-            cachedShellPath = extracted
-            return extracted
-          }
+      },
+      (err, stdout) => {
+        if (err || typeof stdout !== 'string') {
+          resolve(undefined)
+          return
         }
+        resolve(extractMarkedPath(stdout))
       }
-    } catch {
-      // ignore and try next candidate or fallback to well-known dirs
-    }
-  }
+    )
+  })
+}
 
-  cachedShellPath = null
-  return undefined
+/**
+ * 异步预热用户交互式登录 shell 的完整 PATH（读取 `.zprofile` + `.zshrc` / `.bash_profile` + `.bashrc`）。
+ * 绝不阻塞主进程事件循环；多次调用复用同一个进行中的 Promise，探测完成后写入进程内缓存。
+ * Windows 直接返回 undefined。
+ */
+export function warmupShellPath(): Promise<string | undefined> {
+  if (process.platform === 'win32') return Promise.resolve(undefined)
+  if (cachedShellPath !== undefined) return Promise.resolve(cachedShellPath ?? undefined)
+  if (shellPathWarmupPromise) return shellPathWarmupPromise
+
+  shellPathWarmupPromise = (async () => {
+    const candidates = buildShellPathCandidates()
+    for (const cand of candidates) {
+      const extracted = await probeShellPathAsync(cand.shell, cand.args)
+      if (extracted) {
+        cachedShellPath = extracted
+        return extracted
+      }
+    }
+    cachedShellPath = null
+    return undefined
+  })().finally(() => {
+    shellPathWarmupPromise = null
+  })
+
+  return shellPathWarmupPromise
+}
+
+/**
+ * 同步获取用户 shell PATH（永不阻塞主进程）：
+ * - 若异步预热已完成并命中，直接返回缓存的完整 shell PATH；
+ * - 若尚未拿到异步结果，立即触发后台 `warmupShellPath()`，并快速返回 `process.env.PATH` 与 well-known bin 目录的合并结果；
+ * - Windows 直接返回 undefined。
+ */
+export function getShellPath(): string | undefined {
+  if (process.platform === 'win32') return undefined
+  if (cachedShellPath !== undefined) {
+    if (cachedShellPath) return cachedShellPath
+    return buildAugmentedPathEnv(process.env) || undefined
+  }
+  void warmupShellPath()
+  return buildAugmentedPathEnv(process.env) || undefined
 }
 
 /** 比较两个 semver / 版本目录名（如 v22.21.0 vs v24.11.1），降序排列 */

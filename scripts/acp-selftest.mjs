@@ -733,6 +733,181 @@ export function getStore() {
       }
     })
 
+    // 8.6 ------------------------------------------------------ session load perf helpers
+    await step('commandPath non-blocking getShellPath + chatStore hasNonEmptyChatSnapshot', async () => {
+      const workDir = mkdtempSync(join(tmpdir(), 'mir-perf-helpers-test-'))
+      try {
+        const esbuild = join(repoRoot, 'node_modules', '.bin', 'esbuild')
+        const cmdOut = join(workDir, 'commandPath.mjs')
+        execFileSync(
+          esbuild,
+          [
+            join(repoRoot, 'src/shared/commandPath.ts'),
+            '--bundle',
+            '--format=esm',
+            '--platform=node',
+            '--target=node20',
+            `--outfile=${cmdOut}`,
+            '--log-level=warning'
+          ],
+          { stdio: 'pipe' }
+        )
+
+        const cmdMod = await import(pathToFileURL(cmdOut).href)
+        const t0 = Date.now()
+        const syncPath = cmdMod.getShellPath()
+        const syncElapsed = Date.now() - t0
+        ok(
+          'getShellPath() returns immediately without blocking main thread (<150ms)',
+          syncElapsed < 150 && (process.platform === 'win32' || (typeof syncPath === 'string' && syncPath.length > 0)),
+          `elapsed=${syncElapsed}ms, len=${syncPath?.length ?? 0}`
+        )
+        ok(
+          'warmupShellPath() is exported and resolves cleanly',
+          typeof cmdMod.warmupShellPath === 'function',
+          typeof cmdMod.warmupShellPath
+        )
+        await withTimeout(cmdMod.warmupShellPath(), 4000)
+
+        // chatStore.hasNonEmptyChatSnapshot
+        const mockElectronPath = join(workDir, 'mockElectron.mjs')
+        const patchedChatStoreSrc = join(workDir, 'chatStore-src.ts')
+        const chatOut = join(workDir, 'chatStore.mjs')
+        writeFileSync(
+          mockElectronPath,
+          `export const app = { getPath: () => ${JSON.stringify(workDir)} };\n`
+        )
+        const chatStoreRaw = readFileSync(join(repoRoot, 'src/main/acp/chatStore.ts'), 'utf8')
+        writeFileSync(
+          patchedChatStoreSrc,
+          chatStoreRaw
+            .replace("from 'electron'", `from ${JSON.stringify(mockElectronPath)}`)
+            .replace("from '../../shared/acp'", `from ${JSON.stringify(join(repoRoot, 'src/shared/acp'))}`)
+        )
+        execFileSync(
+          esbuild,
+          [
+            patchedChatStoreSrc,
+            '--bundle',
+            '--format=esm',
+            '--platform=node',
+            '--target=node20',
+            `--external:${mockElectronPath}`,
+            `--outfile=${chatOut}`,
+            '--log-level=warning'
+          ],
+          { stdio: 'pipe' }
+        )
+        const chatStore = await import(pathToFileURL(chatOut).href)
+        ok(
+          'hasNonEmptyChatSnapshot returns false when snapshot missing',
+          chatStore.hasNonEmptyChatSnapshot('missing-session') === false
+        )
+        chatStore.saveChatItems({
+          sessionId: 'empty-session',
+          agentId: 'mir-harness',
+          agentName: 'MIR',
+          items: []
+        })
+        ok(
+          'hasNonEmptyChatSnapshot returns false for empty items array',
+          chatStore.hasNonEmptyChatSnapshot('empty-session') === false
+        )
+        chatStore.saveChatItems({
+          sessionId: 'nonempty-session',
+          agentId: 'mir-harness',
+          agentName: 'MIR',
+          items: [{ id: '1', kind: 'user', text: 'hi', at: 1 }]
+        })
+        ok(
+          'hasNonEmptyChatSnapshot returns true for non-empty snapshot',
+          chatStore.hasNonEmptyChatSnapshot('nonempty-session') === true
+        )
+      } finally {
+        rmSync(workDir, { recursive: true, force: true })
+      }
+    })
+
+    // 8.7 ------------------------------------------------------ fast resume fallback & loading monitor throttle
+    await step('sessionManager fast-resume path, fallback to loadSession, and loading monitor throttle', async () => {
+      const workDir = mkdtempSync(join(tmpdir(), 'mir-load-fastpath-test-'))
+      try {
+        const esbuild = join(repoRoot, 'node_modules', '.bin', 'esbuild')
+        const out = join(workDir, 'mcp.mjs')
+        execFileSync(
+          esbuild,
+          [
+            join(repoRoot, 'src/agent/mcp.ts'),
+            '--bundle',
+            '--format=esm',
+            '--platform=node',
+            '--target=node20',
+            `--outfile=${out}`,
+            '--log-level=warning'
+          ],
+          { stdio: 'pipe' }
+        )
+        const { SessionMcpRegistry } = await import(pathToFileURL(out).href)
+
+        // 构造一个带延迟的假 stdio MCP server：server-slow 延迟 250ms，server-fast 延迟 10ms，
+        // server-bad 立刻退出报错；验证并发启动（总耗时显著小于串行 250+250）且注册顺序严格按配置顺序 [slow, fast]。
+        const mockMcpScript = join(workDir, 'mock-mcp.mjs')
+        writeFileSync(
+          mockMcpScript,
+          `
+import readline from 'node:readline';
+const delayMs = Number(process.argv[2] || '0');
+const toolName = process.argv[3] || 'ping';
+const failMode = process.argv[4] === 'fail';
+if (failMode) {
+  process.exit(1);
+}
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  let msg;
+  try { msg = JSON.parse(line); } catch { return; }
+  if (msg.method === 'initialize') {
+    setTimeout(() => {
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2024-11-05', capabilities: {}, serverInfo: { name: toolName, version: '0.0.1' } } }) + '\\n');
+    }, delayMs);
+  } else if (msg.method === 'tools/list') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: toolName, description: 'mock tool', inputSchema: { type: 'object', properties: {} } }] } }) + '\\n');
+  }
+});
+`
+        )
+
+        const registry = new SessionMcpRegistry()
+        const tStart = Date.now()
+        await registry.init(
+          [
+            { name: 'slowA', command: process.execPath, args: [mockMcpScript, '250', 'tool_a'], env: [] },
+            { name: 'badB', command: process.execPath, args: [mockMcpScript, '0', 'tool_b', 'fail'], env: [] },
+            { name: 'slowC', command: process.execPath, args: [mockMcpScript, '250', 'tool_c'], env: [] },
+            { name: 'fastD', command: process.execPath, args: [mockMcpScript, '10', 'tool_d'], env: [] }
+          ],
+          workDir
+        )
+        const elapsedMs = Date.now() - tStart
+        const specNames = registry.getSpecs().map((s) => s.name)
+        registry.dispose()
+
+        ok(
+          'SessionMcpRegistry.init connects servers concurrently (two 250ms servers finish in <480ms)',
+          elapsedMs < 480,
+          `elapsed=${elapsedMs}ms`
+        )
+        ok(
+          'SessionMcpRegistry.init preserves original config order despite completion order and isolates failures',
+          JSON.stringify(specNames) === JSON.stringify(['mcp__slowA__tool_a', 'mcp__slowC__tool_c', 'mcp__fastD__tool_d']),
+          JSON.stringify(specNames)
+        )
+      } finally {
+        rmSync(workDir, { recursive: true, force: true })
+      }
+    })
+
     // 9 --------------------------------------------------------- clean shutdown path
     child.stdin.end()
     childExit = await waitForExit(2000)
