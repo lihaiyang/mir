@@ -60,7 +60,7 @@
     />
 
     <!-- ── Normal project mode: first-row TabBars ── -->
-    <template v-if="!selectedWebPage && !browserStore.active">
+    <template v-if="!selectedWebPage && !browserStore.active && !remoteStore.active && !activeGlobalViewId">
       <div class="tl-center">
         <div
           v-for="(pane, i) in firstRowPanes"
@@ -102,6 +102,8 @@ import { useProjectStore } from '../stores/projects'
 import { useTabStore, type TreeNode } from '../stores/tabs'
 import { useWebPageStore, standaloneNavBus } from '../stores/webPages'
 import { useBrowserStore } from '../stores/browser'
+import { useRemoteStore } from '../stores/remote'
+import { getActiveGlobalViewId } from '../plugins/registries'
 import { startDragShield } from '../utils/dragShield'
 import TabBar from './center/TabBar.vue'
 import Icon from './ui/Icon.vue'
@@ -112,6 +114,8 @@ const projectStore = useProjectStore()
 const tabStore = useTabStore()
 const webPageStore = useWebPageStore()
 const browserStore = useBrowserStore()
+const remoteStore = useRemoteStore()
+const activeGlobalViewId = computed(() => getActiveGlobalViewId())
 
 const activeProject = computed(() => projectStore.activeProject)
 const selectedWebPage = computed(() => {

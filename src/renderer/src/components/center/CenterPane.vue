@@ -62,8 +62,9 @@
     <!-- Remote session panel (independent left-pane project view) -->
     <div
       v-if="remoteStore.mounted"
-      v-show="remoteStore.active && !activeGlobalViewId"
+      v-show="isRemoteVisible"
       class="browser-panel-host"
+      :class="{ 'browser-panel-hidden': !isRemoteVisible }"
     >
       <RemotePanel />
     </div>
@@ -165,6 +166,9 @@ const tabStore = useTabStore()
 
 const activeGlobalViewId = computed(() => getActiveGlobalViewId())
 const mountedGlobalViews = computed(() => getMountedGlobalViews())
+const isRemoteVisible = computed(
+  () => remoteStore.active && !activeGlobalViewId.value && !browserStore.active && !selectedWebPage.value && !activeProject.value
+)
 
 function openMirAssistant(): void {
   activateView({ kind: 'mir' }, { userInitiated: true })
@@ -744,7 +748,7 @@ async function openFolder() {
 .project-pane-layer.project-pane-active {
   visibility: visible;
   pointer-events: auto;
-  z-index: 2;
+  z-index: 3;
 }
 .project-pane-layer.project-pane-hidden {
   visibility: hidden;
@@ -767,7 +771,7 @@ async function openFolder() {
   inset: 0;
   visibility: visible;
   pointer-events: auto;
-  z-index: 2;
+  z-index: 3;
 }
 .welcome-actions {
   display: flex;
@@ -792,7 +796,7 @@ async function openFolder() {
   flex-direction: column;
   visibility: visible;
   pointer-events: auto;
-  z-index: 2;
+  z-index: 3;
 }
 /* visibility:hidden instead of display:none — preserves webview compositor state */
 .standalone-hidden {
