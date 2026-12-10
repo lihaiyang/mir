@@ -16,6 +16,8 @@ import {
   DEFAULT_REMOTE_CONFIG,
   type FeishuBotConfigInput,
   type FeishuBotStatusView,
+  type FeishuOAuthQrInput,
+  type FeishuOAuthQrStartResult,
   type QqBotStatusView,
   type RemoteConfig,
   type RemoteEvent,
@@ -261,6 +263,9 @@ const feishuBot = new FeishuBotService({
   },
   onInboundMessage: async (msg) => {
     await handleFeishuInbound(msg)
+  },
+  onOAuthResult: (result) => {
+    emitRemoteEvent({ type: 'feishu-oauth-result', result })
   }
 })
 
@@ -872,6 +877,14 @@ export function stopFeishuBot(): FeishuBotStatusView {
 
 export function clearFeishuBotConfig(): Promise<FeishuBotStatusView> {
   return feishuBot.clearConfig()
+}
+
+export function startFeishuOAuthQr(input?: FeishuOAuthQrInput): Promise<FeishuOAuthQrStartResult> {
+  return feishuBot.startOAuthQr(input)
+}
+
+export function cancelFeishuOAuthQr(): void {
+  feishuBot.cancelOAuthQr()
 }
 
 export function startWechatClawQrLogin(options?: {
