@@ -10,6 +10,7 @@ import type {
   PluginMarketSource,
   PluginVersionEntry
 } from '@shared/plugins'
+import type { DocumentPreviewResult } from '@shared/docPreview'
 import type { SearchMatch } from '../main/search'
 import type { UpdaterEvent } from '../main/updater'
 import type {
@@ -72,8 +73,6 @@ import type {
   ScheduleWebhookInfo
 } from '@shared/schedules'
 import type { ListPathMentionsParams, PathMentionEntry } from '../main/pathMention'
-import type { DocumentPreviewResult } from '../main/docPreview'
-
 
 contextBridge.exposeInMainWorld('electronAPI', {
   // Store

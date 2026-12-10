@@ -1,7 +1,7 @@
 /**
  * Single source of truth for "which file formats can be previewed in a tab",
- * which preview strategy each format uses, and which MIME type the `mir-file://`
- * protocol must serve it with.
+ * which preview strategy each format uses, and which MIME type the preview
+ * protocol (`mir-doc://`) must serve it with.
  *
  * Why this file exists: the whitelist used to be duplicated in three places
  * (main/docPreview.ts, renderer/src/utils/docPreview.ts and renderer/env.d.ts)
@@ -93,7 +93,40 @@ export function isPreviewableDocument(filePath: string): boolean {
   return getDocumentPreviewKind(filePath) !== null
 }
 
-/** MIME type the `mir-file://` handler must pin for this path (null = passthrough). */
+/**
+ * HTML is the only previewable format that is *also* edited as source, so both
+ * tab components need this decision — it lives here to keep one implementation.
+ */
+export function isHtmlDocument(filePath: string): boolean {
+  return getDocumentPreviewKind(filePath || '') === 'html'
+}
+
+/**
+ * Result of the `fs:previewDocument` IPC call.
+ *
+ * Declared here (not duplicated in `renderer/env.d.ts` and `main/docPreview.ts`)
+ * so the main process, the preload bridge and the renderer cannot drift apart.
+ */
+export interface DocumentPreviewResult {
+  /** Absent only when the format is not previewable at all (error branch). */
+  kind?: PreviewDocumentKind
+  filePath: string
+  /**
+   * Frame-served URL for `kind: 'pdf'` — kept for backwards compatibility with
+   * older renderer builds / restored tabs. Mirrors `previewUrl`.
+   */
+  pdfUrl?: string
+  /** Frame-served URL for previews rendered inside an <iframe> (pdf / html). */
+  previewUrl?: string
+  /** Converted HTML for docx / doc — never used for html (would be XSS) */
+  html?: string
+  /** Non-fatal conversion messages (e.g. mammoth warnings) */
+  warnings?: string[]
+  /** When preview generation fails or platform is unsupported */
+  error?: string
+}
+
+/** MIME type the preview protocol handler must pin for this path (null = passthrough). */
 export function getPreviewMimeType(filePath: string): string | null {
   const ext = getPreviewExtension(filePath)
   if (!ext) return null
@@ -108,8 +141,9 @@ export function shouldServeInline(filePath: string): boolean {
 
 /**
  * Formats that are rendered as a live document inside an <iframe> served over
- * the `mir-file://` protocol, as opposed to being converted to an HTML string
- * and injected with `v-html`.
+ * the preview protocol, as opposed to being converted to an HTML string and
+ * injected with `v-html`. Used by `loadDocumentPreview()` to decide whether to
+ * mint a root token and hand back a frame URL.
  */
 export function isFramePreviewKind(kind: PreviewDocumentKind | null): boolean {
   return kind === 'pdf' || kind === 'html'

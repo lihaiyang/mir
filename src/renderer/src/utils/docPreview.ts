@@ -10,9 +10,7 @@ export type { PreviewDocumentKind } from '@shared/docPreview'
 export {
   PREVIEW_DOC_KIND_MAP,
   getDocumentPreviewKind,
+  isHtmlDocument,
   isPreviewableDocument,
   isFramePreviewKind
 } from '@shared/docPreview'
-
-/** @deprecated Use `getDocumentPreviewKind` from `@shared/docPreview`. */
-export { getDocumentPreviewKind as getPreviewDocKind } from '@shared/docPreview'

@@ -35,7 +35,7 @@ import { useFileMetaStore } from '../../stores/fileMeta'
 import type { Tab } from '../../stores/tabs'
 import { acquireModel, releaseModel } from '../../utils/monacoModels'
 import { ensureMirMonacoThemes, getMonacoThemeName } from '../../utils/monacoTheme'
-import { isPreviewableDocument } from '../../utils/docPreview'
+import { isHtmlDocument, isPreviewableDocument } from '../../utils/docPreview'
 import MarkdownPreview from './MarkdownPreview.vue'
 import DocumentPreview from './DocumentPreview.vue'
 
@@ -55,7 +55,7 @@ const previewContent = ref('')
 const showPreview = ref(true)
 
 const isDocPreview = computed(() => isPreviewableDocument(currentFilePath.value || '') && !isHtml.value)
-const isHtml = computed(() => isHtmlPath(currentFilePath.value || ''))
+const isHtml = computed(() => isHtmlDocument(currentFilePath.value || ''))
 const isMarkdown = computed(() => {
   const fp = currentFilePath.value || ''
   return fp.endsWith('.md') || fp.endsWith('.markdown') || fp.endsWith('.mdx')
@@ -67,12 +67,6 @@ const togglePreviewTitle = computed(() => {
   }
   return showPreview.value ? t('editor.hidePreview') : t('editor.showPreview')
 })
-
-/** HTML documents are edited as source with a live preview pane next to it. */
-function isHtmlPath(fp: string): boolean {
-  const lower = (fp || '').toLowerCase()
-  return lower.endsWith('.html') || lower.endsWith('.htm')
-}
 
 let editor: monaco.editor.IStandaloneCodeEditor | null = null
 let model: monaco.editor.ITextModel | null = null
@@ -104,7 +98,7 @@ onMounted(async () => {
   const active = props.tab.editorActiveFile || null
   if (saved.length > 0) {
     const fp = active || saved[0]
-    if (isPreviewableDocument(fp) && !isHtmlPath(fp)) {
+    if (isPreviewableDocument(fp) && !isHtmlDocument(fp)) {
       currentFilePath.value = fp
       initialized = true
     } else {
@@ -167,7 +161,10 @@ function initMonaco(fp: string, content: string) {
   cleanContent = model.getValue()
 
   // Initialize preview content for markdown files
-  showPreview.value = isHtml.value ? true : settingsStore.settings.markdownPreview !== false
+  // NOTE: decide from `fp` (the argument) — `currentFilePath` is assigned only
+  // after this call in onMounted()/openFile(), so reading the ref here made HTML
+  // fall back to settings.markdownPreview and lose its default-on preview.
+  showPreview.value = isHtmlDocument(fp) ? true : settingsStore.settings.markdownPreview !== false
   if (isMarkdown.value && showPreview.value) {
     previewContent.value = cleanContent
   }
@@ -308,7 +305,7 @@ function detectLanguage(fp: string): string {
 
 async function openFile(fp: string) {
   if (!initialized) return
-  if (isPreviewableDocument(fp) && !isHtmlPath(fp)) {
+  if (isPreviewableDocument(fp) && !isHtmlDocument(fp)) {
     if (editor) {
       resizeObs?.disconnect()
       resizeObs = null

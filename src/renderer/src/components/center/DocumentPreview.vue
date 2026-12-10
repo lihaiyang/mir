@@ -63,7 +63,7 @@
     </div>
 
     <!--
-      Live HTML is served over mir-file:// in a sandboxed iframe — never via
+      Live HTML is served over mir-doc:// in a sandboxed iframe — never via
       v-html (sanitizeTextutilHtml only strips <script>/<iframe>, so inline
       onclick handlers would survive). `allow-scripts` is the ONLY capability
       granted: pairing it with `allow-same-origin` would let the document keep
@@ -153,7 +153,7 @@ async function loadPreview() {
     if (res.kind === 'pdf') {
       pdfUrl.value = res.pdfUrl ?? res.previewUrl ?? ''
     } else if (res.kind === 'html') {
-      // Served over mir-file:// and rendered in a sandboxed iframe.
+      // Served over mir-doc:// and rendered in a sandboxed iframe.
       previewUrl.value = res.previewUrl ?? ''
     } else {
       htmlContent.value = res.html ?? ''

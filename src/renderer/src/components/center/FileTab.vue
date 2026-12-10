@@ -31,7 +31,7 @@ import { useFileMetaStore } from '../../stores/fileMeta'
 import type { Tab } from '../../stores/tabs'
 import { acquireModel, releaseModel } from '../../utils/monacoModels'
 import { ensureMirMonacoThemes, getMonacoThemeName } from '../../utils/monacoTheme'
-import { isPreviewableDocument } from '../../utils/docPreview'
+import { isHtmlDocument, isPreviewableDocument } from '../../utils/docPreview'
 import MarkdownPreview from './MarkdownPreview.vue'
 import DocumentPreview from './DocumentPreview.vue'
 
@@ -52,7 +52,7 @@ const filePath = props.tab.filePath || ''
 const fileName = filePath.split('/').pop() || filePath
 const isDocPreview = computed(() => isPreviewableDocument(filePath) && !isHtml.value)
 const isMarkdown = computed(() => filePath.endsWith('.md') || filePath.endsWith('.markdown') || filePath.endsWith('.mdx'))
-const isHtml = computed(() => isHtmlPath(filePath))
+const isHtml = computed(() => isHtmlDocument(filePath))
 const hasSplitPreview = computed(() => (isMarkdown.value || isHtml.value) && showPreview.value)
 const togglePreviewTitle = computed(() => {
   if (isHtml.value) {
@@ -233,12 +233,6 @@ function toggleWordWrap() {
   const next: 'off' | 'on' = currentWordWrap === 'off' ? 'on' : 'off'
   currentWordWrap = next
   editor.updateOptions({ wordWrap: next })
-}
-
-/** HTML documents are edited as source with a live preview pane next to it. */
-function isHtmlPath(fp: string): boolean {
-  const lower = (fp || '').toLowerCase()
-  return lower.endsWith('.html') || lower.endsWith('.htm')
 }
 
 function detectLanguage(fp: string): string {

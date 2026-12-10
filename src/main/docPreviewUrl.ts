@@ -1,30 +1,34 @@
 /**
- * Pure (Electron-free) URL helpers for the `mir-file://` preview protocol.
+ * URL + filesystem helpers for the document-preview protocol.
  *
- * Split out from `docPreview.ts` on purpose: this module only depends on
- * `node:path` + `Buffer`, so `scripts/doc-preview-selftest.mjs` can import it
- * directly and exercise the URL formatting and the path-traversal guard without
- * booting Electron.
+ * Split out from `docPreview.ts` so `scripts/doc-preview-selftest.mjs` can import
+ * it directly (no Electron) and exercise URL formatting, token lookup, path
+ * arithmetic, `realpath` symlink containment and every rejection branch.
  *
- * URL shape: `mir-file://local/__vdoc/<base64url(dir)>/<relative...>`
+ * URL shape: `mir-doc://local/__vdoc/<token>/<relative...>`
  *
- * Why not the old `?path=<abs>` query form: relative references inside the
- * document (`<link href="style.css">`, `<img src="img/pic.png">`) are resolved
- * by the URL parser *against the pathname* and the query string is dropped — so
- * `/style.css` arrived with no way to know which directory it came from and
- * every asset 404'd. Encoding the containing directory as the first path segment
- * keeps the whole relative tree reachable.
+ * The scheme is separate from `mir-file` on purpose (see DOC_PREVIEW_SCHEME)
+ * and the `<token>` is a main-process-minted capability identifying the one
+ * directory that may be served — the caller can no longer pick the root.
  */
 
-import { basename, dirname, isAbsolute, relative, resolve } from 'path'
+import { promises as fsp } from 'fs'
+import { basename, isAbsolute, relative, resolve } from 'path'
 
+/**
+ * Dedicated scheme for document previews.
+ *
+ * Note there is no `corsEnabled`: `mir-file` (the plugin scheme family) had it
+ * enabled, which made responses readable by `fetch()` from *any* origin — a
+ * sandboxed HTML preview frame (opaque origin) could read the body. Sub-resource
+ * loads (relative CSS/IMG) are same-origin and unaffected by CORS.
+ */
 export const DOC_PREVIEW_SCHEME = {
-  scheme: 'mir-file',
+  scheme: 'mir-doc',
   privileges: {
     standard: true,
     secure: true,
     supportFetchAPI: true,
-    corsEnabled: true,
     stream: true
   }
 } as const
@@ -32,28 +36,13 @@ export const DOC_PREVIEW_SCHEME = {
 /** First path segment that marks a virtual-document URL. */
 export const VDOC_URL_PREFIX = '/__vdoc/'
 
-export function toBase64Url(value: string): string {
-  return Buffer.from(value, 'utf8')
-    .toString('base64')
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_')
-    .replace(/=+$/, '')
-}
-
-export function fromBase64Url(value: string): string {
-  const normalized = value.replace(/-/g, '+').replace(/_/g, '/')
-  const padding = normalized.length % 4 === 0 ? '' : '='.repeat(4 - (normalized.length % 4))
-  return Buffer.from(normalized + padding, 'base64').toString('utf8')
-}
-
 /**
  * Build the frame-served URL for a previewable document. PDF and HTML share this
  * so relative asset resolution behaves identically for both.
  */
-export function buildFilePreviewUrl(filePath: string): string {
-  const encodedDir = toBase64Url(dirname(filePath))
+export function buildFilePreviewUrl(token: string, filePath: string): string {
   const fileName = encodeURIComponent(basename(filePath) || 'document')
-  return `${DOC_PREVIEW_SCHEME.scheme}://local${VDOC_URL_PREFIX}${encodedDir}/${fileName}`
+  return `${DOC_PREVIEW_SCHEME.scheme}://local${VDOC_URL_PREFIX}${token}/${fileName}`
 }
 
 export type VirtualDocResolution =
@@ -61,18 +50,25 @@ export type VirtualDocResolution =
   | { ok: false; status: number; message: string }
 
 /**
- * Decode `/__vdoc/<base64url(dir)>/<relative...>` back to an absolute path and
- * enforce that the result stays inside the decoded directory.
+ * Parse `__vdoc/<token>/<relative...>`, resolve it against the token's directory
+ * and reject anything that escapes it.
  *
- * Note: Chromium/WHATWG URL parsing already collapses *plain* `..` segments
- * before the handler sees them, so a plain `../../etc/passwd` never reaches here
- * (it leaves the prefix and is rejected as an unknown path). Percent-encoded
- * dots (`..%2f`) are NOT collapsed and land here — that is the case this guard
- * exists for.
+ * Rejections: missing prefix / malformed token / NUL bytes → 400;
+ * unknown or expired token → 403; `..`/absolute escape or a symlink whose real
+ * target lands outside the root → 403; non-existent file → 404.
+ *
+ * Two independent checks are applied to the *filesystem* path, because the token
+ * only proves the directory is allowed — not that the path below it is:
+ *   1. `relative(root, resolve(root, rel))` must not start with `..`;
+ *   2. `realpath(target)` must still be inside `realpath(root)` (defeats
+ *      symlinks pointing at /etc, /Users, etc.).
  */
-export function resolveVirtualDocTarget(pathname: string): VirtualDocResolution {
+export async function resolveVirtualDocTarget(
+  pathname: string,
+  lookupRoot: (token: string) => string | null
+): Promise<VirtualDocResolution> {
   if (!pathname.startsWith(VDOC_URL_PREFIX)) {
-    return { ok: false, status: 400, message: 'Malformed preview URL' }
+    return { ok: false, status: 404, message: 'File not found' }
   }
   const rest = pathname.slice(VDOC_URL_PREFIX.length)
   const separator = rest.indexOf('/')
@@ -80,31 +76,51 @@ export function resolveVirtualDocTarget(pathname: string): VirtualDocResolution 
     return { ok: false, status: 400, message: 'Malformed preview URL' }
   }
 
-  let rootDir: string
+  const token = rest.slice(0, separator)
   let relativePath: string
   try {
-    rootDir = fromBase64Url(rest.slice(0, separator))
     relativePath = decodeURIComponent(rest.slice(separator + 1))
   } catch {
     return { ok: false, status: 400, message: 'Malformed preview URL' }
   }
-
-  if (!rootDir || !relativePath) {
+  if (!token || !relativePath) {
     return { ok: false, status: 400, message: 'Malformed preview URL' }
   }
   // NUL bytes would truncate the path at the OS layer.
-  if (rootDir.includes('\0') || relativePath.includes('\0')) {
+  if (token.includes('\0') || relativePath.includes('\0')) {
     return { ok: false, status: 400, message: 'Malformed preview URL' }
   }
 
-  const baseDir = resolve(rootDir)
-  const target = resolve(baseDir, relativePath)
-  // Traversal guard: `../../../../etc/passwd` resolves outside baseDir and
-  // `relative()` then hands back a `..`-prefixed (or absolute) path.
-  const rel = relative(baseDir, target)
-  if (rel.startsWith('..') || isAbsolute(rel)) {
+  const rootDir = lookupRoot(token)
+  if (!rootDir) {
+    // Unknown / expired token: indistinguishable from a traversal attempt.
     return { ok: false, status: 403, message: 'Forbidden' }
   }
 
-  return { ok: true, filePath: target }
+  let realRoot: string
+  try {
+    realRoot = await fsp.realpath(resolve(rootDir))
+  } catch {
+    return { ok: false, status: 403, message: 'Forbidden' }
+  }
+
+  const target = resolve(realRoot, relativePath)
+  const lexicalRel = relative(realRoot, target)
+  if (lexicalRel.startsWith('..') || isAbsolute(lexicalRel)) {
+    return { ok: false, status: 403, message: 'Forbidden' }
+  }
+
+  let realTarget: string
+  try {
+    realTarget = await fsp.realpath(target)
+  } catch {
+    return { ok: false, status: 404, message: 'File not found' }
+  }
+  const realRel = relative(realRoot, realTarget)
+  if (realRel.startsWith('..') || isAbsolute(realRel)) {
+    // Path is lexically inside the root but a symlink points outside it.
+    return { ok: false, status: 403, message: 'Forbidden' }
+  }
+
+  return { ok: true, filePath: realTarget }
 }

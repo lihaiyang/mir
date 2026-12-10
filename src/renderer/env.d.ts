@@ -326,18 +326,8 @@ interface PathMentionEntry {
   kind: 'directory' | 'file'
 }
 
-interface DocumentPreviewResult {
-  kind?: import('@shared/docPreview').PreviewDocumentKind
-  filePath: string
-  /** Frame-served URL for pdf (legacy field, kept for backwards compatibility) */
-  pdfUrl?: string
-  /** Frame-served URL for previews rendered inside an <iframe> (html) */
-  previewUrl?: string
-  /** Converted HTML for docx / doc — never used for html (XSS) */
-  html?: string
-  warnings?: string[]
-  error?: string
-}
+// Single declaration lives in @shared/docPreview (main + preload + renderer).
+type DocumentPreviewResult = import('@shared/docPreview').DocumentPreviewResult
 
 interface PluginManifest {
   id: string

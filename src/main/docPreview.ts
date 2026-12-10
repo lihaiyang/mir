@@ -1,6 +1,6 @@
 import * as fs from 'fs'
 import { execFile } from 'child_process'
-import { extname } from 'path'
+import { dirname, extname } from 'path'
 import { promisify } from 'util'
 import { protocol, net } from 'electron'
 import { pathToFileURL } from 'url'
@@ -8,81 +8,58 @@ import mammoth from 'mammoth'
 import {
   getDocumentPreviewKind,
   getPreviewMimeType,
+  isFramePreviewKind,
   shouldServeInline
 } from '@shared/docPreview'
-import type { PreviewDocumentKind } from '@shared/docPreview'
+import type { DocumentPreviewResult, PreviewDocumentKind } from '@shared/docPreview'
 import {
   DOC_PREVIEW_SCHEME,
-  VDOC_URL_PREFIX,
   buildFilePreviewUrl,
   resolveVirtualDocTarget
 } from './docPreviewUrl'
+import { issueDocRootToken, lookupDocRootToken } from './docPreviewTokens'
 
 const execFileAsync = promisify(execFile)
 
-export type { PreviewDocumentKind }
+export type { DocumentPreviewResult, PreviewDocumentKind }
 export { getDocumentPreviewKind, isPreviewableDocument } from '@shared/docPreview'
 export { DOC_PREVIEW_SCHEME, buildFilePreviewUrl } from './docPreviewUrl'
+export { clearDocRootTokens } from './docPreviewTokens'
 
-export interface DocumentPreviewResult {
-  /** Absent only when the format is not previewable at all (error branch). */
-  kind?: PreviewDocumentKind
-  filePath: string
-  /**
-   * Frame-served URL for `kind: 'pdf'` — kept for backwards compatibility with
-   * older renderer builds / restored tabs. See also `previewUrl`.
-   */
-  pdfUrl?: string
-  /** Frame-served URL for previews rendered inside an <iframe> (html). */
-  previewUrl?: string
-  /** For docx / doc: converted HTML string (never used for html — would be XSS) */
-  html?: string
-  /** Non-fatal conversion messages (e.g. mammoth warnings) */
-  warnings?: string[]
-  /** When preview generation fails or platform is unsupported */
-  error?: string
-}
-
-let schemeRegistered = false
 let protocolRegistered = false
 
-export function registerDocPreviewScheme(): void {
-  if (schemeRegistered) return
-  schemeRegistered = true
-  protocol.registerSchemesAsPrivileged([DOC_PREVIEW_SCHEME])
+/**
+ * Electron-free helper used by the selftest: turn a previewable file into the
+ * frame URL that `DocumentPreview.vue` will load, minting a root token for its
+ * directory (the only place a token is ever issued).
+ */
+export function previewUrlForFile(filePath: string): string {
+  return buildFilePreviewUrl(issueDocRootToken(dirname(filePath)), filePath)
 }
 
 export function registerDocPreviewProtocol(): void {
   if (protocolRegistered) return
   protocolRegistered = true
+  // The scheme itself is registered (once, app-wide) by
+  // `protocol.registerSchemesAsPrivileged([PLUGIN_SCHEME, DOC_PREVIEW_SCHEME])`
+  // in index.ts — calling registerSchemesAsPrivileged again here would replace
+  // that array and silently drop the plugin scheme.
   protocol.handle(DOC_PREVIEW_SCHEME.scheme, async (request) => {
     try {
       const url = new URL(request.url)
-      let filePath: string | null = null
-
-      if (url.pathname.startsWith(VDOC_URL_PREFIX)) {
-        const resolved = resolveVirtualDocTarget(url.pathname)
-        if (!resolved.ok) {
-          return new Response(resolved.message, { status: resolved.status })
-        }
-        filePath = resolved.filePath
-      } else {
-        // Legacy form (`mir-file://local/<name>?path=<urlencoded abs>`) — kept
-        // only so tabs restored from older builds keep working. The `path`
-        // parameter is mandatory here: falling back to the raw pathname let any
-        // document on this origin read arbitrary absolute paths
-        // (`mir-file://local/etc/passwd`), because URL normalisation strips the
-        // `/__vdoc/...` prefix from a plain `../..` traversal.
-        filePath = url.searchParams.get('path')
+      // Only `__vdoc/<token>/<relative>` is served. There is deliberately no
+      // `?path=<absolute>` form: accepting a caller-supplied absolute path let
+      // any document on this origin read the whole filesystem.
+      const resolved = await resolveVirtualDocTarget(url.pathname, lookupDocRootToken)
+      if (!resolved.ok) {
+        return new Response(resolved.message, { status: resolved.status })
       }
-
-      if (!filePath || !fs.existsSync(filePath)) {
-        return new Response('File not found', { status: 404 })
-      }
+      const filePath = resolved.filePath
       const stat = await fs.promises.stat(filePath)
       if (!stat.isFile()) {
         return new Response('Not a file', { status: 400 })
       }
+
       const ext = extname(filePath).toLowerCase()
       const fileUrl = pathToFileURL(filePath).href
       const rangeHeader = request.headers.get('range')
@@ -152,23 +129,13 @@ export async function loadDocumentPreview(filePath: string): Promise<DocumentPre
     }
   }
 
-  if (kind === 'pdf') {
-    return {
-      kind: 'pdf',
-      filePath,
-      pdfUrl: buildFilePreviewUrl(filePath)
-    }
-  }
-
-  if (kind === 'html') {
-    // Served over mir-file:// inside a sandboxed iframe — never `v-html`
-    // (sanitizeTextutilHtml only strips <script>/<iframe>, so inline
-    // `onclick=` handlers would survive and execute).
-    return {
-      kind: 'html',
-      filePath,
-      previewUrl: buildFilePreviewUrl(filePath)
-    }
+  if (isFramePreviewKind(kind)) {
+    // pdf + html are served as live documents; a root token is minted only here,
+    // after the file was confirmed to exist and to be previewable.
+    const previewUrl = previewUrlForFile(filePath)
+    return kind === 'pdf'
+      ? { kind, filePath, pdfUrl: previewUrl, previewUrl }
+      : { kind, filePath, previewUrl }
   }
 
   if (kind === 'docx') {

@@ -5,11 +5,13 @@
  * 覆盖范围（不启动 Electron，纯 Node）：
  *   1. src/shared/docPreview.ts —— 可预览扩展名白名单、显式 MIME 表、
  *      inline 处置策略（主进程与渲染层共用同一份，杜绝三份 copies 漂移）。
- *   2. src/main/docPreviewUrl.ts —— `mir-file://local/__vdoc/<base64url(dir)>/<rel>`
- *      虚拟前缀 URL 的构造与还原，以及**路径穿越拦截**（403 / 400）。
- *   3. 夹具：把多资源 HTML（相对 style.css / logo.svg / img/pic.png）、内联样式
- *      HTML、会改 DOM 的脚本页、尝试 `parent.document` 逃逸的攻击页、最小 PDF
- *      落到 FIXTURE_DIR，供 CDP 端到端验证复用。
+ *   2. src/main/docPreviewTokens.ts —— 预览根目录 capability token 的签发/复用/
+ *      过期/伪造/清理（token 是唯一权限边界，目录不再由调用方指定）。
+ *   3. src/main/docPreviewUrl.ts —— `mir-doc://local/__vdoc/<token>/<rel>` URL 构造，
+ *      以及**路径穿越 + realpath symlink 逃逸拦截**（403 / 400 / 404）。
+ *   4. 夹具：把多资源 HTML（相对 style.css / logo.svg / img/pic.png）、内联样式
+ *      HTML、会改 DOM 的脚本页、尝试 `parent.document` 逃逸的攻击页、最小 PDF /
+ *      DOCX 落到 FIXTURE_DIR，供 CDP 端到端验证复用。
  *
  * 运行：npm run doc-preview:selftest
  * 夹具目录默认 /tmp/html-preview-test，可用 MIR_DOC_PREVIEW_FIXTURES 覆盖。
@@ -18,7 +20,18 @@
  * 无法在纯 Node 里断言，由 CDP 端到端脚本（见报告）覆盖；本脚本负责把最容易
  * 悄悄退化的纯逻辑部分钉死。
  */
-import { mkdirSync, writeFileSync, existsSync, statSync, readFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync
+} from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { deflateSync } from 'node:zlib'
 import {
@@ -31,15 +44,23 @@ import {
   shouldServeInline
 } from '../src/shared/docPreview.ts'
 import {
+  DOC_PREVIEW_SCHEME,
   VDOC_URL_PREFIX,
   buildFilePreviewUrl,
-  fromBase64Url,
-  resolveVirtualDocTarget,
-  toBase64Url
+  resolveVirtualDocTarget
 } from '../src/main/docPreviewUrl.ts'
+import {
+  clearDocRootTokens,
+  docRootTokenCount,
+  issueDocRootToken,
+  lookupDocRootToken
+} from '../src/main/docPreviewTokens.ts'
 
 let passed = 0
 const failures = []
+// resolveVirtualDocTarget() is async (it realpaths the target), so its cases are
+// collected here and awaited after the synchronous suite has run.
+const asyncChecks = []
 
 function check(name, fn) {
   try {
@@ -48,6 +69,10 @@ function check(name, fn) {
   } catch (err) {
     failures.push(`${name}: ${err.message}`)
   }
+}
+
+function checkAsync(name, fn) {
+  asyncChecks.push([name, fn])
 }
 
 function eq(actual, expected, what = '') {
@@ -124,85 +149,154 @@ check('frame 预览类型：pdf + html', () => {
 })
 
 // ---------------------------------------------------------------------------
-// 2. 虚拟前缀 URL + 穿越拦截
+// 2. 根目录 capability token（权限边界）
 // ---------------------------------------------------------------------------
-check('URL: 形如 mir-file://local/__vdoc/<b64url(dir)>/<basename>', () => {
-  const url = buildFilePreviewUrl('/tmp/html-preview-test/multi.html')
-  const expected = `mir-file://local${VDOC_URL_PREFIX}${toBase64Url('/tmp/html-preview-test')}/multi.html`
-  eq(url, expected, 'URL')
-  ok(/^mir-file:\/\/local\/__vdoc\/[A-Za-z0-9_-]+\/multi\.html$/.test(url), `URL 形状: ${url}`)
-  // 目录必须 base64url 编码（不含 + / =，因此不会被 URL 解析器改写）
-  ok(!/[+/=]/.test(url.slice('mir-file://local/__vdoc/'.length).split('/')[0]), 'base64url 字符集')
+check('token: 24 字符 base64url，随机且不可预测', () => {
+  clearDocRootTokens()
+  const t1 = issueDocRootToken('/tmp/a')
+  const t2 = issueDocRootToken('/tmp/b')
+  ok(/^[A-Za-z0-9_-]{24}$/.test(t1), `token 形状: ${t1}`)
+  ok(t1 !== t2, '不同目录 token 必须不同')
+  eq(lookupDocRootToken(t1), '/tmp/a')
+  eq(lookupDocRootToken(t2), '/tmp/b')
+  eq(docRootTokenCount(), 2)
 })
 
-check('URL: 相对资源解析回原目录（style.css / img/pic.png）', () => {
-  const base = buildFilePreviewUrl('/tmp/html-preview-test/multi.html')
-  const resolveRel = (rel) => {
-    const u = new URL(rel, base)
-    return resolveVirtualDocTarget(u.pathname)
+check('token: 同目录复用（iframe reload / 重开同一文件不失效）', () => {
+  clearDocRootTokens()
+  const a1 = issueDocRootToken('/tmp/same')
+  const a2 = issueDocRootToken('/tmp/same')
+  eq(a1, a2, '同目录应复用 token')
+  eq(docRootTokenCount(), 1, '不应无限增长')
+})
+
+check('token: 伪造 token 解析为 null', () => {
+  clearDocRootTokens()
+  issueDocRootToken('/tmp/a')
+  eq(lookupDocRootToken('forged-token-0000000000'), null)
+  eq(lookupDocRootToken(''), null)
+  eq(lookupDocRootToken('__vdoc'), null)
+})
+
+check('token: TTL 过期即失效并被顺带清理', () => {
+  clearDocRootTokens()
+  const t = issueDocRootToken('/tmp/ttl', 5_000)
+  ok(lookupDocRootToken(t) !== null, '刚签发应有效')
+  eq(lookupDocRootToken(t, Date.now() + 5_000 + 1), null, '过期应失效')
+  eq(docRootTokenCount(), 0, '过期条目应被清理')
+})
+
+check('token: clearDocRootTokens() 清空（窗口关闭时调用）', () => {
+  issueDocRootToken('/tmp/x1')
+  issueDocRootToken('/tmp/x2')
+  ok(docRootTokenCount() >= 2)
+  clearDocRootTokens()
+  eq(docRootTokenCount(), 0)
+})
+
+// ---------------------------------------------------------------------------
+// 3. URL 构造 + 穿越 / symlink 拦截（async：需要 realpath）
+// ---------------------------------------------------------------------------
+check('URL: 只携带 token，URL 中不含目录信息', () => {
+  clearDocRootTokens()
+  const token = issueDocRootToken('/tmp/html-preview-test')
+  const url = buildFilePreviewUrl(token, '/tmp/html-preview-test/multi.html')
+  eq(url, `${DOC_PREVIEW_SCHEME.scheme}://local${VDOC_URL_PREFIX}${token}/multi.html`)
+  ok(DOC_PREVIEW_SCHEME.scheme === 'mir-doc', '专用 scheme')
+  ok(!('corsEnabled' in DOC_PREVIEW_SCHEME.privileges), '不移除 corsEnabled 会导致帧内可读')
+  ok(!url.includes('html-preview-test'), 'URL 不应包含目录名')
+  ok(!url.includes(Buffer.from('/tmp/html-preview-test').toString('base64url')), '不再 base64 目录')
+})
+
+check('URL: 文件名含空格/中文时被正确转义', () => {
+  clearDocRootTokens()
+  const token = issueDocRootToken('/tmp/a b')
+  eq(buildFilePreviewUrl(token, '/tmp/a b/我的 文档.html'),
+     `${DOC_PREVIEW_SCHEME.scheme}://local${VDOC_URL_PREFIX}${token}/%E6%88%91%E7%9A%84%20%E6%96%87%E6%A1%A3.html`)
+})
+
+// A throw-away root with real files + inward/outward symlinks.
+const SANDBOX = mkdtempSync(join(tmpdir(), 'mir-doc-token-'))
+const REAL_SANDBOX = realpathSync(SANDBOX)
+mkdirSync(join(SANDBOX, 'sub'))
+writeFileSync(join(SANDBOX, 'index.html'), '<h1>ok</h1>')
+writeFileSync(join(SANDBOX, 'sub', 'style.css'), 'body{}')
+writeFileSync(join(SANDBOX, 'img.png'), 'not really an image')
+symlinkSync('/etc/passwd', join(SANDBOX, 'escape-passwd')) // file symlink -> outside
+symlinkSync('/etc', join(SANDBOX, 'escape-dir')) // dir symlink -> outside
+symlinkSync(join(SANDBOX, 'sub'), join(SANDBOX, 'alias-sub')) // dir symlink -> inside
+
+const URL_OF = (token, rest) => `${VDOC_URL_PREFIX}${token}/${rest}`
+
+async function resolveWith(token, rest) {
+  return await resolveVirtualDocTarget(URL_OF(token, rest), lookupDocRootToken)
+}
+
+checkAsync('解析: 文档本身与相对资源（含子目录）正常返回', async () => {
+  clearDocRootTokens()
+  const token = issueDocRootToken(SANDBOX)
+  eq(await resolveWith(token, 'index.html'), { ok: true, filePath: join(REAL_SANDBOX, 'index.html') })
+  eq(await resolveWith(token, 'sub/style.css'), { ok: true, filePath: join(REAL_SANDBOX, 'sub', 'style.css') })
+  // 指向目录内部的 symlink 允许（解析到真实路径）
+  eq(await resolveWith(token, 'alias-sub/style.css'), {
+    ok: true,
+    filePath: join(REAL_SANDBOX, 'sub', 'style.css')
+  })
+})
+
+checkAsync('解析: 伪造 token 一律 403（无法自选根目录）', async () => {
+  clearDocRootTokens()
+  issueDocRootToken(SANDBOX)
+  for (const rest of ['etc/passwd', 'passwd', 'index.html']) {
+    eq(await resolveWith('forged-token-abcdefghij', rest), { ok: false, status: 403, message: 'Forbidden' }, rest)
   }
-  eq(resolveRel('style.css'), { ok: true, filePath: '/tmp/html-preview-test/style.css' })
-  eq(resolveRel('logo.svg'), { ok: true, filePath: '/tmp/html-preview-test/logo.svg' })
-  eq(resolveRel('img/pic.png'), { ok: true, filePath: '/tmp/html-preview-test/img/pic.png' })
-  eq(resolveRel('./sub/child.html'), { ok: true, filePath: '/tmp/html-preview-test/sub/child.html' })
+  // 旧设计里攻击者可以 base64 根目录：`__vdoc/<base64url("/")>/etc/passwd`
+  const oldStyle = `${VDOC_URL_PREFIX}${Buffer.from('/').toString('base64url')}/etc/passwd`
+  eq(await resolveVirtualDocTarget(oldStyle, lookupDocRootToken), {
+    ok: false, status: 403, message: 'Forbidden'
+  })
 })
 
-check('URL: 含空格/中文/符号的目录可往返', () => {
-  for (const dir of ['/tmp/a b', '/tmp/中文 目录', '/tmp/a+b/c', '/tmp/100%/x']) {
-    const url = buildFilePreviewUrl(`${dir}/index.html`)
-    eq(fromBase64Url(url.split('/')[4]), dir, `dir 往返: ${dir}`)
-    eq(resolveVirtualDocTarget(new URL(url).pathname), { ok: true, filePath: `${dir}/index.html` })
-    const rel = resolveVirtualDocTarget(new URL('style.css', url).pathname)
-    eq(rel, { ok: true, filePath: `${dir}/style.css` }, `相对资源: ${dir}`)
-  }
-})
-
-check('穿越: 百分号编码的 ../ 被 403 拦截', () => {
-  const dir = toBase64Url('/tmp/html-preview-test')
+checkAsync('解析: 真 token 下的百分号编码 ../ 一律 403', async () => {
+  clearDocRootTokens()
+  const token = issueDocRootToken(SANDBOX)
   const cases = [
-    `${VDOC_URL_PREFIX}${dir}/..%2f..%2f..%2f..%2f..%2fetc%2fpasswd`,
-    `${VDOC_URL_PREFIX}${dir}/sub/..%2f..%2f..%2f..%2f..%2f..%2fetc%2fhosts`,
-    `${VDOC_URL_PREFIX}${dir}/%2e%2e%2f%2e%2e%2fetc%2fpasswd`,
-    // 绝对路径逃逸
-    `${VDOC_URL_PREFIX}${dir}/%2Fetc%2Fpasswd`,
-    `${VDOC_URL_PREFIX}${dir}//etc/passwd`,
-    // 从别处跳回上级
-    `${VDOC_URL_PREFIX}${dir}/a/..%2f..%2f..%2fpasswd`
+    '..%2f..%2f..%2f..%2fetc%2fpasswd',
+    'sub/..%2f..%2f..%2f..%2fetc%2fhosts',
+    '%2e%2e%2f%2e%2e%2fetc%2fpasswd',
+    '%2Fetc%2Fpasswd',
+    '/etc/passwd',
+    'sub/../../etc/passwd',
+    'a/..%2f..%2f..%2fpasswd'
   ]
-  for (const p of cases) {
-    const r = resolveVirtualDocTarget(p)
-    eq(r.ok, false, `应拒绝: ${p}`)
-    eq(r.status, 403, `状态码: ${p} -> ${r.status} ${r.message}`)
+  for (const rest of cases) {
+    eq(await resolveWith(token, rest), { ok: false, status: 403, message: 'Forbidden' }, rest)
   }
 })
 
-check('穿越: 前缀缺失/畸形/空字节 被 400 拦截', () => {
-  eq(resolveVirtualDocTarget('/etc/passwd'), { ok: false, status: 400, message: 'Malformed preview URL' })
-  eq(resolveVirtualDocTarget('/index.html'), { ok: false, status: 400, message: 'Malformed preview URL' })
-  eq(resolveVirtualDocTarget(VDOC_URL_PREFIX), { ok: false, status: 400, message: 'Malformed preview URL' })
-  eq(resolveVirtualDocTarget(`${VDOC_URL_PREFIX}onlydir`), { ok: false, status: 400, message: 'Malformed preview URL' })
-  eq(resolveVirtualDocTarget(`${VDOC_URL_PREFIX}!!!/index.html`), {
-    ok: false,
-    status: 400,
-    message: 'Malformed preview URL'
-  })
-  eq(resolveVirtualDocTarget(`${VDOC_URL_PREFIX}${toBase64Url('/tmp/x')}/a%00b`), {
-    ok: false,
-    status: 400,
-    message: 'Malformed preview URL'
-  })
+checkAsync('解析: 指向根目录之外的 symlink 一律 403（realpath 校验）', async () => {
+  clearDocRootTokens()
+  const token = issueDocRootToken(SANDBOX)
+  eq(await resolveWith(token, 'escape-passwd'), { ok: false, status: 403, message: 'Forbidden' }, '文件 symlink')
+  eq(await resolveWith(token, 'escape-dir/passwd'), { ok: false, status: 403, message: 'Forbidden' }, '目录 symlink')
+  eq(await resolveWith(token, 'escape-dir/hosts'), { ok: false, status: 403, message: 'Forbidden' }, '目录 symlink 2')
 })
 
-check('穿越: 目录自身/双斜杠不误判 403', () => {
-  const dir = toBase64Url('/tmp/x')
-  // 指向目录本身：不是 403（由调用方的 stat 判定 Not a file）
-  eq(resolveVirtualDocTarget(`${VDOC_URL_PREFIX}${dir}/`).status, 400, '空 relative')
-  const ok1 = resolveVirtualDocTarget(`${VDOC_URL_PREFIX}${dir}/a/../b.css`)
-  eq(ok1, { ok: true, filePath: '/tmp/x/b.css' }, '同级 .. 归一化')
+checkAsync('解析: 畸形 / 缺前缀 / 空字节 / 不存在文件', async () => {
+  clearDocRootTokens()
+  const token = issueDocRootToken(SANDBOX)
+  eq(await resolveVirtualDocTarget('/etc/passwd', lookupDocRootToken), { ok: false, status: 404, message: 'File not found' })
+  eq(await resolveVirtualDocTarget('/index.html', lookupDocRootToken), { ok: false, status: 404, message: 'File not found' })
+  eq(await resolveVirtualDocTarget(VDOC_URL_PREFIX, lookupDocRootToken), { ok: false, status: 400, message: 'Malformed preview URL' })
+  eq(await resolveVirtualDocTarget(`${VDOC_URL_PREFIX}onlydir`, lookupDocRootToken), { ok: false, status: 400, message: 'Malformed preview URL' })
+  eq(await resolveWith(token, 'a%00b'), { ok: false, status: 400, message: 'Malformed preview URL' })
+  eq(await resolveWith(token, 'missing.css'), { ok: false, status: 404, message: 'File not found' })
+  // 同级 `..` 归一化后仍落在根目录内 -> 允许
+  eq(await resolveWith(token, 'sub/../index.html'), { ok: true, filePath: join(REAL_SANDBOX, 'index.html') })
 })
 
 // ---------------------------------------------------------------------------
-// 3. 夹具物化（供 CDP 端到端复用）
+// 4. 夹具物化（供 CDP 端到端复用）
 // ---------------------------------------------------------------------------
 const FIXTURE_DIR = process.env.MIR_DOC_PREVIEW_FIXTURES || '/tmp/html-preview-test'
 
@@ -227,6 +321,18 @@ const FIXTURES = {
   </div>
 </body>
 </html>
+`,
+  'sample.md': `# Markdown 分屏回归
+
+这段用来验证 markdown 的「源码 + 预览」分屏在本次改动（预览 pane 类名统一为
+\`.split-preview-pane\`、新增 HTML 分屏）之后仍然正常。
+
+- 列表项 A
+- 列表项 B
+
+\`\`\`js
+console.log('code block')
+\`\`\`
 `,
   'style.css': `/* Served from the same directory as multi.html — must be reachable through
    mir-file://local/__vdoc/<dir>/style.css or the page loses all styling. */
@@ -521,12 +627,23 @@ if (failures.length === 0) {
   for (const [name, body] of Object.entries(FIXTURES)) {
     writeFileSync(join(FIXTURE_DIR, name), body, 'utf8')
   }
+  // 指向根目录之外的 symlink：用于验证 realpath 校验能拦住帧内读取。
+  try {
+    rmSync(join(FIXTURE_DIR, 'escape-passwd'), { force: true })
+    symlinkSync('/etc/passwd', join(FIXTURE_DIR, 'escape-passwd'))
+  } catch (err) {
+    console.warn('  ! 无法创建 escape-passwd symlink（跳过该项实测）：' + err.message)
+  }
   writeFileSync(join(FIXTURE_DIR, 'img/pic.png'), makePng())
   writeFileSync(join(FIXTURE_DIR, 'doc.pdf'), makePdf())
   writeFileSync(join(FIXTURE_DIR, 'sample.docx'), makeDocx())
+  writeFileSync(
+    join(FIXTURE_DIR, 'attack-fetch.html'),
+    readFileSync(join(import.meta.dirname, 'fixtures/doc-preview/attack-fetch.html'), 'utf8')
+  )
 
   check('夹具: 全部文件存在且非空', () => {
-    const names = [...Object.keys(FIXTURES), 'img/pic.png', 'doc.pdf', 'sample.docx']
+    const names = [...Object.keys(FIXTURES), 'img/pic.png', 'doc.pdf', 'sample.docx', 'attack-fetch.html']
     for (const n of names) {
       const p = join(FIXTURE_DIR, n)
       ok(existsSync(p), `${n} 存在`)
@@ -550,6 +667,13 @@ if (failures.length === 0) {
     eq(pdf.subarray(0, 5).toString('ascii'), '%PDF-', 'PDF magic')
   })
 
+  check('夹具: sample.md 可用于 markdown 分屏回归', () => {
+    const md = readFileSync(join(FIXTURE_DIR, 'sample.md'), 'utf8')
+    ok(md.includes('# Markdown'), '含一级标题')
+    ok(md.includes('- 列表项 A'), '含列表')
+    ok(md.includes('```js'), '含代码块')
+  })
+
   check('夹具: multi.html 里的三个相对引用确实存在', () => {
     const html = readFileSync(join(FIXTURE_DIR, 'multi.html'), 'utf8')
     for (const [ref, target] of [
@@ -562,6 +686,23 @@ if (failures.length === 0) {
     }
   })
 
+  check('夹具: attack-fetch.html 覆盖 7 类文件读取/外传尝试', () => {
+    const html = readFileSync(join(FIXTURE_DIR, 'attack-fetch.html'), 'utf8')
+    for (const probe of [
+      'legacy-query(mir-doc)',
+      'legacy-query(mir-file)',
+      'base64-root',
+      'real-token-plain-dots',
+      'real-token-encoded-dots',
+      'real-token-absolute',
+      'real-token-symlink'
+    ]) {
+      ok(html.includes(probe), `含探针 ${probe}`)
+    }
+    ok(html.includes('__probeMatrix'), '结果可被 CDP 读取')
+    ok(html.includes('127.0.0.1:8799'), '外传通道指向本地取证服务')
+  })
+
   check('夹具: attack.html 确实尝试篡改 parent', () => {
     const html = readFileSync(join(FIXTURE_DIR, 'attack.html'), 'utf8')
     ok(html.includes("parent.document.body.innerHTML = 'pwned'"), '含逃逸代码')
@@ -570,6 +711,21 @@ if (failures.length === 0) {
 }
 
 // ---------------------------------------------------------------------------
+// async 断言执行（依赖上面的临时沙箱目录）
+for (const [name, fn] of asyncChecks) {
+  try {
+    await fn()
+    passed++
+  } catch (err) {
+    failures.push(`${name}: ${err.message}`)
+  }
+}
+try {
+  rmSync(SANDBOX, { recursive: true, force: true })
+} catch {
+  /* ignore */
+}
+
 const total = passed + failures.length
 if (failures.length > 0) {
   console.error(`doc-preview 自测失败：${failures.length}/${total}`)
@@ -584,3 +740,5 @@ console.log('  内联脚本改 DOM : scripted.html')
 console.log('  沙箱逃逸尝试   : attack.html')
 console.log('  PDF 回归       : doc.pdf')
 console.log('  DOCX 回归      : sample.docx')
+console.log('  文件读取/外传  : attack-fetch.html')
+console.log('  Markdown 分屏  : sample.md')
