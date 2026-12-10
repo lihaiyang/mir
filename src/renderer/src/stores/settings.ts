@@ -6,6 +6,7 @@ import {
   findPluginTheme,
   findThemeFamily,
   migrateLegacyThemePreset,
+  normalizeThemeBase,
   resolveThemePreset
 } from '../themes/presets'
 
@@ -224,7 +225,13 @@ export const useSettingsStore = defineStore('settings', () => {
       // DOM rendering falls back safely via resolveThemePreset() until
       // reconcileThemeAfterPluginsLoaded() runs once plugins are registered.
       const rawStoredPreset = (cleaned as Partial<Settings>).themePreset
-      let migratedLegacyPreset = false
+      // The variant axis is normalised unconditionally: a corrupt/unknown value
+      // (e.g. "chartreuse") must not reach the theme resolver, where it used to
+      // index `family.variants[unknown]` and abort every store load in onMounted.
+      const rawTheme = (merged as { theme?: unknown }).theme
+      const themeWasDirty = rawTheme !== 'dark' && rawTheme !== 'light'
+      merged.theme = normalizeThemeBase(rawTheme)
+      let persistMigrated = themeWasDirty
       if (typeof rawStoredPreset === 'string' && rawStoredPreset.trim()) {
         const presetId = rawStoredPreset.trim()
         const legacy = migrateLegacyThemePreset(presetId)
@@ -234,17 +241,16 @@ export const useSettingsStore = defineStore('settings', () => {
           // presets only ever had one variant, so the migration pins both axes.
           merged.themePreset = legacy.preset
           merged.theme = legacy.base
-          migratedLegacyPreset = true
+          persistMigrated = true
         } else if (family) {
           // Families ship dark AND light, so the stored variant axis wins.
           merged.themePreset = family.id
-          merged.theme = merged.theme === 'light' ? 'light' : 'dark'
         } else {
           // Unknown id: keep it verbatim so a plugin theme can claim it after
           // registration; resolveThemePreset() renders a safe fallback meanwhile.
           merged.themePreset = presetId
           const plugin = findPluginTheme(presetId)
-          if (plugin) merged.theme = plugin.base
+          if (plugin) merged.theme = normalizeThemeBase(plugin.base)
         }
       } else {
         const resolvedPreset = resolveThemePreset(undefined, merged.theme)
@@ -252,8 +258,8 @@ export const useSettingsStore = defineStore('settings', () => {
         merged.theme = resolvedPreset.base
       }
       settings.value = merged
-      if (migratedLegacyPreset) {
-        // Write the migrated ids back so the next start needs no migration.
+      if (persistMigrated) {
+        // Write the repaired ids back so the next start needs no migration.
         await window.electronAPI.storeSet('settings', toPlainObject(settings.value))
       }
     } else {
@@ -365,8 +371,9 @@ export const useSettingsStore = defineStore('settings', () => {
     }
     const plugin = findPluginTheme(currentId)
     if (plugin) {
-      if (settings.value.theme !== plugin.base) {
-        settings.value = { ...settings.value, theme: plugin.base }
+      const pluginBase = normalizeThemeBase(plugin.base)
+      if (settings.value.theme !== pluginBase) {
+        settings.value = { ...settings.value, theme: pluginBase }
       }
       applyTheme()
       return

@@ -6,6 +6,11 @@
    Values are the authoritative output of the design hand-off (palettes.json);
    tokens the hand-off does not cover (terminal / ANSI / diff / scrollbar /
    shadow-panel / on-accent-soft) are derived from those 34 tokens.
+
+   Two hand-off tokens are re-solved with the smallest possible lightness
+   change because rows also sit on --bg-hover / --bg-active (not just the
+   canvas): --text-faint keeps >= 3.2:1 and --text-secondary >= 4.6:1 on
+   every composited surface. Only the 10 dark blocks needed the correction.
    ============================================================================ */
 
 /* 1.1 Graphite / 石墨 (dark) */
@@ -27,8 +32,8 @@
   --border-strong: rgba(249, 250, 250, 0.19);
 
   --text-primary: #d8d9db;
-  --text-secondary: #999ba2;
-  --text-faint: #747881;
+  --text-secondary: #a4a6ac;
+  --text-faint: #858991;
   --accent: #5c69cb;
   --accent-strong: #a7b0f0;
   --accent-soft: rgba(92, 105, 203, 0.18);
@@ -67,7 +72,7 @@
   --ansi-blue: #a7b0f0;
   --ansi-magenta: #b17fdd;
   --ansi-cyan: #7cd5d5;
-  --ansi-white: #999ba2;
+  --ansi-white: #a4a6ac;
   --ansi-bright-black: #747578;
   --ansi-bright-red: #db928a;
   --ansi-bright-green: #69c19f;
@@ -175,8 +180,8 @@
   --border-strong: rgba(249, 250, 251, 0.19);
 
   --text-primary: #dadde0;
-  --text-secondary: #969fa8;
-  --text-faint: #6f7c8b;
+  --text-secondary: #a2aab2;
+  --text-faint: #818d9b;
   --accent: #2f76b0;
   --accent-strong: #84bdeb;
   --accent-soft: rgba(47, 118, 176, 0.18);
@@ -215,7 +220,7 @@
   --ansi-blue: #84bdeb;
   --ansi-magenta: #b481e0;
   --ansi-cyan: #76dada;
-  --ansi-white: #969fa8;
+  --ansi-white: #a2aab2;
   --ansi-bright-black: #74797d;
   --ansi-bright-red: #dd958e;
   --ansi-bright-green: #68c5a1;
@@ -323,8 +328,8 @@
   --border-strong: rgba(249, 250, 251, 0.19);
 
   --text-primary: #d6d7db;
-  --text-secondary: #969aa4;
-  --text-faint: #717785;
+  --text-secondary: #9fa3ac;
+  --text-faint: #818794;
   --accent: #4b72ae;
   --accent-strong: #94b4e3;
   --accent-soft: rgba(75, 114, 174, 0.18);
@@ -363,7 +368,7 @@
   --ansi-blue: #94b4e3;
   --ansi-magenta: #ae7fd7;
   --ansi-cyan: #84cdcd;
-  --ansi-white: #969aa4;
+  --ansi-white: #9fa3ac;
   --ansi-bright-black: #727378;
   --ansi-bright-red: #d6928c;
   --ansi-bright-green: #6dbc9e;
@@ -471,8 +476,8 @@
   --border-strong: rgba(249, 249, 251, 0.19);
 
   --text-primary: #d8d7dc;
-  --text-secondary: #9d98a9;
-  --text-faint: #7b738e;
+  --text-secondary: #a39faf;
+  --text-faint: #888199;
   --accent: #8459cf;
   --accent-strong: #c0a5f0;
   --accent-soft: rgba(132, 89, 207, 0.18);
@@ -511,7 +516,7 @@
   --ansi-blue: #c0a5f0;
   --ansi-magenta: #b07ddd;
   --ansi-cyan: #78d8d8;
-  --ansi-white: #9d98a9;
+  --ansi-white: #a39faf;
   --ansi-bright-black: #75737a;
   --ansi-bright-red: #db908a;
   --ansi-bright-green: #69c19f;
@@ -619,8 +624,8 @@
   --border-strong: rgba(250, 249, 251, 0.19);
 
   --text-primary: #dbd8dc;
-  --text-secondary: #a299a4;
-  --text-faint: #827484;
+  --text-secondary: #aba3ad;
+  --text-faint: #928594;
   --accent: #9b56ac;
   --accent-strong: #d5a3e2;
   --accent-soft: rgba(155, 86, 172, 0.18);
@@ -659,7 +664,7 @@
   --ansi-blue: #d5a3e2;
   --ansi-magenta: #ae82d5;
   --ansi-cyan: #84cdcd;
-  --ansi-white: #a299a4;
+  --ansi-white: #aba3ad;
   --ansi-bright-black: #787479;
   --ansi-bright-red: #d6958f;
   --ansi-bright-green: #70bb9e;
@@ -767,8 +772,8 @@
   --border-strong: rgba(251, 249, 249, 0.19);
 
   --text-primary: #ddd9da;
-  --text-secondary: #a49a9b;
-  --text-faint: #847577;
+  --text-secondary: #ada4a5;
+  --text-faint: #948688;
   --accent: #b34e81;
   --accent-strong: #e6a0c3;
   --accent-soft: rgba(179, 78, 129, 0.18);
@@ -807,7 +812,7 @@
   --ansi-blue: #e6a0c3;
   --ansi-magenta: #af82d7;
   --ansi-cyan: #84cdcd;
-  --ansi-white: #a49a9b;
+  --ansi-white: #ada4a5;
   --ansi-bright-black: #7a7576;
   --ansi-bright-red: #d9958e;
   --ansi-bright-green: #6fbd9e;
@@ -915,8 +920,8 @@
   --border-strong: rgba(251, 250, 249, 0.19);
 
   --text-primary: #e0dfdd;
-  --text-secondary: #a49f99;
-  --text-faint: #827b71;
+  --text-secondary: #b2aea9;
+  --text-faint: #968f86;
   --accent: #ac5b39;
   --accent-strong: #eaad92;
   --accent-soft: rgba(172, 91, 57, 0.18);
@@ -955,7 +960,7 @@
   --ansi-blue: #eaad92;
   --ansi-magenta: #b485dd;
   --ansi-cyan: #7dd4d4;
-  --ansi-white: #a49f99;
+  --ansi-white: #b2aea9;
   --ansi-bright-black: #7c7a77;
   --ansi-bright-red: #dd9991;
   --ansi-bright-green: #6dc2a0;
@@ -1063,8 +1068,8 @@
   --border-strong: rgba(251, 250, 249, 0.19);
 
   --text-primary: #deddda;
-  --text-secondary: #a29e94;
-  --text-faint: #7f7b6c;
+  --text-secondary: #b1aea5;
+  --text-faint: #949082;
   --accent: #667843;
   --accent-strong: #a3c561;
   --accent-soft: rgba(102, 120, 67, 0.18);
@@ -1103,7 +1108,7 @@
   --ansi-blue: #a3c561;
   --ansi-magenta: #b284da;
   --ansi-cyan: #84cdcd;
-  --ansi-white: #a29e94;
+  --ansi-white: #b1aea5;
   --ansi-bright-black: #7a7974;
   --ansi-bright-red: #db988f;
   --ansi-bright-green: #6ec09e;
@@ -1211,8 +1216,8 @@
   --border-strong: rgba(249, 251, 250, 0.19);
 
   --text-primary: #dbdfdd;
-  --text-secondary: #95a29c;
-  --text-faint: #6e7f77;
+  --text-secondary: #a6b1ac;
+  --text-faint: #84948c;
   --accent: #4b7d43;
   --accent-strong: #7bcc6e;
   --accent-soft: rgba(75, 125, 67, 0.18);
@@ -1251,7 +1256,7 @@
   --ansi-blue: #7bcc6e;
   --ansi-magenta: #b186d7;
   --ansi-cyan: #84cdcd;
-  --ansi-white: #95a29c;
+  --ansi-white: #a6b1ac;
   --ansi-bright-black: #757b78;
   --ansi-bright-red: #d89a92;
   --ansi-bright-green: #70bd9e;
@@ -1359,8 +1364,8 @@
   --border-strong: rgba(249, 251, 251, 0.19);
 
   --text-primary: #dadede;
-  --text-secondary: #95a1a2;
-  --text-faint: #6d7e80;
+  --text-secondary: #a6b0b1;
+  --text-faint: #829395;
   --accent: #387b82;
   --accent-strong: #5ec8d4;
   --accent-soft: rgba(56, 123, 130, 0.18);
@@ -1399,7 +1404,7 @@
   --ansi-blue: #5ec8d4;
   --ansi-magenta: #b085d6;
   --ansi-cyan: #84cdcd;
-  --ansi-white: #95a1a2;
+  --ansi-white: #a6b0b1;
   --ansi-bright-black: #747a7b;
   --ansi-bright-red: #d79a93;
   --ansi-bright-green: #70bd9f;

@@ -579,8 +579,9 @@ onBeforeUnmount(() => {
   flex: 1;
   height: 13px;
   border-radius: 3px;
-  /* Hairline ring keeps a chip visible even when its colour ≈ the card bg. */
-  box-shadow: inset 0 0 0 1px var(--border-subtle);
+  /* --border-strong (not --border-subtle): on the dark card surface a hairline
+     ring is invisible, and the four swatches must stay separable. */
+  box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 
 .ap-theme-alt {

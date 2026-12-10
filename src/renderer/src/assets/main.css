@@ -22,8 +22,8 @@
   --border-hairline: rgba(249, 250, 250, 0.09);
 
   --text-primary: #d8d9db;
-  --text-secondary: #999ba2;
-  --text-faint: #747881;
+  --text-secondary: #a4a6ac;
+  --text-faint: #858991;
   --text-accent: #a7b0f0;
   --text-on-accent: #ffffff;
   --text-danger: #dc6e61;
@@ -59,7 +59,7 @@
   --ansi-blue: #a7b0f0;
   --ansi-magenta: #b17fdd;
   --ansi-cyan: #7cd5d5;
-  --ansi-white: #999ba2;
+  --ansi-white: #a4a6ac;
   --ansi-bright-black: #747578;
   --ansi-bright-red: #db928a;
   --ansi-bright-green: #69c19f;

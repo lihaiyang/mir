@@ -198,8 +198,8 @@ export const THEME_FAMILIES: ThemeFamily[] = [
         bgHover: '#383b41',
         border: 'rgba(249, 250, 250, 0.1)',
         textPrimary: '#d8d9db',
-        textSecondary: '#999ba2',
-        textFaint: '#747881',
+        textSecondary: '#a4a6ac',
+        textFaint: '#858991',
         accent: '#5c69cb',
         accentText: '#a7b0f0',
         success: '#30b580',
@@ -238,8 +238,8 @@ export const THEME_FAMILIES: ThemeFamily[] = [
         bgHover: '#343e49',
         border: 'rgba(249, 250, 251, 0.1)',
         textPrimary: '#dadde0',
-        textSecondary: '#969fa8',
-        textFaint: '#6f7c8b',
+        textSecondary: '#a2aab2',
+        textFaint: '#818d9b',
         accent: '#2f76b0',
         accentText: '#84bdeb',
         success: '#2eb881',
@@ -278,8 +278,8 @@ export const THEME_FAMILIES: ThemeFamily[] = [
         bgHover: '#353843',
         border: 'rgba(249, 250, 251, 0.1)',
         textPrimary: '#d6d7db',
-        textSecondary: '#969aa4',
-        textFaint: '#717785',
+        textSecondary: '#9fa3ac',
+        textFaint: '#818794',
         accent: '#4b72ae',
         accentText: '#94b4e3',
         success: '#37ae7f',
@@ -318,8 +318,8 @@ export const THEME_FAMILIES: ThemeFamily[] = [
         bgHover: '#393447',
         border: 'rgba(249, 249, 251, 0.1)',
         textPrimary: '#d8d7dc',
-        textSecondary: '#9d98a9',
-        textFaint: '#7b738e',
+        textSecondary: '#a39faf',
+        textFaint: '#888199',
         accent: '#8459cf',
         accentText: '#c0a5f0',
         success: '#30b580',
@@ -358,8 +358,8 @@ export const THEME_FAMILIES: ThemeFamily[] = [
         bgHover: '#413743',
         border: 'rgba(250, 249, 251, 0.1)',
         textPrimary: '#dbd8dc',
-        textSecondary: '#a299a4',
-        textFaint: '#827484',
+        textSecondary: '#aba3ad',
+        textFaint: '#928594',
         accent: '#9b56ac',
         accentText: '#d5a3e2',
         success: '#39ac7e',
@@ -398,8 +398,8 @@ export const THEME_FAMILIES: ThemeFamily[] = [
         bgHover: '#433839',
         border: 'rgba(251, 249, 249, 0.1)',
         textPrimary: '#ddd9da',
-        textSecondary: '#a49a9b',
-        textFaint: '#847577',
+        textSecondary: '#ada4a5',
+        textFaint: '#948688',
         accent: '#b34e81',
         accentText: '#e6a0c3',
         success: '#37ae7f',
@@ -438,8 +438,8 @@ export const THEME_FAMILIES: ThemeFamily[] = [
         bgHover: '#464039',
         border: 'rgba(251, 250, 249, 0.1)',
         textPrimary: '#e0dfdd',
-        textSecondary: '#a49f99',
-        textFaint: '#827b71',
+        textSecondary: '#b2aea9',
+        textFaint: '#968f86',
         accent: '#ac5b39',
         accentText: '#eaad92',
         success: '#32b380',
@@ -478,8 +478,8 @@ export const THEME_FAMILIES: ThemeFamily[] = [
         bgHover: '#444135',
         border: 'rgba(251, 250, 249, 0.1)',
         textPrimary: '#deddda',
-        textSecondary: '#a29e94',
-        textFaint: '#7f7b6c',
+        textSecondary: '#b1aea5',
+        textFaint: '#949082',
         accent: '#667843',
         accentText: '#a3c561',
         success: '#35b17f',
@@ -518,8 +518,8 @@ export const THEME_FAMILIES: ThemeFamily[] = [
         bgHover: '#37443e',
         border: 'rgba(249, 251, 250, 0.1)',
         textPrimary: '#dbdfdd',
-        textSecondary: '#95a29c',
-        textFaint: '#6e7f77',
+        textSecondary: '#a6b1ac',
+        textFaint: '#84948c',
         accent: '#4b7d43',
         accentText: '#7bcc6e',
         success: '#39ac7e',
@@ -558,8 +558,8 @@ export const THEME_FAMILIES: ThemeFamily[] = [
         bgHover: '#364345',
         border: 'rgba(249, 251, 251, 0.1)',
         textPrimary: '#dadede',
-        textSecondary: '#95a1a2',
-        textFaint: '#6d7e80',
+        textSecondary: '#a6b0b1',
+        textFaint: '#829395',
         accent: '#387b82',
         accentText: '#5ec8d4',
         success: '#39ac7e',
@@ -621,6 +621,11 @@ export function setDynamicThemeLookup(fn: (presetId: string) => ThemePreset | un
   dynamicThemeLookup = fn
 }
 
+/** Runtime guard: anything that is not exactly 'light' is treated as dark. */
+export function normalizeThemeBase(raw: unknown): ThemeBase {
+  return raw === 'light' ? 'light' : 'dark'
+}
+
 export function isThemeFamilyId(id?: string): id is ThemeFamilyId {
   return !!id && THEME_FAMILIES.some((f) => f.id === id)
 }
@@ -643,12 +648,19 @@ export function defaultPresetForBase(_base: ThemeBase): BuiltinThemePresetId {
   return DEFAULT_THEME_FAMILY
 }
 
-/** Resolved (family, variant) pair for the DOM/Monaco layer. */
+/**
+ * Resolved (family, variant) pair for the DOM/Monaco layer.
+ *
+ * `base` can come from persisted state, so it is normalised here as well: an
+ * unknown value must never turn into `family.variants[undefined]` (that threw
+ * during startup and aborted every store load in onMounted).
+ */
 export function familyPreset(family: ThemeFamily, base: ThemeBase): ThemePreset {
-  const palette = family.variants[base]
+  const variant = normalizeThemeBase(base)
+  const palette = family.variants[variant]
   return {
     id: family.id,
-    base,
+    base: variant,
     familyId: family.id,
     nameKey: family.nameKey,
     descKey: family.descKey,
@@ -670,13 +682,28 @@ export function listBuiltinThemePresets(): ThemePreset[] {
 /** Palette used as the base for plugin themes that ship no Monaco data. */
 export function defaultThemePalette(base: ThemeBase): ThemePalette {
   const family = findThemeFamily(DEFAULT_THEME_FAMILY) ?? THEME_FAMILIES[0]
-  return family.variants[base]
+  return family.variants[normalizeThemeBase(base)]
 }
 
 /** Plugin-provided preset (registered at runtime through the registry). */
 export function findPluginTheme(presetId?: string): ThemePreset | undefined {
   if (!presetId) return undefined
   return dynamicThemeLookup?.(presetId)
+}
+
+/** Any preset by id: builtin families, legacy ids, or plugin themes. */
+export function findThemePresetById(presetId?: string, base: ThemeBase = 'dark'): ThemePreset | undefined {
+  if (!presetId) return undefined
+  const family = findThemeFamily(presetId)
+  if (family) return familyPreset(family, base)
+  const plugin = findPluginTheme(presetId)
+  if (plugin) return plugin
+  const legacy = migrateLegacyThemePreset(presetId)
+  if (legacy) {
+    const legacyFamily = findThemeFamily(legacy.preset)
+    if (legacyFamily) return familyPreset(legacyFamily, base)
+  }
+  return undefined
 }
 
 /**
@@ -695,7 +722,7 @@ export function resolveThemePreset(
 ): ThemePreset {
   const legacy = migrateLegacyThemePreset(presetId)
   const effectiveId = legacy?.preset ?? presetId
-  const effectiveBase = legacy?.base ?? fallbackBase
+  const effectiveBase = normalizeThemeBase(legacy?.base ?? fallbackBase)
 
   const family = findThemeFamily(effectiveId)
   if (family) return familyPreset(family, effectiveBase)
@@ -704,5 +731,5 @@ export function resolveThemePreset(
   if (plugin) return plugin
 
   const fallback = findThemeFamily(DEFAULT_THEME_FAMILY) ?? THEME_FAMILIES[0]
-  return familyPreset(fallback, fallbackBase)
+  return familyPreset(fallback, normalizeThemeBase(fallbackBase))
 }
