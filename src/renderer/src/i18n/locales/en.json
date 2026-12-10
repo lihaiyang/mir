@@ -205,7 +205,8 @@
     "startupWebpageEmpty": "No standalone web pages",
     "startupPluginEmpty": "No enabled plugin views",
     "startupPluginDisabled": "Disabled plugin ({id})",
-    "startupMissingTarget": "Missing item ({id})"
+    "startupMissingTarget": "Missing item ({id})",
+    "statusStyle": "Status style"
   },
   "git": {
     "noProject": "No project selected",
@@ -1124,7 +1125,29 @@
     "groupEarlier": "Earlier",
     "showMore": "Show more ({count} remaining)",
     "loadMoreColdTasks": "Load earlier archived tasks",
-    "loadingColdTasks": "Loading archived tasks..."
+    "loadingColdTasks": "Loading archived tasks...",
+    "statusStyleSwitch": "List status style: {name} (click to switch)",
+    "status": {
+      "taskOpen": "Queued",
+      "taskWorking": "Working",
+      "taskBlocked": "Needs action",
+      "taskDone": "Done",
+      "taskFailed": "Failed",
+      "taskCancelled": "Cancelled",
+      "attentionQuestion": "Needs answer",
+      "attentionApproval": "Needs approval",
+      "attentionDecision": "Needs decision",
+      "sessionIdle": "Idle",
+      "sessionRunning": "Working",
+      "sessionRetrying": "Retrying",
+      "sessionWaitingPermission": "Needs approval",
+      "sessionError": "Error",
+      "retryProgress": "Retry {attempt}/{max}",
+      "scheduleEnabled": "Enabled",
+      "scheduleRunning": "Running",
+      "schedulePaused": "Paused",
+      "scheduleError": "Last failed"
+    }
   },
     "settingsV2": {
     "language": {
@@ -1478,7 +1501,11 @@
         "interfaceSection": "Accent & interface",
         "accentDesc": "Accent colour used for buttons, selection and highlights.",
         "fontSizeDesc": "Base interface font size (10–24).",
-        "panelIconsDesc": "Show icons next to side panel titles."
+        "panelIconsDesc": "Show icons next to side panel titles.",
+        "statusStyleDesc": "How statuses look in the session, task and schedule lists. Cycle them anytime with the small sidebar button.",
+        "statusStyleCapsule": "Capsule",
+        "statusStyleDotText": "Dot + text",
+        "statusStyleBar": "Left bar"
       },
       "editorGit": {
         "subtitle": "Editor behaviour, Git executable and Markdown preview.",

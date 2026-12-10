@@ -205,7 +205,8 @@
     "startupWebpageEmpty": "暂无独立网页",
     "startupPluginEmpty": "暂无已启用的插件视图",
     "startupPluginDisabled": "未启用的插件 ({id})",
-    "startupMissingTarget": "已移除的条目 ({id})"
+    "startupMissingTarget": "已移除的条目 ({id})",
+    "statusStyle": "状态样式"
   },
   "git": {
     "noProject": "没有选中的项目",
@@ -1124,7 +1125,29 @@
     "groupEarlier": "更早",
     "showMore": "显示更多（剩余 {count} 条）",
     "loadMoreColdTasks": "加载更早归档任务",
-    "loadingColdTasks": "正在加载归档任务..."
+    "loadingColdTasks": "正在加载归档任务...",
+    "statusStyleSwitch": "列表状态样式：{name}（点击切换）",
+    "status": {
+      "taskOpen": "待派发",
+      "taskWorking": "进行中",
+      "taskBlocked": "待你处理",
+      "taskDone": "已完成",
+      "taskFailed": "失败",
+      "taskCancelled": "已取消",
+      "attentionQuestion": "待你回答",
+      "attentionApproval": "待你确认",
+      "attentionDecision": "待你拍板",
+      "sessionIdle": "空闲",
+      "sessionRunning": "进行中",
+      "sessionRetrying": "重试中",
+      "sessionWaitingPermission": "待你授权",
+      "sessionError": "异常",
+      "retryProgress": "重试 {attempt}/{max}",
+      "scheduleEnabled": "已启用",
+      "scheduleRunning": "运行中",
+      "schedulePaused": "已暂停",
+      "scheduleError": "上次失败"
+    }
   },
     "settingsV2": {
     "language": {
@@ -1478,7 +1501,11 @@
         "interfaceSection": "强调色与界面",
         "accentDesc": "用于按钮、选中态与高亮的强调色。",
         "fontSizeDesc": "界面基础字号（10–24）。",
-        "panelIconsDesc": "在左右面板标题旁显示图标。"
+        "panelIconsDesc": "在左右面板标题旁显示图标。",
+        "statusStyleDesc": "会话、任务与定时列表里状态的表现方式；随时可用侧栏右侧小按钮一键切换。",
+        "statusStyleCapsule": "胶囊",
+        "statusStyleDotText": "圆点 + 文字",
+        "statusStyleBar": "左侧色条"
       },
       "editorGit": {
         "subtitle": "编辑器行为、Git 可执行文件与 Markdown 预览。",

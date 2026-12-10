@@ -1,0 +1,432 @@
+<template>
+  <span
+    v-if="showDot || showIcon || showText"
+    class="sb"
+    :class="[`sb--${statusStyle}`, `sb--${size}`, `sb--tone-${tone}`]"
+    :style="vars"
+    :title="tooltip"
+    :data-status="status"
+  >
+    <span v-if="showDot" class="sb-dot" :class="`sb-dot--${dotShape}`" aria-hidden="true" />
+
+    <svg
+      v-if="showIcon"
+      class="sb-ico"
+      :width="iconSize"
+      :height="iconSize"
+      viewBox="0 0 12 12"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+    >
+      <!-- 进行中：实心播放三角（形状与其余状态天然可区分） -->
+      <path v-if="glyph === 'play'" d="M3.2 2.4 10 6 3.2 9.6Z" fill="currentColor" stroke="none" />
+      <!-- 已完成：对勾 -->
+      <path v-else-if="glyph === 'check'" d="M2.6 6.4 5 8.9 9.6 3.3" stroke-width="1.9" />
+      <!-- 需注意：圆环 + 感叹号 -->
+      <g v-else-if="glyph === 'warn'">
+        <circle cx="6" cy="6" r="4.5" stroke-width="1.4" />
+        <path d="M6 3.5v3" stroke-width="1.6" />
+        <circle cx="6" cy="8.5" r="0.75" fill="currentColor" stroke="none" />
+      </g>
+      <!-- 异常：叉 -->
+      <path v-else-if="glyph === 'cross'" d="M3.4 3.4 8.6 8.6M8.6 3.4 3.4 8.6" stroke-width="1.8" />
+      <!-- 未激活：空心圆环 -->
+      <circle v-else-if="glyph === 'ring'" cx="6" cy="6" r="3.5" stroke-width="1.4" />
+      <!-- 已取消：横杠 -->
+      <path v-else-if="glyph === 'dash'" d="M2.8 6h6.4" stroke-width="1.8" />
+      <!-- 重试中：回转箭头 -->
+      <g v-else-if="glyph === 'retry'">
+        <path d="M9.1 4.5A3.6 3.6 0 1 0 9.6 6.3" stroke-width="1.4" />
+        <path d="M9.5 2.5v2.2H7.3" stroke-width="1.4" />
+      </g>
+      <!-- 定时已启用：时钟 -->
+      <g v-else-if="glyph === 'clock'">
+        <circle cx="6" cy="6" r="4.4" stroke-width="1.4" />
+        <path d="M6 3.6V6l1.9 1.2" stroke-width="1.4" />
+      </g>
+      <!-- 待你回答：问号 -->
+      <g v-else-if="glyph === 'question'">
+        <circle cx="6" cy="6" r="4.5" stroke-width="1.4" />
+        <path d="M4.7 4.9a1.35 1.35 0 1 1 2.2 1.05c-.5.4-.85.7-.85 1.35" stroke-width="1.4" />
+        <circle cx="6" cy="8.7" r="0.7" fill="currentColor" stroke="none" />
+      </g>
+      <!-- 待你确认：盾牌 + 对勾 -->
+      <g v-else-if="glyph === 'shield'">
+        <path d="M6 1.7 9.6 3.05v3.2c0 2.1-1.55 3.35-3.6 4.05-2.05-.7-3.6-1.95-3.6-4.05v-3.2Z" stroke-width="1.35" />
+        <path d="M4.3 6.05 5.5 7.3 7.9 4.75" stroke-width="1.4" />
+      </g>
+      <!-- 兜底：实心小圆 -->
+      <circle v-else cx="6" cy="6" r="2.6" fill="currentColor" stroke="none" />
+    </svg>
+
+    <span v-if="showText" class="sb-txt">{{ text }}</span>
+  </span>
+</template>
+
+<script setup lang="ts">
+/**
+ * 列表行状态徽章（会话 / 任务 / 定时）。
+ *
+ * 三档样式由设置项 `statusStyle` 决定（capsule / dotText / bar），全部颜色只经
+ * `shared/statusColors.ts` 产出的 `--status-*` 变量，深浅主题自动跟随；没有任何
+ * 硬编码色值。
+ *
+ * 可访问性：每个状态都有**形状/图标**差异（不只换颜色）＋ i18n 文字 + title 提示，
+ * 因此在色弱、纯色模式下依然可区分。
+ *
+ * `bar` 档不是行内元素：它只渲染一个兜底小圆点，整行的 3px 竖向色条由父级用
+ * `::before` + `--status-color`（`taskStatusColorVars` / `agentRunStateColorVars` /
+ * `scheduleBadgeColorVars`）绘制。
+ */
+import { computed } from 'vue'
+import { useI18n } from 'vue-i18n'
+import type { AgentRunState } from '@shared/acp'
+import type { AssistantTaskStatus } from '@shared/assistantTasks'
+import {
+  agentRunStateTone,
+  scheduleBadgeTone,
+  taskStatusTone,
+  toneBorderColor,
+  toneColor,
+  toneSoftColor,
+  type StatusTone
+} from '@shared/statusColors'
+import { useSettingsStore } from '../../stores/settings'
+
+const props = withDefaults(
+  defineProps<{
+    /** 状态所属的列表类型 */
+    kind: 'task' | 'session' | 'schedule'
+    /** 原始状态值（task: AssistantTaskStatus / session: AgentRunState / schedule: ScheduleBadgeStatus） */
+    status: string
+    /** 尺寸档：xs 最紧凑（10px 文字）、sm 默认（11px 文字）、md 放大一档（12px 文字） */
+    size?: 'xs' | 'sm' | 'md'
+    /** 是否显示文字标签；`bar` 档无论传什么都只显示兜底圆点 */
+    withText?: boolean
+    /** 覆盖文字标签（如「重试 3/4」），不影响颜色与图标 */
+    liveText?: string
+    /** 原生 tooltip；不传时回落到状态文案 */
+    title?: string
+    /** 任务 blocked 且有 attention 时，用它区分 提问 / 审批 / 决策 */
+    attentionKind?: 'question' | 'approval' | 'decision'
+  }>(),
+  { size: 'sm', withText: true }
+)
+
+const { t } = useI18n()
+const settingsStore = useSettingsStore()
+
+const statusStyle = computed(() => settingsStore.settings.statusStyle)
+
+const TASK_LABEL_KEYS: Record<string, string> = {
+  open: 'remote.status.taskOpen',
+  working: 'remote.status.taskWorking',
+  blocked: 'remote.status.taskBlocked',
+  done: 'remote.status.taskDone',
+  failed: 'remote.status.taskFailed',
+  cancelled: 'remote.status.taskCancelled'
+}
+
+const SESSION_LABEL_KEYS: Record<string, string> = {
+  idle: 'remote.status.sessionIdle',
+  running: 'remote.status.sessionRunning',
+  retrying: 'remote.status.sessionRetrying',
+  waiting_permission: 'remote.status.sessionWaitingPermission',
+  error: 'remote.status.sessionError'
+}
+
+const SCHEDULE_LABEL_KEYS: Record<string, string> = {
+  enabled: 'remote.status.scheduleEnabled',
+  running: 'remote.status.scheduleRunning',
+  paused: 'remote.status.schedulePaused',
+  error: 'remote.status.scheduleError'
+}
+
+const ATTENTION_LABEL_KEYS: Record<string, string> = {
+  question: 'remote.status.attentionQuestion',
+  approval: 'remote.status.attentionApproval',
+  decision: 'remote.status.attentionDecision'
+}
+
+const label = computed(() => {
+  if (props.kind === 'task') {
+    // blocked + attention：状态升级为「待你处理」，并按 attention.kind 细分
+    if (props.status === 'blocked' && props.attentionKind) {
+      const key = ATTENTION_LABEL_KEYS[props.attentionKind]
+      if (key) return t(key)
+    }
+    const key = TASK_LABEL_KEYS[props.status]
+    return key ? t(key) : props.status
+  }
+  if (props.kind === 'session') {
+    const key = SESSION_LABEL_KEYS[props.status]
+    return key ? t(key) : props.status
+  }
+  const key = SCHEDULE_LABEL_KEYS[props.status]
+  return key ? t(key) : props.status
+})
+
+const tone = computed<StatusTone>(() => {
+  if (props.kind === 'task') return taskStatusTone(props.status as AssistantTaskStatus)
+  if (props.kind === 'session') return agentRunStateTone(props.status as AgentRunState)
+  return scheduleBadgeTone(props.status)
+})
+
+const vars = computed<Record<string, string>>(() => {
+  const out: Record<string, string> = {}
+  const color = toneColor(tone.value)
+  const soft = toneSoftColor(tone.value)
+  const border = toneBorderColor(tone.value)
+  if (color) out['--status-color'] = color
+  if (soft) out['--status-soft'] = soft
+  if (border) out['--status-border'] = border
+  return out
+})
+
+const glyph = computed(() => {
+  if (props.kind === 'task') {
+    if (props.status === 'blocked') {
+      if (props.attentionKind === 'question') return 'question'
+      if (props.attentionKind === 'approval') return 'shield'
+      return 'warn'
+    }
+    switch (props.status) {
+      case 'working':
+        return 'play'
+      case 'done':
+        return 'check'
+      case 'failed':
+        return 'cross'
+      case 'cancelled':
+        return 'dash'
+      case 'open':
+        return 'ring'
+      default:
+        return 'dot'
+    }
+  }
+  if (props.kind === 'session') {
+    switch (props.status) {
+      case 'running':
+        return 'play'
+      case 'retrying':
+        return 'retry'
+      case 'waiting_permission':
+        return 'warn'
+      case 'error':
+        return 'cross'
+      case 'idle':
+        return 'ring'
+      default:
+        return 'dot'
+    }
+  }
+  switch (props.status) {
+    case 'running':
+      return 'play'
+    case 'enabled':
+      return 'clock'
+    case 'paused':
+      return 'dash'
+    case 'error':
+      return 'cross'
+    default:
+      return 'dot'
+  }
+})
+
+const dotShape = computed(() => {
+  if (tone.value === 'error') return 'diamond'
+  if (tone.value === 'attention') return 'ring'
+  if (tone.value === 'inactive') return 'ring'
+  return 'solid'
+})
+
+const text = computed(() => props.liveText?.trim() || label.value)
+
+const showDot = computed(() => statusStyle.value === 'dotText' || statusStyle.value === 'bar')
+/**
+ * bar 档行内只有兜底圆点；dotText 档的 inactive 用空心圆点本身就表达了「未激活」，
+ * 不再叠一个空心圆图标（否则「○ ○ 空闲」两个环互相打架）。
+ */
+const showIcon = computed(
+  () => statusStyle.value !== 'bar' && !(statusStyle.value === 'dotText' && tone.value === 'inactive')
+)
+const showText = computed(() => statusStyle.value !== 'bar' && props.withText && Boolean(text.value))
+
+const iconSize = computed(() => (props.size === 'xs' ? 9 : props.size === 'md' ? 12 : 10))
+
+const tooltip = computed(() => props.title?.trim() || label.value || undefined)
+</script>
+
+<style scoped>
+.sb {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  /* 与 .session-title 的单行行高（12px × 1.35 ≈ 16.2px）对齐：
+     徽章自身固定 16px，行高不会被状态徽章撑高 */
+  height: 16px;
+  /* 不挤压标题、也不被挤压：宽度上界由 .sb-txt 的 max-width 控制 */
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--status-color, var(--text-faint));
+  line-height: 1;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.sb--xs {
+  height: 15px;
+}
+
+.sb--md {
+  height: 18px;
+}
+
+/* ---- 事务档 A：胶囊（极浅语义底 + 语义色文字 + 图标）---- */
+.sb--capsule {
+  padding: 0 5px;
+  border-radius: 6px;
+  background: var(--status-soft, var(--bg-hover));
+  font-weight: 500;
+}
+
+.sb--capsule.sb--xs {
+  padding: 0 4px;
+}
+
+.sb--capsule.sb--md {
+  padding: 0 6px;
+}
+
+/* ---- 方案 B：大圆点 + 图标 + 文字，无底色 ---- */
+.sb--dotText {
+  gap: 4px;
+}
+
+.sb--dotText .sb-txt {
+  font-weight: 500;
+}
+
+/* ---- 方案 C：行内只留兜底小圆点，色条由父级 ::before 画 ---- */
+.sb--bar {
+  gap: 0;
+}
+
+/* ---- 圆点（形状随语义变化，不只换颜色）---- */
+.sb-dot {
+  flex: none;
+  display: inline-block;
+  box-sizing: border-box;
+  color: var(--status-color, var(--text-faint));
+}
+
+.sb--dotText .sb-dot {
+  width: 9px;
+  height: 9px;
+}
+
+.sb--dotText.sb--xs .sb-dot {
+  width: 8px;
+  height: 8px;
+}
+
+.sb--dotText.sb--md .sb-dot {
+  width: 10px;
+  height: 10px;
+}
+
+.sb--bar .sb-dot {
+  width: 6px;
+  height: 6px;
+}
+
+.sb-dot--solid {
+  background: currentColor;
+  border-radius: 50%;
+}
+
+.sb-dot--ring {
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+  background: transparent;
+}
+
+.sb-dot--diamond {
+  background: currentColor;
+  border-radius: 1.5px;
+  transform: rotate(45deg);
+}
+
+.sb-ico {
+  flex: none;
+  display: block;
+}
+
+.sb-txt {
+  /* 英文长文案（如 Needs action）不撑破 200px 侧栏 */
+  max-width: 88px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-2xs);
+  letter-spacing: 0.01em;
+}
+
+.sb--xs .sb-txt {
+  font-size: var(--text-3xs);
+}
+
+.sb--md .sb-txt {
+  font-size: var(--text-xs);
+}
+
+/* ---- 动效：进行中呼吸、需你处理脉冲（形状差异之外的第二重提示）---- */
+@keyframes sb-breath {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@keyframes sb-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.5;
+    transform: scale(0.86);
+  }
+}
+
+.sb--tone-active .sb-ico,
+.sb--tone-active .sb-dot {
+  animation: sb-breath 2.6s ease-in-out infinite;
+}
+
+.sb--tone-attention .sb-ico,
+.sb--tone-attention .sb-dot {
+  animation: sb-pulse 1.7s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sb--tone-active .sb-ico,
+  .sb--tone-active .sb-dot,
+  .sb--tone-attention .sb-ico,
+  .sb--tone-attention .sb-dot {
+    animation: none;
+  }
+}
+</style>

@@ -39,11 +39,28 @@ export function normalizeStartupPage(raw: unknown): StartupPageConfig {
   return { mode: 'restore' }
 }
 
+/**
+ * 会话 / 任务 / 定时列表的状态样式（用户可设置）。
+ * - `capsule`：语义底 + 语义色文字 + 形状图标的胶囊
+ * - `dotText`：略大圆点 + 形状图标 + 文字，无底色
+ * - `bar`：整行左侧 3px 竖向色条，行内只保留小圆点
+ * 三档都是「形状 + 文字 + 颜色」三重编码，色弱下同样可读。
+ */
+export type StatusStyle = 'capsule' | 'dotText' | 'bar'
+
+export const STATUS_STYLES: StatusStyle[] = ['capsule', 'dotText', 'bar']
+
+export function normalizeStatusStyle(raw: unknown): StatusStyle {
+  return STATUS_STYLES.includes(raw as StatusStyle) ? (raw as StatusStyle) : 'dotText'
+}
+
 export interface Settings {
   theme: 'dark' | 'light'
   themePreset?: string
   accentColor?: 'default' | 'indigo' | 'emerald' | 'rose' | 'amber'
   fontSize: number
+  /** 会话 / 任务 / 定时列表的状态表达样式 */
+  statusStyle: StatusStyle
   terminalShell: string
   terminalFontSize: number
   gitExecutable: string
@@ -70,6 +87,7 @@ const defaults: Settings = {
   themePreset: 'obsidian',
   accentColor: 'default',
   fontSize: 15,
+  statusStyle: 'dotText',
   terminalShell: '',
   terminalFontSize: 13,
   gitExecutable: 'git',
@@ -207,6 +225,8 @@ export const useSettingsStore = defineStore('settings', () => {
       // 14 is just the old default and would now shrink the whole UI. Treat it
       // as unset; any deliberate value the user re-picks is applied verbatim.
       if ((cleaned as any).fontSize === 14) (cleaned as any).fontSize = 15
+      // 非法 / 历史脏值兜底成默认样式，避免模板里出现未知 class
+      ;(cleaned as any).statusStyle = normalizeStatusStyle((cleaned as any).statusStyle)
       const rawStartupPage = (cleaned as Record<string, unknown>).startupPage
       hasStoredStartupPage.value = rawStartupPage !== undefined && rawStartupPage !== null
       const merged: Settings = {

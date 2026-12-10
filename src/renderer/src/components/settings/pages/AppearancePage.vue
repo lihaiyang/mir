@@ -173,6 +173,22 @@
           @update:model-value="(val) => settingsStore.update({ showPanelIcons: val })"
         />
       </SettingRow>
+
+      <SettingRow
+        setting-id="appearance.statusStyle"
+        :label="t('settings.statusStyle')"
+        :description="t('settingsV2.appearance.statusStyleDesc')"
+        :modified="settings.statusStyle !== defaults.statusStyle"
+        resettable
+        @reset="settingsStore.update({ statusStyle: defaults.statusStyle })"
+      >
+        <SettingSegmented
+          :model-value="settings.statusStyle"
+          :options="statusStyleOptions"
+          :aria-label="t('settings.statusStyle')"
+          @update:model-value="(val) => settingsStore.update({ statusStyle: val })"
+        />
+      </SettingRow>
     </SettingSection>
   </SettingPage>
 </template>
@@ -180,7 +196,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useSettingsStore, ACCENT_SWATCHES, type Settings } from '../../../stores/settings'
+import {
+  useSettingsStore,
+  ACCENT_SWATCHES,
+  type Settings,
+  type StatusStyle
+} from '../../../stores/settings'
 import { useUIStore } from '../../../stores/ui'
 import { resolveThemePreset, type ThemePreset } from '../../../themes/presets'
 import { allThemePresets } from '../../../themes/registry'
@@ -188,6 +209,7 @@ import SettingPage from '../ui/SettingPage.vue'
 import SettingSection from '../ui/SettingSection.vue'
 import SettingRow from '../ui/SettingRow.vue'
 import SettingSwitch from '../ui/SettingSwitch.vue'
+import SettingSegmented from '../ui/SettingSegmented.vue'
 import Icon from '../../ui/Icon.vue'
 
 defineProps<{ compact?: boolean }>()
@@ -198,6 +220,13 @@ const uiStore = useUIStore()
 
 const settings = computed(() => settingsStore.settings)
 const defaults = settingsStore.defaults
+
+/** 状态表达样式三档：胶囊 / 圆点 + 文字 / 左侧色条 */
+const statusStyleOptions = computed<Array<{ value: StatusStyle; label: string }>>(() => [
+  { value: 'capsule', label: t('settingsV2.appearance.statusStyleCapsule') },
+  { value: 'dotText', label: t('settingsV2.appearance.statusStyleDotText') },
+  { value: 'bar', label: t('settingsV2.appearance.statusStyleBar') }
+])
 
 const activeThemePreset = computed(() =>
   resolveThemePreset(settings.value.themePreset, settings.value.theme)

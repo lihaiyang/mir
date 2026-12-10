@@ -290,6 +290,41 @@ export const SETTINGS_REGISTRY: SettingRegistryItem[] = [
     control: 'switch',
     keywords: ['icon', 'panel', 'tubiao', 'tb', 'mianban', '图标', '面板', '侧边栏']
   },
+  {
+    id: 'appearance.statusStyle',
+    route: 'appearance',
+    groupKey: 'settingsV2.groups.generalAppearance',
+    routeTitleKey: 'settingsV2.nav.appearance',
+    titleKey: 'settings.statusStyle',
+    descKey: 'settingsV2.appearance.statusStyleDesc',
+    settingKey: 'statusStyle',
+    control: 'select',
+    options: [
+      { value: 'capsule', labelKey: 'settingsV2.appearance.statusStyleCapsule' },
+      { value: 'dotText', labelKey: 'settingsV2.appearance.statusStyleDotText' },
+      { value: 'bar', labelKey: 'settingsV2.appearance.statusStyleBar' }
+    ],
+    keywords: [
+      'status',
+      'style',
+      'dot',
+      'badge',
+      'capsule',
+      'bar',
+      'zhuangtai',
+      'ztyangshi',
+      'yangshi',
+      'ys',
+      'xiaoyuandian',
+      'ks',
+      '状态',
+      '状态样式',
+      '圆点',
+      '胶囊',
+      '色条',
+      '列表'
+    ]
+  },
 
   // ── Shortcuts ──
   {
