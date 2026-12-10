@@ -148,6 +148,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // App
   getVersion: () => ipcRenderer.invoke('app:getVersion'),
+  getHotRuntimeInfo: () => ipcRenderer.invoke('app:getHotRuntimeInfo'),
+  getUpdaterInfo: () => ipcRenderer.invoke('updater:getInfo'),
   getPath: (name: string) => ipcRenderer.invoke('app:getPath', name),
   isDefaultBrowser: () => ipcRenderer.invoke('app:isDefaultBrowser'),
   setAsDefaultBrowser: () => ipcRenderer.invoke('app:setAsDefaultBrowser'),

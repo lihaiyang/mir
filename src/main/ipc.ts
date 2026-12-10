@@ -7,7 +7,8 @@ import { loadDocumentPreview } from './docPreview'
 import { listPathMentions, type ListPathMentionsParams } from './pathMention'
 import { runGitCommand } from './git'
 import { startSearch, cancelSearch } from './search'
-import { checkForUpdateNow, applyUpdate, setAutoUpdate } from './updater'
+import { checkForUpdateNow, applyUpdate, setAutoUpdate, getUpdaterInfo } from './updater'
+import { getMirVersion, getHotRuntimeInfo } from './hotRuntime'
 import { getStore } from './store'
 import { registerAcpIpc } from './acp'
 import type { ScheduleCreateInput, ScheduleUpdateInput } from '../shared/schedules'
@@ -215,7 +216,9 @@ export function setupIpcHandlers(): void {
   })
 
   // --- App ---
-  ipcMain.handle('app:getVersion', () => app.getVersion())
+  ipcMain.handle('app:getVersion', () => getMirVersion())
+  ipcMain.handle('app:getHotRuntimeInfo', () => getHotRuntimeInfo())
+  ipcMain.handle('updater:getInfo', () => getUpdaterInfo())
   ipcMain.handle('app:getPath', (_e, name: 'home' | 'appData' | 'userData' | 'sessionData' | 'temp' | 'exe' | 'module' | 'desktop' | 'documents' | 'downloads' | 'music' | 'pictures' | 'videos' | 'recent' | 'logs' | 'crashDumps') => app.getPath(name))
   ipcMain.handle('app:isDefaultBrowser', () => {
     return app.isDefaultProtocolClient('http') && app.isDefaultProtocolClient('https')

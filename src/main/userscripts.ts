@@ -17,6 +17,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import * as crypto from 'node:crypto'
 import { getStore } from './store'
+import { getMirVersion } from './hotRuntime'
 import {
   DEFAULT_RUN_AT,
   USERSCRIPT_RUN_AT_VALUES,
@@ -779,7 +780,7 @@ function buildInjection(id: string, record: CachedRecord): UserScriptInjection {
         runAt: meta.runAt
       },
       scriptHandler: 'MIR Userscripts',
-      version: app.getVersion(),
+      version: getMirVersion(),
       scriptMetaStr: metaStr
     }
   }

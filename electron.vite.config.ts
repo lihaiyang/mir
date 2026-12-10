@@ -17,9 +17,10 @@ export default defineConfig({
     build: {
       rollupOptions: {
         external: ['bufferutil', 'utf-8-validate'],
-        // 第二个入口：MIR Harness 的 agent 进程（内置 Agent，由主进程 spawn）。
-        // 产物 out/main/agent/index.js 会被打进 asar，启动时用 ELECTRON_RUN_AS_NODE + process.execPath 运行。
+        // 主入口 bootstrap.ts 作为不可热更的极简壳，负责校验并加载热更版或内置 index.js；
+        // 其余入口：index.ts（主进程业务）、agent/index.ts（内置 Agent）、assistant-mcp/index.ts（MCP 垫片）。
         input: {
+          bootstrap: resolve('src/main/bootstrap.ts'),
           index: resolve('src/main/index.ts'),
           'agent/index': resolve('src/agent/index.ts'),
           'assistant-mcp/index': resolve('src/assistant-mcp/index.ts')
@@ -57,5 +58,32 @@ export default defineConfig({
         }
       }
     })],
+    build: {
+      rollupOptions: {
+        output: {
+          // 稳定拆分重型第三方 vendor，使 MIR 自身业务代码独立成轻量核心 chunk，
+          // 便于热更新只下发业务 core 包，vendor 未变时客户端 0 字节复用。
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return
+            if (id.includes('/monaco-editor/')) return 'vendor-monaco'
+            if (id.includes('/@xterm/')) return 'vendor-xterm'
+            if (
+              id.includes('/vue/') ||
+              id.includes('/@vue/') ||
+              id.includes('/pinia/') ||
+              id.includes('/vue-i18n/') ||
+              id.includes('/@intlify/') ||
+              id.includes('/@vueuse/')
+            ) {
+              return 'vendor-vue'
+            }
+            if (id.includes('/markdown-it/') || id.includes('/linkify-it/') || id.includes('/mdurl/') || id.includes('/uc.micro/') || id.includes('/entities/')) {
+              return 'vendor-markdown'
+            }
+            return 'vendor-misc'
+          }
+        }
+      }
+    }
   }
 })

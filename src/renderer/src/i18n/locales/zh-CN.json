@@ -346,6 +346,12 @@
   },
   "updater": {
     "ready": "新版本 {version} 已就绪。点击立即重启生效，或退出时自动更新。",
+    "readyHot": "新版本 {version} 已就绪（{badge}）。点击立即重启，秒级完成升级。",
+    "hotBadge": "增量热更新 · {size}",
+    "fullBadge": "完整更新 · {size}",
+    "versionLabel": "当前版本",
+    "hotActiveTag": "热更新生效中（外壳 v{shellVersion}）",
+    "checkNow": "检查更新",
     "restartNow": "立即重启",
     "onQuit": "退出时更新",
     "upToDate": "已是最新版本。",

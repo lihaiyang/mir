@@ -61,6 +61,7 @@ import {
   stopWebTunnel,
   stopWechatClaw
 } from '../remote/gateway'
+import { buildAugmentedNodePath, getActiveOutRoot, getHotRuntimeInfo, getMirVersion, resolveActiveOutPath } from '../hotRuntime'
 import {
   applyUpdate,
   checkForUpdateNow,
@@ -1358,15 +1359,22 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
       // 1. 应用信息、设置、剪贴板、系统调用
       case 'mir_app_info': {
         const updater = getUpdaterInfo()
+        const hotRuntime = getHotRuntimeInfo()
         return okText({
           name: app.getName(),
           version: updater.version,
+          shellVersion: hotRuntime.shellVersion,
+          isHotUpdated: hotRuntime.isHotUpdated,
+          runtimeHash: hotRuntime.runtimeHash,
+          vendorHash: hotRuntime.vendorHash,
           channel: updater.channel,
           isPackaged: updater.isPackaged,
           isDevRuntime: Boolean(process.env.ELECTRON_RENDERER_URL),
           isDefaultBrowser: app.isDefaultProtocolClient('http') && app.isDefaultProtocolClient('https'),
           hasPendingUpdate: updater.hasPendingUpdate,
           downloadedVersion: updater.downloadedVersion,
+          pendingMode: updater.pendingMode,
+          pendingDownloadBytes: updater.pendingDownloadBytes,
           harnessEngine: {
             name: 'pi-coding-agent',
             package: '@earendil-works/pi-coding-agent',
@@ -1382,6 +1390,7 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
           },
           paths: {
             appPath: app.getAppPath(),
+            activeOutRoot: hotRuntime.activeOutRoot,
             userData: app.getPath('userData'),
             home: app.getPath('home'),
             documents: app.getPath('documents'),
@@ -1489,7 +1498,7 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
       case 'mir_get_state': {
         const ui = await callRenderer('get_state')
         const acp = getAcpState()
-        return okText({ version: app.getVersion(), ui, acpSessions: acp.sessions, acpAgents: acp.agents })
+        return okText({ version: getMirVersion(), ui, acpSessions: acp.sessions, acpAgents: acp.agents })
       }
       case 'mir_get_editor_context':
         return okText(await callRenderer('get_editor_context'))
@@ -2347,13 +2356,15 @@ export async function ensureAssistantBridge(): Promise<void> {
 
 export async function getMirControlMcpServer(role: AcpSessionRole = 'assistant-branch'): Promise<McpServer> {
   await ensureAssistantBridge()
-  const shimPath = join(app.getAppPath(), 'out/main/assistant-mcp/index.js')
+  const shimPath = resolveActiveOutPath('main', 'assistant-mcp', 'index.js')
   return {
     name: 'mir-ide',
     command: process.execPath,
     args: [shimPath],
     env: [
       { name: 'ELECTRON_RUN_AS_NODE', value: '1' },
+      { name: 'NODE_PATH', value: buildAugmentedNodePath(process.env.NODE_PATH) },
+      { name: 'MIR_ACTIVE_OUT_ROOT', value: getActiveOutRoot() },
       { name: 'MIR_CONTROL_URL', value: `http://127.0.0.1:${port}` },
       { name: 'MIR_CONTROL_TOKEN', value: token },
       { name: 'MIR_SESSION_ROLE', value: role }

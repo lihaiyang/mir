@@ -122,6 +122,16 @@
             <div class="settings-card">
               <div class="settings-row">
                 <div class="row-info">
+                  <div class="row-label">{{ $t('updater.versionLabel') }}</div>
+                  <div class="row-desc">
+                    v{{ appVersion }}
+                    <span v-if="hotRuntime?.isHotUpdated"> · {{ $t('updater.hotActiveTag', { shellVersion: hotRuntime.shellVersion }) }}</span>
+                  </div>
+                </div>
+                <button class="btn-secondary" @click="checkUpdatesNow">{{ $t('updater.checkNow') }}</button>
+              </div>
+              <div class="settings-row">
+                <div class="row-info">
                   <div class="row-label">{{ $t('settings.autoUpdate') }}</div>
                 </div>
                 <label class="toggle">
@@ -416,6 +426,13 @@ let saveTimer: ReturnType<typeof setTimeout> | null = null
 
 const isDefaultBrowser = ref(false)
 const defaultBrowserFailed = ref(false)
+const appVersion = ref('')
+const hotRuntime = ref<import('@shared/hotUpdate').HotRuntimeInfo | null>(null)
+void window.electronAPI.getVersion().then((v) => { appVersion.value = v }).catch(() => {})
+void window.electronAPI.getHotRuntimeInfo?.().then((info) => { hotRuntime.value = info }).catch(() => {})
+function checkUpdatesNow() {
+  void window.electronAPI.checkForUpdates().catch(() => {})
+}
 void window.electronAPI.isDefaultBrowser().then((v) => { isDefaultBrowser.value = v }).catch(() => {})
 async function setAsDefaultBrowser() {
   defaultBrowserFailed.value = false

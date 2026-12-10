@@ -346,6 +346,12 @@
   },
   "updater": {
     "ready": "Version {version} is ready. Restart to apply, or it will update automatically when you quit.",
+    "readyHot": "Version {version} is ready ({badge}). Restart now for an instant upgrade.",
+    "hotBadge": "Hot Update · {size}",
+    "fullBadge": "Full Update · {size}",
+    "versionLabel": "Current Version",
+    "hotActiveTag": "Hot-updated (shell v{shellVersion})",
+    "checkNow": "Check for Updates",
     "restartNow": "Restart now",
     "onQuit": "On quit",
     "upToDate": "You're up to date.",

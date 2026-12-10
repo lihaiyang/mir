@@ -1,6 +1,5 @@
 import { app, shell, BrowserWindow } from 'electron'
 import * as https from 'https'
-import * as http from 'http'
 import * as fs from 'fs'
 import * as fsp from 'fs/promises'
 import * as path from 'path'
@@ -8,6 +7,29 @@ import * as os from 'os'
 import * as zlib from 'zlib'
 import { execFile, spawn } from 'child_process'
 import Store from 'electron-store'
+import {
+  HOT_UPDATE_PUBLIC_KEY_PEM,
+  type HotUpdateActiveState,
+  type HotUpdateBootState,
+  type HotUpdateManifest,
+  type UpdaterMode
+} from '../shared/hotUpdate'
+import { applyBinaryPatch, sha256Hex } from './hotPatch'
+import { extractTarToDir } from './hotTar'
+import {
+  getActiveOutRoot,
+  getCurrentVendorHash,
+  getHotRuntimeInfo,
+  getMirChannel,
+  getMirVersion,
+  getRuntimeHash
+} from './hotRuntime'
+import {
+  readJsonSafe,
+  verifyEd25519Signature,
+  verifyHotBundleIntegrity,
+  writeJsonAtomic
+} from './hotUpdateUtils'
 
 const REPO = 'lihaiyang/mir'
 const RELEASES_URL = `https://github.com/${REPO}/releases/latest`
@@ -82,11 +104,26 @@ export interface UpdaterEvent {
   progress?: number
   message?: string
   manual?: boolean
+  mode?: UpdaterMode
+  downloadBytes?: number
+}
+
+interface PendingHotUpdate {
+  version: string
+  channel: 'dev' | 'release'
+  runtimeHash: string
+  vendorHash: string
+  outRoot: string
+  mode: 'hot-patch' | 'hot-core' | 'hot-full'
+  downloadBytes: number
 }
 
 let getMainWindow: () => BrowserWindow | null = () => null
 let downloadedAppPath: string | null = null
 let downloadedVersion: string | null = null
+let pendingHotUpdate: PendingHotUpdate | null = null
+let pendingFullMode: 'full-blockmap' | 'full-zip' | null = null
+let pendingFullDownloadBytes = 0
 let busy = false
 let activeManual = false
 let stateListener: ((event: UpdaterEvent) => void) | null = null
@@ -273,7 +310,7 @@ function fetchZipAssetName(tag: string): Promise<string | null> {
 // exact version (including the dev iteration). Falls back to deriving the
 // version from the tag alone when the asset list cannot be fetched.
 async function fetchLatestRelease(): Promise<LatestRelease> {
-  const localChannel = getChannel(app.getVersion())
+  const localChannel = getChannel(getMirVersion())
   const tag = await fetchLatestTagFromAtom(localChannel)
 
   let assetName: string | null = null
@@ -862,6 +899,400 @@ function isTranslocated(): boolean {
   return /AppTranslocation/.test(exePath)
 }
 
+// --- Hot Update (Overlay Bundle + Binary Patch) ---
+
+function getHotUpdatesDir(): string {
+  return path.join(app.getPath('userData'), 'hot-updates')
+}
+
+function getHotCoreCacheDir(): string {
+  return path.join(getHotUpdatesDir(), 'core-cache')
+}
+
+function formatByteSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+}
+
+function downloadBuffer(url: string, onProgress?: (p: number) => void, redirects = 0): Promise<Buffer> {
+  const { promise, resolve, reject } = Promise.withResolvers<Buffer>()
+  if (redirects > 5) {
+    reject(new Error('too many redirects'))
+    return promise
+  }
+  const req = https.get(url, { headers: { 'User-Agent': UA } }, (res) => {
+    const status = res.statusCode ?? 0
+    if (status === 301 || status === 302 || status === 303 || status === 307 || status === 308) {
+      const loc = res.headers.location
+      res.resume()
+      if (loc) downloadBuffer(loc, onProgress, redirects + 1).then(resolve, reject)
+      else reject(new Error('redirect without location'))
+      return
+    }
+    if (status !== 200) {
+      res.resume()
+      reject(new Error(`HTTP ${status}`))
+      return
+    }
+    const total = parseInt(res.headers['content-length'] ?? '0', 10)
+    const chunks: Buffer[] = []
+    let received = 0
+    let lastPct = -1
+    res.on('data', (chunk: Buffer) => {
+      chunks.push(chunk)
+      received += chunk.length
+      if (total && onProgress) {
+        const pct = Math.min(100, Math.round((received / total) * 100))
+        if (pct !== lastPct) {
+          lastPct = pct
+          onProgress(pct)
+        }
+      }
+    })
+    res.on('end', () => resolve(Buffer.concat(chunks)))
+    res.on('error', reject)
+  })
+  req.on('error', reject)
+  req.setTimeout(60000, () => req.destroy(new Error('download buffer timeout')))
+  return promise
+}
+
+function findCachedCoreTarBySha(expectedSha: string): Buffer | null {
+  try {
+    const dir = getHotCoreCacheDir()
+    if (!fs.existsSync(dir)) return null
+    for (const file of fs.readdirSync(dir)) {
+      if (!file.endsWith('.tar')) continue
+      const full = path.join(dir, file)
+      const buf = fs.readFileSync(full)
+      if (sha256Hex(buf) === expectedSha) return buf
+    }
+  } catch {
+    // ignore
+  }
+  return null
+}
+
+function saveHotCoreTarCache(version: string, coreTar: Buffer): void {
+  try {
+    const dir = getHotCoreCacheDir()
+    fs.mkdirSync(dir, { recursive: true })
+    const dest = path.join(dir, `core-${version}.tar`)
+    fs.writeFileSync(dest, coreTar)
+    // 仅保留最近 2 个版本的 core.tar 缓存，自动清理旧版
+    const files = fs
+      .readdirSync(dir)
+      .filter((f) => f.endsWith('.tar'))
+      .map((f) => ({ name: f, full: path.join(dir, f), mtime: fs.statSync(path.join(dir, f)).mtimeMs }))
+      .sort((a, b) => b.mtime - a.mtime)
+    for (const old of files.slice(2)) {
+      try {
+        fs.unlinkSync(old.full)
+      } catch {
+        // ignore
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function cleanOldHotVersions(keepVersions: Set<string>): void {
+  try {
+    const root = getHotUpdatesDir()
+    if (!fs.existsSync(root)) return
+    for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue
+      if (entry.name === 'core-cache') continue
+      if (keepVersions.has(entry.name)) continue
+      safeRemoveDir(path.join(root, entry.name))
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function reuseLocalVendorFiles(destOutRoot: string, manifest: HotUpdateManifest): boolean {
+  try {
+    const activeOut = getActiveOutRoot()
+    const isAsar = activeOut.includes('.asar')
+    for (const f of manifest.files) {
+      if (f.bucket !== 'vendor') continue
+      const src = path.join(activeOut, ...f.path.split('/'))
+      if (!fs.existsSync(src)) return false
+      const dst = path.join(destOutRoot, ...f.path.split('/'))
+      fs.mkdirSync(path.dirname(dst), { recursive: true })
+      if (fs.existsSync(dst)) fs.unlinkSync(dst)
+      if (isAsar) {
+        // app.asar 虚拟文件系统不支持硬链接，copyFileSync 在部分 Electron/macOS 组合下也不可靠，直接读写 Buffer
+        fs.writeFileSync(dst, fs.readFileSync(src))
+      } else {
+        try {
+          fs.linkSync(src, dst)
+        } catch {
+          try {
+            fs.copyFileSync(src, dst)
+          } catch {
+            fs.writeFileSync(dst, fs.readFileSync(src))
+          }
+        }
+      }
+    }
+    return true
+  } catch (err) {
+    logToFile(`[hot] reuseLocalVendorFiles failed (${err instanceof Error ? err.message : String(err)}), will download hot-vendor.tar.gz`)
+    return false
+  }
+}
+
+/**
+ * 尝试通过秒级增量热更新快通道下载并准备新版本。
+ * 返回 true 表示热更新已就绪；返回 false 表示不满足热更新条件（无 manifest / runtimeHash 不匹配 / 验签失败等），
+ * 调用方将无缝回退到原有的 Blockmap / 全量 zip 流程。
+ */
+async function tryHotUpdate(tag: string, remoteVersion: string): Promise<boolean> {
+  const currentRuntimeHash = getRuntimeHash()
+  if (!currentRuntimeHash) {
+    logToFile('[hot] current shell has no runtimeHash (build-meta.json missing), skipping hot update')
+    return false
+  }
+
+  const baseUrl = `https://github.com/${REPO}/releases/download/${encodeURIComponent(tag)}`
+  const manifestUrl = `${baseUrl}/hot-manifest.json`
+
+  let manifestRaw: Buffer
+  try {
+    manifestRaw = await downloadBuffer(manifestUrl)
+  } catch (err) {
+    logToFile(`[hot] hot-manifest.json unavailable (${err instanceof Error ? err.message : String(err)}), fallback to full`)
+    return false
+  }
+
+  let sigText = ''
+  if (HOT_UPDATE_PUBLIC_KEY_PEM.trim()) {
+    try {
+      sigText = (await downloadBuffer(`${manifestUrl}.sig`)).toString('utf8')
+    } catch (err) {
+      logToFile(`[hot] hot-manifest.json.sig missing (${err instanceof Error ? err.message : String(err)}), fallback to full`)
+      return false
+    }
+    if (!verifyEd25519Signature(manifestRaw, sigText, HOT_UPDATE_PUBLIC_KEY_PEM)) {
+      logToFile('[hot] hot-manifest.json signature verification FAILED, fallback to full')
+      return false
+    }
+  }
+
+  let manifest: HotUpdateManifest
+  try {
+    manifest = JSON.parse(manifestRaw.toString('utf8')) as HotUpdateManifest
+  } catch {
+    logToFile('[hot] corrupt hot-manifest.json, fallback to full')
+    return false
+  }
+
+  const localChannel = getMirChannel()
+  if (manifest.formatVersion !== 1 || manifest.channel !== localChannel) {
+    logToFile(`[hot] channel/format mismatch (manifest=${manifest.channel}, local=${localChannel}), fallback to full`)
+    return false
+  }
+
+  if (manifest.runtimeHash !== currentRuntimeHash) {
+    logToFile(`[hot] runtimeHash changed (manifest=${manifest.runtimeHash.slice(0, 12)}, local=${currentRuntimeHash.slice(0, 12)}), fallback to full`)
+    return false
+  }
+
+  if (manifest.version !== remoteVersion) {
+    logToFile(`[hot] manifest version ${manifest.version} !== release ${remoteVersion}, using manifest version`)
+  }
+
+  const targetVersion = manifest.version
+  // 若该版本此前已因启动崩溃被 bootstrap 拉黑，不再重复下载热更包，直接降级走全量更新
+  const bootState = readJsonSafe<HotUpdateBootState>(path.join(getHotUpdatesDir(), 'boot-state.json'))
+  if (bootState?.blacklistedVersions?.includes(targetVersion)) {
+    logToFile(`[hot] version ${targetVersion} is blacklisted in boot-state.json, skipping hot update`)
+    return false
+  }
+  const hotDir = path.join(getHotUpdatesDir(), targetVersion)
+  const stagingDir = path.join(getHotUpdatesDir(), `.staging-${targetVersion}-${Date.now()}`)
+
+  try {
+    emit({ status: 'available', version: targetVersion, manual: activeManual })
+
+    let coreTar: Buffer | null = null
+    let downloadedBytes = 0
+    let mode: 'hot-patch' | 'hot-core' | 'hot-full' = 'hot-core'
+
+    // 1. 优先尝试匹配二进制差分补丁（几十 KB）
+    for (const patch of manifest.patches || []) {
+      const baseCoreTar = findCachedCoreTarBySha(patch.fromCoreSha256)
+      if (!baseCoreTar) continue
+      try {
+        emit({
+          status: 'downloading',
+          version: targetVersion,
+          progress: 0,
+          mode: 'hot-patch',
+          downloadBytes: patch.size,
+          message: `增量热更新 · ${formatByteSize(patch.size)}`,
+          manual: activeManual
+        })
+        const patchBuf = await downloadBuffer(`${baseUrl}/${encodeURIComponent(patch.file)}`, (p) => {
+          emit({
+            status: 'downloading',
+            version: targetVersion,
+            progress: p,
+            mode: 'hot-patch',
+            downloadBytes: patch.size,
+            manual: activeManual
+          })
+        })
+        if (sha256Hex(patchBuf) !== patch.sha256) {
+          throw new Error('patch sha256 mismatch')
+        }
+        const reconstructed = applyBinaryPatch(baseCoreTar, patchBuf)
+        if (sha256Hex(reconstructed) !== manifest.coreTarSha256) {
+          throw new Error('reconstructed core.tar sha256 mismatch')
+        }
+        coreTar = reconstructed
+        downloadedBytes += patchBuf.length
+        mode = 'hot-patch'
+        logToFile(`[hot] applied binary patch ${patch.file} (${patchBuf.length} B) -> core.tar OK`)
+        break
+      } catch (patchErr) {
+        logToFile(`[hot] patch ${patch.file} failed (${patchErr instanceof Error ? patchErr.message : String(patchErr)}), falling back to hot-core.tar.gz`)
+      }
+    }
+
+    // 2. 未命中补丁或补丁失败 -> 下载 hot-core.tar.gz (~350 KB)
+    if (!coreTar) {
+      emit({
+        status: 'downloading',
+        version: targetVersion,
+        progress: 0,
+        mode: 'hot-core',
+        downloadBytes: manifest.coreGzSize,
+        message: `增量热更新 · ${formatByteSize(manifest.coreGzSize)}`,
+        manual: activeManual
+      })
+      const coreGz = await downloadBuffer(`${baseUrl}/${encodeURIComponent(manifest.coreGzFile)}`, (p) => {
+        emit({
+          status: 'downloading',
+          version: targetVersion,
+          progress: p,
+          mode: 'hot-core',
+          downloadBytes: manifest.coreGzSize,
+          manual: activeManual
+        })
+      })
+      if (sha256Hex(coreGz) !== manifest.coreGzSha256) {
+        throw new Error('hot-core.tar.gz sha256 mismatch')
+      }
+      coreTar = zlib.gunzipSync(coreGz)
+      if (sha256Hex(coreTar) !== manifest.coreTarSha256) {
+        throw new Error('hot-core.tar sha256 mismatch')
+      }
+      downloadedBytes += coreGz.length
+      mode = 'hot-core'
+      logToFile(`[hot] downloaded ${manifest.coreGzFile} (${coreGz.length} B) OK`)
+    }
+
+    // 3. 解包 core 到 stagingDir
+    emit({ status: 'extracting', version: targetVersion, progress: 50, mode, downloadBytes: downloadedBytes, manual: activeManual })
+    safeRemoveDir(stagingDir)
+    fs.mkdirSync(stagingDir, { recursive: true })
+    extractTarToDir(coreTar, stagingDir)
+
+    // 4. vendor：若 vendorHash 一致直接硬链接/复用本地 vendor（0 字节下载），否则下载 hot-vendor.tar.gz
+    const localVendorHash = getCurrentVendorHash()
+    let vendorReused = false
+    if (localVendorHash && localVendorHash === manifest.vendorHash) {
+      vendorReused = reuseLocalVendorFiles(stagingDir, manifest)
+      if (vendorReused) {
+        logToFile(`[hot] vendorHash unchanged (${localVendorHash.slice(0, 12)}), reused local vendor (0 B downloaded)`)
+      }
+    }
+    if (!vendorReused) {
+      mode = 'hot-full'
+      emit({
+        status: 'downloading',
+        version: targetVersion,
+        progress: 0,
+        mode,
+        downloadBytes: downloadedBytes + manifest.vendorGzSize,
+        message: `增量热更新 · ${formatByteSize(downloadedBytes + manifest.vendorGzSize)}`,
+        manual: activeManual
+      })
+      const vendorGz = await downloadBuffer(`${baseUrl}/${encodeURIComponent(manifest.vendorGzFile)}`, (p) => {
+        emit({
+          status: 'downloading',
+          version: targetVersion,
+          progress: p,
+          mode,
+          downloadBytes: downloadedBytes + manifest.vendorGzSize,
+          manual: activeManual
+        })
+      })
+      if (sha256Hex(vendorGz) !== manifest.vendorGzSha256) {
+        throw new Error('hot-vendor.tar.gz sha256 mismatch')
+      }
+      const vendorTar = zlib.gunzipSync(vendorGz)
+      extractTarToDir(vendorTar, stagingDir)
+      downloadedBytes += vendorGz.length
+      logToFile(`[hot] downloaded ${manifest.vendorGzFile} (${vendorGz.length} B) OK`)
+    }
+
+    // 5. 全量文件 SHA256 完整性校验
+    const integrity = verifyHotBundleIntegrity(stagingDir, manifest)
+    if (!integrity.ok) {
+      throw new Error(`hot bundle integrity check failed: ${integrity.reason}`)
+    }
+
+    // 写入 hot-manifest.json（及 .sig）供 bootstrap 启动时校验
+    fs.writeFileSync(path.join(stagingDir, 'hot-manifest.json'), manifestRaw)
+    if (sigText) {
+      fs.writeFileSync(path.join(stagingDir, 'hot-manifest.json.sig'), sigText, 'utf8')
+    }
+
+    // 原子切换到目标版本目录
+    safeRemoveDir(hotDir)
+    fs.renameSync(stagingDir, hotDir)
+
+    // 缓存本次 core.tar 供下次增量差分使用
+    saveHotCoreTarCache(targetVersion, coreTar)
+
+    // 清理过旧热更目录（保留当前生效版本 + 新版本）
+    cleanOldHotVersions(new Set([getMirVersion(), targetVersion]))
+
+    pendingHotUpdate = {
+      version: targetVersion,
+      channel: manifest.channel,
+      runtimeHash: manifest.runtimeHash,
+      vendorHash: manifest.vendorHash,
+      outRoot: hotDir,
+      mode,
+      downloadBytes: downloadedBytes
+    }
+    downloadedVersion = targetVersion
+    downloadedAppPath = null
+
+    emit({
+      status: 'ready',
+      version: targetVersion,
+      mode,
+      downloadBytes: downloadedBytes,
+      message: `${formatByteSize(downloadedBytes)}`,
+      manual: activeManual
+    })
+    logToFile(`[hot] ready v${targetVersion} mode=${mode} downloadBytes=${downloadedBytes}`)
+    return true
+  } catch (err) {
+    safeRemoveDir(stagingDir)
+    logToFile(`[hot] hot update failed (${err instanceof Error ? err.message : String(err)}), falling back to full update`)
+    return false
+  }
+}
+
 async function checkForUpdate(manual: boolean): Promise<void> {
   if (busy) {
     // A check is already in flight. If this is a manual request, upgrade
@@ -907,7 +1338,7 @@ async function checkForUpdate(manual: boolean): Promise<void> {
     emit({ status: 'checking', manual: activeManual })
     const latest = await fetchLatestRelease()
     const remoteVersion = latest.version
-    const localVersion = app.getVersion()
+    const localVersion = getMirVersion()
 
     // Channel isolation: dev builds only update to newer dev builds,
     // stable builds only update to newer stable builds.
@@ -921,15 +1352,39 @@ async function checkForUpdate(manual: boolean): Promise<void> {
       return
     }
 
-    // Already extracted this version — ready to apply on quit.
+    // Already prepared this version (either hot update or full .app)
+    if (
+      pendingHotUpdate &&
+      pendingHotUpdate.version === remoteVersion &&
+      fs.existsSync(path.join(pendingHotUpdate.outRoot, 'main', 'index.js'))
+    ) {
+      emit({
+        status: 'ready',
+        version: remoteVersion,
+        mode: pendingHotUpdate.mode,
+        downloadBytes: pendingHotUpdate.downloadBytes,
+        manual: activeManual
+      })
+      return
+    }
     if (
       downloadedVersion === remoteVersion &&
       downloadedAppPath &&
       fs.existsSync(downloadedAppPath)
     ) {
-      emit({ status: 'ready', version: remoteVersion, manual: activeManual })
+      emit({
+        status: 'ready',
+        version: remoteVersion,
+        mode: pendingFullMode ?? 'full-zip',
+        downloadBytes: pendingFullDownloadBytes || undefined,
+        manual: activeManual
+      })
       return
     }
+
+    // 优先走秒级增量热更新快通道；若无 manifest 或 runtimeHash 不匹配则自动无缝降级到全量包更新
+    const hotOk = await tryHotUpdate(latest.tag, remoteVersion)
+    if (hotOk) return
 
     // Asset name and tag come from the resolved release (atom feed + asset
     // list): the asset name carries the exact version (e.g. MIR-Dev-0.2.2-
@@ -987,6 +1442,8 @@ async function checkForUpdate(manual: boolean): Promise<void> {
             )
             logToFile(`delta assembly complete, usedDelta=true`)
             usedDelta = true
+            pendingFullMode = 'full-blockmap'
+            pendingFullDownloadBytes = totalDownload
             // Cache the new zip + blockmap for next delta
             await saveToCache(zipPath, newBm, remoteVersion)
             logToFile(`cached new zip + blockmap for ${remoteVersion}`)
@@ -1009,6 +1466,8 @@ async function checkForUpdate(manual: boolean): Promise<void> {
         emit({ status: 'downloading', version: remoteVersion, progress: p, manual: activeManual })
       })
       logToFile(`full download complete, zipPath=${zipPath}, exists=${fs.existsSync(zipPath)}, size=${fs.existsSync(zipPath) ? fs.statSync(zipPath).size : 0}`)
+      pendingFullMode = 'full-zip'
+      pendingFullDownloadBytes = fs.existsSync(zipPath) ? fs.statSync(zipPath).size : 0
       // Cache for future delta
       try {
         logToFile(`downloading blockmap for cache...`)
@@ -1043,7 +1502,14 @@ async function checkForUpdate(manual: boolean): Promise<void> {
 
     downloadedAppPath = appPath
     downloadedVersion = remoteVersion
-    emit({ status: 'ready', version: remoteVersion, manual: activeManual })
+    pendingHotUpdate = null
+    emit({
+      status: 'ready',
+      version: remoteVersion,
+      mode: pendingFullMode ?? 'full-zip',
+      downloadBytes: pendingFullDownloadBytes || undefined,
+      manual: activeManual
+    })
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
     console.warn('[updater] check failed:', message)
@@ -1205,12 +1671,44 @@ function spawnSwapScript(installedPath: string, newAppPath: string, relaunch: bo
 }
 
 export function hasPendingUpdate(): boolean {
+  if (pendingHotUpdate && fs.existsSync(path.join(pendingHotUpdate.outRoot, 'main', 'index.js'))) {
+    return true
+  }
   return !!downloadedAppPath && fs.existsSync(downloadedAppPath)
 }
 
-// Spawn the detached swap script. The actual replacement happens after the
-// app exits. Returns true if a swap was scheduled.
+function activatePendingHotUpdate(): boolean {
+  if (!pendingHotUpdate) return false
+  if (!fs.existsSync(path.join(pendingHotUpdate.outRoot, 'main', 'index.js'))) {
+    pendingHotUpdate = null
+    return false
+  }
+  const activePath = path.join(getHotUpdatesDir(), 'active.json')
+  const prevActive = readJsonSafe<HotUpdateActiveState>(activePath)
+  const nextActive: HotUpdateActiveState = {
+    version: pendingHotUpdate.version,
+    channel: pendingHotUpdate.channel,
+    runtimeHash: pendingHotUpdate.runtimeHash,
+    vendorHash: pendingHotUpdate.vendorHash,
+    outRoot: pendingHotUpdate.outRoot,
+    activatedAt: new Date().toISOString(),
+    ...(prevActive && prevActive.version !== pendingHotUpdate.version
+      ? { previousVersion: prevActive.version, previousOutRoot: prevActive.outRoot }
+      : {})
+  }
+  writeJsonAtomic(activePath, nextActive)
+  logToFile(`[hot] activated active.json -> v${pendingHotUpdate.version} (${pendingHotUpdate.outRoot})`)
+  pendingHotUpdate = null
+  downloadedVersion = null
+  return true
+}
+
+// Spawn the detached swap script (full update) or atomically flip active.json (hot update).
+// Returns true if an update was scheduled/activated.
 export function performPendingUpdate(relaunch = false): boolean {
+  if (pendingHotUpdate) {
+    return activatePendingHotUpdate()
+  }
   if (process.platform !== 'darwin') return false
   if (!downloadedAppPath || !fs.existsSync(downloadedAppPath)) return false
   const installedPath = findInstalledAppPath()
@@ -1221,38 +1719,52 @@ export function performPendingUpdate(relaunch = false): boolean {
   return true
 }
 
-// Manual "apply now" from the UI. Schedules the swap (with relaunch) and
-// quits via app.quit() — NOT app.exit() — so window close events fire and
-// App.vue's beforeunload state-flush (layout/tabs) runs before restart.
+// Manual "apply now" from the UI.
+// - Hot update: atomically flips active.json, relaunches via app.relaunch() + app.quit()
+//   (1~2s instant restart, preserves normal quit hooks / beforeunload state flush).
+// - Full update: schedules detached .app swap script and quits via app.quit().
 export function applyUpdate(): void {
-  if (process.platform !== 'darwin') return
   if (!hasPendingUpdate()) return
-  // Only quit when a swap was actually scheduled. Otherwise the app would
-  // close without applying anything (e.g. app is running translocated from
-  // a dmg and the installed .app path cannot be determined).
+  if (pendingHotUpdate) {
+    if (!activatePendingHotUpdate()) return
+    app.relaunch()
+    app.quit()
+    return
+  }
+  if (process.platform !== 'darwin') return
   if (!performPendingUpdate(true)) return
   app.quit()
 }
 
 export function getUpdaterInfo(): {
   version: string
+  shellVersion: string
+  isHotUpdated: boolean
+  runtimeHash: string
   channel: 'dev' | 'release'
   isPackaged: boolean
   autoUpdateEnabled: boolean
   hasPendingUpdate: boolean
   downloadedVersion: string | null
+  pendingMode: UpdaterMode | null
+  pendingDownloadBytes: number | null
   busy: boolean
   cacheDir: string
   logPath: string
 } {
-  const version = app.getVersion()
+  const hot = getHotRuntimeInfo()
   return {
-    version,
-    channel: version.includes('-dev') ? 'dev' : 'release',
+    version: hot.version,
+    shellVersion: hot.shellVersion,
+    isHotUpdated: hot.isHotUpdated,
+    runtimeHash: hot.runtimeHash,
+    channel: hot.channel,
     isPackaged: app.isPackaged,
     autoUpdateEnabled: isAutoUpdateEnabled(),
     hasPendingUpdate: hasPendingUpdate(),
     downloadedVersion,
+    pendingMode: pendingHotUpdate?.mode ?? (downloadedAppPath ? (pendingFullMode ?? 'full-zip') : null),
+    pendingDownloadBytes: pendingHotUpdate?.downloadBytes ?? (downloadedAppPath ? pendingFullDownloadBytes : null),
     busy,
     cacheDir: getCacheDir(),
     logPath: getUpdaterLogPath()

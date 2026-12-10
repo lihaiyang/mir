@@ -2,6 +2,7 @@
  * MIR 自身架构、实现方案与文档知识库（内置于主进程，打包后同样可用）。
  */
 import { app } from 'electron'
+import { getMirChannel, getMirVersion } from '../hotRuntime'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -99,8 +100,8 @@ export function getMirArchitecture(topic: string, toolNames: string[]): Record<s
   const normalized = (topic || 'overview').trim().toLowerCase() as ArchitectureTopic
   if (normalized === 'all') {
     return {
-      appVersion: app.getVersion(),
-      channel: app.getVersion().includes('-dev') ? 'dev' : 'release',
+      appVersion: getMirVersion(),
+      channel: getMirChannel(),
       sections: SECTIONS,
       availableMirIdeTools: toolNames
     }
@@ -113,8 +114,8 @@ export function getMirArchitecture(topic: string, toolNames: string[]): Record<s
     }
   }
   return {
-    appVersion: app.getVersion(),
-    channel: app.getVersion().includes('-dev') ? 'dev' : 'release',
+    appVersion: getMirVersion(),
+    channel: getMirChannel(),
     topic: normalized,
     ...section,
     availableMirIdeTools: toolNames

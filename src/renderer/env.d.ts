@@ -72,6 +72,21 @@ interface ElectronAPI {
   onSearchComplete: (cb: (id: string, filesProcessed: number, totalMatches: number) => void) => () => void
   onSearchError: (cb: (id: string, message: string) => void) => () => void
   getVersion: () => Promise<string>
+  getHotRuntimeInfo: () => Promise<import('@shared/hotUpdate').HotRuntimeInfo>
+  getUpdaterInfo: () => Promise<{
+    version: string
+    shellVersion: string
+    isHotUpdated: boolean
+    runtimeHash: string
+    channel: 'dev' | 'release'
+    isPackaged: boolean
+    autoUpdateEnabled: boolean
+    hasPendingUpdate: boolean
+    downloadedVersion: string | null
+    pendingMode: import('@shared/hotUpdate').UpdaterMode | null
+    pendingDownloadBytes: number | null
+    busy: boolean
+  }>
   getPath: (name: string) => Promise<string>
   isDefaultBrowser: () => Promise<boolean>
   setAsDefaultBrowser: () => Promise<{ ok: boolean; isDefault: boolean }>
@@ -344,6 +359,8 @@ interface UpdaterEvent {
   progress?: number
   message?: string
   manual?: boolean
+  mode?: import('@shared/hotUpdate').UpdaterMode
+  downloadBytes?: number
 }
 
 declare interface Window {

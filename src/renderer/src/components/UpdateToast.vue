@@ -3,7 +3,7 @@
     <div v-if="visible" class="update-toast">
       <template v-if="state.status === 'ready'">
         <div class="row">
-          <span class="text">{{ t('updater.ready', { version: state.version }) }}</span>
+          <span class="text">{{ readyText }}</span>
         </div>
         <div class="row actions">
           <button class="btn-primary" @click="restartNow">{{ t('updater.restartNow') }}</button>
@@ -43,6 +43,26 @@ const visible = computed(() => {
   if (e.status === 'ready') return true
   if (e.manual && (e.status === 'not-available' || e.status === 'error')) return true
   return false
+})
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+}
+
+const isHotMode = computed(() => {
+  const m = state.value.mode
+  return m === 'hot-patch' || m === 'hot-core' || m === 'hot-full'
+})
+
+const readyText = computed(() => {
+  const ver = state.value.version ?? ''
+  if (isHotMode.value && state.value.downloadBytes) {
+    const badge = t('updater.hotBadge', { size: formatBytes(state.value.downloadBytes) })
+    return t('updater.readyHot', { version: ver, badge })
+  }
+  return t('updater.ready', { version: ver })
 })
 
 function clearHideTimer(): void {
