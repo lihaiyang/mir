@@ -44,6 +44,7 @@ import {
 import { FeishuBotService, type FeishuBotCreds, type FeishuInboundMessage } from './feishuBot'
 import { formatImReplyWithDesktopQuote } from './imFormat'
 import { QqBotService, type QqBotCreds, type QqInboundMessage } from './qqBot'
+import { writeRemoteGatewayLog, type RemoteLogChannel } from './remoteLogger'
 import {
   isInternalWorkerCoordinationTurn,
   isUserDecisionToolCall,
@@ -427,11 +428,24 @@ async function ensureActiveSession(forceNewBranch = false): Promise<string> {
   return ensurePrimarySession()
 }
 
+function channelTagToLogChannel(channel: RemoteChannelTag): RemoteLogChannel {
+  if (channel === 'QQ') return 'qq'
+  if (channel === '飞书') return 'feishu'
+  if (channel === '微信') return 'wechat'
+  return 'web'
+}
+
 function logRemoteSendWarn(channel: RemoteChannelTag, error: unknown): void {
-  console.warn(
-    `[remote] ${channel} sendText failed:`,
-    error instanceof Error ? error.message : String(error)
-  )
+  const errMsg = error instanceof Error ? error.message : String(error)
+  console.warn(`[remote] ${channel} sendText failed:`, errMsg)
+  const rec = error && typeof error === 'object' ? (error as Record<string, unknown>) : undefined
+  writeRemoteGatewayLog({
+    channel: channelTagToLogChannel(channel),
+    event: 'gateway_send_failed',
+    httpStatus: typeof rec?.httpStatus === 'number' ? rec.httpStatus : undefined,
+    bizCode: typeof rec?.bizCode === 'number' ? rec.bizCode : undefined,
+    error: errMsg
+  })
 }
 
 function broadcastToAllChannels(text: string): void {
@@ -600,10 +614,11 @@ async function handleRemoteInbound(rawText: string, channel: RemoteChannelAdapte
   // 3. 普通对话：路由到全局唯一 Mir 主会话
   try {
     const sessionId = await ensurePrimarySession()
-    bufferedText.set(sessionId, '')
     channel.beginTyping?.()
 
     // 远程通道默认严格 FIFO 排队，绝不在半路强行插话/打断 Mir 本体当前轮次
+    // 注意：此处不要前置清空 bufferedText，由 onAcpEvent 的 prompt-start 负责在每轮真正开始时重置，
+    // 避免 defer 排队时截断上一轮正在流式输出的汇报。
     const result = await submitInput(sessionId, [{ type: 'text', text }], 'defer', undefined, {
       source: 'remote',
       channel: channel.channel,
