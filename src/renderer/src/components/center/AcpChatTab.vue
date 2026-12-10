@@ -377,7 +377,9 @@ const BACKGROUND_ALERT_KINDS = new Set([
   'dispatch_unconfirmed',
   'queue_blocked',
   'worker_cancelled',
-  'startup_recovery'
+  'startup_recovery',
+  'watchdog_alert',
+  'permission_request'
 ])
 
 /**

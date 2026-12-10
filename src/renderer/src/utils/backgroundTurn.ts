@@ -1,7 +1,12 @@
 import { isSilentBackgroundPlaceholderText } from '../../../shared/silentTurn'
 import type { ChatItem, NoticeChatItem, ToolChatItem } from '../stores/acp'
 
-const NON_SILENT_WAKE_KINDS = new Set(['schedule_trigger', 'schedule_webhook', 'queue_blocked'])
+const NON_SILENT_WAKE_KINDS = new Set([
+  'schedule_trigger',
+  'schedule_webhook',
+  'queue_blocked',
+  'permission_request'
+])
 
 function isStepItem(item: ChatItem): boolean {
   return item.kind === 'thought' || item.kind === 'tool' || item.kind === 'plan'

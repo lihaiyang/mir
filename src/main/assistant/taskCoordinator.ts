@@ -13,9 +13,10 @@ import { app, BrowserWindow } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { accessSync, constants as fsConstants, existsSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import type { AcpEvent, AcpPromptMeta, AgentMonitorEntry } from '../../shared/acp'
+import type { AcpEvent, AgentMonitorEntry } from '../../shared/acp'
 import type {
   AssistantAttention,
+  AssistantTask,
   AssistantTasksSnapshot,
   AssistantTaskStage,
   AssistantTaskStatus,
@@ -29,6 +30,7 @@ import {
   archiveSession,
   cancelPrompt,
   createSession as createAcpSession,
+  getAgentMonitorSnapshot,
   getHistory as getAcpHistory,
   getSessionDetail,
   getState as getAcpState,
@@ -39,13 +41,22 @@ import {
 import { sanitizePromptForTitle } from '../acp/titleGenerator'
 import { ensurePrimaryAssistantSession, getActiveAssistantSessionId } from '../remote/gateway'
 import { AssistantOutbox, OUTBOX_TICK_MS, type OutboxEntry } from './outbox'
+import { pumpOutboxEntries } from './outboxBatch'
 import { isTerminalStatus, MAX_RECOVERY_ATTEMPTS, TaskStore, TaskStoreError } from './taskStore'
+import {
+  AssistantWatchdog,
+  createTaskStoreWatchdog,
+  type WatchdogWorkerSnapshot
+} from './watchdog'
+
+export { buildBatchedWakePrompt } from './outboxBatch'
 
 const WORKER_IDLE_THROTTLE_MS = 15_000
 const DISPATCH_CONFIRM_TIMEOUT_MS = 60_000
 
 let store: TaskStore | null = null
 let outbox: AssistantOutbox | null = null
+let watchdog: AssistantWatchdog | null = null
 let disposeAcp: (() => void) | null = null
 let disposeMonitor: (() => void) | null = null
 let tickTimer: ReturnType<typeof setInterval> | null = null
@@ -166,10 +177,39 @@ function handleQueueEvent(event: {
   }
 }
 
+function readWatchdogWorkerSnapshot(task: AssistantTask, now: number): WatchdogWorkerSnapshot | null {
+  const workerSessionId = task.executorSessionId
+  if (!workerSessionId) return null
+  const detail = getSessionDetail(workerSessionId)
+  const persisted = loadChatItems(workerSessionId)
+  const monitorEntry = getAgentMonitorSnapshot().find((m) => m.sessionId === workerSessionId)
+  const workingStartedAt = task.attempt.startedAt ?? task.updatedAt
+  return {
+    taskId: task.taskId,
+    goal: task.goal,
+    stage: task.stage,
+    workerSessionId,
+    now,
+    workingStartedAt,
+    taskUpdatedAt: task.updatedAt,
+    prompting: isSessionPrompting(workerSessionId),
+    live: Boolean(detail && detail.status === 'active'),
+    monitorEntry: monitorEntry
+      ? {
+          runState: monitorEntry.runState,
+          currentTool: monitorEntry.currentTool,
+          lastActivityAt: monitorEntry.lastActivityAt,
+          error: monitorEntry.error
+        }
+      : undefined,
+    items: persisted?.items ?? []
+  }
+}
+
 export function initTaskCoordinator(): void {
   if (initialized) return
   initialized = true
-  ensureTaskCoordinator()
+  const { store: s, outbox: o } = ensureTaskCoordinator()
 
   disposeAcp = addAcpEventListener((event: AcpEvent) => {
     void onAcpEvent(event)
@@ -184,6 +224,18 @@ export function initTaskCoordinator(): void {
       void pumpOutbox('tick')
     }, OUTBOX_TICK_MS)
     tickTimer.unref?.()
+  }
+
+  if (!watchdog) {
+    watchdog = createTaskStoreWatchdog({
+      store: s,
+      outbox: o,
+      readSessionSnapshot: readWatchdogWorkerSnapshot,
+      onAlertEnqueued: () => {
+        void pumpOutbox('watchdog-alert')
+      }
+    })
+    watchdog.start()
   }
 
   // 启动恢复协调（延迟 1.5s，等 ACP/Remote 状态稳定）
@@ -202,6 +254,10 @@ export function shutdownTaskCoordinator(): void {
   if (tickTimer) {
     clearInterval(tickTimer)
     tickTimer = null
+  }
+  if (watchdog) {
+    watchdog.dispose()
+    watchdog = null
   }
   initialized = false
 }
@@ -647,34 +703,30 @@ export function pumpOutbox(reason = 'manual'): Promise<void> {
   return pumping
 }
 
-async function doPumpOutbox(): Promise<void> {
-  reconcileDispatchConfirmations()
-  const { store: s, outbox: o } = ensureTaskCoordinator()
-  const due = o.due()
-  if (!due.length) {
-    o.prune()
-    return
-  }
-
-  for (const entry of due) {
+async function resolveLivePrimaryAssistantSession(): Promise<string | null> {
+  let assistantSessionId = getActiveAssistantSessionId()
+  if (!assistantSessionId) {
     try {
-      const outcome = await deliverEntry(entry, s)
-      if (outcome === 'defer') {
-        o.defer(entry.id, 3000)
-        continue
-      }
-      o.markDelivered(entry.id)
-      if (entry.kind === 'queue_wake' && typeof entry.payload.taskId === 'string' && typeof entry.payload.readyAt === 'number') {
-        s.markReadyNotified(entry.payload.taskId, entry.payload.readyAt)
-      }
-    } catch (err) {
-      o.markFailed(entry.id, err)
+      assistantSessionId = await ensurePrimaryAssistantSession()
+    } catch {
+      return null
     }
   }
-  o.prune()
+  if (!assistantSessionId) return null
+  const acpState = getAcpState()
+  let live = acpState.sessions.find((ses) => ses.sessionId === assistantSessionId && ses.status === 'active')
+  if (!live) {
+    try {
+      assistantSessionId = await ensurePrimaryAssistantSession()
+      live = getAcpState().sessions.find((ses) => ses.sessionId === assistantSessionId && ses.status === 'active')
+    } catch {
+      return null
+    }
+  }
+  return live ? assistantSessionId : null
 }
 
-async function deliverEntry(entry: OutboxEntry, s: TaskStore): Promise<'ok' | 'defer'> {
+async function deliverNonWakeEntry(entry: OutboxEntry): Promise<'ok' | 'defer'> {
   if (entry.kind === 'remote_notice') {
     // 兼容历史遗留 outbox 记录：不再向远程通道广播内部任务通知，直接消费掉
     return 'ok'
@@ -690,87 +742,22 @@ async function deliverEntry(entry: OutboxEntry, s: TaskStore): Promise<'ok' | 'd
     return 'ok'
   }
 
-  // assistant_wake / queue_wake / queue_blocked：必须投递给当前活着的 Mir 主会话，且不打断当前对话轮次
-  let assistantSessionId = getActiveAssistantSessionId()
-  if (!assistantSessionId) {
-    try {
-      assistantSessionId = await ensurePrimaryAssistantSession()
-    } catch {
-      return 'defer'
-    }
-  }
-  if (!assistantSessionId) return 'defer'
-  const acpState = getAcpState()
-  let live = acpState.sessions.find((ses) => ses.sessionId === assistantSessionId && ses.status === 'active')
-  if (!live) {
-    try {
-      assistantSessionId = await ensurePrimaryAssistantSession()
-      live = getAcpState().sessions.find((ses) => ses.sessionId === assistantSessionId && ses.status === 'active')
-    } catch {
-      return 'defer'
-    }
-  }
-  if (!live) return 'defer'
-  if (isSessionPrompting(assistantSessionId)) return 'defer'
-
-  let text = ''
-  let wakeMeta: AcpPromptMeta = {
-    source: 'assistant-wake',
-    wakeKind: String(entry.payload.kind ?? entry.kind)
-  }
-  if (entry.kind === 'assistant_wake') {
-    text = String(entry.payload.text ?? '').trim()
-    const kind = String(entry.payload.kind ?? '')
-    const taskId = typeof entry.payload.taskId === 'string' ? entry.payload.taskId : undefined
-    const task = taskId ? s.getTask(taskId) : undefined
-    const goalSnippet = task?.goal ? `：${task.goal.slice(0, 60)}${task.goal.length > 60 ? '…' : ''}` : ''
-    let wakeLabel = '后台任务通知 · 已唤醒主会话'
-    if (kind === 'worker_idle') wakeLabel = `子任务已完成${goalSnippet}`
-    else if (kind === 'worker_cancelled') wakeLabel = `子任务已取消${goalSnippet}`
-    else if (kind === 'worker_closed') wakeLabel = `子任务会话已关闭${goalSnippet}`
-    else if (kind === 'dispatch_failed') wakeLabel = `子任务派发失败${goalSnippet}`
-    else if (kind === 'dispatch_unconfirmed') wakeLabel = `子任务派发超时${goalSnippet}`
-    else if (kind === 'worker_error') wakeLabel = `Worker 执行异常${goalSnippet}`
-    else if (kind === 'startup_recovery') wakeLabel = '重启恢复 · 待核查未完成任务'
-    wakeMeta = {
-      source: 'assistant-wake',
-      wakeKind: kind || 'assistant_wake',
-      taskId,
-      wakeLabel
-    }
-  } else if (entry.kind === 'queue_wake') {
-    const taskId = String(entry.payload.taskId ?? '')
-    const task = s.getTask(taskId)
-    if (!task || task.status !== 'open' || task.waitingOn !== 'assistant') return 'ok'
-    const token = s.queueTokenFor(task)
-    if (!token) return 'ok'
-    text = [
-      '[依赖就绪通知] 以下任务的全部上游依赖已完成，可以开始派发：',
-      `- taskId=${task.taskId} | goal=${task.goal} | executor=${task.executorSessionId ?? task.executorAgentId} | queueToken=${token}`,
-      '请调用 mir_task_dispatch 派发该任务并传入 queueToken。'
-    ].join('\n')
-    wakeMeta = {
-      source: 'assistant-wake',
-      wakeKind: 'queue_wake',
-      taskId: task.taskId,
-      wakeLabel: `前置依赖就绪：${task.goal.slice(0, 60)}${task.goal.length > 60 ? '…' : ''}`
-    }
-  } else if (entry.kind === 'queue_blocked') {
-    const taskId = String(entry.payload.taskId ?? '')
-    const task = s.getTask(taskId)
-    if (!task || task.status !== 'open') return 'ok'
-    text = `[依赖阻塞通知] 任务 ${task.taskId}（${task.goal}）的上游依赖失败或取消，请向用户汇报并确认处理方式。`
-    wakeMeta = {
-      source: 'assistant-wake',
-      wakeKind: 'queue_blocked',
-      taskId: task.taskId,
-      wakeLabel: `前置依赖异常：${task.goal.slice(0, 60)}${task.goal.length > 60 ? '…' : ''}`
-    }
-  }
-
-  if (!text) return 'ok'
-  await sendAcpPrompt(assistantSessionId, [{ type: 'text', text }], wakeMeta)
   return 'ok'
+}
+
+async function doPumpOutbox(): Promise<void> {
+  reconcileDispatchConfirmations()
+  const { store: s, outbox: o } = ensureTaskCoordinator()
+  await pumpOutboxEntries({
+    outbox: o,
+    store: s,
+    resolvePrimarySession: resolveLivePrimaryAssistantSession,
+    isSessionPrompting,
+    sendPrompt: async (sessionId, prompt, meta) => {
+      await sendAcpPrompt(sessionId, prompt, meta)
+    },
+    deliverNonWake: deliverNonWakeEntry
+  })
 }
 
 /* -------------------------------------------------------------------------- */
