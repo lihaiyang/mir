@@ -27,21 +27,10 @@
             <span>{{ t('plugins.tabMarket') }}</span>
             <span v-if="marketEntries.length > 0" class="pm-tab-count">{{ marketEntries.length }}</span>
           </button>
-          <button
-            type="button"
-            role="tab"
-            class="pm-tab-btn"
-            :class="{ active: activeTab === 'userscripts' }"
-            :aria-selected="activeTab === 'userscripts'"
-            @click="switchToUserscripts"
-          >
-            <span>{{ t('plugins.tabUserscripts') }}</span>
-            <span v-if="userscriptsCount !== null" class="pm-tab-count">{{ userscriptsCount }}</span>
-          </button>
         </div>
       </div>
 
-      <div v-if="activeTab !== 'userscripts'" class="pm-header-actions">
+      <div class="pm-header-actions">
         <button class="pm-btn" @click="openFolder" :disabled="!pluginsDir" :title="t('plugins.openFolder')" :aria-label="t('plugins.openFolder')">
           <Icon name="folder-open" :size="13" /> {{ t('plugins.openFolder') }}
         </button>
@@ -624,11 +613,6 @@
         </div>
       </div>
     </template>
-
-    <!-- TAB 3: Userscripts -->
-    <template v-else-if="activeTab === 'userscripts'">
-      <UserscriptsSettingsSection @updated="onUserscriptsUpdated" />
-    </template>
   </div>
 </template>
 
@@ -650,7 +634,6 @@ import { useSettingsStore } from '../stores/settings'
 import { getPluginThemesByPluginId } from '../themes/registry'
 import { toPlainObject } from '../utils'
 import Icon from './ui/Icon.vue'
-import UserscriptsSettingsSection from './UserscriptsSettingsSection.vue'
 
 const props = withDefaults(defineProps<{
   initialTab?: PluginManagerTab
@@ -676,8 +659,7 @@ const loadingPluginVersions = ref<Record<string, boolean>>({})
 const pluginVersionsMap = ref<Record<string, PluginVersionEntry[]>>({})
 const switchingVersionKey = ref<string | null>(null)
 
-const activeTab = ref<PluginManagerTab>(props.initialTab ?? 'installed')
-const userscriptsCount = ref<number | null>(null)
+const activeTab = ref<PluginManagerTab>(normalizeTab(props.initialTab))
 const plugins = ref<PluginEntry[]>([])
 const pluginsDir = ref('')
 const installMsg = ref<{ success: boolean; text: string } | null>(null)
@@ -966,29 +948,18 @@ function switchToMarket() {
   }
 }
 
-function switchToUserscripts() {
-  activeTab.value = 'userscripts'
-  void loadUserscriptsCount()
-}
-
-async function loadUserscriptsCount() {
-  try {
-    const list = await window.electronAPI.userscriptsList()
-    userscriptsCount.value = list.length
-  } catch {
-    // ignore
-  }
-}
-
-function onUserscriptsUpdated(count: number) {
-  userscriptsCount.value = count
+/**
+ * 油猴脚本已迁到设置面板独立页（`extensions.userscripts`），本组件不再有 userscripts tab。
+ * `PluginManagerTab` 的字面量暂时保留（ui store 由收尾工作流清理），这里把
+ * 'userscripts' 静默收敛到 'installed'，避免持久化的旧 tab 值渲染出空白页。
+ */
+function normalizeTab(tab: PluginManagerTab | undefined): PluginManagerTab {
+  return tab === 'market' ? 'market' : 'installed'
 }
 
 function applyTab(tab: PluginManagerTab) {
-  if (tab === 'market') {
+  if (normalizeTab(tab) === 'market') {
     switchToMarket()
-  } else if (tab === 'userscripts') {
-    switchToUserscripts()
   } else {
     activeTab.value = 'installed'
   }
@@ -1233,7 +1204,6 @@ async function reload() {
 onMounted(() => {
   void load()
   void loadSources()
-  void loadUserscriptsCount()
   if (activeTab.value === 'market') {
     void loadMarket(false)
   }

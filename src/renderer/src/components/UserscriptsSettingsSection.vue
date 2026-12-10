@@ -132,6 +132,17 @@
 </template>
 
 <script setup lang="ts">
+/**
+ * @deprecated Phase 2 起油猴脚本管理迁到设置面板独立页
+ * `components/settings/pages/UserscriptsPage.vue`（左侧脚本列表 + 右侧 Monaco 编辑器 +
+ * 历史版本快照/预览/恢复/删除，route `extensions.userscripts`，注册于
+ * `components/settings/modules/userscripts.ts`）。
+ *
+ * 本组件现在是**唯一**回退路径：仅当 `mir.settings.phase2.userscripts === '0'` 时，
+ * `extensions.userscripts` 这条 route 会渲染它。旧 `PluginManager` 里的 userscripts tab
+ * 已彻底删除（无条件，与 flag 无关），因此不会再从插件页进入本组件。
+ * 请不要在它上面继续加功能：新需求请改 UserscriptsPage.vue。
+ */
 import { ref, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { UserScriptBackupEntry, UserScriptDetail, UserScriptSummary } from '@shared/userscripts'

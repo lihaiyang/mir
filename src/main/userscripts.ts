@@ -20,6 +20,7 @@ import { getStore } from './store'
 import { getMirVersion } from './hotRuntime'
 import {
   DEFAULT_RUN_AT,
+  MAX_USERSCRIPT_BACKUPS,
   USERSCRIPT_RUN_AT_VALUES,
   type GmXhrRequest,
   type GmXhrResponse,
@@ -448,7 +449,8 @@ async function writeScript(id: string, source: string): Promise<void> {
   recordCache.delete(file)
 }
 
-const MAX_BACKUPS_PER_SCRIPT = 30
+// 单一来源：shared 里的 MAX_USERSCRIPT_BACKUPS（设置面板文案也读它，避免双写漂移）
+const MAX_BACKUPS_PER_SCRIPT = MAX_USERSCRIPT_BACKUPS
 
 function parseBackupEntry(fileName: string): UserScriptBackupEntry | null {
   if (!fileName.endsWith('.user.js')) return null
