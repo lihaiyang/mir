@@ -3,7 +3,7 @@ import { isSilentBackgroundPlaceholderText } from '../../shared/silentTurn'
 
 type PromptEndEvent = Extract<AcpEvent, { type: 'prompt-end' }>
 
-const SCHEDULE_WAKE_KINDS = new Set(['schedule_trigger', 'schedule_webhook'])
+const NON_SILENT_WAKE_KINDS = new Set(['queue_blocked', 'permission_request'])
 
 export interface TurnActivity {
   calledTaskDispatch?: boolean
@@ -69,9 +69,9 @@ export function isInternalWorkerCoordinationTurn(
   if (event.hasRemoteInput) return false
   if (event.source === 'worker-dispatch') return true
   if (event.source !== 'assistant-wake') return false
-  if (event.wakeKind && SCHEDULE_WAKE_KINDS.has(event.wakeKind)) return false
+  if (event.wakeKind && (event.wakeKind === 'schedule_trigger' || event.wakeKind === 'schedule_webhook')) return false
   if (event.error) return false
-  if (event.wakeKind === 'queue_blocked') return false
+  if (event.wakeKind && NON_SILENT_WAKE_KINDS.has(event.wakeKind)) return false
   if (activity?.hasUserDecision) return false
   if (activity?.calledTaskDispatch) return true
   if (typeof activity?.replyText === 'string' && isSilentBackgroundPlaceholderText(activity.replyText)) {

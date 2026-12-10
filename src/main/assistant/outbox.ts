@@ -32,6 +32,7 @@ export type OutboxKind =
   | 'assistant_wake'
   | 'queue_wake'
   | 'queue_blocked'
+  | 'watchdog_alert'
   | 'remote_notice'
   | 'desktop_toast'
 
@@ -165,6 +166,21 @@ export class AssistantOutbox {
     this.save()
   }
 
+  markDeliveredBatch(ids: readonly string[], at = this.now()): void {
+    if (!ids.length) return
+    const idSet = new Set(ids)
+    let changed = false
+    for (const entry of this.entries) {
+      if (!idSet.has(entry.id)) continue
+      entry.status = 'delivered'
+      entry.deliveredAt = at
+      entry.updatedAt = at
+      delete entry.lastError
+      changed = true
+    }
+    if (changed) this.save()
+  }
+
   defer(id: string, delayMs = 2000, at = this.now()): void {
     const entry = this.entries.find((e) => e.id === id)
     if (!entry || entry.status !== 'pending') return
@@ -173,9 +189,40 @@ export class AssistantOutbox {
     this.save()
   }
 
+  deferBatch(ids: readonly string[], delayMs = 2000, at = this.now()): void {
+    if (!ids.length) return
+    const idSet = new Set(ids)
+    const nextDue = at + Math.max(500, delayMs)
+    let changed = false
+    for (const entry of this.entries) {
+      if (!idSet.has(entry.id) || entry.status !== 'pending') continue
+      entry.due = nextDue
+      entry.updatedAt = at
+      changed = true
+    }
+    if (changed) this.save()
+  }
+
   markFailed(id: string, error: unknown, at = this.now()): void {
     const entry = this.entries.find((e) => e.id === id)
     if (!entry) return
+    this.applyFailure(entry, error, at)
+    this.save()
+  }
+
+  markFailedBatch(ids: readonly string[], error: unknown, at = this.now()): void {
+    if (!ids.length) return
+    const idSet = new Set(ids)
+    let changed = false
+    for (const entry of this.entries) {
+      if (!idSet.has(entry.id)) continue
+      this.applyFailure(entry, error, at)
+      changed = true
+    }
+    if (changed) this.save()
+  }
+
+  private applyFailure(entry: OutboxEntry, error: unknown, at: number): void {
     const msg = error instanceof Error ? error.message : String(error)
     entry.attempts += 1
     entry.lastError = msg.slice(0, 400)
@@ -188,7 +235,6 @@ export class AssistantOutbox {
       entry.status = 'pending'
       entry.due = at + delay
     }
-    this.save()
   }
 
   prune(at = this.now(), saveAfter = true): void {

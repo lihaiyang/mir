@@ -873,6 +873,545 @@ async function run() {
   assert(qqSvc.canUsePassiveReply('m-svc-1', t0Ms, t0Ms + 60_000).allowed === true, 'service canUsePassiveReply should allow within 5m')
   assert(qqSvc.canUsePassiveReply('m-svc-1', t0Ms, t0Ms + PASSIVE_REPLY_TTL_MS + 1).allowed === false, 'service canUsePassiveReply should reject after 5m using msgReceivedAt')
 
+  // 11. P0：Outbox 唤醒批合并（单条原样、多条合并 1 次投递且全 markDelivered、高优排序、上限 8 条、繁忙/失败整批退避）
+  const outboxBatchMod = await import(pathToFileURL(bundle('src/main/assistant/outboxBatch.ts', 'outboxBatch.mjs')).href)
+  const {
+    buildBatchedWakePrompt,
+    buildBatchedWakeMeta,
+    resolveWakeEntry,
+    sortResolvedWakeEntries,
+    pumpOutboxEntries,
+    OUTBOX_WAKE_BATCH_MAX_SIZE
+  } = outboxBatchMod
+
+  assert(OUTBOX_WAKE_BATCH_MAX_SIZE === 8, 'OUTBOX_WAKE_BATCH_MAX_SIZE should be 8')
+
+  let batchNow = 1_750_000_000_000
+  const batchDir = join(workDir, 'batch-state')
+  const batchStore = new TaskStore(batchDir)
+  const batchOutbox = new AssistantOutbox(batchDir, () => batchNow)
+
+  const bt1 = batchStore.createTask({ goal: '实现登录模块', stage: 'implement', executorSessionId: 'w-login' })
+  const bt2 = batchStore.createTask({ goal: '调研缓存方案', stage: 'research', executorSessionId: 'w-cache' })
+
+  // 11.1 单条到期保持原样
+  const singleText = `[Worker 空闲通知]\ntaskId=${bt1.taskId} | stage=implement | workerSessionId=w-login\n任务目标：实现登录模块`
+  batchOutbox.enqueue({
+    kind: 'assistant_wake',
+    dedupeKey: 'single-1',
+    payload: { kind: 'worker_idle', taskId: bt1.taskId, workerSessionId: 'w-login', text: singleText }
+  })
+  const sentPrompts = []
+  const singleRes = await pumpOutboxEntries({
+    outbox: batchOutbox,
+    store: batchStore,
+    resolvePrimarySession: async () => 'primary-1',
+    isSessionPrompting: () => false,
+    sendPrompt: async (sid, prompt, meta) => {
+      sentPrompts.push({ sid, text: prompt[0].text, meta })
+    },
+    deliverNonWake: async () => 'ok'
+  })
+  assert(singleRes.promptCalls === 1 && singleRes.deliveredCount === 1, 'single wake should call sendPrompt once and deliver 1')
+  assert(sentPrompts[0].text === singleText, 'single due wake must preserve exact original prompt text')
+  assert(sentPrompts[0].meta.wakeKind === 'worker_idle', 'single wake should keep original wakeKind')
+
+  // 11.2 多条到期合并为 1 次 sendPrompt，按高优排序（permission_request > watchdog_alert > worker_idle），且全部 markDelivered
+  sentPrompts.length = 0
+  batchNow += 1000
+  batchOutbox.enqueue({
+    kind: 'assistant_wake',
+    dedupeKey: 'multi-idle-1',
+    payload: { kind: 'worker_idle', taskId: bt1.taskId, stage: 'implement', workerSessionId: 'w-login', text: 'login worker finished' }
+  })
+  batchOutbox.enqueue({
+    kind: 'watchdog_alert',
+    dedupeKey: 'multi-wd-1',
+    payload: { kind: 'watchdog_alert', taskId: bt2.taskId, stage: 'research', workerSessionId: 'w-cache', anomalyKind: 'looping', text: '[Watchdog 巡检告警] looping detected' }
+  })
+  batchOutbox.enqueue({
+    kind: 'assistant_wake',
+    dedupeKey: 'multi-perm-1',
+    payload: { kind: 'permission_request', taskId: bt1.taskId, workerSessionId: 'w-login', text: '[权限审批] 需要执行 git push' }
+  })
+  const multiRes = await pumpOutboxEntries({
+    outbox: batchOutbox,
+    store: batchStore,
+    resolvePrimarySession: async () => 'primary-1',
+    isSessionPrompting: () => false,
+    sendPrompt: async (sid, prompt, meta) => {
+      sentPrompts.push({ sid, text: prompt[0].text, meta })
+    },
+    deliverNonWake: async () => 'ok'
+  })
+  assert(multiRes.promptCalls === 1 && multiRes.deliveredCount === 3, `expected 1 prompt call & 3 delivered, got ${JSON.stringify(multiRes)}`)
+  assert(batchOutbox.summary().pending === 0 && batchOutbox.summary().delivered === 4, 'all 3 batched entries should be marked delivered')
+  const batchedText = sentPrompts[0].text
+  assert(batchedText.includes('[批量后台唤醒]') && batchedText.includes(bt1.taskId) && batchedText.includes(bt2.taskId), 'batched prompt should include header and all taskIds')
+  assert(
+    batchedText.indexOf('permission_request') < batchedText.indexOf('watchdog_alert') &&
+      batchedText.indexOf('watchdog_alert') < batchedText.indexOf('worker_idle'),
+    'batched prompt must order urgent alerts (permission_request -> watchdog_alert) before worker_idle'
+  )
+
+  // 纯函数单条直通验证
+  const rawEntry = batchOutbox.all()[0]
+  assert(buildBatchedWakePrompt([rawEntry]) === singleText, 'buildBatchedWakePrompt with 1 entry should return original text')
+
+  // 11.3 主会话繁忙时整批 defer；投递抛错时整批 markFailed 指数退避，绝不丢消息
+  batchNow += 5000
+  const failDir = join(workDir, 'batch-fail-state')
+  const failOutbox = new AssistantOutbox(failDir, () => batchNow)
+  failOutbox.enqueue({ kind: 'assistant_wake', dedupeKey: 'f1', payload: { kind: 'worker_idle', taskId: bt1.taskId, text: 'msg 1' } })
+  failOutbox.enqueue({ kind: 'assistant_wake', dedupeKey: 'f2', payload: { kind: 'worker_idle', taskId: bt2.taskId, text: 'msg 2' } })
+
+  // 繁忙 defer
+  const busyRes = await pumpOutboxEntries({
+    outbox: failOutbox,
+    store: batchStore,
+    resolvePrimarySession: async () => 'primary-1',
+    isSessionPrompting: () => true,
+    sendPrompt: async () => {
+      throw new Error('should not call sendPrompt when busy')
+    },
+    deliverNonWake: async () => 'ok'
+  })
+  assert(busyRes.promptCalls === 0 && busyRes.deferredCount === 2, 'busy primary session should defer whole batch')
+  assert(failOutbox.due(batchNow).length === 0, 'deferred entries should not be due immediately')
+
+  // 到期后投递失败 -> 全部 attempts=1 且指数退避（+5000ms）
+  batchNow += 4000
+  const errRes = await pumpOutboxEntries({
+    outbox: failOutbox,
+    store: batchStore,
+    resolvePrimarySession: async () => 'primary-1',
+    isSessionPrompting: () => false,
+    sendPrompt: async () => {
+      throw new Error('primary session transport error')
+    },
+    deliverNonWake: async () => 'ok'
+  })
+  assert(errRes.promptCalls === 1 && errRes.failedCount === 2, 'failed batch send should mark all entries failed for retry')
+  const afterFailEntries = failOutbox.all()
+  assert(
+    afterFailEntries.every((e) => e.status === 'pending' && e.attempts === 1 && e.due > batchNow && e.lastError?.includes('transport error')),
+    'all entries in failed batch should be pending with attempts=1 and backoff due'
+  )
+
+  // 11.4 超过单批上限 8 条时，只发前 8 条、其余延后
+  batchNow += 10_000
+  const capDir = join(workDir, 'batch-cap-state')
+  const capOutbox = new AssistantOutbox(capDir, () => batchNow)
+  for (let i = 0; i < 10; i += 1) {
+    capOutbox.enqueue({
+      kind: 'assistant_wake',
+      dedupeKey: `cap-${i}`,
+      payload: { kind: 'worker_idle', taskId: bt1.taskId, text: `item-${i}` }
+    })
+  }
+  const capRes = await pumpOutboxEntries({
+    outbox: capOutbox,
+    store: batchStore,
+    resolvePrimarySession: async () => 'primary-1',
+    isSessionPrompting: () => false,
+    sendPrompt: async () => {},
+    deliverNonWake: async () => 'ok'
+  })
+  assert(capRes.promptCalls === 1 && capRes.deliveredCount === 8 && capRes.deferredCount === 2, `expected 8 delivered and 2 deferred, got ${JSON.stringify(capRes)}`)
+
+  // 11.5 回归：buildBatchedWakeMeta([permission_request, queue_blocked]) 联动 turnFilter / backgroundTurn 不被误静音
+  const permBlockedDir = join(workDir, 'batch-perm-blocked-state')
+  const permBlockedOutbox = new AssistantOutbox(permBlockedDir, () => batchNow)
+  const permEntry = permBlockedOutbox.enqueue({
+    kind: 'assistant_wake',
+    dedupeKey: 'perm-1',
+    payload: { kind: 'permission_request', taskId: bt1.taskId, text: '需要权限确认' }
+  }).entry
+  const blockedEntry = permBlockedOutbox.enqueue({
+    kind: 'queue_blocked',
+    dedupeKey: 'blocked-1',
+    payload: { taskId: bt2.taskId, alerts: [{ ticketId: bt1.taskId, status: 'failed' }] }
+  }).entry
+  const resolvedPermAndBlocked = sortResolvedWakeEntries(
+    [resolveWakeEntry(permEntry, batchStore), resolveWakeEntry(blockedEntry, batchStore)].filter(Boolean)
+  )
+  const permBlockedMeta = buildBatchedWakeMeta(resolvedPermAndBlocked)
+  assert(permBlockedMeta.wakeKind === 'permission_request', `expected permission_request wakeKind, got ${permBlockedMeta.wakeKind}`)
+  assert(
+    isInternalWorkerCoordinationTurn(
+      { source: permBlockedMeta.source, wakeKind: permBlockedMeta.wakeKind },
+      { calledTaskDispatch: true }
+    ) === false,
+    'batched permission_request + queue_blocked must never be muted by turnFilter'
+  )
+  const permBlockedTrigger = {
+    ...normalTrigger,
+    wakeMeta: { kind: permBlockedMeta.wakeKind, summary: permBlockedMeta.wakeLabel }
+  }
+  assert(
+    isSilentBackgroundOrchestrationTurn(permBlockedTrigger, [permBlockedTrigger, dispatchTool, placeholderAgent]) === false,
+    'batched permission_request + queue_blocked must never be silently folded in desktop UI'
+  )
+
+  // 11.6 回归：sendPrompt 成功后若 markReadyNotified 抛错，不得误触发 markFailedBatch 导致整批重投
+  const postSendDir = join(workDir, 'batch-post-send-state')
+  const postSendStore = new TaskStore(postSendDir)
+  const postSendOutbox = new AssistantOutbox(postSendDir, () => batchNow)
+  const upTask = postSendStore.createTask({ goal: '上游任务' })
+  const downTask = postSendStore.createTask({ goal: '下游任务', dependsOn: [upTask.taskId] })
+  postSendStore.transitionTask(upTask.taskId, 'done')
+  const readyTask = postSendStore.getTask(downTask.taskId)
+  postSendOutbox.enqueue({
+    kind: 'queue_wake',
+    dedupeKey: `post-send-${readyTask.taskId}`,
+    payload: { taskId: readyTask.taskId, readyAt: readyTask.readyAt }
+  })
+  let postSendPromptCalls = 0
+  const postSendRes = await pumpOutboxEntries({
+    outbox: postSendOutbox,
+    store: {
+      getTask: (id) => postSendStore.getTask(id),
+      queueTokenFor: (t) => postSendStore.queueTokenFor(t),
+      markReadyNotified: () => {
+        throw new Error('simulated markReadyNotified disk error')
+      }
+    },
+    resolvePrimarySession: async () => 'primary-1',
+    isSessionPrompting: () => false,
+    sendPrompt: async () => {
+      postSendPromptCalls += 1
+    },
+    deliverNonWake: async () => 'ok'
+  })
+  assert(
+    postSendPromptCalls === 1 && postSendRes.deliveredCount === 1 && postSendRes.failedCount === 0,
+    `markReadyNotified error after sendPrompt must not mark batch failed: ${JSON.stringify(postSendRes)}`
+  )
+  assert(postSendOutbox.summary().delivered === 1 && postSendOutbox.summary().pending === 0, 'entry must remain delivered after sendPrompt succeeds')
+
+  // 12. P1：轻量语义 Watchdog（Fast Path stalled / looping / repeated_failures / long_running，正常不误报，冷却防刷屏，Outbox 告警入队）
+  const watchdogMod = await import(pathToFileURL(bundle('src/main/assistant/watchdog.ts', 'watchdog.mjs')).href)
+  const {
+    diagnoseWorkerHealth,
+    AssistantWatchdog,
+    WATCHDOG_STALLED_THRESHOLD_MS,
+    WATCHDOG_LONG_RUNNING_THRESHOLD_MS,
+    WATCHDOG_COOLDOWN_MS
+  } = watchdogMod
+
+  const wdNow = 1_760_000_000_000
+
+  // 12.1 stalled：超过 4 分钟无新事件
+  const stalledDiag = diagnoseWorkerHealth({
+    taskId: 'task_stalled',
+    goal: '实现支付接口',
+    stage: 'implement',
+    workerSessionId: 'w-stalled',
+    now: wdNow,
+    workingStartedAt: wdNow - WATCHDOG_STALLED_THRESHOLD_MS - 30_000,
+    taskUpdatedAt: wdNow - WATCHDOG_STALLED_THRESHOLD_MS - 30_000,
+    prompting: true,
+    live: true,
+    items: [
+      { id: 'u1', kind: 'user', at: wdNow - WATCHDOG_STALLED_THRESHOLD_MS - 20_000, text: 'start' }
+    ]
+  })
+  assert(!stalledDiag.healthy && stalledDiag.anomalyKind === 'stalled' && stalledDiag.severity !== 'ok', `expected stalled diagnosis, got ${JSON.stringify(stalledDiag)}`)
+
+  // 12.2 looping：最近 12 条中相同工具+相同目标参数重复执行 >= 4 次
+  const loopItems = Array.from({ length: 4 }, (_, idx) => ({
+    id: `t-loop-${idx}`,
+    kind: 'tool',
+    at: wdNow - (4 - idx) * 10_000,
+    toolCall: {
+      toolCallId: `tc-${idx}`,
+      title: 'read',
+      kind: 'read',
+      status: 'completed',
+      rawInput: { path: 'src/main/assistant/taskCoordinator.ts' }
+    }
+  }))
+  const loopDiag = diagnoseWorkerHealth({
+    taskId: 'task_loop',
+    goal: '分析任务协调器',
+    stage: 'research',
+    workerSessionId: 'w-loop',
+    now: wdNow,
+    workingStartedAt: wdNow - 60_000,
+    taskUpdatedAt: wdNow - 10_000,
+    prompting: true,
+    live: true,
+    items: loopItems
+  })
+  assert(!loopDiag.healthy && loopDiag.anomalyKind === 'looping' && loopDiag.severity !== 'ok', `expected looping diagnosis, got ${JSON.stringify(loopDiag)}`)
+
+  // 12.3 repeated_failures：连续同类工具高频失败 >= 4 次
+  const failItems = Array.from({ length: 4 }, (_, idx) => ({
+    id: `t-fail-${idx}`,
+    kind: 'tool',
+    at: wdNow - (4 - idx) * 8_000,
+    toolCall: {
+      toolCallId: `tf-${idx}`,
+      title: 'bash',
+      kind: 'execute',
+      status: 'failed',
+      rawInput: { command: `npm test -- case-${idx}` }
+    }
+  }))
+  const failDiag = diagnoseWorkerHealth({
+    taskId: 'task_fail',
+    goal: '修复单元测试',
+    stage: 'implement',
+    workerSessionId: 'w-fail',
+    now: wdNow,
+    workingStartedAt: wdNow - 60_000,
+    taskUpdatedAt: wdNow - 8_000,
+    prompting: true,
+    live: true,
+    items: failItems
+  })
+  assert(!failDiag.healthy && failDiag.anomalyKind === 'repeated_failures', `expected repeated_failures diagnosis, got ${JSON.stringify(failDiag)}`)
+
+  // 12.4 long_running：持续 working > 12 分钟且最近 6 条工具无编辑/测试等有效收口
+  const longItems = Array.from({ length: 6 }, (_, idx) => ({
+    id: `t-long-${idx}`,
+    kind: 'tool',
+    at: wdNow - (6 - idx) * 15_000,
+    toolCall: {
+      toolCallId: `tl-${idx}`,
+      title: 'read',
+      kind: 'read',
+      status: 'completed',
+      rawInput: { path: `src/file-${idx}.ts` }
+    }
+  }))
+  const longDiag = diagnoseWorkerHealth({
+    taskId: 'task_long',
+    goal: '重构主流程',
+    stage: 'implement',
+    workerSessionId: 'w-long',
+    now: wdNow,
+    workingStartedAt: wdNow - WATCHDOG_LONG_RUNNING_THRESHOLD_MS - 60_000,
+    taskUpdatedAt: wdNow - 15_000,
+    prompting: true,
+    live: true,
+    items: longItems
+  })
+  assert(!longDiag.healthy && longDiag.anomalyKind === 'long_running', `expected long_running diagnosis, got ${JSON.stringify(longDiag)}`)
+
+  // 12.5 正常推进的 Worker 不误报（近期有不同文件 read + edit + 成功测试）
+  const healthyItems = [
+    { id: 'h1', kind: 'tool', at: wdNow - 50_000, toolCall: { toolCallId: 'hc1', title: 'read', kind: 'read', status: 'completed', rawInput: { path: 'src/a.ts' } } },
+    { id: 'h2', kind: 'tool', at: wdNow - 35_000, toolCall: { toolCallId: 'hc2', title: 'edit', kind: 'edit', status: 'completed', rawInput: { path: 'src/a.ts' } } },
+    { id: 'h3', kind: 'tool', at: wdNow - 15_000, toolCall: { toolCallId: 'hc3', title: 'bash', kind: 'execute', status: 'completed', rawInput: { command: 'npm run typecheck' } } }
+  ]
+  const healthyDiag = diagnoseWorkerHealth({
+    taskId: 'task_ok',
+    goal: '正常推进任务',
+    stage: 'implement',
+    workerSessionId: 'w-ok',
+    now: wdNow,
+    workingStartedAt: wdNow - 100_000,
+    taskUpdatedAt: wdNow - 15_000,
+    prompting: true,
+    live: true,
+    items: healthyItems
+  })
+  assert(healthyDiag.healthy === true && healthyDiag.severity === 'ok', `healthy worker should not trigger alert: ${JSON.stringify(healthyDiag)}`)
+
+  // 12.5.1 回归：waiting_permission 不误报 stalled；长耗时命令工具放宽至 2x stalledMs 并在超 2x 后注明工具名
+  const waitPermDiag = diagnoseWorkerHealth({
+    taskId: 'task_wait_perm',
+    goal: '等待审批任务',
+    stage: 'implement',
+    workerSessionId: 'w-perm',
+    now: wdNow,
+    workingStartedAt: wdNow - WATCHDOG_STALLED_THRESHOLD_MS * 3,
+    taskUpdatedAt: wdNow - WATCHDOG_STALLED_THRESHOLD_MS * 3,
+    prompting: true,
+    live: true,
+    monitorEntry: {
+      runState: 'waiting_permission',
+      currentTool: 'bash',
+      lastActivityAt: wdNow - WATCHDOG_STALLED_THRESHOLD_MS * 3
+    },
+    items: []
+  })
+  assert(
+    waitPermDiag.anomalyKind !== 'stalled',
+    `waiting_permission worker must not be flagged as stalled: ${JSON.stringify(waitPermDiag)}`
+  )
+
+  const longCmdWithin2x = diagnoseWorkerHealth({
+    taskId: 'task_cmd_ok',
+    goal: '执行全量构建',
+    stage: 'verify',
+    workerSessionId: 'w-cmd',
+    now: wdNow,
+    workingStartedAt: wdNow - WATCHDOG_STALLED_THRESHOLD_MS - 60_000,
+    taskUpdatedAt: wdNow - WATCHDOG_STALLED_THRESHOLD_MS - 60_000,
+    prompting: true,
+    live: true,
+    monitorEntry: {
+      runState: 'prompting',
+      currentTool: 'bash',
+      lastActivityAt: wdNow - WATCHDOG_STALLED_THRESHOLD_MS - 60_000
+    },
+    items: []
+  })
+  assert(
+    longCmdWithin2x.healthy === true,
+    `long-running command tool within 2x stalledMs should not trigger stalled: ${JSON.stringify(longCmdWithin2x)}`
+  )
+
+  const longCmdOver2x = diagnoseWorkerHealth({
+    taskId: 'task_cmd_stalled',
+    goal: '执行卡死命令',
+    stage: 'verify',
+    workerSessionId: 'w-cmd-2',
+    now: wdNow,
+    workingStartedAt: wdNow - WATCHDOG_STALLED_THRESHOLD_MS * 2 - 30_000,
+    taskUpdatedAt: wdNow - WATCHDOG_STALLED_THRESHOLD_MS * 2 - 30_000,
+    prompting: true,
+    live: true,
+    monitorEntry: {
+      runState: 'prompting',
+      currentTool: 'bash',
+      lastActivityAt: wdNow - WATCHDOG_STALLED_THRESHOLD_MS * 2 - 30_000
+    },
+    items: []
+  })
+  assert(
+    !longCmdOver2x.healthy && longCmdOver2x.anomalyKind === 'stalled' && longCmdOver2x.summary.includes('bash'),
+    `long-running command tool over 2x stalledMs should trigger stalled and mention currentTool: ${JSON.stringify(longCmdOver2x)}`
+  )
+
+  // 12.5.2 回归：分页 read 同一大文件不误报 looping；多次正常 edit 同一文件不同内容不误报 looping
+  const pagedReadItems = Array.from({ length: 5 }, (_, idx) => ({
+    id: `pr-${idx}`,
+    kind: 'tool',
+    at: wdNow - (5 - idx) * 8_000,
+    toolCall: {
+      toolCallId: `prc-${idx}`,
+      title: 'read',
+      kind: 'read',
+      status: 'completed',
+      rawInput: { path: 'src/largeFile.ts', offset: idx * 200 + 1, limit: 200 }
+    }
+  }))
+  const pagedReadDiag = diagnoseWorkerHealth({
+    taskId: 'task_paged_read',
+    goal: '分页阅读大文件',
+    stage: 'research',
+    workerSessionId: 'w-paged',
+    now: wdNow,
+    workingStartedAt: wdNow - 60_000,
+    taskUpdatedAt: wdNow - 8_000,
+    prompting: true,
+    live: true,
+    items: pagedReadItems
+  })
+  assert(
+    pagedReadDiag.healthy === true,
+    `paged read of same large file must not trigger looping: ${JSON.stringify(pagedReadDiag)}`
+  )
+
+  const multiEditItems = Array.from({ length: 5 }, (_, idx) => ({
+    id: `me-${idx}`,
+    kind: 'tool',
+    at: wdNow - (5 - idx) * 8_000,
+    toolCall: {
+      toolCallId: `mec-${idx}`,
+      title: 'edit',
+      kind: 'edit',
+      status: 'completed',
+      rawInput: {
+        path: 'src/main/assistant/taskCoordinator.ts',
+        edits: [{ oldText: `old_${idx}`, newText: `new_${idx}` }]
+      }
+    }
+  }))
+  const multiEditDiag = diagnoseWorkerHealth({
+    taskId: 'task_multi_edit',
+    goal: '多处修改同一文件',
+    stage: 'implement',
+    workerSessionId: 'w-edit',
+    now: wdNow,
+    workingStartedAt: wdNow - 60_000,
+    taskUpdatedAt: wdNow - 8_000,
+    prompting: true,
+    live: true,
+    items: multiEditItems
+  })
+  assert(
+    multiEditDiag.healthy === true,
+    `multiple distinct edits on same file must not trigger looping: ${JSON.stringify(multiEditDiag)}`
+  )
+
+  // 12.6 AssistantWatchdog 冷却防刷屏 + Outbox 入队 + 退出 working 自动清理冷却
+  let wdClock = wdNow
+  const wdDir = join(workDir, 'watchdog-state')
+  const wdStore = new TaskStore(wdDir)
+  const wdOutbox = new AssistantOutbox(wdDir, () => wdClock)
+  const wdTask = wdStore.createTask({ goal: '后台数据处理', stage: 'implement', executorSessionId: 'w-data' })
+  wdStore.transitionTask(wdTask.taskId, 'working', {
+    executorSessionId: 'w-data',
+    attempt: { count: 1, lastRequestId: 'r-wd', startedAt: wdClock - WATCHDOG_STALLED_THRESHOLD_MS - 60_000 }
+  })
+
+  let alertCallbackCount = 0
+  const wdInstance = new AssistantWatchdog({
+    getWorkingTasks: () => wdStore.activeTasks().filter((t) => t.status === 'working'),
+    readSessionSnapshot: (task, now) => ({
+      taskId: task.taskId,
+      goal: task.goal,
+      stage: task.stage,
+      workerSessionId: task.executorSessionId,
+      now,
+      workingStartedAt: wdNow - WATCHDOG_STALLED_THRESHOLD_MS - 60_000,
+      taskUpdatedAt: wdNow - WATCHDOG_STALLED_THRESHOLD_MS - 60_000,
+      prompting: true,
+      live: true,
+      items: []
+    }),
+    outbox: wdOutbox,
+    onAlertEnqueued: () => {
+      alertCallbackCount += 1
+    },
+    now: () => wdClock,
+    cooldownMs: WATCHDOG_COOLDOWN_MS
+  })
+
+  // 第 1 次巡检：检出 stalled 并入队 watchdog_alert
+  const tick1 = await wdInstance.tick()
+  assert(tick1.checked === 1 && tick1.anomalies === 1 && tick1.enqueued === 1, `tick1 expected 1 enqueued, got ${JSON.stringify(tick1)}`)
+  assert(alertCallbackCount === 1, 'onAlertEnqueued should fire once')
+  const wdEntries = wdOutbox.all()
+  assert(
+    wdEntries.length === 1 &&
+      wdEntries[0].kind === 'watchdog_alert' &&
+      String(wdEntries[0].payload.text).includes('[Watchdog 巡检告警]') &&
+      String(wdEntries[0].payload.text).includes('mir_read_agent'),
+    'watchdog should enqueue watchdog_alert into outbox with structured text'
+  )
+
+  // 冷却期内（+2 分钟）再次巡检：必须抑制，不重复入队
+  wdClock += 2 * 60 * 1000
+  const tick2 = await wdInstance.tick()
+  assert(tick2.anomalies === 1 && tick2.enqueued === 0 && tick2.suppressedByCooldown === 1, `tick2 should be suppressed by cooldown, got ${JSON.stringify(tick2)}`)
+  assert(wdOutbox.all().length === 1, 'no duplicate watchdog_alert during cooldown')
+
+  // 超过冷却期（+8 分钟）后再次巡检：允许再次告警
+  wdClock += WATCHDOG_COOLDOWN_MS + 1000
+  const tick3 = await wdInstance.tick()
+  assert(tick3.enqueued === 1 && wdOutbox.all().length === 2, `tick3 after cooldown should enqueue again, got ${JSON.stringify(tick3)}`)
+
+  // 任务退出 working 后再次巡检：自动清理冷却记录
+  wdStore.transitionTask(wdTask.taskId, 'done', { summary: 'completed' })
+  const tick4 = await wdInstance.tick()
+  assert(tick4.checked === 0 && wdInstance.getCooldownCount() === 0, 'cooldown records should be cleaned after task exits working')
+  wdInstance.dispose()
+
   console.log('✓ assistant-tasks-selftest passed all assertions!')
 }
 
