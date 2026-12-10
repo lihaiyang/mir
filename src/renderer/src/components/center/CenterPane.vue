@@ -53,7 +53,7 @@
     <template v-for="bp in mountedBrowserProjects" :key="bp.id">
       <div
         class="browser-panel-host"
-        :class="{ 'browser-panel-hidden': browserStore.activeProjectId !== bp.id || !!activeGlobalViewId }"
+        :class="{ 'browser-panel-hidden': browserStore.activeProjectId !== bp.id || !!activeGlobalViewId || remoteStore.active }"
       >
         <BrowserPanel :project-id="bp.id" />
       </div>
@@ -62,8 +62,8 @@
     <!-- Remote session panel (independent left-pane project view) -->
     <div
       v-if="remoteStore.mounted"
+      v-show="remoteStore.active && !activeGlobalViewId"
       class="browser-panel-host"
-      :class="{ 'browser-panel-hidden': !remoteStore.active || !!activeGlobalViewId }"
     >
       <RemotePanel />
     </div>
@@ -689,6 +689,7 @@ async function openFolder() {
   position: absolute;
   inset: 0;
   z-index: 1;
+  background: var(--bg-primary);
   display: flex;
   flex-direction: column;
   align-items: center;
