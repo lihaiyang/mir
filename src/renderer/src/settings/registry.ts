@@ -496,6 +496,482 @@ export const SETTINGS_REGISTRY: SettingRegistryItem[] = [
     keywords: ['token', 'stats', 'usage', 'cost', 'tongji', 'tj', 'yongliang', '统计', '用量', '消耗', '费用']
   },
   // [Phase2-A] append below
+  //
+  // 以下条目对应工作流 A 新页面里真实存在的 `data-setting-id`（严格一一对应，
+  // 搜索结果点击后能 scrollIntoView + 脉冲高亮）。id 命名规则：`<route>.<锚点>`。
+  // 注意：这些锚点只在 phase2 flag（mir.settings.phase2.ai）开启时存在；
+  // flag 关闭回退旧组件时，页面里没有同名锚点，点击只会跳到对应 route 首页。
+
+  // ── AI 模型与接口（ai.models，Master-Detail）──
+  {
+    id: 'ai.models.configPath',
+    route: 'ai.models',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiModels',
+    titleKey: 'settingsV2.ai.models.configPath',
+    descKey: 'settingsV2.ai.models.configPathHint',
+    control: 'link',
+    keywords: ['config', 'path', 'file', 'harness', 'peizhi', 'pz', 'wenjian', '配置', '路径', '配置文件', '存储']
+  },
+  {
+    id: 'ai.models.apiBase',
+    route: 'ai.models',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiModels',
+    titleKey: 'settingsV2.ai.models.apiBase',
+    descKey: 'settingsV2.ai.models.apiBaseHint',
+    control: 'link',
+    keywords: ['endpoint', 'baseurl', 'base', 'url', 'api', 'jiekou', 'jk', 'dizhi', '接口', '地址', '端点']
+  },
+  {
+    id: 'ai.models.preset',
+    route: 'ai.models',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiModels',
+    titleKey: 'settingsV2.ai.models.preset',
+    descKey: 'settingsV2.ai.models.presetHint',
+    control: 'link',
+    keywords: ['preset', 'provider', 'deepseek', 'openai', 'moonshot', 'kimi', 'zhipu', 'glm', 'dashscope', 'siliconflow', 'openrouter', 'ollama', 'yushe', 'ys', 'fuwushang', '预设', '服务商', '厂商']
+  },
+  {
+    id: 'ai.models.apiKey',
+    route: 'ai.models',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiModels',
+    titleKey: 'settingsV2.ai.models.apiKey',
+    descKey: 'settingsV2.ai.models.apiKeyHint',
+    control: 'link',
+    keywords: ['key', 'apikey', 'token', 'secret', 'miyao', 'my', 'lingpai', '密钥', '令牌', '鉴权']
+  },
+  {
+    id: 'ai.models.defaultModel',
+    route: 'ai.models',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiModels',
+    titleKey: 'settingsV2.ai.models.defaultModel',
+    descKey: 'settingsV2.ai.models.defaultModelHint',
+    control: 'link',
+    keywords: ['default', 'model', 'moxing', 'mx', 'moren', 'mr', '默认', '模型', '默认模型']
+  },
+  {
+    id: 'ai.models.list',
+    route: 'ai.models',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiModels',
+    titleKey: 'settingsV2.ai.models.listSection',
+    descKey: 'settingsV2.ai.models.listHint',
+    control: 'link',
+    keywords: ['models', 'list', 'fetch', 'discover', 'moxing', 'lb', 'liebiao', '模型列表', '拉取', '发现模型']
+  },
+  {
+    id: 'ai.models.modelId',
+    route: 'ai.models',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiModels',
+    titleKey: 'settingsV2.ai.models.id',
+    descKey: 'settingsV2.ai.models.idHint',
+    control: 'link',
+    keywords: ['model', 'id', 'name', 'moxing', 'mx', 'biaoshi', '模型', '标识', '名称']
+  },
+  {
+    id: 'ai.models.reasoningEffort',
+    route: 'ai.models',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiModels',
+    titleKey: 'settingsV2.ai.models.reasoningEffort',
+    descKey: 'settingsV2.ai.models.reasoningEffortHint',
+    control: 'link',
+    keywords: ['reasoning', 'effort', 'thinking', 'max', 'high', 'tuili', 'tl', '推理', '思考', '强度']
+  },
+  {
+    id: 'ai.models.contextWindow',
+    route: 'ai.models',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiModels',
+    titleKey: 'settingsV2.ai.models.contextWindow',
+    descKey: 'settingsV2.ai.models.contextWindowHint',
+    control: 'link',
+    keywords: ['context', 'window', 'tokens', 'shangxiawen', 'sxw', 'chuangkou', '上下文', '窗口', '上下文长度']
+  },
+  {
+    id: 'ai.models.maxTokens',
+    route: 'ai.models',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiModels',
+    titleKey: 'settingsV2.ai.models.maxTokens',
+    descKey: 'settingsV2.ai.models.maxTokensHint',
+    control: 'link',
+    keywords: ['max', 'tokens', 'output', 'shuchu', 'sc', '最大输出', '输出长度']
+  },
+  {
+    id: 'ai.models.supportsImages',
+    route: 'ai.models',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiModels',
+    titleKey: 'settingsV2.ai.models.supportsImages',
+    descKey: 'settingsV2.ai.models.supportsImagesHint',
+    control: 'link',
+    keywords: ['image', 'vision', 'multimodal', 'tupian', 'tp', 'shijue', '图片', '视觉', '多模态']
+  },
+  {
+    id: 'ai.models.overrideApiBase',
+    route: 'ai.models',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiModels',
+    titleKey: 'settingsV2.ai.models.overrideApiBase',
+    descKey: 'settingsV2.ai.models.overrideHint',
+    control: 'link',
+    keywords: ['override', 'endpoint', 'per-model', 'duli', 'dl', '独立接口', '覆盖', '单独配置']
+  },
+  {
+    id: 'ai.models.test',
+    route: 'ai.models',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiModels',
+    titleKey: 'settingsV2.ai.models.testConnection',
+    descKey: 'settingsV2.ai.models.testHint',
+    control: 'link',
+    keywords: ['test', 'ping', 'latency', 'connect', 'ceshi', 'cs', 'yanshi', '延迟', '测试', '连通性', '测延迟']
+  },
+  {
+    id: 'ai.models.maxTurns',
+    route: 'ai.models',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiModels',
+    titleKey: 'settingsV2.ai.models.maxTurns',
+    descKey: 'settingsV2.ai.models.maxTurnsHint',
+    control: 'link',
+    keywords: ['turns', 'loop', 'tools', 'xunhuan', 'xh', 'lunci', '循环', '轮次', '工具调用']
+  },
+  {
+    id: 'ai.models.approvalMode',
+    route: 'ai.models',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiModels',
+    titleKey: 'settingsV2.ai.models.approvalMode',
+    descKey: 'settingsV2.ai.models.approvalModeHint',
+    control: 'link',
+    keywords: ['approval', 'permission', 'auto', 'ask', 'shenpi', 'sp', 'quanxian', '确认', '审批', '权限']
+  },
+  {
+    id: 'ai.models.systemPrompt',
+    route: 'ai.models',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiModels',
+    titleKey: 'settingsV2.ai.models.systemPrompt',
+    descKey: 'settingsV2.ai.models.systemPromptHint',
+    control: 'link',
+    keywords: ['system', 'prompt', 'persona', 'xitong', 'tishi', '系统', '提示词', '人设']
+  },
+
+  // ── MCP 服务（ai.mcp，Master-Detail）──
+  {
+    id: 'ai.mcp.list',
+    route: 'ai.mcp',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiMcp',
+    titleKey: 'settingsV2.ai.mcp.listSection',
+    descKey: 'settingsV2.ai.mcp.listHint',
+    control: 'link',
+    keywords: ['mcp', 'server', 'servers', 'list', 'fuwu', 'lb', '服务', '服务列表']
+  },
+  {
+    id: 'ai.mcp.import',
+    route: 'ai.mcp',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiMcp',
+    titleKey: 'settingsV2.ai.mcp.import',
+    descKey: 'settingsV2.ai.mcp.importHint',
+    control: 'link',
+    keywords: ['import', 'paste', 'json', 'mcpServers', 'cursor', 'claude', 'desktop', 'daoru', 'dr', 'zhanntie', 'zt', '导入', '粘贴', '批量']
+  },
+  {
+    id: 'ai.mcp.name',
+    route: 'ai.mcp',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiMcp',
+    titleKey: 'settingsV2.ai.mcp.name',
+    descKey: 'settingsV2.ai.mcp.nameHint',
+    control: 'link',
+    keywords: ['name', 'mcp', 'mingcheng', 'mc', '名称', '服务名']
+  },
+  {
+    id: 'ai.mcp.enabled',
+    route: 'ai.mcp',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiMcp',
+    titleKey: 'settingsV2.ai.mcp.enabled',
+    descKey: 'settingsV2.ai.mcp.enabledHint',
+    control: 'link',
+    keywords: ['enable', 'disable', 'toggle', 'qiyong', 'qy', 'tngyong', '启用', '停用', '开关']
+  },
+  {
+    id: 'ai.mcp.command',
+    route: 'ai.mcp',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiMcp',
+    titleKey: 'settingsV2.ai.mcp.command',
+    descKey: 'settingsV2.ai.mcp.commandHint',
+    control: 'link',
+    keywords: ['command', 'cmd', 'npx', 'uvx', 'node', 'mingling', 'ml', '命令', '启动命令']
+  },
+  {
+    id: 'ai.mcp.args',
+    route: 'ai.mcp',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiMcp',
+    titleKey: 'settingsV2.ai.mcp.args',
+    descKey: 'settingsV2.ai.mcp.argsHint',
+    control: 'link',
+    keywords: ['args', 'arguments', 'parameters', 'canshu', 'cs', '参数', '启动参数']
+  },
+  {
+    id: 'ai.mcp.env',
+    route: 'ai.mcp',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiMcp',
+    titleKey: 'settingsV2.ai.mcp.env',
+    descKey: 'settingsV2.ai.mcp.envHint',
+    control: 'link',
+    keywords: ['env', 'environment', 'variable', 'huanjing', 'hj', 'bianliang', '环境变量', '变量']
+  },
+  {
+    id: 'ai.mcp.cwd',
+    route: 'ai.mcp',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiMcp',
+    titleKey: 'settingsV2.ai.mcp.cwd',
+    descKey: 'settingsV2.ai.mcp.cwdHint',
+    control: 'link',
+    keywords: ['cwd', 'directory', 'working', 'mulu', 'ml', 'gongzuomulu', '目录', '工作目录']
+  },
+  {
+    id: 'ai.mcp.probe',
+    route: 'ai.mcp',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiMcp',
+    titleKey: 'settingsV2.ai.mcp.probe',
+    descKey: 'settingsV2.ai.mcp.probeHint',
+    control: 'link',
+    keywords: ['probe', 'test', 'tools', 'status', 'tance', 'tc', 'ceshi', 'cs', '探测', '工具数', '连通性', '测活']
+  },
+
+  // ── 智能体（ai.agents，Master-Detail）──
+  {
+    id: 'ai.agents.list',
+    route: 'ai.agents',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiAgents',
+    titleKey: 'settingsV2.ai.agents.listSection',
+    descKey: 'settingsV2.ai.agents.listHint',
+    control: 'link',
+    keywords: ['agent', 'agents', 'list', 'acp', 'zhinengti', 'znt', 'lb', '智能体', '列表']
+  },
+  {
+    id: 'ai.agents.runtime',
+    route: 'ai.agents',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiAgents',
+    titleKey: 'settingsV2.ai.agents.runtime',
+    descKey: 'settingsV2.ai.agents.runtimeHint',
+    control: 'link',
+    keywords: ['runtime', 'status', 'pid', 'sessions', 'yunxing', 'yx', 'zhuangtai', 'zt', '运行状态', '进程', '会话数']
+  },
+  {
+    id: 'ai.agents.name',
+    route: 'ai.agents',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiAgents',
+    titleKey: 'settingsV2.ai.agents.name',
+    descKey: 'settingsV2.ai.agents.nameHint',
+    control: 'link',
+    keywords: ['agent', 'name', 'zhinengti', 'znt', 'mingcheng', 'mc', '名称', '显示名']
+  },
+  {
+    id: 'ai.agents.enabled',
+    route: 'ai.agents',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiAgents',
+    titleKey: 'settingsV2.ai.agents.enabled',
+    descKey: 'settingsV2.ai.agents.enabledHint',
+    control: 'link',
+    keywords: ['agent', 'enable', 'disable', 'qiyong', 'qy', 'tingyong', '启用', '停用', '开关']
+  },
+  {
+    id: 'ai.agents.command',
+    route: 'ai.agents',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiAgents',
+    titleKey: 'settingsV2.ai.agents.command',
+    descKey: 'settingsV2.ai.agents.commandHint',
+    control: 'link',
+    keywords: ['agent', 'command', 'cmd', 'npx', 'uvx', 'mingling', 'ml', '命令', '启动命令']
+  },
+  {
+    id: 'ai.agents.args',
+    route: 'ai.agents',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiAgents',
+    titleKey: 'settingsV2.ai.agents.args',
+    descKey: 'settingsV2.ai.agents.argsHint',
+    control: 'link',
+    keywords: ['agent', 'args', 'arguments', 'canshu', 'cs', '参数', '启动参数']
+  },
+  {
+    id: 'ai.agents.env',
+    route: 'ai.agents',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiAgents',
+    titleKey: 'settingsV2.ai.agents.env',
+    descKey: 'settingsV2.ai.agents.envHint',
+    control: 'link',
+    keywords: ['agent', 'env', 'environment', 'huanjing', 'hj', 'bianliang', '环境变量', '变量']
+  },
+
+  {
+    id: 'ai.agents.permissionMode',
+    route: 'ai.agents',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiAgents',
+    titleKey: 'settingsV2.ai.agents.permissionMode',
+    descKey: 'settingsV2.ai.agents.permissionModeHint',
+    control: 'link',
+    keywords: ['permission', 'approval', 'auto', 'ask', 'allowall', 'quanxian', 'qx', 'shouquan', '授权', '权限', '审批', '自动批准']
+  },
+  {
+    id: 'ai.agents.restrictFs',
+    route: 'ai.agents',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiAgents',
+    titleKey: 'settingsV2.ai.agents.restrictFs',
+    descKey: 'settingsV2.ai.agents.restrictFsHint',
+    control: 'link',
+    keywords: ['workspace', 'restrict', 'fs', 'write', 'sandbox', 'xieru', 'xr', 'gongzuoqu', 'gzo', '写入', '工作区', '沙箱', '限制']
+  },
+  {
+    id: 'ai.agents.autoOpenModified',
+    route: 'ai.agents',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiAgents',
+    titleKey: 'settingsV2.ai.agents.autoOpenModified',
+    descKey: 'settingsV2.ai.agents.autoOpenModifiedHint',
+    control: 'link',
+    keywords: ['auto', 'open', 'modified', 'file', 'zidong', 'zd', 'dakai', '自动打开', '修改的文件', '文件树']
+  },
+  {
+    id: 'ai.agents.smoothStreaming',
+    route: 'ai.agents',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiAgents',
+    titleKey: 'settingsV2.ai.agents.smoothStreaming',
+    descKey: 'settingsV2.ai.agents.smoothStreamingHint',
+    control: 'link',
+    keywords: ['smooth', 'streaming', 'typewriter', 'daziji', 'dzj', 'liushi', '打字机', '流式', '渐进显示']
+  },
+  {
+    id: 'ai.agents.defaultCwd',
+    route: 'ai.agents',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiAgents',
+    titleKey: 'settingsV2.ai.agents.defaultCwd',
+    descKey: 'settingsV2.ai.agents.defaultCwdHint',
+    control: 'link',
+    keywords: ['cwd', 'default', 'directory', 'mulu', 'ml', 'moren', '默认目录', '工作目录', '目录']
+  },
+
+  // ── 补充锚点：补齐搜索覆盖，保证**所有**页面 data-setting-id 都能被搜索命中──
+  // （清单由 `scripts/` 对拍脚本生成：registry ∩ 页面锚点 = 页面锚点全集）
+  {
+    id: 'ai.models.modelName',
+    route: 'ai.models',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiModels',
+    titleKey: 'settingsV2.ai.models.name',
+    descKey: 'settingsV2.ai.models.nameHint',
+    control: 'link',
+    keywords: ['name', 'display', 'alias', 'mingzi', 'mz', 'xianshiming', '名字', '名称', '显示名']
+  },
+  {
+    id: 'ai.models.overrideApiKey',
+    route: 'ai.models',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiModels',
+    titleKey: 'settingsV2.ai.models.overrideApiKey',
+    descKey: 'settingsV2.ai.models.overrideHint',
+    control: 'link',
+    keywords: ['key', 'apikey', 'override', 'per-model', 'duli', 'dl', '独立', '覆盖', '密钥']
+  },
+  {
+    id: 'ai.models.removeModel',
+    route: 'ai.models',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiModels',
+    titleKey: 'settingsV2.ai.models.removeModel',
+    descKey: 'settingsV2.ai.models.keepOne',
+    control: 'link',
+    keywords: ['remove', 'delete', 'model', 'shanchu', 'sc', '删除', '移除', '模型']
+  },
+  {
+    id: 'ai.mcp.removeServer',
+    route: 'ai.mcp',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiMcp',
+    titleKey: 'settingsV2.ai.mcp.removeServer',
+    descKey: 'settingsV2.ai.mcp.removeHint',
+    control: 'link',
+    keywords: ['remove', 'delete', 'server', 'shanchu', 'sc', '删除', '移除', '服务']
+  },
+  {
+    id: 'ai.agents.description',
+    route: 'ai.agents',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiAgents',
+    titleKey: 'settingsV2.ai.agents.description',
+    descKey: 'settingsV2.ai.agents.descriptionHint',
+    control: 'link',
+    keywords: ['description', 'desc', 'note', 'shuoming', 'sm', '说明', '描述']
+  },
+  {
+    id: 'ai.agents.remove',
+    route: 'ai.agents',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiAgents',
+    titleKey: 'settingsV2.ai.agents.remove',
+    descKey: 'settingsV2.ai.agents.removeHint',
+    control: 'link',
+    keywords: ['remove', 'delete', 'agent', 'shanchu', 'sc', '删除', '移除', '智能体']
+  },
+  {
+    id: 'ai.agents.general',
+    route: 'ai.agents',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiAgents',
+    titleKey: 'settingsV2.ai.agents.generalSection',
+    descKey: 'settingsV2.ai.agents.generalHint',
+    control: 'link',
+    keywords: [
+      'general',
+      'permission',
+      'global',
+      'quanju',
+      'qj',
+      '权限',
+      '全局',
+      '授权',
+      '快捷设置',
+      'acp'
+    ]
+  },
+  {
+    id: 'ai.agents.logTraffic',
+    route: 'ai.agents',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiAgents',
+    titleKey: 'settingsV2.ai.agents.logTraffic',
+    descKey: 'settingsV2.ai.agents.logTrafficHint',
+    control: 'link',
+    keywords: ['log', 'traffic', 'jsonrpc', 'debug', 'baowen', 'bw', 'rizhi', '报文', '日志', '调试']
+  },
 
   // ── Extensions ──
   {

@@ -34,13 +34,14 @@ import type {
 import type { HarnessConfigSnapshot } from '../../shared/harness'
 import type { HarnessModelDiscoveryResult } from '../../shared/harnessModels'
 import { discoverHarnessModels } from '../../shared/harnessModels'
-import {
-  PROBE_NOT_IMPLEMENTED_ERROR,
-  type HarnessEndpointTestPayload,
-  type HarnessEndpointTestResult,
-  type McpServerProbePayload,
-  type McpServerProbeResult
+import type {
+  HarnessEndpointTestPayload,
+  HarnessEndpointTestResult,
+  McpServerProbePayload,
+  McpServerProbeResult
 } from '../../shared/mcpProbe'
+import { testHarnessEndpoint } from './harnessProbe'
+import { probeMcpServer } from './mcpProbe'
 import { deleteChatItems, loadChatItems, saveChatItems, searchChatItems } from './chatStore'
 import { clearTokenStats, getTokenStatsSummary } from './tokenStats'
 import { getAcpConfig, setAcpConfig } from './config'
@@ -151,24 +152,32 @@ export function registerAcpIpc(): void {
     }
   )
 
-  /* ------------------ Phase 2 P0：IPC 契约先行（占位） ------------------ */
-  // 通道先占位，避免工作流 A / B 同时改 preload 抢名字；
-  // P0 阶段统一返回 { ok: false, error: 'not implemented' }，真实实现由工作流 A 完成。
+  /* ---------------- Phase 2：接口连通性测试 / MCP 探测（工作流 A） ---------------- */
 
   ipcMain.handle(
     'acp:test-harness-endpoint',
     async (
       _event,
-      _payload: HarnessEndpointTestPayload | undefined
-    ): Promise<HarnessEndpointTestResult> => ({ ok: false, error: PROBE_NOT_IMPLEMENTED_ERROR })
+      payload: HarnessEndpointTestPayload | undefined
+    ): Promise<HarnessEndpointTestResult> => {
+      try {
+        return await testHarnessEndpoint(payload)
+      } catch (error) {
+        // 兜底：探测层已自行收敛错误，这里只防「连兜底都抛」把 IPC 变成未处理 rejection。
+        return { ok: false, error: error instanceof Error ? error.message : String(error) }
+      }
+    }
   )
 
   ipcMain.handle(
     'acp:probe-mcp-server',
-    async (
-      _event,
-      _payload: McpServerProbePayload | undefined
-    ): Promise<McpServerProbeResult> => ({ ok: false, error: PROBE_NOT_IMPLEMENTED_ERROR })
+    async (_event, payload: McpServerProbePayload | undefined): Promise<McpServerProbeResult> => {
+      try {
+        return await probeMcpServer(payload)
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) }
+      }
+    }
   )
 
   /* ---------------------------- 会话生命周期 ---------------------------- */

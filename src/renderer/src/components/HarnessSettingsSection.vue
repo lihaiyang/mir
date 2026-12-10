@@ -1,3 +1,13 @@
+<!--
+  ⚠️ DEPRECATED（Phase 2 工作流 A，v0.3.65 起）
+
+  设置面板的「模型与接口」页已由 `settings/pages/AiModelsPage.vue`（Master-Detail）接管，
+  本组件仅作为 `mir.settings.phase2.ai === '0'` 时的 **回退路径**保留：
+  - 渲染入口：`components/settings/modules/legacy.ts` → `LegacyAiModelsModule`；
+  - 新的表单语义（toDraft/toConfig、数值钳制、拉取合并策略）已抽到
+    `settings/harnessDraft.ts`，改逻辑请改那里，不要在这里打补丁；
+  - 本文件**禁止改动行为**，只在确认新页面完全覆盖后再考虑删除。
+-->
 <template>
   <div class="harness-settings">
     <header class="harness-settings-head">
