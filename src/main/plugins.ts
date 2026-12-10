@@ -12,6 +12,7 @@ import type { AcpMcpServerConfig } from '../shared/acp'
 import type {
   LoadedPluginTheme,
   LoadedPluginThemeMonaco,
+  PluginChangedPayload,
   PluginInstallSourceInfo,
   PluginManifest,
   PluginMcpServerDeclaration,
@@ -94,6 +95,7 @@ export interface MainPluginContext {
     dispatchBackground: (params: PluginBackgroundDispatchParams) => Promise<PluginBackgroundDispatchResult>
   }
   notify: (text: string, type?: 'info' | 'success' | 'error') => void
+  onDispose: (fn: () => void | Promise<void>) => void
   require: NodeRequire
   app: Electron.App
   getWindow: () => BrowserWindow | null
@@ -104,7 +106,14 @@ export interface MainPluginContext {
   }
 }
 
-const loadedPlugins: Map<string, { deactivate?: () => void; channels: string[] }> = new Map()
+const loadedPlugins: Map<
+  string,
+  {
+    deactivate?: () => void | Promise<void>
+    disposables: Array<() => void | Promise<void>>
+    channels: string[]
+  }
+> = new Map()
 
 // Shared module key lists, populated by the renderer via IPC before any plugin loads.
 // The renderer owns the actual Vue/Pinia/vue-i18n instances (globalThis.__MIR_SHARED__);
@@ -172,10 +181,10 @@ export function discoverPlugins(): PluginRecord[] {
   return records
 }
 
-function notifyPluginsChanged(): void {
+export function notifyPluginsChanged(payload?: PluginChangedPayload): void {
   for (const win of BrowserWindow.getAllWindows()) {
     if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
-      win.webContents.send('plugin:changed')
+      win.webContents.send('plugin:changed', payload)
     }
   }
 }
@@ -329,7 +338,7 @@ export async function switchPluginVersion(
     }
 
     const activeDir = join(getPluginsDir(), pluginId)
-    teardownPlugin(pluginId)
+    await teardownPlugin(pluginId)
     if (existsSync(activeDir)) {
       archiveCurrentPluginVersion(pluginId, activeDir, 'before-switch')
     }
@@ -359,12 +368,14 @@ export async function switchPluginVersion(
 
     const installedRecord = discoverPlugins().find((r) => r.manifest.id === pluginId)
     if (installedRecord) {
-      await activatePluginMain(installedRecord).catch((e) => {
+      try {
+        await activatePluginMain(installedRecord)
+      } catch (e) {
         console.error(`[plugins] Failed to activate ${pluginId} after switching version:`, e)
-      })
+      }
     }
 
-    notifyPluginsChanged()
+    notifyPluginsChanged({ action: 'switch-version', pluginId })
     return { success: true, pluginId, version: manifest.version }
   } catch (e: any) {
     return { success: false, error: e?.message ? String(e.message) : String(e) }
@@ -513,10 +524,18 @@ function broadcastPluginToast(text: string, type: 'info' | 'success' | 'error' =
   }
 }
 
-function createMainContext(pluginId: string, pluginDir: string): { ctx: MainPluginContext; channels: string[] } {
+function createMainContext(
+  pluginId: string,
+  pluginDir: string
+): {
+  ctx: MainPluginContext
+  channels: string[]
+  disposables: Array<() => void | Promise<void>>
+} {
   const store = getStore()
   const log = (...args: unknown[]) => console.log(`[plugin:${pluginId}]`, ...args)
   const channels: string[] = []
+  const disposables: Array<() => void | Promise<void>> = []
   const pluginRequire = createRequire(join(pluginDir, 'package.json'))
   return {
     ctx: {
@@ -618,6 +637,11 @@ function createMainContext(pluginId: string, pluginDir: string): { ctx: MainPlug
       notify: (text: string, type: 'info' | 'success' | 'error' = 'info') => {
         broadcastPluginToast(text, type)
       },
+      onDispose: (fn: () => void | Promise<void>) => {
+        if (typeof fn === 'function') {
+          disposables.push(fn)
+        }
+      },
       require: pluginRequire,
       app,
       getWindow: () => getMainWindowOrFirst(),
@@ -627,17 +651,28 @@ function createMainContext(pluginId: string, pluginDir: string): { ctx: MainPlug
         error: (...args: unknown[]) => console.error(`[plugin:${pluginId}]`, ...args)
       }
     },
-    channels
+    channels,
+    disposables
   }
 }
 
-// Tear down a loaded main-process plugin: run its deactivate hook, remove all
-// its IPC handlers/listeners and drop it from the registry.
-function teardownPlugin(pluginId: string): void {
+// Tear down a loaded main-process plugin: run its deactivate hook, run all
+// registered onDispose callbacks, remove all its IPC handlers/listeners and
+// drop it from the registry.
+async function teardownPlugin(pluginId: string): Promise<void> {
   const rec = loadedPlugins.get(pluginId)
   if (!rec) return
-  try { rec.deactivate?.() } catch (e) {
+  try {
+    await rec.deactivate?.()
+  } catch (e) {
     console.error(`[plugins] deactivate() threw for ${pluginId}:`, e)
+  }
+  for (const dispose of rec.disposables) {
+    try {
+      await dispose()
+    } catch (e) {
+      console.error(`[plugins] onDispose() threw for ${pluginId}:`, e)
+    }
   }
   for (const ch of rec.channels) {
     try { ipcMain.removeHandler(ch) } catch { /* not a handler */ }
@@ -652,16 +687,23 @@ function teardownPlugin(pluginId: string): void {
 async function activatePluginMain(record: PluginRecord): Promise<void> {
   if (!record.manifest.mainMain || loadedPlugins.has(record.manifest.id)) return
   const entryPath = join(record.dir, record.manifest.mainMain)
-  const entryUrl = pathToFileURL(entryPath).href
+  const baseUrl = pathToFileURL(entryPath).href
+  const entryUrl = `${baseUrl}?v=${encodeURIComponent(record.manifest.version)}&t=${Date.now()}`
   const mod = await import(entryUrl)
   const exportsObj = (typeof mod.activate === 'function' ? mod : mod.default) as
     | { activate?: (ctx: MainPluginContext) => unknown; deactivate?: (ctx: MainPluginContext) => unknown }
     | undefined
   if (!exportsObj || typeof exportsObj.activate !== 'function') return
-  const { ctx, channels } = createMainContext(record.manifest.id, record.dir)
+  const { ctx, channels, disposables } = createMainContext(record.manifest.id, record.dir)
   await exportsObj.activate(ctx)
   loadedPlugins.set(record.manifest.id, {
-    deactivate: typeof exportsObj.deactivate === 'function' ? () => exportsObj.deactivate!(ctx) : undefined,
+    deactivate:
+      typeof exportsObj.deactivate === 'function'
+        ? async () => {
+            await exportsObj.deactivate!(ctx)
+          }
+        : undefined,
+    disposables,
     channels
   })
   console.log(`[plugins] Loaded main entry: ${record.manifest.id}`)
@@ -843,7 +885,10 @@ export function registerPluginProtocol(): void {
         `if (!m) throw new Error('[mir-plugin] Shared module "${modName}" not initialized')\n` +
         lines.join('\n')
       return new Response(body, {
-        headers: { 'Content-Type': 'application/javascript' }
+        headers: {
+          'Content-Type': 'application/javascript',
+          'Cache-Control': 'no-store'
+        }
       })
     }
 
@@ -858,7 +903,10 @@ export function registerPluginProtocol(): void {
         : ext === 'json' ? 'application/json'
         : 'application/octet-stream'
       return new Response(content, {
-        headers: { 'Content-Type': mime }
+        headers: {
+          'Content-Type': mime,
+          'Cache-Control': 'no-store'
+        }
       })
     } catch {
       return new Response('Not found', { status: 404 })
@@ -1074,7 +1122,7 @@ export function listPluginsForRenderer(): Array<{
   })
 }
 
-export function setPluginEnabled(pluginId: string, enabled: boolean): void {
+export async function setPluginEnabled(pluginId: string, enabled: boolean): Promise<void> {
   const state = readPluginState()
   if (!state[pluginId]) state[pluginId] = {}
   state[pluginId].enabled = enabled
@@ -1083,17 +1131,18 @@ export function setPluginEnabled(pluginId: string, enabled: boolean): void {
   if (!enabled) {
     // Unload the main-process side immediately so its IPC handlers and module
     // closures don't stay resident (and callable) after disabling.
-    teardownPlugin(pluginId)
+    await teardownPlugin(pluginId)
   } else {
-    // Best-effort re-activation without a restart. Note the ESM module cache
-    // returns the already-imported module — fine for idempotent activate()s.
-    const record = discoverPlugins().find(r => r.manifest.id === pluginId)
+    const record = discoverPlugins().find((r) => r.manifest.id === pluginId)
     if (record) {
-      activatePluginMain(record).catch(e => {
+      try {
+        await activatePluginMain(record)
+      } catch (e) {
         console.error(`[plugins] Failed to re-enable ${pluginId}:`, e)
-      })
+      }
     }
   }
+  notifyPluginsChanged({ action: enabled ? 'enable' : 'disable', pluginId })
 }
 
 function findPackageJsonDeps(pkg: Record<string, unknown>, includeDev: boolean): boolean {
@@ -1180,7 +1229,7 @@ export async function installPluginFromDir(
     // Archive existing installation instead of deleting it (and tear down its IPC handlers
     // so a later activate() won't hit "second handler" registration errors).
     if (existsSync(destDir)) {
-      teardownPlugin(manifest.id)
+      await teardownPlugin(manifest.id)
       archiveCurrentPluginVersion(manifest.id, destDir, 'reinstall-dir')
     }
 
@@ -1205,28 +1254,31 @@ export async function installPluginFromDir(
     getStore().set('plugins', state)
     syncPluginMcpConfig()
 
-    // Best-effort hot activation on main process
-    const installedRecord = discoverPlugins().find(r => r.manifest.id === manifest.id)
+    // Hot activation on main process
+    const installedRecord = discoverPlugins().find((r) => r.manifest.id === manifest.id)
     if (installedRecord) {
-      activatePluginMain(installedRecord).catch(e => {
+      try {
+        await activatePluginMain(installedRecord)
+      } catch (e) {
         console.error(`[plugins] Failed to activate ${manifest.id} after install:`, e)
-      })
+      }
     }
 
+    notifyPluginsChanged({ action: 'install', pluginId: manifest.id })
     return { success: true, pluginId: manifest.id }
   } catch (e: any) {
     return { success: false, error: e?.message ? String(e.message) : String(e) }
   }
 }
 
-export function uninstallPlugin(pluginId: string): { success: boolean; error?: string } {
+export async function uninstallPlugin(pluginId: string): Promise<{ success: boolean; error?: string }> {
   // Find the plugin directory (it may be named after the id, or we search by manifest)
   const records = discoverPlugins()
-  const record = records.find(r => r.manifest.id === pluginId)
+  const record = records.find((r) => r.manifest.id === pluginId)
   if (!record) return { success: false, error: 'Plugin not found' }
 
   // Tear down the main-process side BEFORE removing files.
-  teardownPlugin(pluginId)
+  await teardownPlugin(pluginId)
 
   try {
     rmSync(record.dir, { recursive: true, force: true })
@@ -1235,6 +1287,7 @@ export function uninstallPlugin(pluginId: string): { success: boolean; error?: s
     delete state[pluginId]
     getStore().set('plugins', state)
     syncPluginMcpConfig()
+    notifyPluginsChanged({ action: 'uninstall', pluginId })
     return { success: true }
   } catch (e) {
     return { success: false, error: String(e) }
@@ -1424,7 +1477,7 @@ export async function installPluginFromGit(
     const pluginsDir = getPluginsDir()
     const destDir = join(pluginsDir, manifest.id)
     if (existsSync(destDir)) {
-      teardownPlugin(manifest.id)
+      await teardownPlugin(manifest.id)
       archiveCurrentPluginVersion(manifest.id, destDir, sourceMeta?.sourceId ? 'market-upgrade' : 'reinstall-git')
     }
     mkdirSync(pluginsDir, { recursive: true })
@@ -1450,14 +1503,17 @@ export async function installPluginFromGit(
     getStore().set('plugins', state)
     syncPluginMcpConfig()
 
-    // Best-effort hot activation on main process
-    const installedRecord = discoverPlugins().find(r => r.manifest.id === manifest.id)
+    // Hot activation on main process
+    const installedRecord = discoverPlugins().find((r) => r.manifest.id === manifest.id)
     if (installedRecord) {
-      activatePluginMain(installedRecord).catch(e => {
+      try {
+        await activatePluginMain(installedRecord)
+      } catch (e) {
         console.error(`[plugins] Failed to activate ${manifest.id} after git install:`, e)
-      })
+      }
     }
 
+    notifyPluginsChanged({ action: 'install', pluginId: manifest.id })
     return { success: true, pluginId: manifest.id }
   } catch (e: any) {
     return { success: false, error: e?.message ? String(e.message) : String(e) }

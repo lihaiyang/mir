@@ -43,6 +43,7 @@ function createContext(pluginId: string) {
   const registeredRightPanelIds: string[] = []
   const registeredTabTypes: string[] = []
   const registeredCommandIds: string[] = []
+  const unsubscribers: Array<() => void> = []
 
   const projectStore = useProjectStore()
   const tabStore = useTabStore()
@@ -151,8 +152,11 @@ function createContext(pluginId: string) {
         window.electronAPI.pluginInvoke(pluginId, channel, ...args),
       send: (channel: string, ...args: unknown[]) =>
         window.electronAPI.pluginSend(pluginId, channel, ...args),
-      on: (channel: string, cb: (...args: unknown[]) => void) =>
-        window.electronAPI.pluginOn(pluginId, channel, cb)
+      on: (channel: string, cb: (...args: unknown[]) => void) => {
+        const unsub = window.electronAPI.pluginOn(pluginId, channel, cb)
+        unsubscribers.push(unsub)
+        return unsub
+      }
     },
     app: {
       vue: Vue,
@@ -175,6 +179,31 @@ function createContext(pluginId: string) {
       error: (...args: unknown[]) => console.error(`[plugin:${pluginId}]`, ...args)
     },
     _cleanup() {
+      for (const unsub of unsubscribers) {
+        try {
+          unsub()
+        } catch {
+          /* ignore */
+        }
+      }
+      unsubscribers.length = 0
+
+      if (registeredTabTypes.length > 0) {
+        const typeSet = new Set(registeredTabTypes)
+        for (const proj of projectStore.projects) {
+          for (const tab of tabStore.getAllTabs(proj.id)) {
+            if (typeSet.has(tab.type)) {
+              void tabStore.closeTab(proj.id, tab.id)
+            }
+          }
+        }
+      }
+
+      if (registeredRightPanelIds.includes(layoutStore.rightActivePanel)) {
+        layoutStore.rightActivePanel = 'files'
+        layoutStore.persist()
+      }
+
       for (const id of registeredGlobalViewIds) unregisterGlobalView(id)
       for (const id of registeredRightPanelIds) unregisterRightPanel(id)
       for (const type of registeredTabTypes) unregisterTabType(type)
@@ -204,7 +233,8 @@ export async function initRendererPlugins(): Promise<void> {
 async function loadRendererPlugin(manifest: PluginManifest): Promise<void> {
   if (!manifest.main || loaded.has(manifest.id)) return
   try {
-    const url = `mir-plugin://${manifest.id}/${manifest.main}`
+    const cacheBust = `v=${encodeURIComponent(manifest.version)}&t=${Date.now()}`
+    const url = `mir-plugin://${manifest.id}/${manifest.main}?${cacheBust}`
     const mod = await import(/* @vite-ignore */ url)
     if (typeof mod.activate === 'function') {
       const ctx = createContext(manifest.id)
@@ -228,7 +258,7 @@ async function loadRendererPlugin(manifest: PluginManifest): Promise<void> {
       const cssNames = [`${manifest.main.replace(/\.m?js$/i, '')}.css`, 'mir.css', 'style.css']
       for (const cssName of cssNames) {
         try {
-          const cssUrl = `mir-plugin://${manifest.id}/${cssName}`
+          const cssUrl = `mir-plugin://${manifest.id}/${cssName}?${cacheBust}`
           const cssRes = await fetch(cssUrl)
           if (cssRes.ok) {
             const css = await cssRes.text()
@@ -261,16 +291,50 @@ export function unloadRendererPlugin(pluginId: string): void {
 }
 
 export async function reloadRendererPlugin(pluginId: string): Promise<void> {
-  unloadRendererPlugin(pluginId)
+  const settingsStore = useSettingsStore()
+  const activePresetBefore = settingsStore.settings.themePreset
+  const wasUsingThisPluginTheme = Boolean(
+    activePresetBefore &&
+      document.querySelector(
+        `style[data-mir-theme-id="${CSS.escape(activePresetBefore)}"][data-mir-theme-plugin="${CSS.escape(pluginId)}"]`
+      )
+  )
+
+  // Unload runtime entry & CSS without triggering theme fallback if we're about to reload
+  const entry = loaded.get(pluginId)
+  if (entry) {
+    try {
+      entry.deactivate?.()
+    } catch (e) {
+      console.error(`[plugins] deactivate() threw for ${pluginId}:`, e)
+    }
+    loaded.delete(pluginId)
+  }
+  document.querySelectorAll(`style[data-plugin="${pluginId}"]`).forEach((el) => el.remove())
+
   const plugins = (await window.electronAPI.pluginList()) as Array<{
     manifest: PluginManifest
     enabled: boolean
     themes?: LoadedPluginTheme[]
   }>
   const target = plugins.find((p) => p.manifest.id === pluginId && p.enabled)
-  if (!target) return
+  if (!target) {
+    unregisterPluginThemes(pluginId)
+    return
+  }
+
+  // Unregister old themes and register new themes; restore active preset if it still exists
+  unregisterPluginThemes(pluginId)
   if (target.themes?.length) {
     registerPluginThemes(target.manifest.id, target.themes)
+    if (wasUsingThisPluginTheme && activePresetBefore) {
+      const stillExists = target.themes.some((th) => th.id === activePresetBefore)
+      if (stillExists) {
+        const matched = target.themes.find((th) => th.id === activePresetBefore)!
+        await settingsStore.update({ themePreset: matched.id, theme: matched.base })
+        settingsStore.applyTheme()
+      }
+    }
   }
   if (target.manifest.main) {
     await loadRendererPlugin(target.manifest)

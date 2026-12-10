@@ -180,6 +180,13 @@ export interface PluginInstallSourceInfo {
   marketUrl?: string
 }
 
+export type PluginChangeAction = 'install' | 'uninstall' | 'enable' | 'disable' | 'switch-version'
+
+export interface PluginChangedPayload {
+  action: PluginChangeAction
+  pluginId: string
+}
+
 export interface PluginVersionEntry {
   versionKey: string
   pluginId: string

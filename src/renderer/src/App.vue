@@ -217,8 +217,16 @@ onMounted(async () => {
   })
 
   window.addEventListener('mir-notification', onMirNotification)
-  window.addEventListener('mir-plugin-enable', onPluginEnable)
-  window.addEventListener('mir-plugin-disable', onPluginDisable)
+  unsubs.push(
+    window.electronAPI.onPluginChanged((payload) => {
+      if (!payload?.pluginId) return
+      if (payload.action === 'install' || payload.action === 'enable' || payload.action === 'switch-version') {
+        void reloadRendererPlugin(payload.pluginId)
+      } else if (payload.action === 'uninstall' || payload.action === 'disable') {
+        unloadRendererPlugin(payload.pluginId)
+      }
+    })
+  )
 
   // Flush any pending debounced persists when window is closing
   window.addEventListener('beforeunload', onBeforeUnload)
@@ -611,16 +619,6 @@ function onMirNotification(e: Event) {
   }
 }
 
-function onPluginEnable(e: Event) {
-  const pluginId = (e as CustomEvent<string>).detail
-  if (pluginId) void reloadRendererPlugin(pluginId)
-}
-
-function onPluginDisable(e: Event) {
-  const pluginId = (e as CustomEvent<string>).detail
-  if (pluginId) unloadRendererPlugin(pluginId)
-}
-
 onUnmounted(() => {
   for (const off of unsubs) off()
   unsubs.length = 0
@@ -630,8 +628,6 @@ onUnmounted(() => {
   endDragShield()
   window.removeEventListener('open-command-palette', onOpenCommandPalette)
   window.removeEventListener('mir-notification', onMirNotification)
-  window.removeEventListener('mir-plugin-enable', onPluginEnable)
-  window.removeEventListener('mir-plugin-disable', onPluginDisable)
   window.removeEventListener('beforeunload', onBeforeUnload)
 })
 </script>

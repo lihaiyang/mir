@@ -269,18 +269,18 @@ export function setupIpcHandlers(): void {
     setSharedModuleKeys(moduleName, keys)
   })
   ipcMain.handle('plugin:list', () => listPluginsForRenderer())
-  ipcMain.handle('plugin:enable', (_e, pluginId: string) => {
-    setPluginEnabled(pluginId, true)
+  ipcMain.handle('plugin:enable', async (_e, pluginId: string) => {
+    await setPluginEnabled(pluginId, true)
   })
-  ipcMain.handle('plugin:disable', (_e, pluginId: string) => {
-    setPluginEnabled(pluginId, false)
+  ipcMain.handle('plugin:disable', async (_e, pluginId: string) => {
+    await setPluginEnabled(pluginId, false)
   })
   ipcMain.handle('plugin:install', async (_e, srcDir: string) => {
     const res = await installPluginFromDir(srcDir)
     if (res.success) syncPluginMcpConfig()
     return res
   })
-  ipcMain.handle('plugin:uninstall', (_e, pluginId: string) => {
+  ipcMain.handle('plugin:uninstall', async (_e, pluginId: string) => {
     return uninstallPlugin(pluginId)
   })
   ipcMain.handle('plugin:plugins-dir', () => {

@@ -589,7 +589,6 @@ export async function installFromMarket(pluginIdOrEntry: string | PluginMarketEn
 
   if (result.success) {
     syncPluginMcpConfig()
-    notifyPluginsChanged()
   }
   return result
 }
