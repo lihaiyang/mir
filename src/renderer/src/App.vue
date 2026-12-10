@@ -646,13 +646,23 @@ onUnmounted(() => {
   flex-shrink: 0;
   background: var(--bg-secondary);
 }
-/* Floating-island gap acts as the resize handle: subtle hairline pill at rest, accented on hover/drag. */
+/* Floating-island gap acts as the resize handle: compact 4px visual gap
+   with an expanded 10px invisible hit area via ::before so dragging stays effortless. */
 .splitter {
   position: relative;
-  width: 8px;
+  width: 4px;
   cursor: col-resize;
   background: transparent;
   flex-shrink: 0;
+  z-index: 5;
+}
+.splitter::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -3px;
+  right: -3px;
 }
 .splitter::after {
   content: '';
@@ -660,14 +670,15 @@ onUnmounted(() => {
   top: 50%;
   left: 50%;
   transform: translate(-50%, -50%);
-  width: 3px;
+  width: 2px;
   height: 24px;
   border-radius: 999px;
   background: var(--border-hairline);
-  transition: background var(--transition-fast) ease, height var(--transition-fast) ease;
+  transition: background var(--transition-fast) ease, height var(--transition-fast) ease, width var(--transition-fast) ease;
 }
 .splitter:hover::after,
 .splitter.dragging::after {
+  width: 3px;
   background: var(--accent-strong);
   height: 56px;
 }
