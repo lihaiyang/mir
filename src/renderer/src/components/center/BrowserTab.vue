@@ -51,6 +51,8 @@
       @did-stop-loading="onStopLoading"
       @dom-ready="onDomReady"
       @did-fail-load="onFailLoad"
+      @render-process-gone="onRenderProcessGone"
+      @crashed="onRenderProcessGone"
       @page-title-updated="onTitleUpdate"
       @ipc-message="onIpcMessage"
     />
@@ -83,11 +85,13 @@ import { useTabStore } from '../../stores/tabs'
 import { useProjectStore } from '../../stores/projects'
 import { useWebPageStore, standaloneNavBus } from '../../stores/webPages'
 import { browserReloadBus, browserActionBus, useBrowserStore, PINNED_BROWSER_PROJECT_ID } from '../../stores/browser'
+import { useRemoteStore } from '../../stores/remote'
 import { useBookmarkStore, type BookmarkItem } from '../../stores/bookmarks'
 import { useBrowserHistoryStore } from '../../stores/browserHistory'
 import { useSettingsStore } from '../../stores/settings'
 import { useContextMenu } from '../../composables/useContextMenu'
 import { openPluginManager } from '../../composables/useGlobalActions'
+import { getActiveGlobalViewId } from '../../plugins/registries'
 import Icon from '../ui/Icon.vue'
 import { injectSlimScrollbar } from '../../utils/webviewScrollbar'
 import type { Tab } from '../../stores/tabs'
@@ -107,6 +111,7 @@ const projectStore = useProjectStore()
 const webPageStore = useWebPageStore()
 const settingsStore = useSettingsStore()
 const browserStore = useBrowserStore()
+const remoteStore = useRemoteStore()
 const bookmarkStore = useBookmarkStore()
 const browserHistoryStore = useBrowserHistoryStore()
 const { show: showMenu } = useContextMenu()
@@ -124,9 +129,44 @@ const initialUrl = ref(props.tab.browserUrl || 'https://www.google.com')
 const canGoBack = ref(false)
 const canGoForward = ref(false)
 const domReadyOnce = ref(false)
+const didStartLoadingOnce = ref(false)
 const isLoading = ref(false)
 const redirecting = ref(false)
 const loadError = ref<{ code: number; description: string; url: string } | null>(null)
+const crashed = ref(false)
+const crashRecoveryCount = ref(0)
+const networkRetryCount = ref(0)
+const mountedAt = Date.now()
+
+const MAX_CRASH_RECOVERIES = 2
+const CRASH_FOREGROUND_RELOAD_DELAY_MS = 300
+const NETWORK_RETRY_DELAYS_MS = [3000, 10000]
+const STUCK_MOUNT_TIMEOUT_MS = 8000
+
+let crashReloadTimer: ReturnType<typeof setTimeout> | null = null
+let networkRetryTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearCrashReloadTimer() {
+  if (crashReloadTimer) {
+    clearTimeout(crashReloadTimer)
+    crashReloadTimer = null
+  }
+}
+
+function clearNetworkRetryTimer() {
+  if (networkRetryTimer) {
+    clearTimeout(networkRetryTimer)
+    networkRetryTimer = null
+  }
+}
+
+function handleWindowOnline() {
+  if (loadError.value || crashed.value) {
+    networkRetryCount.value = 0
+    clearNetworkRetryTimer()
+    retryLoad()
+  }
+}
 
 /** 当前页面里脚本通过 GM_registerMenuCommand 注册的菜单项（由 preload 通过 ipc-message 下发） */
 const userScriptCommands = ref<UserScriptMenuCommand[]>([])
@@ -134,30 +174,38 @@ const userScriptCommands = ref<UserScriptMenuCommand[]>([])
 const isBookmarked = computed(() => bookmarkStore.isBookmarked(urlBar.value))
 
 onMounted(async () => {
+  window.addEventListener('online', handleWindowOnline)
   await bookmarkStore.load()
   await browserHistoryStore.load()
 
-  // Sync initial state to navBus for standalone mode
-  if (isStandalone.value) {
-    standaloneNavBus.url = urlBar.value
-    standaloneNavBus.canGoBack = false
-    standaloneNavBus.canGoForward = false
+  // Sync initial state to navBus for standalone mode only when active
+  if (isStandalone.value && isActiveBrowserTab()) {
+    syncStandaloneNavBus()
   }
 })
 
 onUnmounted(() => {
-  if (isStandalone.value) {
+  window.removeEventListener('online', handleWindowOnline)
+  clearCrashReloadTimer()
+  clearNetworkRetryTimer()
+  if (isStandalone.value && isActiveBrowserTab()) {
     standaloneNavBus.url = ''
     standaloneNavBus.canGoBack = false
     standaloneNavBus.canGoForward = false
+    standaloneNavBus.isLoading = false
   }
 })
 
-// When switching between web pages in sidebar, sync URL and navigate
-watch(() => props.tab.browserUrl, (newUrl) => {
-  if (newUrl && newUrl !== urlBar.value) {
-    urlBar.value = newUrl
-    navigate(newUrl)
+// Navigate only when the configured browserUrl prop itself actually changes
+// (avoid reloading on outer object rebuild after background redirects).
+let lastConfiguredUrl = props.tab.browserUrl || ''
+watch(() => props.tab.browserUrl, (newUrl, oldUrl) => {
+  const next = newUrl || ''
+  if (!next || next === oldUrl || next === lastConfiguredUrl) return
+  lastConfiguredUrl = next
+  if (next !== urlBar.value) {
+    urlBar.value = next
+    navigate(next)
   }
 })
 
@@ -181,39 +229,55 @@ function syncStandaloneNavBus() {
 
 function ensureLoadedOnActivate() {
   const targetUrl = props.tab.browserUrl || urlBar.value || initialUrl.value
-  if (!targetUrl) return
-  if (!wv.value) return
+  if (!targetUrl || !wv.value) return
 
-  // If the webview hasn't attached/finished dom-ready yet, or ended up on
-  // about:blank / empty URL / previous load failure, kick off a clean loadURL.
-  const currentUrl = safeGetWebviewUrl()
-  const isBlankOrEmpty = !currentUrl || currentUrl === 'about:blank'
-  if (loadError.value || (domReadyOnce.value && isBlankOrEmpty && !isLoading.value)) {
+  if (crashed.value) {
+    clearCrashReloadTimer()
+    crashed.value = false
+    loadError.value = null
+    if (crashRecoveryCount.value < MAX_CRASH_RECOVERIES) {
+      crashRecoveryCount.value += 1
+    }
+    navigate(targetUrl)
+    return
+  }
+
+  if (loadError.value) {
+    clearNetworkRetryTimer()
     loadError.value = null
     navigate(targetUrl)
     return
   }
 
-  // Edge case: webview was mounted in a hidden slot and never fired dom-ready
-  // (or navigation was dropped pre-attach). Try loading once dom-ready fires or
-  // immediately if already attached.
-  if (!domReadyOnce.value && !isLoading.value) {
+  const currentUrl = safeGetWebviewUrl()
+  const isBlankOrEmpty = !currentUrl || currentUrl === 'about:blank'
+  if (domReadyOnce.value && isBlankOrEmpty && !isLoading.value) {
+    navigate(targetUrl)
+    return
+  }
+
+  // Only fall back to loadURL if mounted for > 8s without ever starting or reaching dom-ready.
+  // Never interrupt a freshly mounted webview that is still attaching.
+  if (
+    !domReadyOnce.value &&
+    !didStartLoadingOnce.value &&
+    !isLoading.value &&
+    Date.now() - mountedAt > STUCK_MOUNT_TIMEOUT_MS
+  ) {
     try {
       const liveUrl = wv.value.getURL?.() || ''
       if (!liveUrl || liveUrl === 'about:blank') {
         void wv.value.loadURL?.(normalizeUrl(targetUrl))?.catch(() => {})
       }
     } catch {
-      // Guest not attached yet; dom-ready / did-attach will verify below.
+      // Guest not attached yet; onDomReady will verify.
     }
   }
 }
 
 // Watch activation of this standalone web page (or browser tab inside a project)
 watch(
-  () => isStandalone.value
-    ? webPageStore.selectedWebPageId === standaloneWebPageId.value && !browserStore.active && !projectStore.activeProjectId
-    : isActiveBrowserTab(),
+  () => isActiveBrowserTab(),
   (active) => {
     if (!active) return
     ensureLoadedOnActivate()
@@ -283,6 +347,9 @@ function normalizeUrl(url: string): string {
 
 function navigate(url: string) {
   const u = normalizeUrl(url)
+  clearCrashReloadTimer()
+  clearNetworkRetryTimer()
+  crashed.value = false
   loadError.value = null
   urlBar.value = u
   if (!wv.value) return
@@ -295,6 +362,9 @@ function navigate(url: string) {
 }
 
 function retryLoad() {
+  clearCrashReloadTimer()
+  clearNetworkRetryTimer()
+  crashed.value = false
   loadError.value = null
   const currentUrl = safeGetWebviewUrl()
   const targetUrl = (!currentUrl || currentUrl === 'about:blank')
@@ -338,7 +408,17 @@ watch(() => browserReloadBus.nonce, () => {
 let zoomFactor = 1
 function isActiveBrowserTab(): boolean {
   if (isStandalone.value) {
-    return !!webPageStore.selectedWebPageId && props.tab.id === `standalone-browser-${webPageStore.selectedWebPageId}`
+    return (
+      !!webPageStore.selectedWebPageId &&
+      props.tab.id === `standalone-browser-${webPageStore.selectedWebPageId}` &&
+      !browserStore.active &&
+      !projectStore.activeProject &&
+      !getActiveGlobalViewId() &&
+      !remoteStore.active
+    )
+  }
+  if (browserStore.active || webPageStore.selectedWebPageId || getActiveGlobalViewId() || remoteStore.active) {
+    return false
   }
   const p = projectStore.activeProject
   if (!p || props.tab.projectId !== p.id) return false
@@ -377,6 +457,7 @@ function log(msg: string, ...args: any[]) {
 
 function onStartLoading() {
   log('start-loading')
+  didStartLoadingOnce.value = true
   isLoading.value = true
   // 新文档开始加载：上一页的脚本菜单作废，等本页脚本重新注册
   userScriptCommands.value = []
@@ -392,6 +473,11 @@ function onStopLoading() {
 
 function onDomReady() {
   domReadyOnce.value = true
+  crashed.value = false
+  crashRecoveryCount.value = 0
+  networkRetryCount.value = 0
+  clearCrashReloadTimer()
+  clearNetworkRetryTimer()
   // Service worker registration is patched via the webview preload
   // (src/preload/webview.ts) which runs before any page script.
   injectSlimScrollbar(wv.value)
@@ -403,6 +489,37 @@ function onDomReady() {
   if ((!currentUrl || currentUrl === 'about:blank') && targetUrl && targetUrl !== 'about:blank' && !loadError.value) {
     navigate(targetUrl)
   }
+}
+
+function onRenderProcessGone(e?: any) {
+  const reason = e?.details?.reason || e?.reason || 'crashed'
+  if (reason === 'clean-exit') return
+  if (crashed.value) return
+  log('render-process-gone', reason)
+  isLoading.value = false
+  crashed.value = true
+  if (isStandalone.value && isActiveBrowserTab()) standaloneNavBus.isLoading = false
+
+  if (crashRecoveryCount.value >= MAX_CRASH_RECOVERIES) {
+    loadError.value = {
+      code: -1,
+      description: `Renderer process ${reason}`,
+      url: props.tab.browserUrl || urlBar.value || initialUrl.value || ''
+    }
+    return
+  }
+
+  if (isActiveBrowserTab()) {
+    crashRecoveryCount.value += 1
+    clearCrashReloadTimer()
+    crashReloadTimer = setTimeout(() => {
+      crashReloadTimer = null
+      if (!crashed.value) return
+      crashed.value = false
+      retryLoad()
+    }, CRASH_FOREGROUND_RELOAD_DELAY_MS)
+  }
+  // If in background, keep crashed=true so ensureLoadedOnActivate() reloads seamlessly on switch-back.
 }
 
 function onFailLoad(e: any) {
@@ -421,6 +538,18 @@ function onFailLoad(e: any) {
   }
   isLoading.value = false
   if (isStandalone.value && isActiveBrowserTab()) standaloneNavBus.isLoading = false
+
+  // Exponential backoff auto-retry for transient network failures in background
+  if (!isActiveBrowserTab() && networkRetryCount.value < NETWORK_RETRY_DELAYS_MS.length) {
+    const delay = NETWORK_RETRY_DELAYS_MS[networkRetryCount.value]
+    networkRetryCount.value += 1
+    clearNetworkRetryTimer()
+    networkRetryTimer = setTimeout(() => {
+      networkRetryTimer = null
+      if (!loadError.value) return
+      retryLoad()
+    }, delay)
+  }
 }
 
 function onWillNavigate(e: any) {
@@ -444,6 +573,11 @@ function onRedirectNavigation(e: any) {
 function onNavigated(e: any) {
   const url = e?.url || e?.detail?.url
   if (url && url !== 'about:blank') {
+    crashed.value = false
+    crashRecoveryCount.value = 0
+    networkRetryCount.value = 0
+    clearCrashReloadTimer()
+    clearNetworkRetryTimer()
     loadError.value = null
     if (redirecting.value) {
       redirecting.value = false
