@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { toPlainObject } from '../utils'
-import { defaultPresetForBase, resolveThemePreset, type ThemePresetId } from '../themes/presets'
+import { defaultPresetForBase, findThemePresetById, resolveThemePreset } from '../themes/presets'
 
 export type StartupPageMode =
   | 'restore'   // 恢复上次关闭时的页面（默认）
@@ -41,7 +41,7 @@ export function normalizeStartupPage(raw: unknown): StartupPageConfig {
 
 export interface Settings {
   theme: 'dark' | 'light'
-  themePreset?: ThemePresetId
+  themePreset?: string
   accentColor?: 'default' | 'indigo' | 'emerald' | 'rose' | 'amber'
   fontSize: number
   terminalShell: string
@@ -134,11 +134,22 @@ export const useSettingsStore = defineStore('settings', () => {
         ...(cleaned as Partial<Settings>),
         startupPage: normalizeStartupPage(rawStartupPage)
       }
-      // Migrate legacy users who had theme ('dark' | 'light') stored without themePreset
+      // Preserve stored custom/plugin themePreset string before plugins load;
+      // DOM rendering falls back safely via resolveThemePreset() until
+      // reconcileThemeAfterPluginsLoaded() runs once plugins are registered.
       const rawStoredPreset = (cleaned as Partial<Settings>).themePreset
-      const resolvedPreset = resolveThemePreset(rawStoredPreset, merged.theme)
-      merged.themePreset = resolvedPreset.id
-      merged.theme = resolvedPreset.base
+      if (typeof rawStoredPreset === 'string' && rawStoredPreset.trim()) {
+        const presetId = rawStoredPreset.trim()
+        const known = findThemePresetById(presetId)
+        merged.themePreset = presetId
+        if (known) {
+          merged.theme = known.base
+        }
+      } else {
+        const resolvedPreset = resolveThemePreset(undefined, merged.theme)
+        merged.themePreset = resolvedPreset.id
+        merged.theme = resolvedPreset.base
+      }
       settings.value = merged
     } else {
       hasStoredStartupPage.value = false
@@ -261,5 +272,39 @@ export const useSettingsStore = defineStore('settings', () => {
     }
   }
 
-  return { settings, defaults, hasStoredStartupPage, load, save, update, applyTheme }
+  /**
+   * 插件加载完成后执行主题校准：
+   * - 若已保存的 themePreset 已由插件注册，立即 applyTheme() 生效并同步 base；
+   * - 若仍未找到（如插件已被手动删除或禁用），静默回退到对应暗/亮默认主题并持久化。
+   */
+  async function reconcileThemeAfterPluginsLoaded() {
+    const currentId = settings.value.themePreset
+    const found = findThemePresetById(currentId)
+    if (found) {
+      if (settings.value.theme !== found.base) {
+        settings.value = { ...settings.value, theme: found.base }
+      }
+      applyTheme()
+      return
+    }
+    const fallbackId = defaultPresetForBase(settings.value.theme)
+    const fallback = resolveThemePreset(fallbackId, settings.value.theme)
+    settings.value = {
+      ...settings.value,
+      themePreset: fallback.id,
+      theme: fallback.base
+    }
+    await save()
+  }
+
+  return {
+    settings,
+    defaults,
+    hasStoredStartupPage,
+    load,
+    save,
+    update,
+    applyTheme,
+    reconcileThemeAfterPluginsLoaded
+  }
 })

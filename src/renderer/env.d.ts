@@ -103,10 +103,11 @@ interface ElectronAPI {
   // Plugins
   pluginSetSharedKeys: (moduleName: string, keys: string[]) => Promise<void>
   pluginList: () => Promise<{
-    manifest: PluginManifest
+    manifest: import('@shared/plugins').PluginManifest
     enabled: boolean
     source?: import('@shared/plugins').PluginInstallSourceInfo
     versionCount: number
+    themes?: import('@shared/plugins').LoadedPluginTheme[]
   }[]>
   pluginEnable: (id: string) => Promise<void>
   pluginDisable: (id: string) => Promise<void>
@@ -306,9 +307,11 @@ interface PluginManifest {
   version: string
   description?: string
   author?: string
+  kind?: import('@shared/plugins').PluginKind
   main?: string
   mainMain?: string
   engines?: { mir?: string }
+  themes?: import('@shared/plugins').PluginThemeContribution[]
   mcpServers?: Record<string, { command: string; args?: string[]; env?: Record<string, string>; enabled?: boolean }>
   skills?: string[]
   rules?: string[]

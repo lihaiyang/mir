@@ -67,13 +67,23 @@
               </div>
 
               <div class="settings-row settings-row-col">
-                <div class="row-info">
-                  <div class="row-label">{{ $t('settings.theme') }}</div>
-                  <div class="row-desc">{{ $t('settings.themeDesc') }}</div>
+                <div class="theme-section-head">
+                  <div class="row-info">
+                    <div class="row-label">{{ $t('settings.theme') }}</div>
+                    <div class="row-desc">{{ $t('settings.themeDesc') }}</div>
+                  </div>
+                  <button
+                    type="button"
+                    class="theme-market-link"
+                    @click="openThemeMarket"
+                  >
+                    <Icon name="plugin" :size="13" />
+                    <span>{{ $t('settings.getMoreThemes') }}</span>
+                  </button>
                 </div>
                 <div class="theme-grid" role="radiogroup" :aria-label="$t('settings.theme')">
                   <button
-                    v-for="preset in THEME_PRESETS"
+                    v-for="preset in allThemePresets"
                     :key="preset.id"
                     type="button"
                     role="radio"
@@ -111,12 +121,19 @@
                     </div>
                     <div class="theme-card-meta">
                       <div class="theme-card-head">
-                        <span class="theme-card-name">{{ $t(preset.nameKey) }}</span>
-                        <span class="theme-card-badge">
-                          {{ preset.base === 'dark' ? $t('settings.dark') : $t('settings.light') }}
+                        <span class="theme-card-name">{{ themePresetDisplayName(preset) }}</span>
+                        <span class="theme-card-badges">
+                          <span v-if="preset.source === 'plugin'" class="theme-card-badge market">
+                            {{ $t('settings.themeMarketBadge') }}
+                          </span>
+                          <span class="theme-card-badge">
+                            {{ preset.base === 'dark' ? $t('settings.dark') : $t('settings.light') }}
+                          </span>
                         </span>
                       </div>
-                      <div class="theme-card-desc">{{ $t(preset.descKey) }}</div>
+                      <div v-if="themePresetDisplayDesc(preset)" class="theme-card-desc">
+                        {{ themePresetDisplayDesc(preset) }}
+                      </div>
                     </div>
                     <span v-if="activeThemePresetId === preset.id" class="theme-card-check" aria-hidden="true">
                       <Icon name="check" :size="11" />
@@ -539,7 +556,11 @@
 
         <!-- Plugins & Extensions (full-bleed) -->
         <template v-if="activeSection === 'plugins'">
-          <PluginManager class="settings-plugin-manager" :initial-tab="pluginInitialTab" />
+          <PluginManager
+            class="settings-plugin-manager"
+            :initial-tab="pluginInitialTab"
+            :initial-market-category="pluginInitialMarketCategory"
+          />
         </template>
       </main>
     </div>
@@ -554,15 +575,16 @@ import { useProjectStore } from '../stores/projects'
 import { useBrowserStore, PINNED_BROWSER_PROJECT_ID } from '../stores/browser'
 import { useWebPageStore } from '../stores/webPages'
 import { getAllGlobalViews } from '../plugins/registries'
-import { THEME_PRESETS, resolveThemePreset, type ThemePreset } from '../themes/presets'
-import type { PluginManagerTab } from '../stores/ui'
+import { resolveThemePreset, type ThemePreset } from '../themes/presets'
+import { allThemePresets } from '../themes/registry'
+import type { PluginManagerTab, PluginMarketCategory } from '../stores/ui'
 import AcpSettingsSection from './AcpSettingsSection.vue'
 import PluginManager from './PluginManager.vue'
 import RemoteSettingsSection from './RemoteSettingsSection.vue'
 import TokenStatsSection from './TokenStatsSection.vue'
 import Icon from './ui/Icon.vue'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const settingsStore = useSettingsStore()
 const projectStore = useProjectStore()
 const browserStore = useBrowserStore()
@@ -635,10 +657,43 @@ const activeThemePreset = computed(() =>
 )
 const activeThemePresetId = computed(() => activeThemePreset.value.id)
 
+function themePresetDisplayName(preset: ThemePreset): string {
+  if (preset.nameKey) return t(preset.nameKey)
+  if (locale.value === 'zh-CN' && preset.nameZh) return preset.nameZh
+  return preset.name || preset.nameZh || preset.id
+}
+
+function themePresetDisplayDesc(preset: ThemePreset): string {
+  if (preset.descKey) return t(preset.descKey)
+  if (locale.value === 'zh-CN' && preset.descriptionZh) return preset.descriptionZh
+  return preset.description || preset.descriptionZh || ''
+}
+
 function selectThemePreset(preset: ThemePreset) {
   draft.themePreset = preset.id
   draft.theme = preset.base
 }
+
+function openThemeMarket() {
+  pluginInitialTab.value = 'market'
+  pluginInitialMarketCategory.value = 'theme'
+  activeSection.value = 'plugins'
+  window.dispatchEvent(
+    new CustomEvent('mir-plugin-manager-tab', { detail: { tab: 'market', category: 'theme' } })
+  )
+}
+
+// Keep draft theme in sync when a market theme is applied or uninstalled from PluginManager
+watch(
+  () => [settingsStore.settings.themePreset, settingsStore.settings.theme] as const,
+  ([presetId, base]) => {
+    if (draft.themePreset === presetId && draft.theme === base) return
+    suppressWatch = true
+    draft.themePreset = presetId
+    draft.theme = base
+    setTimeout(() => { suppressWatch = false }, 50)
+  }
+)
 
 const accentSwatches = computed<Array<{ id: NonNullable<Settings['accentColor']>; label: string; color: string }>>(() => [
   { id: 'default', label: t('settings.accentDefault'), color: activeThemePreset.value.preview.accent },
@@ -695,6 +750,7 @@ const filteredNavGroups = computed(() => {
 
 const activeSection = ref('appearance')
 const pluginInitialTab = ref<PluginManagerTab>('installed')
+const pluginInitialMarketCategory = ref<PluginMarketCategory>('all')
 
 function onSwitchSection(event: Event): void {
   const section = (event as CustomEvent<string>).detail
@@ -1092,6 +1148,43 @@ function shortcutLabel(key: string): string {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.theme-section-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+}
+.theme-market-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+  background: var(--bg-tertiary);
+  color: var(--accent-strong);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background var(--transition-fast) ease, border-color var(--transition-fast) ease;
+}
+.theme-market-link:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+.theme-card-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.theme-card-badge.market {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  border-color: transparent;
 }
 .theme-card-badge {
   font-size: var(--text-3xs);

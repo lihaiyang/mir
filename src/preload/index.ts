@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type {
+  LoadedPluginTheme,
   PluginInstallResult,
   PluginInstallSourceInfo,
   PluginManifest,
@@ -192,6 +193,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     enabled: boolean
     source?: PluginInstallSourceInfo
     versionCount: number
+    themes?: LoadedPluginTheme[]
   }>> => ipcRenderer.invoke('plugin:list'),
   pluginEnable: (id: string) => ipcRenderer.invoke('plugin:enable', id),
   pluginDisable: (id: string) => ipcRenderer.invoke('plugin:disable', id),

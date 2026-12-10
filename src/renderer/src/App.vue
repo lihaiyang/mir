@@ -159,8 +159,13 @@ onMounted(async () => {
     registerBuiltinCommands()
     remoteStore.init()
 
+    const initPluginsWithThemes = async () => {
+      await initRendererPlugins()
+      await settingsStore.reconcileThemeAfterPluginsLoaded()
+    }
+
     const res = await resolveAndApplyStartupView({
-      initPlugins: () => initRendererPlugins(),
+      initPlugins: initPluginsWithThemes,
       onReady: () => {
         startupReady.value = true
       }
@@ -173,7 +178,9 @@ onMounted(async () => {
   }
 
   if (!pluginsInitialized) {
-    void initRendererPlugins().catch(() => {})
+    void initRendererPlugins()
+      .then(() => settingsStore.reconcileThemeAfterPluginsLoaded())
+      .catch(() => {})
   }
 
   // ACP agents/sessions: subscribes to main-process events and restores the

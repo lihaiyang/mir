@@ -136,10 +136,41 @@
         class="pm-card-wrap"
       >
         <div class="pm-card" :class="{ disabled: !p.enabled }">
+          <div
+            v-if="p.themes && p.themes.length > 0"
+            class="pm-theme-thumb"
+            :style="{
+              background: p.themes[0].preview.bgSunken,
+              borderColor: p.themes[0].preview.border
+            }"
+          >
+            <div
+              class="pm-theme-thumb-sidebar"
+              :style="{
+                background: p.themes[0].preview.bgSecondary,
+                borderRightColor: p.themes[0].preview.border
+              }"
+            >
+              <span class="pm-tp-dot" :style="{ background: p.themes[0].preview.accent }" />
+              <span class="pm-tp-bar short" :style="{ background: p.themes[0].preview.text }" />
+              <span class="pm-tp-bar" :style="{ background: p.themes[0].preview.text }" />
+            </div>
+            <div class="pm-theme-thumb-editor" :style="{ background: p.themes[0].preview.bgPrimary }">
+              <span class="pm-tp-code" :style="{ background: p.themes[0].preview.syntax[0], width: '62%' }" />
+              <span class="pm-tp-code" :style="{ background: p.themes[0].preview.syntax[1], width: '80%' }" />
+              <span class="pm-tp-code" :style="{ background: p.themes[0].preview.syntax[2], width: '48%' }" />
+            </div>
+          </div>
           <div class="pm-card-info">
             <div class="pm-card-name">
               {{ p.manifest.name }}
               <span class="pm-card-version">v{{ p.manifest.version }}</span>
+              <span v-if="isInstalledThemePlugin(p)" class="pm-cap-badge">
+                {{ t('plugins.themeBadge') }}
+              </span>
+              <span v-if="isInstalledThemeActive(p)" class="pm-status-badge installed">
+                {{ t('plugins.themeInUse') }}
+              </span>
             </div>
             <div class="pm-card-id">
               <span>{{ p.manifest.id }}</span>
@@ -149,6 +180,15 @@
             <div v-if="p.manifest.author" class="pm-card-author">by {{ p.manifest.author }}</div>
           </div>
           <div class="pm-card-actions">
+            <button
+              v-if="p.enabled && p.themes && p.themes.length > 0"
+              class="pm-btn pm-btn-sm"
+              :class="{ 'pm-btn-primary': !isInstalledThemeActive(p) }"
+              :disabled="isInstalledThemeActive(p)"
+              @click="applyInstalledPluginTheme(p)"
+            >
+              {{ isInstalledThemeActive(p) ? t('plugins.themeInUse') : t('plugins.applyTheme') }}
+            </button>
             <button
               class="pm-btn pm-btn-sm"
               :class="{ 'pm-btn-primary': !p.enabled }"
@@ -337,8 +377,44 @@
         </div>
       </div>
 
-      <!-- Search & Tag Filters -->
+      <!-- Category pills + Search & Tag Filters -->
       <div class="pm-market-toolbar">
+        <div class="pm-category-pills" role="tablist" :aria-label="t('plugins.market.categoryLabel')">
+          <button
+            type="button"
+            role="tab"
+            class="pm-cat-pill"
+            :class="{ active: marketCategory === 'all' }"
+            :aria-selected="marketCategory === 'all'"
+            @click="marketCategory = 'all'"
+          >
+            {{ t('plugins.market.categoryAll') }}
+            <span class="pm-cat-count">{{ marketEntries.length }}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="pm-cat-pill"
+            :class="{ active: marketCategory === 'plugin' }"
+            :aria-selected="marketCategory === 'plugin'"
+            @click="marketCategory = 'plugin'"
+          >
+            {{ t('plugins.market.categoryPlugins') }}
+            <span class="pm-cat-count">{{ marketPluginCount }}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="pm-cat-pill"
+            :class="{ active: marketCategory === 'theme' }"
+            :aria-selected="marketCategory === 'theme'"
+            @click="marketCategory = 'theme'"
+          >
+            {{ t('plugins.market.categoryThemes') }}
+            <span class="pm-cat-count">{{ marketThemeCount }}</span>
+          </button>
+        </div>
+
         <div class="pm-search-box">
           <Icon name="search" :size="13" />
           <input
@@ -394,6 +470,32 @@
         :key="entry.id"
         class="pm-card"
       >
+        <div
+          v-if="entry.themePreview"
+          class="pm-theme-thumb"
+          :style="{
+            background: entry.themePreview.bgSunken,
+            borderColor: entry.themePreview.border
+          }"
+        >
+          <div
+            class="pm-theme-thumb-sidebar"
+            :style="{
+              background: entry.themePreview.bgSecondary,
+              borderRightColor: entry.themePreview.border
+            }"
+          >
+            <span class="pm-tp-dot" :style="{ background: entry.themePreview.accent }" />
+            <span class="pm-tp-bar short" :style="{ background: entry.themePreview.text }" />
+            <span class="pm-tp-bar" :style="{ background: entry.themePreview.text }" />
+          </div>
+          <div class="pm-theme-thumb-editor" :style="{ background: entry.themePreview.bgPrimary }">
+            <span class="pm-tp-code" :style="{ background: entry.themePreview.syntax[0], width: '62%' }" />
+            <span class="pm-tp-code" :style="{ background: entry.themePreview.syntax[1], width: '80%' }" />
+            <span class="pm-tp-code" :style="{ background: entry.themePreview.syntax[2], width: '48%' }" />
+          </div>
+        </div>
+
         <div class="pm-card-info">
           <div class="pm-card-name">
             <span>{{ entry.name }}</span>
@@ -401,7 +503,10 @@
             <span v-if="entry.intranetOnly" class="pm-status-badge intranet">
               {{ t('plugins.market.intranetTag') }}
             </span>
-            <span v-if="entry.installed && !entry.updateAvailable" class="pm-status-badge installed">
+            <span v-if="isMarketThemeActive(entry)" class="pm-status-badge installed">
+              {{ t('plugins.themeInUse') }}
+            </span>
+            <span v-else-if="entry.installed && !entry.updateAvailable" class="pm-status-badge installed">
               {{ t('plugins.market.installed') }}
             </span>
             <span v-else-if="entry.updateAvailable" class="pm-status-badge update">
@@ -458,6 +563,30 @@
           >
             {{ installingId === entry.id ? t('plugins.market.installing') : t('plugins.market.install') }}
           </button>
+          <template v-else-if="isMarketThemeEntry(entry)">
+            <button
+              class="pm-btn pm-btn-sm"
+              :class="{ 'pm-btn-primary': !isMarketThemeActive(entry) }"
+              :disabled="isMarketThemeActive(entry)"
+              @click="applyMarketTheme(entry)"
+            >
+              {{ isMarketThemeActive(entry) ? t('plugins.themeInUse') : t('plugins.applyTheme') }}
+            </button>
+            <button
+              v-if="entry.updateAvailable"
+              class="pm-btn pm-btn-sm"
+              :disabled="installingId === entry.id"
+              @click="installMarketPlugin(entry)"
+            >
+              {{ installingId === entry.id ? t('plugins.market.updating') : t('plugins.market.update') }}
+            </button>
+            <button
+              class="pm-btn pm-btn-sm pm-btn-danger"
+              @click="uninstallMarketTheme(entry)"
+            >
+              {{ t('plugins.uninstall') }}
+            </button>
+          </template>
           <template v-else-if="entry.updateAvailable">
             <button
               class="pm-btn pm-btn-sm pm-btn-primary"
@@ -512,38 +641,38 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type {
+  LoadedPluginTheme,
   PluginCapability,
   PluginInstallSourceInfo,
+  PluginManifest,
   PluginMarketEntry,
   PluginMarketSource,
   PluginMarketSourceResult,
   PluginVersionEntry
 } from '@shared/plugins'
-import type { PluginManagerTab } from '../stores/ui'
+import type { PluginManagerTab, PluginMarketCategory } from '../stores/ui'
+import { useSettingsStore } from '../stores/settings'
+import { getPluginThemesByPluginId } from '../themes/registry'
 import Icon from './ui/Icon.vue'
 import UserscriptsSettingsSection from './UserscriptsSettingsSection.vue'
 
 const props = withDefaults(defineProps<{
   initialTab?: PluginManagerTab
+  initialMarketCategory?: PluginMarketCategory
 }>(), {
-  initialTab: 'installed'
+  initialTab: 'installed',
+  initialMarketCategory: 'all'
 })
 
 const { t } = useI18n()
+const settingsStore = useSettingsStore()
 
 interface PluginEntry {
-  manifest: {
-    id: string
-    name: string
-    version: string
-    description?: string
-    author?: string
-    main?: string
-    mainMain?: string
-  }
+  manifest: PluginManifest
   enabled: boolean
   source?: PluginInstallSourceInfo
   versionCount?: number
+  themes?: LoadedPluginTheme[]
 }
 
 const expandedPluginVersions = ref<Record<string, boolean>>({})
@@ -582,6 +711,7 @@ const newSourceName = ref('')
 const newSourceUrl = ref('')
 const marketQuery = ref('')
 const selectedTag = ref('')
+const marketCategory = ref<PluginMarketCategory>(props.initialMarketCategory ?? 'all')
 const installingId = ref<string | null>(null)
 
 let unsubPluginChanged: (() => void) | null = null
@@ -597,9 +727,88 @@ const sourceErrors = computed(() =>
   sourceResults.value.filter((s) => !s.ok && s.error)
 )
 
+function isMarketThemeEntry(entry: PluginMarketEntry): boolean {
+  return (
+    entry.kind === 'theme' ||
+    Boolean(entry.capabilities?.includes('theme')) ||
+    Boolean(entry.tags?.some((tag) => tag.toLowerCase() === 'theme'))
+  )
+}
+
+function isInstalledThemePlugin(p: PluginEntry): boolean {
+  return p.manifest.kind === 'theme' || Boolean(p.themes && p.themes.length > 0)
+}
+
+function isPureThemePlugin(p: PluginEntry): boolean {
+  return isInstalledThemePlugin(p) && !p.manifest.main && !p.manifest.mainMain
+}
+
+function resolveThemeForMarketEntry(entry: PluginMarketEntry): { id: string; base: 'dark' | 'light' } | null {
+  const registered = getPluginThemesByPluginId(entry.id)
+  if (registered.length > 0) {
+    return { id: registered[0].id, base: registered[0].base }
+  }
+  const installed = plugins.value.find((p) => p.manifest.id === entry.id)
+  if (installed?.themes && installed.themes.length > 0) {
+    return { id: installed.themes[0].id, base: installed.themes[0].base }
+  }
+  if (entry.themeId) {
+    return { id: entry.themeId, base: entry.themePreview?.base ?? 'dark' }
+  }
+  return null
+}
+
+function isMarketThemeActive(entry: PluginMarketEntry): boolean {
+  if (!entry.installed || !isMarketThemeEntry(entry)) return false
+  const resolved = resolveThemeForMarketEntry(entry)
+  if (!resolved) return false
+  return settingsStore.settings.themePreset === resolved.id
+}
+
+function isInstalledThemeActive(p: PluginEntry): boolean {
+  if (!p.enabled || !p.themes || p.themes.length === 0) return false
+  return p.themes.some((th) => th.id === settingsStore.settings.themePreset)
+}
+
+async function applyMarketTheme(entry: PluginMarketEntry) {
+  const installed = plugins.value.find((p) => p.manifest.id === entry.id)
+  if (installed && !installed.enabled) {
+    await window.electronAPI.pluginEnable(entry.id)
+    window.dispatchEvent(new CustomEvent('mir-plugin-enable', { detail: entry.id }))
+    await load()
+  }
+  const resolved = resolveThemeForMarketEntry(entry)
+  if (!resolved) return
+  await settingsStore.update({ themePreset: resolved.id, theme: resolved.base })
+  showFeedback(true, t('plugins.themeApplied', { name: entry.name }))
+}
+
+async function applyInstalledPluginTheme(p: PluginEntry) {
+  if (!p.themes || p.themes.length === 0) return
+  const target = p.themes[0]
+  await settingsStore.update({ themePreset: target.id, theme: target.base })
+  showFeedback(true, t('plugins.themeApplied', { name: p.manifest.name }))
+}
+
+async function uninstallMarketTheme(entry: PluginMarketEntry) {
+  const installed = plugins.value.find((p) => p.manifest.id === entry.id)
+  if (!installed) return
+  await uninstall(installed)
+}
+
+const marketThemeCount = computed(() =>
+  marketEntries.value.filter((entry) => isMarketThemeEntry(entry)).length
+)
+
+const marketPluginCount = computed(() =>
+  marketEntries.value.length - marketThemeCount.value
+)
+
 const availableTags = computed(() => {
   const counts = new Map<string, number>()
   for (const entry of marketEntries.value) {
+    if (marketCategory.value === 'theme' && !isMarketThemeEntry(entry)) continue
+    if (marketCategory.value === 'plugin' && isMarketThemeEntry(entry)) continue
     for (const tag of entry.tags ?? []) {
       counts.set(tag, (counts.get(tag) ?? 0) + 1)
     }
@@ -614,6 +823,8 @@ const filteredMarketEntries = computed(() => {
   const q = marketQuery.value.trim().toLowerCase()
   const tag = selectedTag.value.trim().toLowerCase()
   return marketEntries.value.filter((entry) => {
+    if (marketCategory.value === 'theme' && !isMarketThemeEntry(entry)) return false
+    if (marketCategory.value === 'plugin' && isMarketThemeEntry(entry)) return false
     if (tag) {
       const hasTag = (entry.tags ?? []).some((item) => item.toLowerCase() === tag)
       if (!hasTag) return false
@@ -634,7 +845,8 @@ function capabilityLabel(cap: PluginCapability): string {
     globalPanel: 'App Panel',
     rightPanel: 'Side Panel',
     tab: 'Tab',
-    mainProcess: 'Main'
+    mainProcess: 'Main',
+    theme: t('plugins.themeBadge')
   }
   return map[cap] ?? cap
 }
@@ -695,9 +907,12 @@ async function switchPluginToVersion(pluginId: string, ver: PluginVersionEntry) 
     const res = await window.electronAPI.pluginSwitchVersion(pluginId, ver.versionKey)
     if (res.success) {
       showFeedback(true, t('plugins.versions.switched', { id: pluginId, version: res.version ?? ver.version }))
-      needsRestart.value = true
       window.dispatchEvent(new CustomEvent('mir-plugin-enable', { detail: pluginId }))
       await Promise.all([load(), fetchPluginVersions(pluginId)])
+      const switched = plugins.value.find((p) => p.manifest.id === pluginId)
+      if (!switched || !isPureThemePlugin(switched)) {
+        needsRestart.value = true
+      }
       if (marketLoaded.value) await loadMarket(false)
     } else {
       showFeedback(false, res.error || 'Switch version failed')
@@ -795,14 +1010,33 @@ function applyTab(tab: PluginManagerTab) {
 }
 
 function onTabSwitchEvent(e: Event) {
-  const tab = (e as CustomEvent<PluginManagerTab>).detail
-  if (tab === 'installed' || tab === 'market' || tab === 'userscripts') {
-    applyTab(tab)
+  const detail = (e as CustomEvent<PluginManagerTab | { tab: PluginManagerTab; category?: PluginMarketCategory }>).detail
+  if (typeof detail === 'string') {
+    if (detail === 'installed' || detail === 'market' || detail === 'userscripts') {
+      applyTab(detail)
+    }
+    return
+  }
+  if (detail && typeof detail === 'object') {
+    if (detail.category === 'all' || detail.category === 'plugin' || detail.category === 'theme') {
+      marketCategory.value = detail.category
+      selectedTag.value = ''
+    }
+    if (detail.tab === 'installed' || detail.tab === 'market' || detail.tab === 'userscripts') {
+      applyTab(detail.tab)
+    }
   }
 }
 
 watch(() => props.initialTab, (tab) => {
   if (tab) applyTab(tab)
+})
+
+watch(() => props.initialMarketCategory, (cat) => {
+  if (cat) {
+    marketCategory.value = cat
+    selectedTag.value = ''
+  }
 })
 
 function toggleSourceEditor() {
@@ -864,12 +1098,21 @@ async function installMarketPlugin(entry: PluginMarketEntry) {
   try {
     const result = await window.electronAPI.pluginMarketInstall(entry)
     if (result.success) {
-      showFeedback(true, t('plugins.installed', { id: result.pluginId ?? entry.id }))
-      needsRestart.value = true
+      const isTheme = isMarketThemeEntry(entry)
+      showFeedback(
+        true,
+        isTheme
+          ? t('plugins.themeInstalled', { name: entry.name })
+          : t('plugins.installed', { id: result.pluginId ?? entry.id })
+      )
       if (result.pluginId) {
         window.dispatchEvent(new CustomEvent('mir-plugin-enable', { detail: result.pluginId }))
       }
       await Promise.all([load(), loadMarket(false)])
+      const installedEntry = plugins.value.find((p) => p.manifest.id === (result.pluginId ?? entry.id))
+      if (!(installedEntry && isPureThemePlugin(installedEntry)) && !isTheme) {
+        needsRestart.value = true
+      }
     } else {
       showFeedback(false, result.error || 'Installation failed')
     }
@@ -892,7 +1135,6 @@ async function installFromDir() {
   }
   if (result.success) {
     showFeedback(true, t('plugins.installed', { id: result.pluginId }))
-    needsRestart.value = true
     if (result.pluginId) {
       window.dispatchEvent(new CustomEvent('mir-plugin-enable', { detail: result.pluginId }))
     }
@@ -900,17 +1142,24 @@ async function installFromDir() {
     showFeedback(false, result.error || 'Installation failed')
   }
   await load()
+  if (result.success) {
+    const installed = plugins.value.find((p) => p.manifest.id === result.pluginId)
+    if (!installed || !isPureThemePlugin(installed)) {
+      needsRestart.value = true
+    }
+  }
   if (marketLoaded.value) await loadMarket(false)
 }
 
 async function uninstall(p: PluginEntry) {
   if (!confirm(t('plugins.uninstallConfirm', { name: p.manifest.name }))) return
+  const pureTheme = isPureThemePlugin(p)
   const result = (await window.electronAPI.pluginUninstall(p.manifest.id)) as {
     success: boolean
     error?: string
   }
   if (result.success) {
-    needsRestart.value = true
+    if (!pureTheme) needsRestart.value = true
     window.dispatchEvent(new CustomEvent('mir-plugin-disable', { detail: p.manifest.id }))
   } else {
     showFeedback(false, result.error || 'Uninstall failed')
@@ -920,6 +1169,7 @@ async function uninstall(p: PluginEntry) {
 }
 
 async function toggleEnabled(p: PluginEntry) {
+  const pureTheme = isPureThemePlugin(p)
   if (p.enabled) {
     await window.electronAPI.pluginDisable(p.manifest.id)
     window.dispatchEvent(new CustomEvent('mir-plugin-disable', { detail: p.manifest.id }))
@@ -927,7 +1177,7 @@ async function toggleEnabled(p: PluginEntry) {
     await window.electronAPI.pluginEnable(p.manifest.id)
     window.dispatchEvent(new CustomEvent('mir-plugin-enable', { detail: p.manifest.id }))
   }
-  needsRestart.value = true
+  if (!pureTheme) needsRestart.value = true
   await load()
   if (marketLoaded.value) await loadMarket(false)
 }
@@ -1406,6 +1656,94 @@ onUnmounted(() => {
 .pm-git-quick-subpath {
   width: 140px;
   font-size: var(--text-xs);
+}
+
+/* Category pills */
+.pm-category-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+}
+.pm-cat-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  transition: background var(--transition-fast) ease, color var(--transition-fast) ease;
+}
+.pm-cat-pill:hover { color: var(--text-primary); }
+.pm-cat-pill.active {
+  background: var(--text-primary);
+  color: var(--bg-primary);
+}
+.pm-cat-count {
+  font-size: var(--text-3xs, 10px);
+  opacity: 0.72;
+}
+
+/* Mini IDE theme preview thumbnail */
+.pm-theme-thumb {
+  width: 92px;
+  height: 60px;
+  flex-shrink: 0;
+  display: flex;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  overflow: hidden;
+  padding: 4px;
+  gap: 4px;
+  align-self: center;
+}
+.pm-theme-thumb-sidebar {
+  width: 28%;
+  border-radius: 2px;
+  border-right: 1px solid transparent;
+  padding: 4px 3px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.pm-tp-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.pm-tp-bar {
+  height: 3px;
+  width: 85%;
+  border-radius: 2px;
+  opacity: 0.32;
+}
+.pm-tp-bar.short {
+  width: 60%;
+  opacity: 0.55;
+}
+.pm-theme-thumb-editor {
+  flex: 1;
+  border-radius: 2px;
+  padding: 6px 5px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+}
+.pm-tp-code {
+  display: block;
+  height: 3px;
+  border-radius: 2px;
+  opacity: 0.92;
 }
 
 /* Search & Tag filters */

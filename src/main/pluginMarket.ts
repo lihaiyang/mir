@@ -20,11 +20,18 @@ import { promisify } from 'node:util'
 import type {
   PluginCapability,
   PluginInstallResult,
+  PluginKind,
   PluginMarketEntry,
   PluginMarketListResult,
   PluginMarketSource,
-  PluginMarketSourceResult
+  PluginMarketSourceResult,
+  PluginThemePreview
 } from '../shared/plugins'
+import {
+  getBuiltinMarketThemeEntries,
+  hasBuiltinMarketTheme,
+  materializeBuiltinThemeToTempDir
+} from './builtinMarketThemes'
 import {
   discoverPlugins,
   installPluginFromDir,
@@ -51,7 +58,8 @@ const KNOWN_CAPABILITIES = new Set<PluginCapability>([
   'globalPanel',
   'rightPanel',
   'tab',
-  'mainProcess'
+  'mainProcess',
+  'theme'
 ])
 
 export function getDefaultMarketSources(): PluginMarketSource[] {
@@ -127,6 +135,34 @@ function parseCapabilities(raw: unknown): PluginCapability[] | undefined {
   return out.length > 0 ? out : undefined
 }
 
+function parseThemePreview(raw: unknown): PluginThemePreview | undefined {
+  if (!isRecord(raw)) return undefined
+  const bgPrimary = str(raw.bgPrimary)
+  const bgSecondary = str(raw.bgSecondary)
+  const bgSunken = str(raw.bgSunken)
+  const border = str(raw.border)
+  const accent = str(raw.accent)
+  const text = str(raw.text)
+  if (!bgPrimary || !bgSecondary || !bgSunken || !border || !accent || !text) return undefined
+  const syntaxRaw = Array.isArray(raw.syntax) ? raw.syntax : []
+  const syntax: [string, string, string] = [
+    str(syntaxRaw[0]) ?? accent,
+    str(syntaxRaw[1]) ?? text,
+    str(syntaxRaw[2]) ?? accent
+  ]
+  const base: 'dark' | 'light' = raw.base === 'light' ? 'light' : 'dark'
+  return {
+    base,
+    bgPrimary,
+    bgSecondary,
+    bgSunken,
+    border,
+    accent,
+    text,
+    syntax
+  }
+}
+
 function normalizeMarketEntry(raw: unknown): PluginMarketEntry | null {
   if (!isRecord(raw)) return null
   const id = str(raw.id)
@@ -136,7 +172,13 @@ function normalizeMarketEntry(raw: unknown): PluginMarketEntry | null {
   const version = str(raw.version) ?? '0.0.0'
   const gitUrl = str(raw.gitUrl) ?? str(raw.repo) ?? str(raw.repository)
   const dirPath = str(raw.dirPath) ?? str(raw.localPath) ?? str(raw.path)
-  if (!gitUrl && !dirPath) return null
+  const builtinThemeId = str(raw.builtinThemeId)
+  if (!gitUrl && !dirPath && !builtinThemeId) return null
+
+  const kind: PluginKind | undefined =
+    raw.kind === 'theme' || raw.kind === 'plugin' ? raw.kind : undefined
+  const themePreview = parseThemePreview(raw.themePreview)
+  const themeId = str(raw.themeId)
 
   const entry: PluginMarketEntry = {
     id,
@@ -145,8 +187,12 @@ function normalizeMarketEntry(raw: unknown): PluginMarketEntry | null {
     ...(str(raw.description) ? { description: str(raw.description) } : {}),
     ...(str(raw.author) ? { author: str(raw.author) } : {}),
     ...(str(raw.homepage) ? { homepage: str(raw.homepage) } : {}),
+    ...(kind ? { kind } : {}),
     ...(strArray(raw.tags) ? { tags: strArray(raw.tags) } : {}),
     ...(parseCapabilities(raw.capabilities) ? { capabilities: parseCapabilities(raw.capabilities) } : {}),
+    ...(themePreview ? { themePreview } : {}),
+    ...(themeId ? { themeId } : {}),
+    ...(builtinThemeId ? { builtinThemeId } : {}),
     ...(gitUrl ? { gitUrl } : {}),
     ...(str(raw.subPath) ? { subPath: str(raw.subPath) } : {}),
     ...(str(raw.branch) ? { branch: str(raw.branch) } : {}),
@@ -444,6 +490,21 @@ export async function listMarketPlugins(options?: {
     }
   }
 
+  // 合并内置精选市场主题（若远端市场源已包含同 id 条目，则以远端为准去重）
+  for (const builtinEntry of getBuiltinMarketThemeEntries()) {
+    if (merged.has(builtinEntry.id)) continue
+    const local = installedById.get(builtinEntry.id)
+    const installedVersion = local?.manifest.version
+    const updateAvailable = local ? compareVersions(builtinEntry.version, installedVersion) > 0 : false
+    merged.set(builtinEntry.id, {
+      ...builtinEntry,
+      installed: Boolean(local),
+      ...(installedVersion ? { installedVersion } : {}),
+      updateAvailable,
+      ...(local ? { enabled: local.enabled } : {})
+    })
+  }
+
   let entries = Array.from(merged.values())
 
   const query = options?.query?.trim().toLowerCase()
@@ -490,7 +551,18 @@ export async function installFromMarket(pluginIdOrEntry: string | PluginMarketEn
   }
 
   let result: PluginInstallResult
-  if (entry.dirPath) {
+  const builtinKey = entry.builtinThemeId ?? (hasBuiltinMarketTheme(entry.id) ? entry.id : undefined)
+  if (builtinKey && !entry.gitUrl && !entry.dirPath) {
+    const tmpDir = materializeBuiltinThemeToTempDir(builtinKey)
+    if (!tmpDir) {
+      return { success: false, error: `Builtin theme "${builtinKey}" not found` }
+    }
+    try {
+      result = await installPluginFromDir(tmpDir, sourceMeta)
+    } finally {
+      if (existsSync(tmpDir)) rmSync(tmpDir, { recursive: true, force: true })
+    }
+  } else if (entry.dirPath) {
     const resolvedDir = resolve(expandHomePath(entry.dirPath))
     result = await installPluginFromDir(resolvedDir, sourceMeta)
   } else if (entry.gitUrl) {

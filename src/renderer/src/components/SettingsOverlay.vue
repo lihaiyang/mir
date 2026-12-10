@@ -37,7 +37,11 @@
 
       <div class="settings-overlay-body">
         <SettingsTab v-if="mode === 'settings'" />
-        <PluginManager v-else :initial-tab="uiStore.pluginManagerTab" />
+        <PluginManager
+          v-else
+          :initial-tab="uiStore.pluginManagerTab"
+          :initial-market-category="uiStore.pluginMarketCategory"
+        />
       </div>
 
       <!-- 8-direction macOS-style resize handles when not maximized -->

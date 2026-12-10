@@ -1,12 +1,14 @@
 import type * as Monaco from 'monaco-editor'
 
-export type ThemePresetId =
+export type BuiltinThemePresetId =
   | 'obsidian'
   | 'tokyo-night'
   | 'everforest'
   | 'catppuccin'
   | 'paper-light'
   | 'solarized-warm'
+
+export type ThemePresetId = BuiltinThemePresetId
 
 export interface ThemePresetPreview {
   bgPrimary: string
@@ -19,10 +21,16 @@ export interface ThemePresetPreview {
 }
 
 export interface ThemePreset {
-  id: ThemePresetId
+  id: string
   base: 'dark' | 'light'
-  nameKey: string
-  descKey: string
+  nameKey?: string
+  descKey?: string
+  name?: string
+  nameZh?: string
+  description?: string
+  descriptionZh?: string
+  source?: 'builtin' | 'plugin'
+  pluginId?: string
   preview: ThemePresetPreview
   themeData: Monaco.editor.IStandaloneThemeData
 }
@@ -330,18 +338,31 @@ export const THEME_PRESETS: ThemePreset[] = [
   }
 ]
 
-export function defaultPresetForBase(base: 'dark' | 'light'): ThemePresetId {
+export const BUILTIN_THEME_IDS = new Set<string>(THEME_PRESETS.map((p) => p.id))
+
+let dynamicThemeLookup: ((presetId: string) => ThemePreset | undefined) | null = null
+
+export function setDynamicThemeLookup(fn: (presetId: string) => ThemePreset | undefined): void {
+  dynamicThemeLookup = fn
+}
+
+export function defaultPresetForBase(base: 'dark' | 'light'): BuiltinThemePresetId {
   return base === 'light' ? 'paper-light' : 'obsidian'
+}
+
+export function findThemePresetById(presetId?: string): ThemePreset | undefined {
+  if (!presetId) return undefined
+  const builtin = THEME_PRESETS.find((p) => p.id === presetId)
+  if (builtin) return builtin
+  return dynamicThemeLookup?.(presetId)
 }
 
 export function resolveThemePreset(
   presetId?: string,
   fallbackBase: 'dark' | 'light' = 'dark'
 ): ThemePreset {
-  if (presetId) {
-    const found = THEME_PRESETS.find((p) => p.id === presetId)
-    if (found) return found
-  }
+  const found = findThemePresetById(presetId)
+  if (found) return found
   const fallbackId = defaultPresetForBase(fallbackBase)
   return THEME_PRESETS.find((p) => p.id === fallbackId) || THEME_PRESETS[0]
 }
