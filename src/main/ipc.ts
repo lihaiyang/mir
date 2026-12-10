@@ -179,6 +179,17 @@ export function setupIpcHandlers(): void {
     }
   })
 
+  // 去重用的路径归一化（realpath 解析符号链接 / macOS 的 /tmp -> /private/tmp）。
+  // 失败（路径不存在）返回 null，由 renderer 回落到字符串归一比较。
+  ipcMain.handle('fs:realpath', async (_e, p: string) => {
+    if (typeof p !== 'string' || !p.trim()) return null
+    try {
+      return await fs.promises.realpath(p)
+    } catch {
+      return null
+    }
+  })
+
   ipcMain.handle('fs:stat', async (_e, p: string) => {
     try {
       const s = await fs.promises.stat(p)

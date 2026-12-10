@@ -24,6 +24,7 @@
     "mcp-probe:selftest": "node scripts/mcp-probe-selftest.mjs",
     "userscripts:selftest": "node scripts/userscripts-selftest.mjs",
     "i18n:check": "node scripts/i18n-check.mjs",
+    "markdown-ref:selftest": "node scripts/markdown-file-ref-selftest.mjs",
     "pack": "npm run build && electron-builder --mac --arm64",
     "pack:dmg": "npm run build && electron-builder --mac --arm64 --publish=never",
     "pack:win": "npm run build && electron-builder --win --x64 --publish=never",

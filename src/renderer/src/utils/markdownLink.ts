@@ -5,12 +5,7 @@ import { useRemoteStore } from '../stores/remote'
 import { useTabStore } from '../stores/tabs'
 import { isPreviewableDocument } from './docPreview'
 import { useContextMenu } from '../composables/useContextMenu'
-import {
-  copyTargetPath,
-  decodeFileUrl,
-  openFileForPreview,
-  revealInFinder
-} from './openTarget'
+import { copyTargetPath, openFileForPreview, revealInFinder } from './openTarget'
 import { activateView } from './viewNavigation'
 
 /**
@@ -20,8 +15,13 @@ import { activateView } from './viewNavigation'
  *   - 按住 Cmd/Ctrl 点击 -> 调用系统默认浏览器打开 (`openExternal`)；
  *   - 普通点击 -> 若处于激活项目视图（且非 Mir 视图）则在项目内新增 browser 标签页，
  *     否则（含 Mir 助理主/分支会话及无激活项目场景）在 MIR 内置浏览器中打开并跳转。
- * - 文件引用（`.md-file-ref`，见 utils/markdown.ts 的 file_ref 规则）-> 在内置文件标签中预览。
- * - file:// 链接 -> 文档类（pdf/doc/docx）走内置预览，其余交给系统默认应用。
+ * - 文件引用（`.md-file-ref`，见 utils/markdown.ts 的 file_ref 规则）-> 在内置文件标签中预览；
+ *   文档类（pdf/doc/docx）由 FileTab 自己渲染内置预览，无需在这里分流。
+ *
+ * 注意：这里**不再**处理 `file://` 普通链接。markdown-it 的 BAD_PROTO_RE 会拦住 `file:`
+ * 协议，`[x](file:///…)` 在会话里只会被渲染成纯文本；`.md-file-ref` 的 file:// href 也在
+ * 上面的引用分支提前 return 了。此前那段「file:// -> pdf 走预览」分支实测不可达（死代码），
+ * 已删除，避免注释与真实行为不一致。
  */
 export function handleMarkdownLinkClick(event: MouseEvent): void {
   const target = event.target as HTMLElement | null
@@ -72,16 +72,6 @@ export function handleMarkdownLinkClick(event: MouseEvent): void {
     browserStore.openTab(href, targetPid)
     activateView({ kind: 'browser', id: targetPid }, { userInitiated: true })
     return
-  }
-
-  if (href.startsWith('file://')) {
-    const filePath = decodeFileUrl(href)
-    if (!filePath) return
-    if (isPreviewableDocument(filePath)) {
-      openFileForPreview(filePath)
-      return
-    }
-    void window.electronAPI.openPath(filePath)
   }
 }
 

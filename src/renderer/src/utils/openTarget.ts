@@ -120,9 +120,32 @@ function basename(p: string): string {
   return index >= 0 ? normalized.slice(index + 1) : normalized
 }
 
-function samePath(a?: string, b?: string): boolean {
-  if (!a || !b) return false
-  return normalizeSlashes(a).replace(/\/+$/, '') === normalizeSlashes(b).replace(/\/+$/, '')
+/**
+ * 把路径归一成可直接比较的形式（不做 IO）：
+ * - 反斜杠统一、折叠重复斜杠、去掉尾部斜杠；
+ * - macOS 的 `/private/tmp` 与 `/tmp`（以及 /var、/etc）视为同一处；
+ * - 大小写不敏感比较（macOS/Windows 默认卷大小写不敏感；做到「宁可合并也不重复开标签」）。
+ */
+export function comparablePath(p: string): string {
+  let value = normalizeSlashes(p).trim().replace(/\/{2,}/g, '/').replace(/\/+$/, '')
+  if (!value) value = '/'
+  value = value.replace(/^\/private(?=\/(?:tmp|var|etc)(?:\/|$))/, '')
+  return value.toLowerCase()
+}
+
+/** 同上，但额外用 main 侧 realpath 解析符号链接；解析失败回落到字符串归一。 */
+async function canonicalPath(p: string): Promise<string> {
+  let resolved = p
+  try {
+    const api = window.electronAPI as unknown as {
+      realpath?: (target: string) => Promise<string | null>
+    }
+    const real = api.realpath ? await api.realpath(p) : null
+    if (real) resolved = real
+  } catch {
+    /* 路径不存在 / IPC 不可用时按原路径比较 */
+  }
+  return comparablePath(resolved)
 }
 
 /**
@@ -132,6 +155,10 @@ function samePath(a?: string, b?: string): boolean {
  * - 文件不属于任何项目 / 没有可用项目时，退化为系统默认应用打开。
  */
 export function openFileForPreview(rawPath: string, line?: number): void {
+  void openFileForPreviewAsync(rawPath, line)
+}
+
+async function openFileForPreviewAsync(rawPath: string, line?: number): Promise<void> {
   const tabStore = useTabStore()
   const projectStore = useProjectStore()
   // `src/main/ipc.ts:42` 这种写法（工具输出里很常见）在这里拆出行号。
@@ -150,9 +177,19 @@ export function openFileForPreview(rawPath: string, line?: number): void {
   if (projectStore.activeProjectId !== project.id) {
     activateView({ kind: 'project', id: project.id }, { userInitiated: true })
   }
-  const existing = tabStore
-    .getAllTabs(project.id)
-    .find((tab) => tab.type === 'file' && samePath(tab.filePath, filePath))
+  // 去重口径：realpath（解符号链接 / /tmp↔/private/tmp / 大小写）后再比，避免同一文件开两个标签。
+  const targetKey = await canonicalPath(filePath)
+  const fileTabs = tabStore.getAllTabs(project.id).filter((tab) => tab.type === 'file')
+  let existing = fileTabs.find((tab) => tab.filePath && comparablePath(tab.filePath) === targetKey)
+  if (!existing) {
+    for (const tab of fileTabs) {
+      if (!tab.filePath) continue
+      if ((await canonicalPath(tab.filePath)) === targetKey) {
+        existing = tab
+        break
+      }
+    }
+  }
   if (existing) {
     if (targetLine && existing.fileLine !== targetLine) {
       void tabStore.updateTab(project.id, existing.id, { fileLine: targetLine })
