@@ -1,7 +1,7 @@
 <template>
   <div class="browser-panel">
     <!-- Tab bar (teleported into the title bar in horizontal mode; caption in vertical mode) -->
-    <Teleport :to="`#mir-browser-tabs-${projectId}`">
+    <Teleport :to="`#mir-browser-tabs-${projectId}`" defer>
       <div v-if="!verticalTabs" ref="tabbarRef" class="bp-tabbar" :class="{ 'is-reordering': draggingTabIdx !== null }" @wheel="onTabbarWheel">
         <div
           v-for="(tab, idx) in tabs"
