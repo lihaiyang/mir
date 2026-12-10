@@ -3,13 +3,14 @@
  */
 
 export type ScheduleKind = 'cron' | 'interval' | 'once' | 'webhook'
+export type ScheduleRunStatus = 'ok' | 'error' | 'running'
 
 export interface ScheduleRunRecord {
   runId: string
   trigger: 'schedule' | 'manual' | 'webhook'
   startedAt: number
   endedAt?: number
-  status: 'ok' | 'error' | 'running'
+  status: ScheduleRunStatus
   error?: string
   payloadPreview?: string
 }
@@ -22,6 +23,7 @@ export interface ScheduleJob {
   cronExpr?: string
   intervalMs?: number
   runAt?: number
+  naturalExpr?: string
   prompt: string
   targetAgentId?: string
   targetCwd?: string
@@ -32,7 +34,7 @@ export interface ScheduleJob {
   updatedAt: number
   lastRunAt?: number
   nextRunAt?: number
-  lastStatus?: 'ok' | 'error' | 'running'
+  lastStatus?: ScheduleRunStatus
   lastError?: string
   runCount: number
   recentRuns?: ScheduleRunRecord[]
@@ -45,6 +47,7 @@ export interface ScheduleCreateInput {
   cronExpr?: string
   intervalMs?: number
   runAt?: number
+  naturalExpr?: string
   prompt: string
   targetAgentId?: string
   targetCwd?: string
@@ -60,6 +63,7 @@ export interface ScheduleUpdateInput {
   cronExpr?: string
   intervalMs?: number
   runAt?: number
+  naturalExpr?: string
   prompt?: string
   targetAgentId?: string
   targetCwd?: string

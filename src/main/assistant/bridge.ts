@@ -18,6 +18,7 @@ import type { AcpEvent, AcpSessionRole } from '../../shared/acp'
 import type { AssistantCommandRequest, AssistantCommandResult } from '../../shared/assistant'
 import type { AssistantTaskStage } from '../../shared/assistantTasks'
 import type { ScheduleCreateInput, ScheduleKind, ScheduleUpdateInput } from '../../shared/schedules'
+import { parseNaturalSchedule } from '../../shared/scheduleNaturalLanguage'
 import { getAcpConfig } from '../acp/config'
 import { loadChatItems, searchChatItems } from '../acp/chatStore'
 import { addAcpEventListener } from '../acp/events'
@@ -1279,7 +1280,7 @@ const TOOLS: ToolDescriptor[] = [
   {
     name: 'mir_schedule',
     description:
-      '管理 Mir 的定时任务与外部 HTTP Webhook 回调（list/create/update/delete/trigger/webhook_info）。支持 standard 5 段 cron（如 "*/5 * * * *"、"0 9 * * 1-5"）、固定间隔 intervalMs、一次性 runAt 时间戳，以及纯 webhook 外部事件触发（自动生成 webhookToken）。',
+      '管理 Mir 的定时任务与外部 HTTP Webhook 回调（list/create/update/delete/trigger/webhook_info）。支持自然语言时间描述 scheduleText（如 "每个工作日早上9点"、"每30分钟"、"tomorrow at 9am"）、standard 5 段 cron（如 "*/5 * * * *"、"0 9 * * 1-5"）、固定间隔 intervalMs、一次性 runAt 时间戳，以及纯 webhook 外部事件触发（自动生成 webhookToken）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1289,10 +1290,15 @@ const TOOLS: ToolDescriptor[] = [
         },
         id: { type: 'string', description: 'update/delete/trigger 时必填的任务 ID' },
         name: { type: 'string', description: '任务名称（create 时必填）' },
+        scheduleText: {
+          type: 'string',
+          description:
+            '可选：中英文自然语言定时描述（如「每个工作日早上9点」「每30分钟」「每周一三五下午3点」「明天早上9点」「every weekday at 9:30」），传入后自动推导 kind 与对应时间字段并保留原始描述'
+        },
         kind: {
           type: 'string',
           enum: ['cron', 'interval', 'once', 'webhook'],
-          description: '调度类型（create 时必填）'
+          description: '调度类型（create 时未传 scheduleText 则必填）'
         },
         enabled: { type: 'boolean', description: '是否启用' },
         cronExpr: { type: 'string', description: 'kind=cron 时的 5 段表达式，如 "0 9 * * 1-5"' },
@@ -2213,14 +2219,33 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
           return okText(getScheduleWebhookInfo())
         }
         if (action === 'create') {
-          const kind = strArg(args, 'kind') as ScheduleKind
+          const scheduleText = strArg(args, 'scheduleText')
+          let kind = strArg(args, 'kind') as ScheduleKind
+          let cronExpr = strArg(args, 'cronExpr') || undefined
+          let intervalMs = numArg(args, 'intervalMs')
+          let runAt = numArg(args, 'runAt')
+          let naturalExpr: string | undefined
+
+          if (scheduleText) {
+            const parsed = parseNaturalSchedule(scheduleText)
+            if (!parsed.ok) {
+              return errText(`自然语言定时解析失败：${parsed.error}`)
+            }
+            if (!kind) kind = parsed.kind
+            if (!cronExpr && parsed.kind === 'cron') cronExpr = parsed.cronExpr
+            if (intervalMs === undefined && parsed.kind === 'interval') intervalMs = parsed.intervalMs
+            if (runAt === undefined && parsed.kind === 'once') runAt = parsed.runAt
+            naturalExpr = scheduleText
+          }
+
           const input: ScheduleCreateInput = {
             name: strArg(args, 'name'),
             kind,
             enabled: boolArg(args, 'enabled'),
-            cronExpr: strArg(args, 'cronExpr') || undefined,
-            intervalMs: numArg(args, 'intervalMs'),
-            runAt: numArg(args, 'runAt'),
+            cronExpr,
+            intervalMs,
+            runAt,
+            naturalExpr,
             prompt: strArg(args, 'prompt'),
             targetAgentId: strArg(args, 'targetAgentId') || undefined,
             targetCwd: strArg(args, 'targetCwd') || undefined,
@@ -2241,6 +2266,7 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
         const id = strArg(args, 'id')
         if (!id) return errText(`action=${action} 需要传 id`)
         if (action === 'update') {
+          const scheduleText = strArg(args, 'scheduleText')
           const patch: ScheduleUpdateInput = {
             ...(typeof args.name === 'string' ? { name: args.name } : {}),
             ...(typeof args.enabled === 'boolean' ? { enabled: args.enabled } : {}),
@@ -2253,6 +2279,17 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
             ...(typeof args.targetCwd === 'string' ? { targetCwd: args.targetCwd } : {}),
             ...(typeof args.webhookEnabled === 'boolean' ? { webhookEnabled: args.webhookEnabled } : {}),
             ...(typeof args.webhookToken === 'string' ? { webhookToken: args.webhookToken } : {})
+          }
+          if (scheduleText) {
+            const parsed = parseNaturalSchedule(scheduleText)
+            if (!parsed.ok) {
+              return errText(`自然语言定时解析失败：${parsed.error}`)
+            }
+            if (!patch.kind) patch.kind = parsed.kind
+            if (patch.cronExpr === undefined && parsed.kind === 'cron') patch.cronExpr = parsed.cronExpr
+            if (patch.intervalMs === undefined && parsed.kind === 'interval') patch.intervalMs = parsed.intervalMs
+            if (patch.runAt === undefined && parsed.kind === 'once') patch.runAt = parsed.runAt
+            patch.naturalExpr = scheduleText
           }
           return okText({ ok: true, job: updateSchedule(id, patch) })
         }

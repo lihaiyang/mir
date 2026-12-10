@@ -389,7 +389,7 @@
                       <span class="history-cwd">
                         {{ job.enabled ? t('schedules.enabled') : t('schedules.paused') }} · {{ scheduleTimingText(job) }}
                       </span>
-                      <span>{{ scheduleTimeBadge(job) }}</span>
+                      <span :title="job.cronExpr || job.naturalExpr || ''">{{ scheduleTimeBadge(job) }}</span>
                     </div>
                   </div>
                 </div>
@@ -507,6 +507,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { describeScheduleJob, type ScheduleLocale } from '@shared/scheduleNaturalLanguage'
 import type { AcpHistoryEntry } from '@shared/acp'
 import type { AssistantTaskStage, AssistantTaskStatus, AssistantTaskView } from '@shared/assistantTasks'
 import { queueStateColorVars, taskStatusColorVars } from '@shared/statusColors'
@@ -533,7 +534,7 @@ interface BrowserTargetInfo {
 const SIDEBAR_STORAGE_KEY = 'mir:assistant-sidebar-open'
 const SECTION_TAB_STORAGE_KEY = 'mir:assistant-sidebar-section-tab'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const acpStore = useAcpStore()
 const layout = useLayoutStore()
 const remoteStore = useRemoteStore()
@@ -876,17 +877,9 @@ function scheduleTimingText(job: ScheduleJob): string {
 }
 
 function scheduleTimeBadge(job: ScheduleJob): string {
-  if (job.kind === 'cron' && job.cronExpr) return job.cronExpr
-  if (job.kind === 'interval' && job.intervalMs) {
-    const ms = job.intervalMs
-    if (ms >= 3_600_000 && ms % 3_600_000 === 0) return `${ms / 3_600_000}h`
-    if (ms >= 60_000 && ms % 60_000 === 0) return `${ms / 60_000}m`
-    return `${Math.max(1, Math.round(ms / 1000))}s`
-  }
-  if (job.kind === 'once' && job.runAt) {
-    return new Date(job.runAt).toLocaleDateString()
-  }
-  return `#${job.runCount}`
+  const loc: ScheduleLocale = locale.value === 'en' ? 'en' : 'zh-CN'
+  if (job.kind === 'webhook') return `#${job.runCount}`
+  return describeScheduleJob(job, loc)
 }
 
 async function openWorkerSession(sessionId: string): Promise<void> {
