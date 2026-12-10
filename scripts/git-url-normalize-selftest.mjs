@@ -56,7 +56,7 @@ module.exports = {
     `--alias:electron=${stub}`
   ], { cwd: repoRoot, stdio: 'pipe' })
 
-  const { normalizeGitRepoUrl } = require(outfile)
+  const { normalizeGitRepoUrl, formatGitInstallError } = require(outfile)
 
   check('SCP-style SSH with .git', () => {
     assert.deepStrictEqual(normalizeGitRepoUrl('git@github.com:user/repo.git'), {
@@ -153,6 +153,93 @@ module.exports = {
 
   check('rejects invalid SCP SSH without owner/repo', () => {
     assert.throws(() => normalizeGitRepoUrl('git@github.com:repo'), /Invalid SSH Git URL/i)
+  })
+
+  // formatGitInstallError tests
+  check('formatGitInstallError: repository not found / 404', () => {
+    const err = Object.assign(new Error('Command failed: git clone --depth 1 https://github.com/u/r /tmp/x'), {
+      stderr: "Cloning into '/tmp/x'...\nfatal: repository 'https://github.com/u/r/' not found"
+    })
+    assert.strictEqual(
+      formatGitInstallError(err, 'https://github.com/u/r'),
+      '无法访问仓库 (https://github.com/u/r)：仓库不存在或为私有仓库未公开，请检查地址或仓库权限。'
+    )
+
+    const err404 = new Error('The requested URL returned error: 404')
+    assert.strictEqual(
+      formatGitInstallError(err404, 'https://github.com/u/r'),
+      '无法访问仓库 (https://github.com/u/r)：仓库不存在或为私有仓库未公开，请检查地址或仓库权限。'
+    )
+  })
+
+  check('formatGitInstallError: authentication / SSH / host key failure', () => {
+    const authErr = Object.assign(new Error('Command failed: git clone https://github.com/u/private.git'), {
+      stderr: "fatal: could not read Username for 'https://github.com': terminal prompts disabled"
+    })
+    assert.strictEqual(
+      formatGitInstallError(authErr, 'https://github.com/u/private.git'),
+      '仓库鉴权失败 (https://github.com/u/private.git)：请检查 SSH 密钥配置、主机指纹信任或改用公开 HTTPS 地址。'
+    )
+
+    const sshErr = Object.assign(new Error('Command failed: git clone git@github.com:u/private.git'), {
+      stderr: 'git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.'
+    })
+    assert.strictEqual(
+      formatGitInstallError(sshErr, 'git@github.com:u/private.git'),
+      '仓库鉴权失败 (git@github.com:u/private.git)：请检查 SSH 密钥配置、主机指纹信任或改用公开 HTTPS 地址。'
+    )
+
+    const hostKeyErr = new Error('Host key verification failed.\nfatal: Could not read from remote repository.')
+    assert.strictEqual(
+      formatGitInstallError(hostKeyErr, 'git@example.com:u/r.git'),
+      '仓库鉴权失败 (git@example.com:u/r.git)：请检查 SSH 密钥配置、主机指纹信任或改用公开 HTTPS 地址。'
+    )
+  })
+
+  check('formatGitInstallError: branch not found', () => {
+    const branchErr = Object.assign(new Error('Command failed: git clone --branch bad-branch https://github.com/u/r'), {
+      stderr: "Cloning into '/tmp/x'...\nfatal: Remote branch bad-branch not found in upstream origin"
+    })
+    assert.strictEqual(
+      formatGitInstallError(branchErr, 'https://github.com/u/r', 'bad-branch'),
+      '未找到目标分支 (bad-branch)，请检查分支名称是否正确。'
+    )
+
+    const refErr = new Error("fatal: couldn't find remote ref refs/heads/missing")
+    assert.strictEqual(
+      formatGitInstallError(refErr, 'https://github.com/u/r'),
+      '未找到目标分支，请检查分支名称是否正确。'
+    )
+  })
+
+  check('formatGitInstallError: network timeout / DNS / connection failure', () => {
+    const dnsErr = Object.assign(new Error('Command failed: git clone https://nonexistent.invalid/u/r'), {
+      stderr: "fatal: unable to access 'https://nonexistent.invalid/u/r/': Could not resolve host: nonexistent.invalid"
+    })
+    assert.strictEqual(
+      formatGitInstallError(dnsErr, 'https://nonexistent.invalid/u/r'),
+      '连接 Git 仓库超时或网络不可达 (https://nonexistent.invalid/u/r)，请检查网络或代理设置后重试。'
+    )
+
+    const timeoutErr = Object.assign(new Error('Command failed: git clone https://github.com/u/r'), {
+      stderr: 'fatal: unable to access: Connection timed out after 10000 milliseconds',
+      killed: true
+    })
+    assert.strictEqual(
+      formatGitInstallError(timeoutErr, 'https://github.com/u/r'),
+      '连接 Git 仓库超时或网络不可达 (https://github.com/u/r)，请检查网络或代理设置后重试。'
+    )
+  })
+
+  check('formatGitInstallError: fallback strips Command failed prefix and caps length', () => {
+    const longMsg = 'x'.repeat(300)
+    const fallbackErr = Object.assign(new Error(`Command failed: git clone https://github.com/u/r /tmp/x`), {
+      stderr: `fatal: unexpected error: ${longMsg}`
+    })
+    const formatted = formatGitInstallError(fallbackErr, 'https://github.com/u/r')
+    assert.ok(!formatted.includes('Command failed:'))
+    assert.ok(formatted.startsWith('fatal: unexpected error:'))
+    assert.ok(formatted.length <= 220)
   })
 
   console.log(`\nAll ${checks} checks passed.`)

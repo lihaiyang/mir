@@ -34,6 +34,7 @@ import {
 } from './builtinMarketThemes'
 import {
   discoverPlugins,
+  formatGitInstallError,
   GIT_NON_INTERACTIVE_ENV,
   installPluginFromDir,
   installPluginFromGit,
@@ -356,10 +357,14 @@ async function fetchFromGitSource(rawUrl: string): Promise<PluginMarketEntry[]> 
       cloneArgs.push('--branch', inferredBranch)
     }
     cloneArgs.push(gitUrl, tmpDir)
-    await execAsync('git', cloneArgs, {
-      timeout: 20_000,
-      env: GIT_NON_INTERACTIVE_ENV
-    })
+    try {
+      await execAsync('git', cloneArgs, {
+        timeout: 20_000,
+        env: GIT_NON_INTERACTIVE_ENV
+      })
+    } catch (err: unknown) {
+      throw new Error(formatGitInstallError(err, gitUrl, inferredBranch))
+    }
     const candidates = ['market.json', 'plugins.json', join('.mir', 'market.json')]
     for (const rel of candidates) {
       const file = join(tmpDir, rel)
