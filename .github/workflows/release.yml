@@ -72,17 +72,29 @@ jobs:
           else
             PREFIX="v"
           fi
-          # 尝试从上一个同通道 Release 下载 hot-core.tar.gz 作为差分基线；失败时静默降级为仅打全量 core 包
+          # 尝试从上一个同通道 Release 下载 hot-core.tar.gz 与 hot-vendor.tar.gz 作为差分基线；失败时静默降级为仅打全量包
           PREV_TAG=$(gh release list --limit 30 --json tagName -q ".[] | select(.tagName | startswith(\"$PREFIX\")) | select(.tagName != \"$TAG\") | .tagName" | head -n 1)
           if [ -n "$PREV_TAG" ]; then
             mkdir -p /tmp/prev-hot
+            PREV_VER="${PREV_TAG#v}"
+            PREV_VER="${PREV_VER#dev-}"
+            HAS_PREV=0
             if gh release download "$PREV_TAG" -p "hot-core.tar.gz" -D /tmp/prev-hot --clobber 2>/dev/null; then
-              PREV_VER="${PREV_TAG#v}"
-              PREV_VER="${PREV_VER#dev-}"
-              PREV_ARGS="--prev-core /tmp/prev-hot/hot-core.tar.gz --prev-version $PREV_VER"
+              PREV_ARGS="$PREV_ARGS --prev-core /tmp/prev-hot/hot-core.tar.gz"
+              HAS_PREV=1
               echo "Downloaded previous hot-core.tar.gz from $PREV_TAG"
             else
-              echo "Previous release $PREV_TAG has no hot-core.tar.gz, skipping binary patch"
+              echo "Previous release $PREV_TAG has no hot-core.tar.gz, skipping core binary patch"
+            fi
+            if gh release download "$PREV_TAG" -p "hot-vendor.tar.gz" -D /tmp/prev-hot --clobber 2>/dev/null; then
+              PREV_ARGS="$PREV_ARGS --prev-vendor /tmp/prev-hot/hot-vendor.tar.gz"
+              HAS_PREV=1
+              echo "Downloaded previous hot-vendor.tar.gz from $PREV_TAG"
+            else
+              echo "Previous release $PREV_TAG has no hot-vendor.tar.gz, skipping vendor binary patch"
+            fi
+            if [ "$HAS_PREV" -eq 1 ]; then
+              PREV_ARGS="$PREV_ARGS --prev-version $PREV_VER"
             fi
           fi
           set -e
@@ -106,7 +118,8 @@ jobs:
             release/hot-update/hot-manifest.json.sig \
             release/hot-update/hot-core.tar.gz \
             release/hot-update/hot-vendor.tar.gz \
-            release/hot-update/hot-core-patch-*.mirpatch; do
+            release/hot-update/hot-core-patch-*.mirpatch \
+            release/hot-update/hot-vendor-patch-*.mirpatch; do
             [ -f "$f" ] && HOT_FILES+=("$f")
           done
           gh release upload "$TAG" release/*.dmg release/*-mac.zip release/*-mac.zip.blockmap "${HOT_FILES[@]}" --clobber

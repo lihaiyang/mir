@@ -9,13 +9,14 @@ import { execFile, spawn } from 'child_process'
 import Store from 'electron-store'
 import {
   HOT_UPDATE_PUBLIC_KEY_PEM,
+  isVendorAsset,
   type HotUpdateActiveState,
   type HotUpdateBootState,
   type HotUpdateManifest,
   type UpdaterMode
 } from '../shared/hotUpdate'
 import { applyBinaryPatch, sha256Hex } from './hotPatch'
-import { extractTarToDir } from './hotTar'
+import { createTarBuffer, extractTarToDir, type TarEntryInput } from './hotTar'
 import {
   getActiveOutRoot,
   getCurrentVendorHash,
@@ -909,6 +910,10 @@ function getHotCoreCacheDir(): string {
   return path.join(getHotUpdatesDir(), 'core-cache')
 }
 
+function getHotVendorCacheDir(): string {
+  return path.join(getHotUpdatesDir(), 'vendor-cache')
+}
+
 function formatByteSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`
@@ -998,13 +1003,82 @@ function saveHotCoreTarCache(version: string, coreTar: Buffer): void {
   }
 }
 
+function findCachedVendorTarBySha(expectedSha: string): Buffer | null {
+  try {
+    const dir = getHotVendorCacheDir()
+    if (fs.existsSync(dir)) {
+      for (const file of fs.readdirSync(dir)) {
+        if (!file.endsWith('.tar')) continue
+        const full = path.join(dir, file)
+        const buf = fs.readFileSync(full)
+        if (sha256Hex(buf) === expectedSha) return buf
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  // 若本地 vendor-cache 尚未建立（例如首次从全量包升级），尝试从当前生效目录重建 vendor.tar 并校验 SHA256
+  try {
+    const activeOut = getActiveOutRoot()
+    const assetsDir = path.join(activeOut, 'renderer', 'assets')
+    if (!fs.existsSync(assetsDir)) return null
+    const entries: TarEntryInput[] = []
+    for (const fileName of fs.readdirSync(assetsDir)) {
+      if (!isVendorAsset(fileName)) continue
+      const fullPath = path.join(assetsDir, fileName)
+      if (!fs.statSync(fullPath).isFile()) continue
+      entries.push({
+        name: `renderer/assets/${fileName}`,
+        data: fs.readFileSync(fullPath),
+        mode: 0o644
+      })
+    }
+    if (entries.length === 0) return null
+    const rebuiltTar = createTarBuffer(entries)
+    if (sha256Hex(rebuiltTar) === expectedSha) {
+      saveHotVendorTarCache(getMirVersion(), rebuiltTar)
+      logToFile(`[hot] rebuilt local vendor-${getMirVersion()}.tar from active out root (${rebuiltTar.length} B)`)
+      return rebuiltTar
+    }
+  } catch {
+    // ignore
+  }
+
+  return null
+}
+
+function saveHotVendorTarCache(version: string, vendorTar: Buffer): void {
+  try {
+    const dir = getHotVendorCacheDir()
+    fs.mkdirSync(dir, { recursive: true })
+    const dest = path.join(dir, `vendor-${version}.tar`)
+    fs.writeFileSync(dest, vendorTar)
+    // 仅保留最近 2 个版本的 vendor.tar 缓存，自动清理旧版
+    const files = fs
+      .readdirSync(dir)
+      .filter((f) => f.endsWith('.tar'))
+      .map((f) => ({ name: f, full: path.join(dir, f), mtime: fs.statSync(path.join(dir, f)).mtimeMs }))
+      .sort((a, b) => b.mtime - a.mtime)
+    for (const old of files.slice(2)) {
+      try {
+        fs.unlinkSync(old.full)
+      } catch {
+        // ignore
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
+
 function cleanOldHotVersions(keepVersions: Set<string>): void {
   try {
     const root = getHotUpdatesDir()
     if (!fs.existsSync(root)) return
     for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue
-      if (entry.name === 'core-cache') continue
+      if (entry.name === 'core-cache' || entry.name === 'vendor-cache') continue
       if (keepVersions.has(entry.name)) continue
       safeRemoveDir(path.join(root, entry.name))
     }
@@ -1203,8 +1277,11 @@ async function tryHotUpdate(tag: string, remoteVersion: string): Promise<boolean
     fs.mkdirSync(stagingDir, { recursive: true })
     extractTarToDir(coreTar, stagingDir)
 
-    // 4. vendor：若 vendorHash 一致直接硬链接/复用本地 vendor（0 字节下载），否则下载 hot-vendor.tar.gz
+    // 4. vendor：
+    //    - vendorHash 一致 -> 硬链接/复用本地 vendor（0 B 下载）
+    //    - vendorHash 变化 -> 优先尝试下载 vendor .mirpatch 差分还原，失败再安全回退全量 hot-vendor.tar.gz
     const localVendorHash = getCurrentVendorHash()
+    let vendorTar: Buffer | null = null
     let vendorReused = false
     if (localVendorHash && localVendorHash === manifest.vendorHash) {
       vendorReused = reuseLocalVendorFiles(stagingDir, manifest)
@@ -1213,33 +1290,81 @@ async function tryHotUpdate(tag: string, remoteVersion: string): Promise<boolean
       }
     }
     if (!vendorReused) {
-      mode = 'hot-full'
-      emit({
-        status: 'downloading',
-        version: targetVersion,
-        progress: 0,
-        mode,
-        downloadBytes: downloadedBytes + manifest.vendorGzSize,
-        message: `增量热更新 · ${formatByteSize(downloadedBytes + manifest.vendorGzSize)}`,
-        manual: activeManual
-      })
-      const vendorGz = await downloadBuffer(`${baseUrl}/${encodeURIComponent(manifest.vendorGzFile)}`, (p) => {
+      // 4a. 优先尝试匹配 vendor 二进制差分补丁
+      for (const vPatch of manifest.vendorPatches || []) {
+        const baseVendorTar = findCachedVendorTarBySha(vPatch.fromVendorSha256)
+        if (!baseVendorTar) continue
+        try {
+          emit({
+            status: 'downloading',
+            version: targetVersion,
+            progress: 0,
+            mode: 'hot-patch',
+            downloadBytes: downloadedBytes + vPatch.size,
+            message: `增量热更新 · ${formatByteSize(downloadedBytes + vPatch.size)}`,
+            manual: activeManual
+          })
+          const patchBuf = await downloadBuffer(`${baseUrl}/${encodeURIComponent(vPatch.file)}`, (p) => {
+            emit({
+              status: 'downloading',
+              version: targetVersion,
+              progress: p,
+              mode: 'hot-patch',
+              downloadBytes: downloadedBytes + vPatch.size,
+              manual: activeManual
+            })
+          })
+          if (sha256Hex(patchBuf) !== vPatch.sha256) {
+            throw new Error('vendor patch sha256 mismatch')
+          }
+          const reconstructed = applyBinaryPatch(baseVendorTar, patchBuf)
+          if (manifest.vendorTarSha256 && sha256Hex(reconstructed) !== manifest.vendorTarSha256) {
+            throw new Error('reconstructed vendor.tar sha256 mismatch')
+          }
+          extractTarToDir(reconstructed, stagingDir)
+          vendorTar = reconstructed
+          downloadedBytes += patchBuf.length
+          logToFile(`[hot] applied vendor binary patch ${vPatch.file} (${patchBuf.length} B) -> vendor.tar OK`)
+          break
+        } catch (vPatchErr) {
+          logToFile(`[hot] vendor patch ${vPatch.file} failed (${vPatchErr instanceof Error ? vPatchErr.message : String(vPatchErr)}), falling back to hot-vendor.tar.gz`)
+        }
+      }
+
+      // 4b. 未命中 vendor 补丁或补丁失败 -> 回退下载全量 hot-vendor.tar.gz
+      if (!vendorTar) {
+        mode = 'hot-full'
         emit({
           status: 'downloading',
           version: targetVersion,
-          progress: p,
+          progress: 0,
           mode,
           downloadBytes: downloadedBytes + manifest.vendorGzSize,
+          message: `增量热更新 · ${formatByteSize(downloadedBytes + manifest.vendorGzSize)}`,
           manual: activeManual
         })
-      })
-      if (sha256Hex(vendorGz) !== manifest.vendorGzSha256) {
-        throw new Error('hot-vendor.tar.gz sha256 mismatch')
+        const vendorGz = await downloadBuffer(`${baseUrl}/${encodeURIComponent(manifest.vendorGzFile)}`, (p) => {
+          emit({
+            status: 'downloading',
+            version: targetVersion,
+            progress: p,
+            mode,
+            downloadBytes: downloadedBytes + manifest.vendorGzSize,
+            manual: activeManual
+          })
+        })
+        if (sha256Hex(vendorGz) !== manifest.vendorGzSha256) {
+          throw new Error('hot-vendor.tar.gz sha256 mismatch')
+        }
+        const unpackedVendorTar = zlib.gunzipSync(vendorGz)
+        if (manifest.vendorTarSha256 && sha256Hex(unpackedVendorTar) !== manifest.vendorTarSha256) {
+          throw new Error('hot-vendor.tar sha256 mismatch')
+        }
+        extractTarToDir(unpackedVendorTar, stagingDir)
+        vendorTar = unpackedVendorTar
+        downloadedBytes += vendorGz.length
+        logToFile(`[hot] downloaded ${manifest.vendorGzFile} (${vendorGz.length} B) OK`)
       }
-      const vendorTar = zlib.gunzipSync(vendorGz)
-      extractTarToDir(vendorTar, stagingDir)
-      downloadedBytes += vendorGz.length
-      logToFile(`[hot] downloaded ${manifest.vendorGzFile} (${vendorGz.length} B) OK`)
     }
 
     // 5. 全量文件 SHA256 完整性校验
@@ -1258,8 +1383,11 @@ async function tryHotUpdate(tag: string, remoteVersion: string): Promise<boolean
     safeRemoveDir(hotDir)
     fs.renameSync(stagingDir, hotDir)
 
-    // 缓存本次 core.tar 供下次增量差分使用
+    // 缓存本次 core.tar / vendor.tar 供下次增量差分使用
     saveHotCoreTarCache(targetVersion, coreTar)
+    if (vendorTar) {
+      saveHotVendorTarCache(targetVersion, vendorTar)
+    }
 
     // 清理过旧热更目录（保留当前生效版本 + 新版本）
     cleanOldHotVersions(new Set([getMirVersion(), targetVersion]))

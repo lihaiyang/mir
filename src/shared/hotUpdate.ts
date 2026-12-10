@@ -14,6 +14,14 @@ export interface HotUpdatePatchEntry {
   sha256: string
 }
 
+export interface HotUpdateVendorPatchEntry {
+  fromVersion: string
+  fromVendorSha256: string
+  file: string
+  size: number
+  sha256: string
+}
+
 export interface HotUpdateFileEntry {
   /** 相对于 out/ 目录的 POSIX 路径，如 main/index.js */
   path: string
@@ -35,12 +43,16 @@ export interface HotUpdateManifest {
   coreGzFile: string
   coreGzSha256: string
   coreGzSize: number
+  /** vendor.tar（未压缩 tar）的 SHA256，用于 patch 还原校验与下次增量匹配 */
+  vendorTarSha256?: string
   /** vendor.tar.gz 的文件名/SHA256/体积 */
   vendorGzFile: string
   vendorGzSha256: string
   vendorGzSize: number
-  /** 可选增量二进制补丁列表 */
+  /** 可选 core 增量二进制补丁列表 */
   patches: HotUpdatePatchEntry[]
+  /** 可选 vendor 增量二进制补丁列表 */
+  vendorPatches?: HotUpdateVendorPatchEntry[]
   /** 关键产物完整性校验清单 */
   files: HotUpdateFileEntry[]
   builtAt: string
@@ -99,6 +111,13 @@ export interface HotRuntimeGlobal {
   isHotUpdated: boolean
   bootedOk: boolean
   markBootOk: () => void
+}
+
+export function isVendorAsset(fileName: string): boolean {
+  if (/^vendor-[^/]+\.(js|css)$/.test(fileName)) return true
+  if (/\.worker-[^/]+\.js$/.test(fileName)) return true
+  if (/\.(ttf|woff|woff2|eot)$/.test(fileName)) return true
+  return false
 }
 
 /**
