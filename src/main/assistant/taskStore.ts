@@ -25,8 +25,11 @@ import type {
   AssistantDependencyAlert,
   AssistantTask,
   AssistantTaskFailure,
+  AssistantTaskKind,
   AssistantTaskRefs,
   AssistantTaskResolution,
+  AssistantTaskRollup,
+  AssistantTaskRollupSession,
   AssistantTaskStage,
   AssistantTaskStatus,
   AssistantTaskTurnSummary,
@@ -43,6 +46,7 @@ export const TASK_STATUSES: readonly AssistantTaskStatus[] = [
   'cancelled'
 ]
 export const TASK_STAGES: readonly AssistantTaskStage[] = ['research', 'design', 'implement', 'verify', 'release']
+export const TASK_KINDS: readonly AssistantTaskKind[] = ['requirement', 'step']
 export const TERMINAL_STATUSES: readonly AssistantTaskStatus[] = ['done', 'failed', 'cancelled']
 export const ACTIVE_STATUSES: readonly AssistantTaskStatus[] = ['open', 'working', 'blocked']
 
@@ -295,6 +299,27 @@ function normalizeStage(raw: unknown): AssistantTaskStage {
     : 'implement'
 }
 
+function normalizeKind(raw: unknown): AssistantTaskKind | undefined {
+  return typeof raw === 'string' && TASK_KINDS.includes(raw as AssistantTaskKind)
+    ? (raw as AssistantTaskKind)
+    : undefined
+}
+
+function normalizeRelatedTaskIds(raw: unknown, selfTaskId?: string): string[] | undefined {
+  if (raw === undefined) return undefined
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const item of raw) {
+    const val = asString(item)
+    if (!val || val === selfTaskId || seen.has(val)) continue
+    seen.add(val)
+    out.push(clipText(val, 120))
+    if (out.length >= 32) break
+  }
+  return out
+}
+
 function normalizeTargetFiles(raw: unknown): string[] {
   if (!Array.isArray(raw)) return []
   const seen = new Set<string>()
@@ -312,8 +337,10 @@ function normalizeTargetFiles(raw: unknown): string[] {
 export interface CreateTaskInput {
   goal: string
   acceptance?: string
+  kind?: AssistantTaskKind
   stage?: AssistantTaskStage
   parentTaskId?: string | null
+  relatedTaskIds?: string[]
   targetFiles?: string[]
   executorAgentId?: string
   executorSessionId?: string | null
@@ -392,12 +419,16 @@ export class TaskStore {
     const now = Date.now()
     const createdAt = typeof obj.createdAt === 'number' && Number.isFinite(obj.createdAt) ? obj.createdAt : now
     const updatedAt = typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt) ? obj.updatedAt : createdAt
+    const kind = normalizeKind(obj.kind)
+    const relatedTaskIds = normalizeRelatedTaskIds(obj.relatedTaskIds, taskId)
     return {
       taskId,
       goal: asString(obj.goal) || '(未填写目标)',
       acceptance: typeof obj.acceptance === 'string' ? obj.acceptance : '',
+      ...(kind ? { kind } : {}),
       stage: normalizeStage(obj.stage),
       parentTaskId: typeof obj.parentTaskId === 'string' && obj.parentTaskId.trim() ? obj.parentTaskId.trim() : null,
+      ...(relatedTaskIds && relatedTaskIds.length > 0 ? { relatedTaskIds } : {}),
       targetFiles: normalizeTargetFiles(obj.targetFiles),
       status,
       waitingOn: (obj.waitingOn as AssistantWaitingOn) || WAITING_ON_BY_STATUS[status],
@@ -638,10 +669,29 @@ export class TaskStore {
     }
   }
 
-  buildRefs(task: AssistantTask): AssistantTaskRefs {
+  private allKnownTasksIndex(): AssistantTask[] {
+    const map = new Map<string, AssistantTask>()
+    for (const t of this.tasks) map.set(t.taskId, t)
+    for (const t of this.archivedTasks(500)) {
+      if (!map.has(t.taskId)) map.set(t.taskId, t)
+    }
+    return [...map.values()]
+  }
+
+  private touchParentUpdatedAt(parentTaskId: string | null | undefined, at: number): void {
+    if (!parentTaskId) return
+    const parent = this.getTask(parentTaskId)
+    if (!parent) return
+    if (at > parent.updatedAt) {
+      parent.updatedAt = at
+    }
+  }
+
+  buildRefs(task: AssistantTask, knownTasks?: readonly AssistantTask[]): AssistantTaskRefs {
+    const pool = knownTasks ?? this.tasks
     const childTaskIds: string[] = []
     const dependents: string[] = []
-    for (const item of this.tasks) {
+    for (const item of pool) {
       if (item.parentTaskId === task.taskId) {
         childTaskIds.push(item.taskId)
       }
@@ -664,12 +714,97 @@ export class TaskStore {
     }
   }
 
-  toView(task: AssistantTask, archived = false): AssistantTaskView {
+  buildRollup(task: AssistantTask, knownTasks?: readonly AssistantTask[]): AssistantTaskRollup | undefined {
+    const pool = knownTasks ?? this.allKnownTasksIndex()
+    const children = pool.filter((item) => item.parentTaskId === task.taskId)
+    if (children.length === 0 && task.kind !== 'requirement') {
+      return undefined
+    }
+
+    let openCount = 0
+    let workingCount = 0
+    let blockedCount = 0
+    let doneCount = 0
+    let failedCount = 0
+    let cancelledCount = 0
+
+    const stageBuckets = new Map<
+      AssistantTaskStage,
+      { stage: AssistantTaskStage; total: number; working: number; blocked: number; done: number }
+    >()
+    for (const st of TASK_STAGES) {
+      stageBuckets.set(st, { stage: st, total: 0, working: 0, blocked: 0, done: 0 })
+    }
+
+    const activeSessions: AssistantTaskRollupSession[] = []
+    for (const child of children) {
+      switch (child.status) {
+        case 'open':
+          openCount += 1
+          break
+        case 'working':
+          workingCount += 1
+          break
+        case 'blocked':
+          blockedCount += 1
+          break
+        case 'done':
+          doneCount += 1
+          break
+        case 'failed':
+          failedCount += 1
+          break
+        case 'cancelled':
+          cancelledCount += 1
+          break
+      }
+
+      const stage = normalizeStage(child.stage)
+      const bucket = stageBuckets.get(stage)!
+      bucket.total += 1
+      if (child.status === 'working') bucket.working += 1
+      else if (child.status === 'blocked') bucket.blocked += 1
+      else if (child.status === 'done') bucket.done += 1
+
+      if (child.executorSessionId || child.kind === 'step' || Boolean(child.parentTaskId)) {
+        activeSessions.push({
+          taskId: child.taskId,
+          goal: child.goal,
+          stage,
+          status: child.status,
+          sessionId: child.executorSessionId ?? null,
+          cwd: child.executorCwd ?? null,
+          worktreePath: extractWorktreePath(child.executorCwd),
+          updatedAt: child.updatedAt,
+          blockedReason: child.blockedReason || ''
+        })
+      }
+    }
+
+    activeSessions.sort((a, b) => b.updatedAt - a.updatedAt)
+
+    return {
+      totalSteps: children.length,
+      openCount,
+      workingCount,
+      blockedCount,
+      doneCount,
+      failedCount,
+      cancelledCount,
+      activeSessions,
+      stages: TASK_STAGES.map((st) => stageBuckets.get(st)!)
+    }
+  }
+
+  toView(task: AssistantTask, archived = false, knownTasks?: readonly AssistantTask[]): AssistantTaskView {
+    const pool = knownTasks ?? this.allKnownTasksIndex()
+    const rollup = this.buildRollup(task, pool)
     return {
       ...task,
       checklistProgress: checklistProgressText(task.checklist),
       ...this.queueInfo(task),
-      refs: this.buildRefs(task),
+      refs: this.buildRefs(task, pool),
+      ...(rollup ? { rollup } : {}),
       ...(archived ? { archived: true } : {})
     }
   }
@@ -692,13 +827,17 @@ export class TaskStore {
       input.checklist !== undefined
         ? parseChecklistInput(input.checklist).map((i) => ({ text: i.text, done: i.done }))
         : []
+    const kind = normalizeKind(input.kind)
+    const relatedTaskIds = normalizeRelatedTaskIds(input.relatedTaskIds, taskId)
 
     const task: AssistantTask = {
       taskId,
       goal: clipText(goal, 1000),
       acceptance: typeof input.acceptance === 'string' ? input.acceptance.trim() : '',
+      ...(kind ? { kind } : {}),
       stage: normalizeStage(input.stage),
       parentTaskId,
+      ...(relatedTaskIds && relatedTaskIds.length > 0 ? { relatedTaskIds } : {}),
       targetFiles: normalizeTargetFiles(input.targetFiles),
       status: 'open',
       waitingOn: 'assistant',
@@ -725,6 +864,7 @@ export class TaskStore {
     }
     this.applyDependencyGate(task, at)
     this.tasks.push(task)
+    this.touchParentUpdatedAt(parentTaskId, at)
     this.save()
     return { ...task }
   }
@@ -734,8 +874,10 @@ export class TaskStore {
     patch: {
       goal?: string
       acceptance?: string
+      kind?: AssistantTaskKind
       stage?: AssistantTaskStage
       parentTaskId?: string | null
+      relatedTaskIds?: string[]
       targetFiles?: string[]
       executorAgentId?: string
       executorSessionId?: string | null
@@ -779,6 +921,10 @@ export class TaskStore {
       task.goal = clipText(goal, 1000)
     }
     if (patch.acceptance !== undefined) task.acceptance = String(patch.acceptance).trim()
+    if (patch.kind !== undefined) {
+      const normalizedKind = normalizeKind(patch.kind)
+      if (normalizedKind) task.kind = normalizedKind
+    }
     if (patch.stage !== undefined) task.stage = normalizeStage(patch.stage)
     if (patch.parentTaskId !== undefined) {
       const nextParent = patch.parentTaskId ? asString(patch.parentTaskId) : null
@@ -789,6 +935,14 @@ export class TaskStore {
         throw new TaskStoreError('parent_missing', `父任务不存在：${nextParent}`)
       }
       task.parentTaskId = nextParent
+    }
+    if (patch.relatedTaskIds !== undefined) {
+      const normalizedRelated = normalizeRelatedTaskIds(patch.relatedTaskIds, taskId) ?? []
+      if (normalizedRelated.length > 0) {
+        task.relatedTaskIds = normalizedRelated
+      } else {
+        delete task.relatedTaskIds
+      }
     }
     if (patch.targetFiles !== undefined) task.targetFiles = normalizeTargetFiles(patch.targetFiles)
     if (patch.executorAgentId !== undefined) task.executorAgentId = asString(patch.executorAgentId) || task.executorAgentId
@@ -805,6 +959,7 @@ export class TaskStore {
     task.recoveryCount = 0
     task.revision += 1
     task.updatedAt = at
+    this.touchParentUpdatedAt(task.parentTaskId, at)
     this.save()
     return { ...task }
   }
@@ -910,6 +1065,7 @@ export class TaskStore {
       ...(options.reason ? { reason: options.reason } : {})
     })
 
+    this.touchParentUpdatedAt(task.parentTaskId, at)
     this.save()
 
     if (to !== 'open' && prevReadyAt !== null) {

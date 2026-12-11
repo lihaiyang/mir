@@ -16,7 +16,7 @@ import { dirname, join } from 'node:path'
 import type { McpServer } from '@agentclientprotocol/sdk'
 import type { AcpEvent, AcpSessionRole } from '../../shared/acp'
 import type { AssistantCommandRequest, AssistantCommandResult } from '../../shared/assistant'
-import type { AssistantTaskStage } from '../../shared/assistantTasks'
+import type { AssistantTaskKind, AssistantTaskStage } from '../../shared/assistantTasks'
 import type { ScheduleCreateInput, ScheduleKind, ScheduleUpdateInput } from '../../shared/schedules'
 import { parseNaturalSchedule } from '../../shared/scheduleNaturalLanguage'
 import { getAcpConfig } from '../acp/config'
@@ -105,7 +105,7 @@ import {
   shutdownTaskCoordinator
 } from './taskCoordinator'
 import { sliceAgentConversationMessages, type ReadAgentPaginationOptions } from './readAgentSpill'
-import { TASK_STAGES, TASK_STATUSES, TaskStoreError } from './taskStore'
+import { TASK_KINDS, TASK_STAGES, TASK_STATUSES, TaskStoreError } from './taskStore'
 import { createManagedWorktree, listManagedWorktrees, removeManagedWorktree } from './worktree'
 import {
   createSchedule,
@@ -1029,12 +1029,22 @@ const TOOLS: ToolDescriptor[] = [
         offset: { type: 'number', description: 'action=history 时可选：分页偏移（默认 0）' },
         goal: { type: 'string', description: '任务目标（create 时必填）' },
         acceptance: { type: 'string', description: '验收标准' },
+        kind: {
+          type: 'string',
+          enum: ['requirement', 'step'],
+          description: '任务类型：requirement（顶层需求单，不直接绑定 Worker）/ step（子步骤任务）'
+        },
         stage: {
           type: 'string',
           enum: ['research', 'design', 'implement', 'verify', 'release'],
           description: '任务阶段：research（只读调研）/ design（方案设计）/ implement（实现）/ verify（独立只读验收）/ release（合流验证发布）'
         },
         parentTaskId: { type: 'string', description: '可选父任务 ID，用于关联同一需求下的调研/设计/实现/验收子任务' },
+        relatedTaskIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '可选关联任务 ID 列表（如多需求合并发版时显式关联多个需求 taskId）'
+        },
         targetFiles: {
           type: 'array',
           items: { type: 'string' },
@@ -1072,12 +1082,22 @@ const TOOLS: ToolDescriptor[] = [
         taskId: { type: 'string', description: '已有任务 ID；不传则自动创建新任务' },
         goal: { type: 'string', description: '未传 taskId 时的任务目标' },
         acceptance: { type: 'string', description: '未传 taskId 时的验收标准' },
+        kind: {
+          type: 'string',
+          enum: ['requirement', 'step'],
+          description: '未传 taskId 时的任务类型（传了 parentTaskId 时默认 step）'
+        },
         stage: {
           type: 'string',
           enum: ['research', 'design', 'implement', 'verify', 'release'],
           description: '未传 taskId 时的任务阶段（默认 implement）'
         },
         parentTaskId: { type: 'string', description: '未传 taskId 时关联的父任务 ID' },
+        relatedTaskIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '未传 taskId 时关联的任务 ID 列表'
+        },
         targetFiles: {
           type: 'array',
           items: { type: 'string' },
@@ -2049,14 +2069,24 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
             const stage = stageRaw && TASK_STAGES.includes(stageRaw as AssistantTaskStage)
               ? (stageRaw as AssistantTaskStage)
               : undefined
+            const kindRaw = strArg(args, 'kind')
+            const explicitKind = kindRaw && TASK_KINDS.includes(kindRaw as AssistantTaskKind)
+              ? (kindRaw as AssistantTaskKind)
+              : undefined
+            const parentTaskId = strArg(args, 'parentTaskId') || null
+            const executorSessionId = strArg(args, 'executorSessionId') || null
+            const kind: AssistantTaskKind | undefined =
+              explicitKind ?? (parentTaskId ? 'step' : !executorSessionId ? 'requirement' : undefined)
             const created = store.createTask({
               goal: strArg(args, 'goal'),
               acceptance: strArg(args, 'acceptance') || undefined,
+              kind,
               stage,
-              parentTaskId: strArg(args, 'parentTaskId') || null,
+              parentTaskId,
+              relatedTaskIds: Array.isArray(args.relatedTaskIds) ? (args.relatedTaskIds as string[]) : undefined,
               targetFiles: Array.isArray(args.targetFiles) ? (args.targetFiles as string[]) : undefined,
               executorAgentId: strArg(args, 'executorAgentId') || undefined,
-              executorSessionId: strArg(args, 'executorSessionId') || null,
+              executorSessionId,
               executorCwd: strArg(args, 'executorCwd') || null,
               dependsOn: Array.isArray(args.dependsOn) ? (args.dependsOn as string[]) : undefined,
               checklist: args.checklist
@@ -2078,11 +2108,17 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
             const stage = stageRaw && TASK_STAGES.includes(stageRaw as AssistantTaskStage)
               ? (stageRaw as AssistantTaskStage)
               : undefined
+            const kindRaw = strArg(args, 'kind')
+            const kind = kindRaw && TASK_KINDS.includes(kindRaw as AssistantTaskKind)
+              ? (kindRaw as AssistantTaskKind)
+              : undefined
             const updated = store.updateTask(taskId, {
               ...(typeof args.goal === 'string' ? { goal: args.goal } : {}),
               ...(typeof args.acceptance === 'string' ? { acceptance: args.acceptance } : {}),
+              ...(kind ? { kind } : {}),
               ...(stage ? { stage } : {}),
               ...(args.parentTaskId !== undefined ? { parentTaskId: strArg(args, 'parentTaskId') || null } : {}),
+              ...(Array.isArray(args.relatedTaskIds) ? { relatedTaskIds: args.relatedTaskIds as string[] } : {}),
               ...(Array.isArray(args.targetFiles) ? { targetFiles: args.targetFiles as string[] } : {}),
               ...(typeof args.executorAgentId === 'string' ? { executorAgentId: args.executorAgentId } : {}),
               ...(args.executorSessionId !== undefined ? { executorSessionId: strArg(args, 'executorSessionId') || null } : {}),
@@ -2127,12 +2163,18 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
         const stage = stageRaw && TASK_STAGES.includes(stageRaw as AssistantTaskStage)
           ? (stageRaw as AssistantTaskStage)
           : undefined
+        const kindRaw = strArg(args, 'kind')
+        const kind = kindRaw && TASK_KINDS.includes(kindRaw as AssistantTaskKind)
+          ? (kindRaw as AssistantTaskKind)
+          : undefined
         const res = await dispatchAssistantTask({
           taskId: strArg(args, 'taskId') || undefined,
           goal: strArg(args, 'goal') || undefined,
           acceptance: strArg(args, 'acceptance') || undefined,
+          kind,
           stage,
           parentTaskId: strArg(args, 'parentTaskId') || undefined,
+          relatedTaskIds: Array.isArray(args.relatedTaskIds) ? (args.relatedTaskIds as string[]) : undefined,
           targetFiles: Array.isArray(args.targetFiles) ? (args.targetFiles as string[]) : undefined,
           checklist: args.checklist,
           dependsOn: Array.isArray(args.dependsOn) ? (args.dependsOn as string[]) : undefined,

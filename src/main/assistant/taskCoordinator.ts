@@ -17,6 +17,7 @@ import type { AcpEvent, AgentMonitorEntry } from '../../shared/acp'
 import type {
   AssistantAttention,
   AssistantTask,
+  AssistantTaskKind,
   AssistantTasksSnapshot,
   AssistantTaskStage,
   AssistantTaskStatus,
@@ -97,8 +98,14 @@ export function ensureTaskCoordinator(): { store: TaskStore; outbox: AssistantOu
 export function getTasksSnapshot(): AssistantTasksSnapshot {
   const { store: s, outbox: o } = ensureTaskCoordinator()
   const all = s.allTasks()
-  const active = all.map((t) => s.toView(t, false))
   const archived = s.archivedTasks(200)
+  const knownTasksMap = new Map<string, AssistantTask>()
+  for (const t of all) knownTasksMap.set(t.taskId, t)
+  for (const t of archived) {
+    if (!knownTasksMap.has(t.taskId)) knownTasksMap.set(t.taskId, t)
+  }
+  const knownTasks = [...knownTasksMap.values()]
+  const active = all.map((t) => s.toView(t, false, knownTasks))
   const knownSessionIdSet = new Set<string>()
   for (const t of all) {
     if (t.executorSessionId) knownSessionIdSet.add(t.executorSessionId)
@@ -897,8 +904,10 @@ export interface DispatchTaskParams {
   taskId?: string
   goal?: string
   acceptance?: string
+  kind?: AssistantTaskKind
   stage?: AssistantTaskStage
   parentTaskId?: string
+  relatedTaskIds?: string[]
   targetFiles?: string[]
   checklist?: unknown
   dependsOn?: string[]
@@ -931,11 +940,14 @@ export async function dispatchAssistantTask(params: DispatchTaskParams): Promise
   let taskId = params.taskId?.trim() || ''
   if (!taskId) {
     const goal = params.goal?.trim() || promptText.slice(0, 140)
+    const parentTaskId = params.parentTaskId?.trim() || null
     const created = s.createTask({
       goal,
       acceptance: params.acceptance,
+      kind: params.kind ?? (parentTaskId ? 'step' : undefined),
       stage: params.stage,
-      parentTaskId: params.parentTaskId?.trim() || null,
+      parentTaskId,
+      relatedTaskIds: params.relatedTaskIds,
       targetFiles: params.targetFiles,
       checklist: params.checklist,
       dependsOn: params.dependsOn,
