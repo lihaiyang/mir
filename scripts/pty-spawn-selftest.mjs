@@ -25,6 +25,12 @@
  *   MIR_APP_BIN  覆盖外壳可执行文件路径（默认 /Applications/MIR.app/Contents/MacOS/MIR）
  *   MIR_APP_ASAR 覆盖 app.asar 路径（默认由 MIR_APP_BIN 推导）
  *   MIR_SELFTEST_FORCE=1  缺少 app 时也失败（用于确保 CI 真的跑了这条闸）
+ *
+ * 没有安装包时（纯净 CI）算术断言**不再静默略过**：脚本会自建一棵最小 asar 树
+ * （app.asar + unpacked/node_modules/node-pty/prebuilds/<plat>/pty.node + spawn-helper）
+ * 拿它做同一组真实 stat 断言。而只要树上真的存在 pty.node（= 这就是一份“安装包”，
+ * 包括人为伪造的），spawn-helper 缺失就一律判 FAIL —— 以前那种
+ * `if (present.errno === '-' || !fs.existsSync(...))` 的写法对这个场景恒真，会谎报绿灯。
  */
 
 import { spawnSync } from 'node:child_process'
@@ -120,7 +126,34 @@ function checkSourceInvariants() {
 // ---------------------------------------------------------------- helperPath 算术（D3）
 // 把纯函数模块 src/main/ptyHelperPath.ts 用 esbuild 编译成 cjs 直接跑真实源码：
 // 锁死「打印出来的路径 = node-pty 真正会去 spawn 的那条」+「已在 .unpacked 内的路径不得再 replace」。
-function checkHelperPathArithmetic(asar) {
+/**
+ * 一棵能支撑算术断言的 asar 树：`<asar>` 文件 + `<asar>.unpacked/…/node-pty/prebuilds/<plat>/pty.node`。
+ * 只看 pty.node 在不在 —— 这就是 node-pty 选 native 目录的依据，也决定了 helper 是否“应该”存在。
+ */
+function hasArithmeticTree(asar) {
+  const platDir = `prebuilds/${process.platform}-${process.arch}`
+  const node = path.join(`${asar}.unpacked`, 'node_modules', 'node-pty', platDir, 'pty.node')
+  return fs.existsSync(asar) && fs.existsSync(node)
+}
+
+/**
+ * 纯净 CI 没有安装包时自建一棵最小树，让「helperPath 算术 / describePath 不二次 replace /
+ * probePath 能读出真实 mode」这些断言仍然真跑（否则它们会被静默略过 = 闸不存在）。
+ */
+function buildSyntheticAsarTree(root) {
+  const asar = path.join(root, 'synthetic', 'app.asar')
+  const platDir = `prebuilds/${process.platform}-${process.arch}`
+  const ptyDir = path.join(`${asar}.unpacked`, 'node_modules', 'node-pty', platDir)
+  fs.mkdirSync(ptyDir, { recursive: true })
+  fs.writeFileSync(asar, '')
+  fs.writeFileSync(path.join(ptyDir, 'pty.node'), '')
+  const helper = path.join(ptyDir, 'spawn-helper')
+  fs.writeFileSync(helper, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+  fs.chmodSync(helper, 0o755)
+  return asar
+}
+
+function checkHelperPathArithmetic(asar, opts = {}) {
   const before = failures.length
   const helperSrc = path.join(repoRoot, 'src/main/ptyHelperPath.ts')
   if (!fs.existsSync(helperSrc)) {
@@ -147,12 +180,29 @@ function checkHelperPathArithmetic(asar) {
   }
 
   const mod = require(outFile)
+  // 选断言目标：真实/指定的 asar 树上真有 pty.node 就用它（缺 spawn-helper 必须 FAIL）；
+  // 完全找不到安装包时才退到自建树 —— 并明确打印，绝不静默。
+  let targetAsar = asar
+  if (hasArithmeticTree(asar)) {
+    note(`helperPath arithmetic: 断言目标 = 真实 asar 树 ${asar}`)
+  } else if (opts.selfBuild !== false) {
+    targetAsar = buildSyntheticAsarTree(tmpDir)
+    const why = !fs.existsSync(asar) ? 'app.asar 不存在' : 'asar 树上没有 prebuilds/<plat>/pty.node'
+    note(
+      `helperPath arithmetic: ${asar} 不可用（${why}）→ 改用自建临时树 ${targetAsar} ` +
+        '做同一组真实 stat 断言（绝不静默略过断言）'
+    )
+  } else {
+    // 全量模式（已经有安装包）不允许退化成自建树：布局异常就直接判 FAIL。
+    note(`helperPath arithmetic: ${asar} 上缺 prebuilds/<plat>/pty.node（安装包布局异常）→ 直接对真实路径断言`)
+  }
   const platDir = `prebuilds/${process.platform}-${process.arch}`
-  const expectHealthy = path.join(`${asar}.unpacked`, 'node_modules', 'node-pty', platDir, 'spawn-helper')
+  const expectHealthy = path.join(`${targetAsar}.unpacked`, 'node_modules', 'node-pty', platDir, 'spawn-helper')
+  const nodePtyAsarDir = path.join(targetAsar, 'node_modules', 'node-pty')
   // 注入「只有 prebuilds 存在」，避免依赖本机是否编译过 build/Release
   const onlyPrebuilds = (p) => p.includes(platDir)
 
-  const healthy = mod.resolveNodePtyHelperPath(path.join(asar, 'node_modules', 'node-pty'), onlyPrebuilds)
+  const healthy = mod.resolveNodePtyHelperPath(nodePtyAsarDir, onlyPrebuilds)
   if (healthy.helperPath === expectHealthy && healthy.poisoned === false) {
     note(`helperPath(asar)      : ${healthy.helperPath}  ✓ 与 node-pty 真正会用的路径一致`)
   } else {
@@ -160,7 +210,7 @@ function checkHelperPathArithmetic(asar) {
   }
 
   const poisoned = mod.resolveNodePtyHelperPath(
-    path.join(`${asar}.unpacked`, 'node_modules', 'node-pty'),
+    path.join(`${targetAsar}.unpacked`, 'node_modules', 'node-pty'),
     onlyPrebuilds
   )
   if (poisoned.poisoned === true && poisoned.helperPath.includes('app.asar.unpacked.unpacked')) {
@@ -170,8 +220,13 @@ function checkHelperPathArithmetic(asar) {
   }
 
   // D3 核心断言：一段已存在的 .unpacked 路径绝不能被二次 replace 成 .unpacked.unpacked
-  const descHealthy = mod.describePath(expectHealthy)
-  if (fs.existsSync(expectHealthy)) {
+  // 前提（helper 真的存在）必须显式断言：以前这里裹在 `if (existsSync)` 里，缺 helper 时
+  // 整组断言被静默略过，连一行提示都没有。
+  const helperExists = fs.existsSync(expectHealthy)
+  if (!helperExists) {
+    fail(`期望的 spawn-helper 不存在: ${expectHealthy}（算术断言无从成立，说明该 asar 树的 node-pty 打包不完整）`)
+  } else {
+    const descHealthy = mod.describePath(expectHealthy)
     if (descHealthy.includes('disk=')) {
       fail(`describePath 对已在 .unpacked 内的路径又做了孪生 replace（D3 回归）: ${descHealthy}`)
     } else if (!/mode=[0-7]{3}/.test(descHealthy)) {
@@ -194,11 +249,16 @@ function checkHelperPathArithmetic(asar) {
   } else {
     fail(`probePath 对不存在路径的 errno 不是 ENOENT: ${JSON.stringify(missing)}`)
   }
+  // 以前这里写作 `present.errno === '-' || !fs.existsSync(expectHealthy)`：第二个析取项
+  // 让整条断言对「helper 不存在」恒真 —— 伪造一棵缺 spawn-helper 的 asar 树也照样绿灯。
+  // 现在拆成两步：先断言 helper 真的存在，再断言它的 errno 为 '-'。
   const present = mod.probePath(expectHealthy)
-  if (present.errno === '-' || !fs.existsSync(expectHealthy)) {
-    note('probePath(真实 helper): 可 stat，errno 不误报')
+  if (!helperExists) {
+    fail(`期望的 spawn-helper 不存在: ${expectHealthy}（probePath 只能报 ${present.errno}，无法验证 errno 不误报）`)
+  } else if (present.errno !== '-') {
+    fail(`probePath 对真实存在的 helper 报了 errno=${present.errno}: ${expectHealthy}`)
   } else {
-    fail(`probePath 对真实存在的 helper 报了 errno=${present.errno}`)
+    note('probePath(真实 helper): 可 stat，errno 不误报')
   }
 
   if (failures.length === before) note('helperPath arithmetic: ok (D3 断言全部成立)')
@@ -330,7 +390,7 @@ if (!fs.existsSync(`${asar}.unpacked/node_modules/node-pty/package.json`)) {
 note(`target: ${bin}`)
 note(`asar  : ${asar}`)
 
-checkHelperPathArithmetic(asar)
+checkHelperPathArithmetic(asar, { selfBuild: false })
 
 const probeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mir-pty-selftest-'))
 const probePath = path.join(probeDir, 'probe.cjs')
