@@ -334,15 +334,25 @@
               >
                 + 新建
               </button>
-              <button
-                v-else-if="sectionTab === 'tasks'"
-                type="button"
-                class="sidebar-new-btn"
-                title="刷新任务列表"
-                @click="refreshTasks()"
-              >
-                刷新
-              </button>
+              <div v-else-if="sectionTab === 'tasks'" class="sidebar-task-actions">
+                <button
+                  type="button"
+                  class="sidebar-filter-toggle"
+                  :class="{ active: showSubtasks }"
+                  :title="showSubtasks ? t('remote.taskTopLevelOnlyTitle') : t('remote.taskShowSubtasksTitle')"
+                  @click="toggleShowSubtasks"
+                >
+                  {{ showSubtasks ? t('remote.taskTopLevelOnly') : t('remote.taskShowSubtasks') }}
+                </button>
+                <button
+                  type="button"
+                  class="sidebar-new-btn"
+                  title="刷新任务列表"
+                  @click="refreshTasks()"
+                >
+                  刷新
+                </button>
+              </div>
               <button
                 v-else-if="sectionTab === 'schedules' && historyTab === 'active'"
                 type="button"
@@ -596,13 +606,24 @@
                         <div class="session-item-top">
                           <StatusBadge
                             kind="task"
-                            :status="task.status"
-                            :attention-kind="taskAttentionKind(task)"
+                            :status="taskDisplayStatus(task)"
+                            :attention-kind="taskDisplayAttentionKind(task)"
                             :title="taskBadgeTitle(task)"
                           />
                           <span class="session-title" :title="task.goal">{{ task.goal }}</span>
                           <span v-if="task.stage" class="task-stage-tag">{{ taskStageLabel(task.stage) }}</span>
                           <span v-if="task.checklistProgress" class="task-progress-tag">{{ task.checklistProgress }}</span>
+                        </div>
+                        <div v-if="taskRollupSummary(task)" class="task-rollup-row">
+                          <span
+                            class="task-rollup-pill"
+                            :class="{
+                              'is-blocked': taskRollupSummary(task)!.blocked > 0,
+                              'is-running': taskRollupSummary(task)!.running > 0 && taskRollupSummary(task)!.blocked === 0
+                            }"
+                          >
+                            {{ taskRollupSummary(task)!.pillText }}
+                          </span>
                         </div>
                         <div class="session-meta">
                           <span class="history-cwd" :title="`${task.executorAgentId}${task.executorSessionId ? ' · ' + task.executorSessionId : ''}`">
@@ -645,13 +666,24 @@
                     <div class="session-item-top">
                       <StatusBadge
                         kind="task"
-                        :status="task.status"
-                        :attention-kind="taskAttentionKind(task)"
+                        :status="taskDisplayStatus(task)"
+                        :attention-kind="taskDisplayAttentionKind(task)"
                         :title="taskBadgeTitle(task)"
                       />
                       <span class="session-title" :title="task.goal">{{ task.goal }}</span>
                       <span v-if="task.stage" class="task-stage-tag">{{ taskStageLabel(task.stage) }}</span>
                       <span v-if="task.checklistProgress" class="task-progress-tag">{{ task.checklistProgress }}</span>
+                    </div>
+                    <div v-if="taskRollupSummary(task)" class="task-rollup-row">
+                      <span
+                        class="task-rollup-pill"
+                        :class="{
+                          'is-blocked': taskRollupSummary(task)!.blocked > 0,
+                          'is-running': taskRollupSummary(task)!.running > 0 && taskRollupSummary(task)!.blocked === 0
+                        }"
+                      >
+                        {{ taskRollupSummary(task)!.pillText }}
+                      </span>
                     </div>
                     <div class="session-meta">
                       <span class="history-cwd" :title="`${task.executorAgentId}${task.executorSessionId ? ' · ' + task.executorSessionId : ''}`">
@@ -871,6 +903,7 @@ interface BrowserTargetInfo {
 
 const SIDEBAR_STORAGE_KEY = 'mir:assistant-sidebar-open'
 const SECTION_TAB_STORAGE_KEY = 'mir:assistant-sidebar-section-tab'
+const TASK_SHOW_SUBTASKS_KEY = 'mir:assistant-task-show-subtasks'
 const MANUALLY_ARCHIVED_TASKS_KEY = 'mir:assistant-manually-archived-tasks'
 const MANUALLY_ARCHIVED_TASKS_LIMIT = 200
 const TASK_ARCHIVE_GRACE_MS = 2 * 60 * 60 * 1000
@@ -891,6 +924,11 @@ const storedSectionTab = localStorage.getItem(SECTION_TAB_STORAGE_KEY)
 const sectionTab = ref<'branches' | 'tasks' | 'schedules'>(
   storedSectionTab === 'tasks' || storedSectionTab === 'schedules' ? storedSectionTab : 'branches'
 )
+const showSubtasks = ref(localStorage.getItem(TASK_SHOW_SUBTASKS_KEY) === 'true')
+function toggleShowSubtasks(): void {
+  showSubtasks.value = !showSubtasks.value
+  localStorage.setItem(TASK_SHOW_SUBTASKS_KEY, String(showSubtasks.value))
+}
 const memoryOpen = ref(false)
 const memoryCount = ref(0)
 const memoryPath = ref('')
@@ -1085,8 +1123,105 @@ function handleSearchBlur(): void {
   }
 }
 
+const childrenByParentId = computed<Map<string, AssistantTaskView[]>>(() => {
+  const map = new Map<string, AssistantTaskView[]>()
+  for (const task of remoteStore.allMergedTasks) {
+    const pid = task.refs?.parentTaskId ?? task.parentTaskId ?? null
+    if (!pid) continue
+    const list = map.get(pid)
+    if (list) list.push(task)
+    else map.set(pid, [task])
+  }
+  return map
+})
+
+interface TaskRollupSummary {
+  total: number
+  done: number
+  blocked: number
+  running: number
+  activeStage?: AssistantTaskStage
+  pillText: string
+  blockedAttentionKind?: 'question' | 'approval' | 'decision'
+  blockedHint?: string
+}
+
+function getChildTasksFor(task: AssistantTaskView): AssistantTaskView[] {
+  const fromMap = childrenByParentId.value.get(task.taskId) ?? []
+  const childIds = task.refs?.childTaskIds ?? []
+  if (fromMap.length >= childIds.length) return fromMap
+  const seen = new Set(fromMap.map((c) => c.taskId))
+  const extra = remoteStore.allMergedTasks.filter((t) => childIds.includes(t.taskId) && !seen.has(t.taskId))
+  return [...fromMap, ...extra]
+}
+
+function taskRollupSummary(task: AssistantTaskView): TaskRollupSummary | null {
+  const children = getChildTasksFor(task)
+  const backendRollup = (task as unknown as {
+    rollup?: {
+      total?: number
+      done?: number
+      blocked?: number
+      running?: number
+      working?: number
+      activeStage?: AssistantTaskStage
+    }
+  }).rollup
+
+  const total = backendRollup?.total ?? (children.length > 0 ? children.length : (task.refs?.childTaskIds?.length ?? 0))
+  if (total <= 0) return null
+
+  const done = backendRollup?.done ?? children.filter((c) => c.status === 'done').length
+  const blockedChildren = children.filter((c) => c.status === 'blocked')
+  const blocked = backendRollup?.blocked ?? blockedChildren.length
+  const running =
+    backendRollup?.running ??
+    backendRollup?.working ??
+    children.filter((c) => c.status === 'working').length
+
+  const activeStage =
+    backendRollup?.activeStage ??
+    blockedChildren.find((c) => c.stage)?.stage ??
+    children.find((c) => c.status === 'working' && c.stage)?.stage ??
+    children.find((c) => c.status === 'open' && c.stage)?.stage
+
+  const parts: string[] = [t('remote.taskChildProgress', { done, total })]
+  if (running > 0) parts.push(t('remote.taskChildRunningBranches', { count: running }))
+  if (blocked > 0) parts.push(t('remote.taskChildBlockedCount', { count: blocked }))
+  if (activeStage && running === 0 && blocked === 0) parts.push(taskStageLabel(activeStage))
+
+  const attentionChild = blockedChildren.find((c) => c.attention)
+  const blockedHint = attentionChild?.attention?.question || blockedChildren[0]?.blockedReason || undefined
+
+  return {
+    total,
+    done,
+    blocked,
+    running,
+    activeStage,
+    pillText: parts.join(' · '),
+    blockedAttentionKind: attentionChild?.attention?.kind,
+    blockedHint
+  }
+}
+
+function taskDisplayStatus(task: AssistantTaskView): AssistantTaskStatus {
+  const rollup = taskRollupSummary(task)
+  if (!rollup) return task.status
+  if (rollup.blocked > 0 || task.status === 'blocked') return 'blocked'
+  if (rollup.running > 0 || task.status === 'working') return 'working'
+  return task.status
+}
+
+function taskDisplayAttentionKind(task: AssistantTaskView): 'question' | 'approval' | 'decision' | undefined {
+  if (task.status === 'blocked' && task.attention) return task.attention.kind
+  const rollup = taskRollupSummary(task)
+  if (rollup && rollup.blocked > 0) return rollup.blockedAttentionKind
+  return undefined
+}
+
 const blockedTaskCount = computed(
-  () => tasksSnapshot.value.tasks.filter((t) => t.status === 'blocked').length
+  () => tasksSnapshot.value.tasks.filter((t) => taskDisplayStatus(t) === 'blocked').length
 )
 
 const TASK_STATUS_PRIORITY: Record<AssistantTaskStatus, number> = {
@@ -1102,10 +1237,14 @@ const displayedTasks = computed<AssistantTaskView[]>(() => {
   const q = searchQuery.value.trim().toLowerCase()
   const now = nowTick.value
   const source = historyTab.value === 'archived' ? remoteStore.allMergedTasks : tasksSnapshot.value.tasks
-  const filtered =
+  const filteredByArchive =
     historyTab.value === 'archived'
       ? source.filter((t) => isTerminalTask(t) && !isTaskInActiveView(t, now))
       : source.filter((t) => isTaskInActiveView(t, now))
+
+  const filtered = showSubtasks.value
+    ? filteredByArchive
+    : filteredByArchive.filter((t) => !t.refs?.parentTaskId && !t.parentTaskId)
 
   const matched = q
     ? filtered.filter((t) => {
@@ -1129,8 +1268,8 @@ const displayedTasks = computed<AssistantTaskView[]>(() => {
     const aTerminal = isTerminalTask(a) ? 1 : 0
     const bTerminal = isTerminalTask(b) ? 1 : 0
     if (aTerminal !== bTerminal) return aTerminal - bTerminal
-    const pa = TASK_STATUS_PRIORITY[a.status] ?? 9
-    const pb = TASK_STATUS_PRIORITY[b.status] ?? 9
+    const pa = TASK_STATUS_PRIORITY[taskDisplayStatus(a)] ?? 9
+    const pb = TASK_STATUS_PRIORITY[taskDisplayStatus(b)] ?? 9
     if (pa !== pb) return pa - pb
     return b.updatedAt - a.updatedAt
   })
@@ -1286,7 +1425,7 @@ function sessionRowStyle(sid: string): Record<string, string> {
 }
 
 function taskRowStyle(task: AssistantTaskView): Record<string, string> {
-  return statusStyle.value === 'bar' ? taskStatusColorVars(task.status) : {}
+  return statusStyle.value === 'bar' ? taskStatusColorVars(taskDisplayStatus(task)) : {}
 }
 
 function scheduleRowStyle(job: ScheduleJob): Record<string, string> {
@@ -1297,25 +1436,28 @@ function scheduleRowStyle(job: ScheduleJob): Record<string, string> {
 
 /** blocked 且有 attention 时升级为「待你处理」，并按 kind 区分 提问 / 审批 / 决策 */
 function taskAttentionKind(task: AssistantTaskView): 'question' | 'approval' | 'decision' | undefined {
-  if (task.status !== 'blocked' || !task.attention) return undefined
-  return task.attention.kind
+  return taskDisplayAttentionKind(task)
 }
 
 function taskBadgeTitle(task: AssistantTaskView): string {
-  const label = taskStatusLabel(task.status)
-  if (task.status === 'blocked') {
-    const detail = task.attention?.question || task.blockedReason
+  const effectiveStatus = taskDisplayStatus(task)
+  const label = taskStatusLabel(effectiveStatus)
+  const rollup = taskRollupSummary(task)
+  if (effectiveStatus === 'blocked') {
+    const detail = task.attention?.question || task.blockedReason || rollup?.blockedHint
     return detail ? `${label} · ${detail}` : label
   }
-  if (task.status === 'failed' && task.failure?.message) return `${label} · ${task.failure.message}`
+  if (effectiveStatus === 'failed' && task.failure?.message) return `${label} · ${task.failure.message}`
+  if (rollup) return `${label} · ${rollup.pillText}`
   return label
 }
 
 /** capsule / dotText 行内已有状态文字，第二行只留 agent 信息，避免重复 */
 function taskMetaText(task: AssistantTaskView): string {
+  const effectiveStatus = taskDisplayStatus(task)
   return statusTextInline.value
     ? task.executorAgentId
-    : `${taskStatusLabel(task.status)} · ${task.executorAgentId}`
+    : `${taskStatusLabel(effectiveStatus)} · ${task.executorAgentId}`
 }
 
 function scheduleBadgeStatus(job: ScheduleJob): string {
@@ -2003,6 +2145,66 @@ onUnmounted(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.sidebar-task-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.sidebar-filter-toggle {
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.14));
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.sidebar-filter-toggle:hover {
+  background: var(--bg-hover, rgba(255, 255, 255, 0.06));
+  color: var(--text-primary);
+}
+
+.sidebar-filter-toggle.active {
+  background: var(--accent-soft, rgba(11, 109, 169, 0.16));
+  border-color: color-mix(in srgb, var(--accent-strong) 45%, transparent);
+  color: var(--accent-strong);
+}
+
+.task-rollup-row {
+  padding-left: 13px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.task-rollup-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  line-height: 1.35;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-tertiary, rgba(255, 255, 255, 0.06));
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.task-rollup-pill.is-running {
+  background: var(--accent-soft, rgba(11, 109, 169, 0.16));
+  color: var(--text-accent, var(--accent-strong));
+}
+
+.task-rollup-pill.is-blocked {
+  background: var(--warning-soft);
+  color: var(--text-warning);
 }
 
 .task-stage-tag {
