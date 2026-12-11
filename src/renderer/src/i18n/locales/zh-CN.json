@@ -305,6 +305,12 @@
     "noProject": "没有选中的项目",
     "refresh": "刷新"
   },
+  "fileRef": {
+    "open": "打开",
+    "preview": "预览",
+    "revealInFinder": "在访达中显示",
+    "copyPath": "复制路径"
+  },
   "browser": {
     "placeholder": "输入 URL 或搜索...",
     "bookmark": "收藏当前页",

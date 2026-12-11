@@ -95,6 +95,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   rename: (oldPath: string, newPath: string) => ipcRenderer.invoke('fs:rename', oldPath, newPath),
   deleteFile: (p: string) => ipcRenderer.invoke('fs:delete', p),
   stat: (p: string) => ipcRenderer.invoke('fs:stat', p),
+  realpath: (p: string) => ipcRenderer.invoke('fs:realpath', p),
   listPathMentions: (params: ListPathMentionsParams): Promise<PathMentionEntry[]> =>
     ipcRenderer.invoke('fs:listPathMentions', params),
   previewDocument: (filePath: string): Promise<DocumentPreviewResult> =>

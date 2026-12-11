@@ -428,6 +428,18 @@ input::placeholder, textarea::placeholder { color: var(--text-faint); }
   font-weight: 600;
   letter-spacing: 0.01em;
 }
+/* 会话里的文件路径引用（markdown.ts 的 file_ref 规则渲染出的 .md-file-ref）。
+   语义色统一走变量，禁止硬编码颜色。 */
+.md-file-ref {
+  color: var(--accent-strong);
+  text-decoration: none;
+  cursor: pointer;
+  border-radius: var(--radius-xs);
+}
+.md-file-ref:hover { text-decoration: underline; }
+.md-file-ref code { color: inherit; }
+.md-file-ref:hover code { color: var(--accent-strong); }
+
 .tag-modified { background: var(--warning-soft); color: var(--text-warning); }
 .tag-added { background: var(--success-soft); color: var(--diff-add-text); }
 .tag-deleted { background: var(--danger-soft); color: var(--diff-del-text); }

@@ -27,7 +27,12 @@
     <!-- Agent message: markdown, streamed -->
     <div v-else-if="item.kind === 'agent'" class="agent-row">
       <div class="agent-body">
-        <div class="markdown" v-html="agentHtml" @click="handleMarkdownLinkClick" />
+        <div
+          class="markdown"
+          v-html="agentHtml"
+          @click="handleMarkdownLinkClick"
+          @contextmenu="handleMarkdownLinkContextMenu"
+        />
         <div v-if="agentStepDurationText" class="agent-step-meta">
           {{ t('acp.chat.generatingReply', 'Generating reply') }} ·
           <span class="agent-step-duration">{{ agentStepDurationText }}</span>
@@ -106,7 +111,10 @@ import Icon from '../../ui/Icon.vue'
 import { useAcpStore } from '../../../stores/acp'
 import type { ChatItem } from '../../../stores/acp'
 import { renderChatMarkdown } from '../../../utils/markdown'
-import { handleMarkdownLinkClick } from '../../../utils/markdownLink'
+import {
+  handleMarkdownLinkClick,
+  handleMarkdownLinkContextMenu
+} from '../../../utils/markdownLink'
 import { ACP_VIEW_ENTERED_AT_KEY, useSmoothReveal } from './useSmoothReveal'
 
 const props = defineProps<{ item: ChatItem; showAgentDuration?: boolean }>()
@@ -365,6 +373,19 @@ const timeLabel = computed(() => {
   overflow-x: auto;
 }
 .markdown :deep(pre code) { background: none; padding: 0; font-size: var(--text-sm); line-height: 1.5; }
+/* 会话里的文件路径引用（markdown file_ref 规则）：inline code 也要有可点击的暗示
+   （accent 文字 + accent 底色），否则和普通 code 长得一模一样，用户不会去点。 */
+.markdown :deep(a.md-file-ref) code {
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+  text-decoration: underline;
+  text-decoration-color: var(--border-strong);
+  text-underline-offset: 2px;
+}
+.markdown :deep(a.md-file-ref:hover) code {
+  background: var(--bg-active);
+  text-decoration-color: var(--accent-strong);
+}
 .markdown :deep(blockquote) {
   margin: 0.5em 0;
   padding-left: var(--space-3);

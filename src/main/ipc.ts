@@ -1,5 +1,7 @@
 import { ipcMain, dialog, shell, BrowserWindow, app } from 'electron'
 import * as fs from 'fs'
+import * as os from 'os'
+import * as path from 'path'
 import * as iconv from 'iconv-lite'
 import * as jschardet from 'jschardet'
 import { createPtyProcess, closePtyProcess, writePtyProcess, resizePtyProcess } from './pty'
@@ -38,6 +40,53 @@ import {
 } from './plugins'
 import { getMarketSources, saveMarketSources, resetMarketSources, listMarketPlugins, installFromMarket } from './pluginMarket'
 import type { PluginMarketEntry, PluginMarketSource } from '../shared/plugins'
+
+/** showItemInFolder 的返回结构：显式告诉 renderer 是真打开了还是在哪一步失败。 */
+export interface RevealResult {
+  ok: boolean
+  error?: 'invalid-path' | 'not-found'
+  path?: string
+  kind?: 'file' | 'directory'
+}
+
+/**
+ * 把 renderer 传过来的路径归一化成绝对路径：展开 `~`、解 `file://`、还原百分号编码、
+ * 相对路径按当前工作目录补齐。空串 / 非法输入返回 ''，调用方直接 return，避免裸调用 shell API。
+ */
+function normalizeUserPath(raw: unknown): string {
+  if (typeof raw !== 'string') return ''
+  let value = raw.trim().replace(/^[`'"]+/, '').replace(/[`'"]+$/, '')
+  if (!value) return ''
+  if (value.startsWith('file://')) {
+    try {
+      const parsed = new URL(value)
+      value = decodeURIComponent(parsed.pathname)
+      if (/^\/[A-Za-z]:\//.test(value)) value = value.slice(1)
+    } catch {
+      value = value.slice('file://'.length)
+    }
+  }
+  try {
+    value = decodeURIComponent(value)
+  } catch {
+    /* 保留原样 */
+  }
+  if (value === '~') return os.homedir()
+  if (value.startsWith('~/')) value = path.join(os.homedir(), value.slice(2))
+  return path.resolve(value)
+}
+
+/**
+ * 只展开 `~/`（不做 resolve / 解码，不改变其他写法）：
+ * renderer 拿不到 home 目录，`~/proj/a.ts` 这种会话里的写法只能在 main 侧展开，
+ * 否则会开出一个读失败的标签。相对路径仍保持相对，语义不变。
+ */
+function expandHomePath(raw: string): string {
+  if (typeof raw !== 'string') return ''
+  if (raw === '~') return os.homedir()
+  if (raw.startsWith('~/')) return path.join(os.homedir(), raw.slice(2))
+  return raw
+}
 
 export function setupIpcHandlers(): void {
   // --- Store ---
@@ -87,7 +136,8 @@ export function setupIpcHandlers(): void {
   })
 
   ipcMain.handle('fs:readFile', async (_e, filePath: string, encoding?: string) => {
-    const buf = await fs.promises.readFile(filePath)
+    // `~/...` 在这里展开（renderer 无 home 目录），否则点反引号里的 `~/proj/a.ts` 读不到文件。
+    const buf = await fs.promises.readFile(expandHomePath(filePath))
 
     // UTF-8 BOM detection
     const hasBom = buf.length >= 3 && buf[0] === 0xEF && buf[1] === 0xBB && buf[2] === 0xBF
@@ -142,6 +192,19 @@ export function setupIpcHandlers(): void {
     }
   })
 
+  // 去重用的路径归一化（realpath 解析符号链接 / macOS 的 /tmp -> /private/tmp）。
+  // 失败（路径不存在）返回 null，由 renderer 回落到字符串归一比较。
+  // 先按 fs:readFile 同口径展开 `~/`；length 帽：这是唯一没有长度校验的 fs IPC，
+  // 超长/非法入参直接拒（与 fs:exists 面等价，不多给信息）。
+  ipcMain.handle('fs:realpath', async (_e, p: string) => {
+    if (typeof p !== 'string' || !p.trim() || p.length > 4096) return null
+    try {
+      return await fs.promises.realpath(expandHomePath(p))
+    } catch {
+      return null
+    }
+  })
+
   ipcMain.handle('fs:stat', async (_e, p: string) => {
     try {
       const s = await fs.promises.stat(p)
@@ -156,11 +219,14 @@ export function setupIpcHandlers(): void {
   })
 
   ipcMain.handle('fs:previewDocument', async (_e, filePath: string) => {
-    return loadDocumentPreview(filePath)
+    // 与 fs:readFile 同口径：`~/` 展开后再交给文档预览（pdf/doc/docx 直接读文件）。
+    return loadDocumentPreview(expandHomePath(filePath))
   })
 
   ipcMain.handle('shell:openPath', async (_e, p: string) => {
-    await shell.openPath(p)
+    const target = normalizeUserPath(p)
+    if (!target) return
+    await shell.openPath(target)
   })
 
   ipcMain.handle('shell:openExternal', async (_e, url: string) => {
@@ -175,8 +241,27 @@ export function setupIpcHandlers(): void {
     await shell.openExternal(parsed.toString())
   })
 
-  ipcMain.handle('shell:showItemInFolder', (_e, p: string) => {
-    shell.showItemInFolder(p)
+  // 会话里点「在访达中显示」时传进来的可能是幽灵路径（文件已删 / 相对路径 / ~ 开头），
+  // 裸调用 showItemInFolder 在 macOS 上会静默什么都不做，Windows 上可能打开错误目录。
+  // 这里只做「归一化 + 存在性 + 类型分流」，**不加项目根白名单**：
+  // 会话里经常出现 /tmp、~/.mir、以及跨项目的绝对路径，加白名单会误伤合法用法。
+  ipcMain.handle('shell:showItemInFolder', (_e, p: string): RevealResult => {
+    const target = normalizeUserPath(p)
+    if (!target) return { ok: false, error: 'invalid-path' }
+    let stat: fs.Stats
+    try {
+      stat = fs.statSync(target)
+    } catch {
+      // 幽灵路径（会话里的文件已被删除 / 路径写错）显式返回错误，而不是静默什么都不做。
+      return { ok: false, error: 'not-found', path: target }
+    }
+    // 目录用 openPath（showItemInFolder 传目录语义不符：会打开父目录并选中该目录）。
+    if (stat.isDirectory()) {
+      void shell.openPath(target)
+      return { ok: true, path: target, kind: 'directory' }
+    }
+    shell.showItemInFolder(target)
+    return { ok: true, path: target, kind: 'file' }
   })
 
   // --- PTY / Terminal ---

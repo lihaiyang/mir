@@ -25,14 +25,20 @@
       <template v-for="(block, index) in blocks" :key="index">
         <!-- plain text content -->
         <div v-if="block.type === 'text'" class="tool-block">
-          <div class="tool-text" v-html="block.html" @click="handleMarkdownLinkClick" />
+          <div
+            class="tool-text"
+            v-html="block.html"
+            @click="handleMarkdownLinkClick"
+            @contextmenu="handleMarkdownLinkContextMenu"
+          />
         </div>
 
         <!-- resource link -->
         <div v-else-if="block.type === 'resource'" class="tool-block tool-resource">
           <Icon name="file" :size="12" />
           <span class="tool-resource-name">{{ block.name }}</span>
-          <span class="tool-resource-uri">{{ block.uri }}</span>
+          <FileRefChip v-if="block.filePath" :path="block.filePath" size="xs" />
+          <span v-else class="tool-resource-uri">{{ block.uri }}</span>
         </div>
 
         <!-- diff -->
@@ -85,18 +91,13 @@
 
       <!-- file locations -->
       <div v-if="locations.length" class="tool-locations">
-        <button
+        <FileRefChip
           v-for="(location, index) in locations"
           :key="`${location.path}:${location.line ?? 0}:${index}`"
-          class="location-chip"
-          type="button"
-          :title="locationTitle(location)"
-          @click="openLocation(location)"
-         :aria-label="locationTitle(location)">
-          <Icon name="file-text" :size="11" />
-          <span class="location-name">{{ basename(location.path) }}</span>
-          <span v-if="location.line" class="location-line">{{ location.line }}</span>
-        </button>
+          :path="location.path"
+          :line="location.line ?? undefined"
+          size="sm"
+        />
       </div>
 
       <!-- raw payloads -->
@@ -126,10 +127,15 @@
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '../../ui/Icon.vue'
+import FileRefChip from './FileRefChip.vue'
 import { useTabStore } from '../../../stores/tabs'
 import { useProjectStore } from '../../../stores/projects'
 import { renderChatMarkdown } from '../../../utils/markdown'
-import { handleMarkdownLinkClick } from '../../../utils/markdownLink'
+import {
+  handleMarkdownLinkClick,
+  handleMarkdownLinkContextMenu
+} from '../../../utils/markdownLink'
+import { decodeFileUrl, openFileForPreview } from '../../../utils/openTarget'
 import type { ToolCall } from '@shared/acp'
 
 type ToolContent = NonNullable<ToolCall['content']>[number]
@@ -140,7 +146,7 @@ type DiffRow = { kind: 'add' | 'del'; prefix: string; text: string }
 /** Flattened, template-friendly view of a protocol content block. */
 type RenderBlock =
   | { type: 'text'; html: string }
-  | { type: 'resource'; name: string; uri: string }
+  | { type: 'resource'; name: string; uri: string; filePath?: string }
   | { type: 'diff'; path: string; rows: DiffRow[]; truncated: boolean }
   | { type: 'terminal'; terminalId: string; output: string }
   | { type: 'unsupported'; contentType: string }
@@ -253,7 +259,10 @@ function toRenderBlock(block: ToolContent, rawOutput: unknown): RenderBlock {
       return { type: 'text', html: renderChatMarkdown(content.text) }
     }
     if (content.type === 'resource_link') {
-      return { type: 'resource', name: content.name, uri: content.uri }
+      const uri = content.uri ?? ''
+      // 只有 file:// 才是本地文件，ext/mcp 之类保持原样文本展示。
+      const filePath = uri.startsWith('file://') ? decodeFileUrl(uri) : ''
+      return { type: 'resource', name: content.name, uri, ...(filePath ? { filePath } : {}) }
     }
     return { type: 'unsupported', contentType: content.type }
   }
@@ -313,28 +322,12 @@ function rawText(value: unknown): string {
   return `${text.slice(0, MAX_RAW_CHARS)}\n… ${t('acp.tool.truncated', 'truncated')}`
 }
 
-function basename(path: string): string {
-  const normalized = path.replace(/\\/g, '/')
-  const index = normalized.lastIndexOf('/')
-  return index >= 0 ? normalized.slice(index + 1) : normalized
-}
-
-function locationTitle(location: ToolLocation): string {
-  return location.line ? `${location.path}:${location.line}` : location.path
-}
-
-function openLocation(location: ToolLocation): void {
-  openFile(location.path, location.line ?? undefined)
-}
-
+/**
+ * 打开文件统一走 openFileForPreview：同路径已有 file 标签时只激活，
+ * 修复了此前每次点击都新开一个重复标签的问题。
+ */
 function openFile(path: string, line?: number): void {
-  const project = projectStore.activeProject
-  if (!project) return
-  void tabStore.addTab(project.id, 'file', {
-    title: basename(path) || path,
-    filePath: path,
-    fileLine: line
-  })
+  openFileForPreview(path, line)
 }
 
 function openTerminalTab(): void {
@@ -442,6 +435,16 @@ function openTerminalTab(): void {
 .tool-text :deep(code) {
   font-family: var(--font-mono);
   font-size: var(--text-xs);
+}
+/* 与 ChatMessage 一致：文件路径引用要有可点击暗示 */
+.tool-text :deep(a.md-file-ref) code {
+  color: var(--accent-strong);
+  text-decoration: underline;
+  text-decoration-color: var(--border-strong);
+  text-underline-offset: 2px;
+}
+.tool-text :deep(a.md-file-ref:hover) code {
+  text-decoration-color: var(--accent-strong);
 }
 .tool-text :deep(ul),
 .tool-text :deep(ol) { margin: 0.35em 0; padding-left: 1.5em; }
@@ -563,32 +566,6 @@ function openTerminalTab(): void {
   gap: var(--space-1);
   margin-top: var(--space-2);
 }
-.location-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  max-width: 300px;
-  padding: 3px 9px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  font-size: var(--text-xs);
-  color: var(--text-secondary);
-  background: var(--bg-elevated);
-}
-.location-chip:hover {
-  border-color: var(--border-strong);
-  color: var(--text-primary);
-}
-.location-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.location-line {
-  color: var(--text-faint);
-  font-family: var(--font-mono);
-}
-
 /* raw payload */
 .tool-raw { margin-top: var(--space-2); }
 .tool-raw-toggle {

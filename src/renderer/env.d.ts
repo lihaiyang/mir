@@ -34,6 +34,8 @@ interface ElectronAPI {
   rename: (oldPath: string, newPath: string) => Promise<void>
   deleteFile: (p: string) => Promise<void>
   stat: (p: string) => Promise<{ mtime: number; size: number; isDirectory: boolean } | null>
+  /** main 侧 fs:realpath：解符号链接（含 macOS 的 /tmp → /private/tmp）；路径不存在 / 参数非法时返回 null。 */
+  realpath: (p: string) => Promise<string | null>
   listPathMentions: (params: {
     cwd?: string
     query?: string
