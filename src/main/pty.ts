@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path'
 import type { IPty } from 'node-pty'
 import type { WebContents } from 'electron'
 import { app } from 'electron'
+import { describePath, probePath, resolveNodePtyHelperPath } from './ptyHelperPath'
 
 interface PtySession {
   proc: IPty
@@ -20,6 +21,14 @@ let ptyModule: NodePtyModule | null = null
 let ptyLoadedFrom = '<not loaded>'
 let ptyModuleDir = '<not loaded>'
 
+function safeResolve(id: string): string {
+  try {
+    return require.resolve(id)
+  } catch {
+    return ''
+  }
+}
+
 /**
  * Load node-pty explicitly from `<appPath>/node_modules/node-pty`.
  *
@@ -35,45 +44,61 @@ let ptyModuleDir = '<not loaded>'
  * packaged shell and the hot-updated bundle (app.getAppPath() is still the .asar).
  */
 function loadNodePty(): NodePtyModule {
-  const candidates: string[] = []
+  const tried: string[] = []
+
+  // Try the asar copy directly (Fix A/F-b): no `existsSync(package.json)` gate —
+  // that looks for the package.json *entry in the asar index*, so a miss there
+  // would silently push us onto the poisoned on-disk copy. Instead we require it
+  // and then validate where the module graph actually landed.
+  let candidate = ''
   try {
     const appPath = app.getAppPath()
-    if (appPath) candidates.push(join(appPath, 'node_modules', 'node-pty'))
+    if (appPath) candidate = join(appPath, 'node_modules', 'node-pty')
   } catch {
     // app unavailable (e.g. plain-node unit test) — fall through to the implicit path.
   }
 
-  const failures: string[] = []
-  for (const candidate of candidates) {
+  if (candidate) {
     try {
-      if (!fs.existsSync(join(candidate, 'package.json'))) {
-        failures.push(`${candidate} (missing)`)
-        continue
-      }
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const mod = require(candidate) as NodePtyModule
-      ptyLoadedFrom = candidate
+      const resolved = safeResolve(candidate)
+      if (resolved.includes('app.asar.unpacked')) {
+        // Never accept the on-disk unpacked copy: its __dirname is already inside
+        // app.asar.unpacked, so node-pty's own replace() rewrites spawn-helper to
+        // app.asar.unpacked.unpacked/… — a path that cannot exist.
+        throw new Error(`resolution landed in the unpacked tree: ${resolved}`)
+      }
+      ptyLoadedFrom = resolved || candidate
       ptyModuleDir = candidate
       return mod
     } catch (e) {
-      failures.push(`${candidate} (${(e as Error).message})`)
-      console.error('[pty] failed to load node-pty from', candidate, e)
+      tried.push(`${candidate} → ${(e as Error).message}`)
+      console.error('[pty] cannot load node-pty from', candidate, e)
     }
   }
 
-  // Fallback for layouts where the explicit candidate is not reachable (e.g. an
-  // unusual launch mode). Logged loudly: landing here in a packaged build means the
-  // asar-relative resolution stopped working and terminal spawn may regress.
-  console.warn('[pty] falling back to implicit require("node-pty"); tried:', failures.join(', ') || '<no candidate>')
+  // Last resort for unusual launch layouts (dev server, plain-node harness).
+  // Fix F-a: if the implicit resolution points into app.asar.unpacked we refuse to
+  // load it instead of silently "succeeding" into a state where every single
+  // pty:create is guaranteed to fail with the misleading "posix_spawnp failed.".
+  const implicit = safeResolve('node-pty')
+  if (implicit.includes('app.asar.unpacked')) {
+    throw new Error(
+      '[pty] refusing to load node-pty from the unpacked tree: ' + implicit + '. ' +
+        'Expected <app>/node_modules/node-pty inside app.asar — node-pty derives spawn-helper as ' +
+        "path.resolve(__dirname,'prebuilds/<plat>-<arch>/spawn-helper').replace('app.asar','app.asar.unpacked'); " +
+        'with __dirname already inside app.asar.unpacked that replace yields app.asar.unpacked.unpacked/… ' +
+        '(physically impossible → posix_spawn ENOENT), so loading this copy can only ever fail. ' +
+        'Check NODE_PATH ordering (app.asar/node_modules must come before app.asar.unpacked/node_modules). ' +
+        `Tried: ${tried.join(' | ') || '<no explicit candidate>'}`
+    )
+  }
+  console.warn('[pty] falling back to implicit require("node-pty"); tried:', tried.join(' | ') || '<no candidate>')
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const mod = require('node-pty') as NodePtyModule
-  try {
-    ptyLoadedFrom = require.resolve('node-pty')
-    ptyModuleDir = dirname(dirname(ptyLoadedFrom))
-  } catch {
-    ptyLoadedFrom = 'node-pty'
-    ptyModuleDir = 'node-pty'
-  }
+  ptyLoadedFrom = implicit || 'node-pty'
+  ptyModuleDir = implicit ? dirname(dirname(implicit)) : 'node-pty'
   return mod
 }
 
@@ -82,34 +107,6 @@ function loadNodePty(): NodePtyModule {
 function getPty(): NodePtyModule {
   if (!ptyModule) ptyModule = loadNodePty()
   return ptyModule
-}
-
-/** Candidate spawn-helper paths for a node-pty directory (diagnostics only). */
-function describePath(p: string): string {
-  const parts: string[] = []
-  try {
-    parts.push(`mode=${(fs.statSync(p).mode & 0o777).toString(8)}`)
-  } catch (e) {
-    parts.push(`stat=${(e as NodeJS.ErrnoException).code || 'missing'}`)
-  }
-  // Statting a path inside app.asar answers from the asar header, which hides the
-  // fact that the real (unpacked) file is missing on disk — the exact blind spot
-  // that made the spawn-helper bug invisible. Always report the on-disk twin too.
-  if (p.includes('app.asar')) {
-    const diskTwin = p.replace('app.asar', 'app.asar.unpacked')
-    try {
-      parts.push(`disk=${(fs.statSync(diskTwin).mode & 0o777).toString(8)}`)
-    } catch (e) {
-      parts.push(`disk=${(e as NodeJS.ErrnoException).code || 'missing'}`)
-    }
-  }
-  return `${p}(${parts.join(',')})`
-}
-
-function helperCandidates(nodePtyDir: string): string {
-  return [`prebuilds/${process.platform}-${process.arch}/spawn-helper`, 'build/Release/spawn-helper']
-    .map((rel) => describePath(join(nodePtyDir, rel)))
-    .join(',')
 }
 
 /**
@@ -175,11 +172,23 @@ export function createPtyProcess(id: string, cwd: string, shellPath?: string, se
     // the errno, the shell and the actual node-pty/spawn-helper paths are the only
     // things that make it debuggable — so they go into both the log and the error
     // that propagates to the renderer (which shows it to the user).
+    //
+    // `message=` goes FIRST and the errno is taken from statSync of the helper path
+    // node-pty really uses (it throws a bare Error, so `err.errno` is always
+    // undefined): the renderer clamps this string, and the old tail-first layout
+    // put the root cause exactly where it got cut off.
     const e = err as NodeJS.ErrnoException
+    const helper = resolveNodePtyHelperPath(ptyModuleDir)
+    const helperStat = probePath(helper.helperPath)
     const detail =
-      `shell=${shell} cwd=${cwd} node-pty=${ptyLoadedFrom} ` +
-      `spawn-helper=${helperCandidates(ptyModuleDir)} ` +
-      `errno=${e?.errno ?? '-'} code=${e?.code ?? '-'} message=${e?.message ?? String(err)}`
+      `message=${e?.message ?? String(err)} ` +
+      `errno=${helperStat.errno} ` +
+      `shell=${shell} cwd=${cwd} ` +
+      `node-pty=${ptyLoadedFrom} ` +
+      `helperPath=${describePath(helper.helperPath)} ` +
+      `node-native-dir=${helper.nativeDir}` +
+      (helper.poisoned ? ' POISONED=1' : '') +
+      ` node-error(errno=${e?.errno ?? '-'},code=${e?.code ?? '-'})`
     console.error('[pty] spawn failed:', detail, err)
     throw new Error(`Failed to start terminal: ${detail}`)
   }
