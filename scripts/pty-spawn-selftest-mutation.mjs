@@ -107,13 +107,30 @@ function prepare(root) {
   if (!fs.existsSync(nm)) fs.symlinkSync(path.join(repoRoot, 'node_modules'), nm, 'dir')
 }
 
-function runGate(root) {
+function runGate(root, extraEnv = {}) {
   const res = spawnSync(process.execPath, [path.join(root, 'scripts', 'pty-spawn-selftest.mjs')], {
-    env: { ...process.env, MIR_SELFTEST_SOURCE_ONLY: '1' },
+    env: { ...process.env, MIR_SELFTEST_SOURCE_ONLY: '1', ...extraEnv },
     encoding: 'utf8',
     timeout: 120000
   })
   return { status: res.status, out: `${res.stdout || ''}${res.stderr || ''}` }
+}
+
+/**
+ * 闸自检（反「谎报」）：伪造一棵「pty.node 在、spawn-helper 缺失」的 asar 树喂给闸。
+ * 闸必须变红 —— 否则说明某条断言在 helper 缺失时恒真。历史 bug：
+ *   if (present.errno === '-' || !fs.existsSync(expectHealthy)) note('...不误报')
+ * 第二个析取项让整条断言恒真，伪造 asar 也打绿灯，闸就此失效。
+ */
+function checkGateAgainstMissingHelper(root) {
+  const fake = path.join(root, 'fakeasar')
+  const platDir = `prebuilds/${process.platform}-${process.arch}`
+  const ptyDir = path.join(fake, 'app.asar.unpacked', 'node_modules', 'node-pty', platDir)
+  fs.mkdirSync(ptyDir, { recursive: true })
+  fs.writeFileSync(path.join(fake, 'app.asar'), '')
+  fs.writeFileSync(path.join(ptyDir, 'pty.node'), '')
+  const res = runGate(root, { MIR_APP_ASAR: path.join(fake, 'app.asar') })
+  return res.status !== 0 && res.out.includes('期望的 spawn-helper 不存在')
 }
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mir-pty-mutation-'))
@@ -128,6 +145,15 @@ try {
   } else {
     console.error(`control（未变异）: 意外失败 (exit ${control.status})，变异测试无意义\n${control.out}`)
     process.exit(1)
+  }
+
+  // 0b) 反谎报闸自检：缺 spawn-helper 的伪造 asar 树必须让闸变红
+  prepare(root)
+  if (checkGateAgainstMissingHelper(root)) {
+    console.log('control（缺 spawn-helper 的伪造 asar）: PASS (闸确实变红，且报错指向缺失的 helper)')
+  } else {
+    console.error('control（缺 spawn-helper 的伪造 asar）: 失败 —— 闸对该场景没有变红，说明存在恒真断言（谎报）')
+    bad++
   }
 
   for (const m of MUTATIONS) {
