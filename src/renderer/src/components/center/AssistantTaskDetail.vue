@@ -218,24 +218,137 @@
         </ul>
       </section>
 
-      <!-- 队列 / 前置依赖 -->
-      <section v-if="task.dependsOn.length > 0 || task.dependencyAlerts.length > 0 || task.queueText" class="td-section">
-        <div class="td-section-title">前置依赖与调度</div>
+      <!-- 阶段流水线与分支会话（当存在子任务时展示） -->
+      <section v-if="childTasks.length > 0" class="td-section">
+        <div class="td-section-head">
+          <span class="td-section-title">{{ t('remote.taskTreePipelineTitle') }}</span>
+          <div class="td-pipeline-summary">
+            <span class="td-progress-text">
+              {{ t('remote.taskTreePipelineSummary', { total: childTasks.length, done: childDoneCount }) }}
+            </span>
+            <span v-if="childRunningCount > 0" class="td-chip td-chip--active">
+              {{ t('remote.taskTreeBranchesRunning', { count: childRunningCount }) }}
+            </span>
+            <span v-if="childBlockedCount > 0" class="td-chip td-chip--warn">
+              {{ t('remote.taskTreeBlockedCount', { count: childBlockedCount }) }}
+            </span>
+          </div>
+        </div>
+
+        <div class="td-pipeline-stages">
+          <div
+            v-for="group in groupedChildStages"
+            :key="group.stage"
+            class="td-stage-group"
+          >
+            <div class="td-stage-header">
+              <span class="td-stage-badge">{{ stageLabel(group.stage) }}</span>
+              <span class="td-stage-count">{{ group.doneCount }} / {{ group.tasks.length }}</span>
+            </div>
+
+            <div class="td-branch-grid">
+              <div
+                v-for="child in group.tasks"
+                :key="child.taskId"
+                class="td-branch-card"
+                :class="{
+                  'is-blocked': child.status === 'blocked',
+                  'is-working': child.status === 'working',
+                  'is-done': child.status === 'done'
+                }"
+              >
+                <div class="td-branch-card-top">
+                  <StatusBadge
+                    kind="task"
+                    size="xs"
+                    :status="child.status"
+                    :attention-kind="childAttentionKind(child)"
+                  />
+                  <span class="td-branch-title" :title="child.goal">{{ child.goal }}</span>
+                </div>
+
+                <div class="td-branch-meta">
+                  <span v-if="worktreeShortName(child)" class="td-branch-wt td-mono" :title="child.refs?.worktreePath || child.executorCwd || ''">
+                    <Icon name="diff" :size="11" />
+                    {{ worktreeShortName(child) }}
+                  </span>
+                  <span v-if="childSessionRunState(child)" class="td-branch-run">
+                    <StatusBadge
+                      kind="session"
+                      size="xs"
+                      :status="childSessionRunState(child)!"
+                      :live-text="childSessionRetryText(child)"
+                      :title="childSessionTitle(child)"
+                    />
+                  </span>
+                  <span v-else-if="!child.executorSessionId" class="td-branch-nosess">
+                    {{ t('remote.taskTreeNoSession') }}
+                  </span>
+                </div>
+
+                <div v-if="childBlockedText(child)" class="td-branch-blocked" :title="childBlockedText(child)">
+                  {{ childBlockedText(child) }}
+                </div>
+
+                <div class="td-branch-actions">
+                  <button
+                    type="button"
+                    class="td-branch-btn"
+                    @click="$emit('select-task', child.taskId)"
+                  >
+                    {{ t('remote.taskTreeViewDetail') }}
+                  </button>
+                  <button
+                    v-if="child.executorSessionId"
+                    type="button"
+                    class="td-branch-btn td-branch-btn--accent"
+                    @click="$emit('open-session', child.executorSessionId)"
+                  >
+                    <Icon name="robot" :size="11" />
+                    <span>{{ t('remote.taskTreeOpenSession') }}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 关联需求与前置依赖（relatedTaskIds / dependsOn） -->
+      <section v-if="relatedTaskIds.length > 0 || task.dependsOn.length > 0 || task.dependencyAlerts.length > 0 || task.queueText" class="td-section">
+        <div class="td-section-title">{{ t('remote.taskTreeRelatedTitle') }}</div>
         <div class="td-box">
           <div v-if="task.queueText" class="td-kv-line">
             <span class="td-muted">队列状态：</span>
             <span class="td-queue-state" :style="queueStateColorVars(task.queueState)">{{ task.queueText }}</span>
           </div>
-          <div v-if="task.dependsOn.length > 0" class="td-dep-list">
-            <button
-              v-for="depId in task.dependsOn"
-              :key="depId"
-              type="button"
-              class="td-dep-chip td-mono"
-              @click="$emit('select-task', depId)"
-            >
-              {{ depId }}
-            </button>
+          <div v-if="relatedTaskIds.length > 0" class="td-dep-row">
+            <span class="td-muted td-dep-label">{{ t('remote.taskTreeRelatedTasks') }}：</span>
+            <div class="td-dep-list">
+              <button
+                v-for="relId in relatedTaskIds"
+                :key="relId"
+                type="button"
+                class="td-dep-chip td-mono"
+                @click="$emit('select-task', relId)"
+              >
+                {{ taskShortLabel(relId) }}
+              </button>
+            </div>
+          </div>
+          <div v-if="task.dependsOn.length > 0" class="td-dep-row">
+            <span class="td-muted td-dep-label">{{ t('remote.taskTreeDependsOn') }}：</span>
+            <div class="td-dep-list">
+              <button
+                v-for="depId in task.dependsOn"
+                :key="depId"
+                type="button"
+                class="td-dep-chip td-mono"
+                @click="$emit('select-task', depId)"
+              >
+                {{ taskShortLabel(depId) }}
+              </button>
+            </div>
           </div>
           <div v-if="task.dependencyAlerts.length > 0" class="td-alert-list">
             <div v-for="(al, idx) in task.dependencyAlerts" :key="idx" class="td-alert-row">
@@ -297,6 +410,8 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
+import { useI18n } from 'vue-i18n'
+import type { AgentMonitorEntry, AgentRunState } from '@shared/acp'
 import type {
   AssistantAttentionKind,
   AssistantTaskResolution,
@@ -306,7 +421,10 @@ import type {
   AssistantWaitingOn
 } from '@shared/assistantTasks'
 import Icon from '../ui/Icon.vue'
+import StatusBadge from '../ui/StatusBadge.vue'
 import { queueStateColorVars, taskStatusColorVars } from '@shared/statusColors'
+import { useRemoteStore } from '../../stores/remote'
+import { useAcpStore } from '../../stores/acp'
 
 const props = defineProps<{
   task: AssistantTaskView
@@ -318,6 +436,132 @@ defineEmits<{
   (e: 'select-task', taskId: string): void
   (e: 'action', taskId: string, action: 'cancel' | 'reopen' | 'done' | 'stop_worker'): void
 }>()
+
+const { t } = useI18n()
+const remoteStore = useRemoteStore()
+const acpStore = useAcpStore()
+
+const STAGE_ORDER: AssistantTaskStage[] = ['research', 'design', 'implement', 'verify', 'release']
+
+const childTasks = computed<AssistantTaskView[]>(() => {
+  const pid = props.task.taskId
+  const childIdSet = new Set(props.task.refs?.childTaskIds ?? [])
+  const seen = new Set<string>()
+  const list: AssistantTaskView[] = []
+  for (const item of remoteStore.allMergedTasks) {
+    if (item.taskId === pid) continue
+    const itemParent = item.refs?.parentTaskId ?? item.parentTaskId ?? null
+    if (itemParent === pid || childIdSet.has(item.taskId)) {
+      if (!seen.has(item.taskId)) {
+        seen.add(item.taskId)
+        list.push(item)
+      }
+    }
+  }
+  return list
+})
+
+const childDoneCount = computed(() => childTasks.value.filter((c) => c.status === 'done').length)
+const childRunningCount = computed(() => childTasks.value.filter((c) => c.status === 'working').length)
+const childBlockedCount = computed(() => childTasks.value.filter((c) => c.status === 'blocked').length)
+
+const groupedChildStages = computed(() => {
+  const buckets = new Map<AssistantTaskStage, AssistantTaskView[]>()
+  for (const st of STAGE_ORDER) buckets.set(st, [])
+  for (const child of childTasks.value) {
+    const st: AssistantTaskStage = child.stage ?? 'implement'
+    const arr = buckets.get(st)
+    if (arr) arr.push(child)
+    else buckets.set(st, [child])
+  }
+  return STAGE_ORDER.map((st) => {
+    const tasks = buckets.get(st) ?? []
+    return {
+      stage: st,
+      tasks,
+      doneCount: tasks.filter((c) => c.status === 'done').length
+    }
+  }).filter((g) => g.tasks.length > 0)
+})
+
+const monitorBySessionId = computed<Record<string, AgentMonitorEntry>>(() => {
+  const map: Record<string, AgentMonitorEntry> = {}
+  for (const entry of acpStore.monitorEntries) map[entry.sessionId] = entry
+  return map
+})
+
+const RUN_STATE_PRIORITY: Record<AgentRunState, number> = {
+  waiting_permission: 0,
+  error: 1,
+  retrying: 2,
+  running: 3,
+  idle: 4
+}
+
+function childSessionRunState(child: AssistantTaskView): AgentRunState | null {
+  const sid = child.executorSessionId
+  if (!sid) return null
+  const candidates: AgentRunState[] = []
+  const monitored = monitorBySessionId.value[sid]
+  if (monitored) candidates.push(monitored.runState)
+  const state = acpStore.sessions[sid]
+  if (state) {
+    if (state.pendingPermissions.length > 0) candidates.push('waiting_permission')
+    if (state.promptInFlight) candidates.push('running')
+  }
+  if (candidates.length === 0) return 'idle'
+  return candidates.reduce((acc, cur) => (RUN_STATE_PRIORITY[cur] < RUN_STATE_PRIORITY[acc] ? cur : acc))
+}
+
+function childSessionRetryText(child: AssistantTaskView): string | undefined {
+  const sid = child.executorSessionId
+  if (!sid) return undefined
+  const info = monitorBySessionId.value[sid]?.retryInfo
+  if (!info) return undefined
+  return t('remote.status.retryProgress', { attempt: info.attempt, max: info.maxAttempts })
+}
+
+function childSessionTitle(child: AssistantTaskView): string | undefined {
+  const sid = child.executorSessionId
+  if (!sid) return undefined
+  const entry = monitorBySessionId.value[sid]
+  if (!entry) return sid
+  if (entry.runState === 'error' && entry.error) return entry.error
+  if (entry.runState === 'retrying' && entry.retryInfo?.lastError) return entry.retryInfo.lastError
+  return entry.currentTool ? `${sid} · ${entry.currentTool}` : sid
+}
+
+function childAttentionKind(child: AssistantTaskView): 'question' | 'approval' | 'decision' | undefined {
+  if (child.status !== 'blocked' || !child.attention) return undefined
+  return child.attention.kind
+}
+
+function worktreeShortName(child: AssistantTaskView): string {
+  const wt = child.refs?.worktreePath || child.executorCwd
+  if (!wt) return ''
+  const parts = wt.split(/[/\\]/).filter(Boolean)
+  return parts[parts.length - 1] || wt
+}
+
+function childBlockedText(child: AssistantTaskView): string {
+  if (child.status !== 'blocked') return ''
+  return child.attention?.question || child.blockedReason || ''
+}
+
+const relatedTaskIds = computed<string[]>(() => {
+  const raw = (props.task as unknown as { relatedTaskIds?: unknown }).relatedTaskIds
+  if (!Array.isArray(raw)) return []
+  return raw.filter((id): id is string => typeof id === 'string' && id.length > 0 && id !== props.task.taskId)
+})
+
+function taskShortLabel(taskId: string): string {
+  const found = remoteStore.allMergedTasks.find((t) => t.taskId === taskId)
+  if (found?.goal) {
+    const shortGoal = found.goal.length > 28 ? found.goal.slice(0, 28) + '…' : found.goal
+    return `${taskId} · ${shortGoal}`
+  }
+  return taskId
+}
 
 const checklistDoneCount = computed(() => props.task.checklist.filter((i) => i.done).length)
 const checklistPercent = computed(() => {
@@ -952,5 +1196,200 @@ function formatFullTime(ts: number): string {
   color: var(--text-secondary);
   line-height: 1.45;
   word-break: break-word;
+}
+
+/* 阶段流水线与分支会话 */
+.td-pipeline-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.td-chip--active {
+  background: var(--accent-soft);
+  color: var(--text-accent, var(--accent-strong));
+}
+
+.td-pipeline-stages {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.td-stage-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-secondary);
+}
+
+.td-stage-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.td-stage-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.td-stage-count {
+  font-size: 11px;
+  font-family: var(--font-mono);
+  color: var(--text-faint);
+}
+
+.td-branch-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  gap: 8px;
+}
+
+.td-branch-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-primary);
+  transition: border-color 0.12s ease;
+}
+
+.td-branch-card.is-working {
+  border-color: color-mix(in srgb, var(--accent-strong) 40%, transparent);
+}
+
+.td-branch-card.is-blocked {
+  border-color: color-mix(in srgb, var(--text-warning) 50%, transparent);
+  background: color-mix(in srgb, var(--warning-soft) 55%, var(--bg-primary));
+}
+
+.td-branch-card.is-done {
+  opacity: 0.88;
+}
+
+.td-branch-card-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  min-width: 0;
+}
+
+.td-branch-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--text-primary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.td-branch-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.td-branch-wt {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  font-size: 10px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.td-branch-run {
+  display: inline-flex;
+  align-items: center;
+}
+
+.td-branch-nosess {
+  font-size: 10px;
+  color: var(--text-faint);
+}
+
+.td-branch-blocked {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-warning);
+  padding: 4px 7px;
+  border-radius: 4px;
+  background: var(--warning-soft);
+  word-break: break-word;
+}
+
+.td-branch-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: auto;
+  padding-top: 2px;
+}
+
+.td-branch-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  font-size: 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.td-branch-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.td-branch-btn--accent {
+  border-color: color-mix(in srgb, var(--accent-strong) 45%, transparent);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.td-branch-btn--accent:hover {
+  background: var(--accent);
+  color: var(--text-on-accent);
+}
+
+.td-dep-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.td-dep-label {
+  font-size: 11px;
+  line-height: 22px;
+  flex-shrink: 0;
 }
 </style>
