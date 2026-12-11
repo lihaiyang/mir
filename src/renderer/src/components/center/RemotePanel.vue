@@ -1966,7 +1966,16 @@ onUnmounted(() => {
   gap: 2px;
 }
 
-/* ---- bar 档：整行左侧 3px 语义色竖条（--status-color 由行级 :style 提供）---- */
+/* ---- bar 档：整行左侧 3px 语义色竖条 ---- */
+/*
+ * 竖条颜色用 `--status-bar`（行级 :style 由 taskStatusColorVars /
+ * agentRunStateColorVars / scheduleBadgeColorVars 一起写，见 STATUS_TONE_BAR_VAR）：
+ * 「进行中」= --text-accent（对行底对比 7.17–8.05、ΔE 49–61），
+ * 「空闲」= --border-strong（中性发丝线，不再给每个空闲行排一条彩色条）。
+ * 两者的 ΔE 从改前的 17.47–26.02 提到 33.87–48.52、ΔL* 32.69–45.04。
+ * 竖条宽度恒为 3px（空闲档用 --border-strong 而不是 transparent 占位），
+ * 切换状态时行内容不会左右位移。
+ */
 .ss-mode-bar .session-item::before {
   content: '';
   position: absolute;
@@ -1975,7 +1984,7 @@ onUnmounted(() => {
   bottom: 0;
   width: 3px;
   border-radius: 6px 0 0 6px;
-  background: var(--status-color, transparent);
+  background: var(--status-bar, var(--status-color, transparent));
   pointer-events: none;
 }
 

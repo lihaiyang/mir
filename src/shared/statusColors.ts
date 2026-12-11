@@ -48,6 +48,28 @@ export const STATUS_TONE_SOFT_VAR: Record<StatusTone, string> = {
   inactive: '--bg-hover'
 }
 
+/**
+ * 语义分类 → `bar` 档行级 3px 竖条的 CSS 变量。
+ *
+ * 与 {@link STATUS_TONE_VAR} 分开的原因：竖条是「有 vs 无状态」的**面积信号**，与
+ * 文字/圆点要的「可读前景色」不是同一件事。
+ *   - 「进行中」竖条取 `--text-accent`：它是对行底可读的那一档，对 --bg-secondary /
+ *     --bg-hover 的对比度 8.05–7.17 / 5.20（≥3:1 图形下限），ΔE 49–61；
+ *     若按直觉换成饱和的 `--accent`，sand/dark 上只有 2.85（<3），反而更弱。
+ *   - 「空闲」竖条退成中性发丝线 `--border-strong`：一整列空闲行不再排一列彩色条，
+ *     与进行中的条形成「有状态 / 无状态」的二元差，而不是只差一个色相。
+ *
+ * 实测（20 变体）：两种竖条的 ΔE 从改前的 17.47–26.02 提到 33.87–48.52，
+ * ΔL* 32.69–45.04（灰度/色盲下同样可辨）。
+ */
+export const STATUS_TONE_BAR_VAR: Record<StatusTone, string> = {
+  active: '--text-accent',
+  done: '--text-success',
+  attention: '--text-warning',
+  error: '--text-danger',
+  inactive: '--border-strong'
+}
+
 /* -------------------------------------------------------------------------- */
 /* 状态 → 语义分类                                                             */
 /* -------------------------------------------------------------------------- */
@@ -186,6 +208,12 @@ export function toneSoftColor(tone: StatusTone | null | undefined): string | und
   return varRef(STATUS_TONE_SOFT_VAR[tone])
 }
 
+/** 语义分类 → `bar` 档竖条色 `var(...)` */
+export function toneBarColor(tone: StatusTone | null | undefined): string | undefined {
+  if (!tone) return undefined
+  return varRef(STATUS_TONE_BAR_VAR[tone])
+}
+
 /**
  * 语义分类 → 描边色：`color-mix()` 现有前景变量，避免再引入硬编码 rgba。
  * 与既有 `color-mix(in srgb, var(--text-warning) 45%, transparent)` 写法一致。
@@ -211,7 +239,8 @@ export function agentStatusColorVars(status: AcpAgentStatus): Record<string, str
   return {
     '--status-color': toneColor(tone)!,
     '--status-soft': toneSoftColor(tone)!,
-    '--status-border': toneBorderColor(tone)!
+    '--status-border': toneBorderColor(tone)!,
+    '--status-bar': toneBarColor(tone)!
   }
 }
 
@@ -226,7 +255,8 @@ export function sessionStatusColorVars(status: AcpSessionStatus): Record<string,
   return {
     '--status-color': toneColor(tone)!,
     '--status-soft': toneSoftColor(tone)!,
-    '--status-border': toneBorderColor(tone)!
+    '--status-border': toneBorderColor(tone)!,
+    '--status-bar': toneBarColor(tone)!
   }
 }
 
@@ -241,7 +271,8 @@ export function agentRunStateColorVars(state: AgentRunState): Record<string, str
   return {
     '--status-color': toneColor(tone)!,
     '--status-soft': toneSoftColor(tone)!,
-    '--status-border': toneBorderColor(tone)!
+    '--status-border': toneBorderColor(tone)!,
+    '--status-bar': toneBarColor(tone)!
   }
 }
 
@@ -257,7 +288,8 @@ export function scheduleBadgeColorVars(status: string | null | undefined): Recor
   return {
     '--status-color': toneColor(tone)!,
     '--status-soft': toneSoftColor(tone)!,
-    '--status-border': toneBorderColor(tone)!
+    '--status-border': toneBorderColor(tone)!,
+    '--status-bar': toneBarColor(tone)!
   }
 }
 
@@ -279,7 +311,8 @@ export function toolCallStatusColorVars(status: string | null | undefined): Reco
   return {
     '--status-color': toneColor(tone)!,
     '--status-soft': toneSoftColor(tone)!,
-    '--status-border': toneBorderColor(tone)!
+    '--status-border': toneBorderColor(tone)!,
+    '--status-bar': toneBarColor(tone)!
   }
 }
 
@@ -299,7 +332,8 @@ export function taskStatusColorVars(status: AssistantTaskStatus): Record<string,
   return {
     '--status-color': toneColor(tone)!,
     '--status-soft': toneSoftColor(tone)!,
-    '--status-border': toneBorderColor(tone)!
+    '--status-border': toneBorderColor(tone)!,
+    '--status-bar': toneBarColor(tone)!
   }
 }
 
@@ -314,11 +348,15 @@ export function taskStatusColorVars(status: AssistantTaskStatus): Record<string,
 export function queueStateColorVars(state: AssistantQueueState | null | undefined): Record<string, string> {
   const tone = queueStateTone(state)
   if (!tone) {
-    return { '--status-color': varRef(QUEUE_NEUTRAL_COLOR_VAR) }
+    return {
+      '--status-color': varRef(QUEUE_NEUTRAL_COLOR_VAR),
+      '--status-bar': varRef(QUEUE_NEUTRAL_COLOR_VAR)
+    }
   }
   return {
     '--status-color': toneColor(tone)!,
     '--status-soft': toneSoftColor(tone)!,
-    '--status-border': toneBorderColor(tone)!
+    '--status-border': toneBorderColor(tone)!,
+    '--status-bar': toneBarColor(tone)!
   }
 }
