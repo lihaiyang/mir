@@ -11,6 +11,7 @@ import { createDecipheriv, randomBytes } from 'node:crypto'
 import QRCode from 'qrcode'
 import { QQBot, contentSanitizer, mentionGate, messageFilter } from '@tencent-connect/qqbot-nodejs'
 import type { QqBotStatusView, RemoteLoginState } from '../../shared/remote'
+import { isExplicitSilentMarkerText } from '../../shared/silentTurn'
 import { writeRemoteGatewayLog } from './remoteLogger'
 
 const DEFAULT_BIND_HOST = 'https://q.qq.com'
@@ -780,6 +781,7 @@ export class QqBotService {
   }
 
   async sendText(text: string, targetPeer?: QqPeer): Promise<void> {
+    if (isExplicitSilentMarkerText(text)) return
     const session = this.session
     if (!session) return
     const peer = targetPeer ?? this.peer

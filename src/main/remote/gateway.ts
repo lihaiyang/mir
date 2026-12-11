@@ -12,6 +12,7 @@ import { existsSync, mkdirSync, readdirSync, rmdirSync } from 'node:fs'
 import os from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import type { AcpEvent, AcpInputChannel, AcpPermissionRequest } from '../../shared/acp'
+import { stripExplicitSilentMarkerLines } from '../../shared/silentTurn'
 import {
   DEFAULT_REMOTE_CONFIG,
   type FeishuBotConfigInput,
@@ -785,8 +786,15 @@ function onAcpEvent(event: AcpEvent): void {
       void qqBot.sendText(errText).catch((err) => logRemoteSendWarn('QQ', err))
       void feishuBot.sendText(errText).catch((err) => logRemoteSendWarn('飞书', err))
       void wechatClaw.sendText(errText).catch((err) => logRemoteSendWarn('微信', err))
-    } else if (reply.trim()) {
-      const imReply = formatImReplyWithDesktopQuote(reply, event, quoteEnabled)
+    } else {
+      const cleanedReply = stripExplicitSilentMarkerLines(reply)
+      if (!cleanedReply.trim()) {
+        console.debug(
+          `[remote] skip pushing explicit silent marker reply to IM channels (source=${event.source}, wakeKind=${event.wakeKind ?? 'none'}, hasRemoteInput=${Boolean(event.hasRemoteInput)})`
+        )
+        return
+      }
+      const imReply = formatImReplyWithDesktopQuote(cleanedReply, event, quoteEnabled)
       void qqBot.sendText(imReply).catch((err) => logRemoteSendWarn('QQ', err))
       void feishuBot.sendText(imReply).catch((err) => logRemoteSendWarn('飞书', err))
       void wechatClaw.sendText(imReply).catch((err) => logRemoteSendWarn('微信', err))
