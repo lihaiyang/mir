@@ -83,6 +83,25 @@ check('D1 中文相邻', '两条路径被「和」连成一串（必须拆开）
   'src/main/ipc.ts',
   'src/main/index.ts'
 ])
+// 散文首段必须「整段」ASCII：只限首字符时，`foo和src/b.ts` 会粘成第一条路径的尾巴。
+check('D1 首段整段 ASCII', '路径+里的+英文标识符+和+第二条路径', '看src/a.ts里的foo和src/b.ts里的bar', [
+  'src/a.ts',
+  'src/b.ts'
+])
+check('D1 首段整段 ASCII', '路径+里的+驼峰标识符+和+第二条路径', '改src/a.ts里的handleSubmit和src/b.ts里的render', [
+  'src/a.ts',
+  'src/b.ts'
+])
+check('D1 首段整段 ASCII', '路径+的+英文标识符+与+第二条路径', 'src/a.ts的props与src/b.ts的state不匹配', [
+  'src/a.ts',
+  'src/b.ts'
+])
+check('D1 首段整段 ASCII', 'md 路径之间夹英文标识符', 'docs/a.md的intro和docs/b.md的outro', [
+  'docs/a.md',
+  'docs/b.md'
+])
+// 收紧首段不得误伤中文后续段。
+check('D1 首段整段 ASCII', 'CJK 后续段（散文）', 'src/组件/按钮.vue', ['src/组件/按钮.vue'])
 check('D1 中文相邻', '带空格（原本就正常）', '修改了 src/main/ipc.ts', ['src/main/ipc.ts'])
 check('D1 反向漏识别', '路径后接汉字', 'src/main/ipc.ts这个文件', ['src/main/ipc.ts'])
 check('D1 反向漏识别', '汉字 + 路径:行号 + 汉字', '修复了src/main/ipc.ts:42的问题', ['src/main/ipc.ts:42'])
@@ -167,17 +186,38 @@ for (const input of xssCases) {
 }
 
 // ── D5 病态长单行（性能护栏） ──────────────────────────────────
-const pathological = 'a.b/'.repeat(4000).slice(0, 16384)
-const startedAt = performance.now()
-mod.findFileRefsInText(pathological)
-const elapsed = performance.now() - startedAt
+// 阈值 5ms（线性实现实测 0.1~0.7ms）：放宽到 100ms 时，任何把 16KB 压回几百毫秒的 O(n²) 回退
+// 都能蒙混过关。取 3 次最小值，只为剔除 JIT / GC 抖动——多项式回退在三次里都会慢。
+// 两条护栏分别对应两条路径：散文（findFileRefsInText）与反引号 code_inline（matchFileRef，
+// 后者曾因整段正则缺 `^` 锚而 649ms，只测前者的护栏抓不到）。
+const PATHOLOGICAL = 'a.b/'.repeat(4000).slice(0, 16384)
+function fastestOf(fn, runs = 3) {
+  fn() // 预热：首次调用包含正则编译 / JIT
+  let best = Infinity
+  for (let i = 0; i < runs; i += 1) {
+    const startedAt = performance.now()
+    fn()
+    best = Math.min(best, performance.now() - startedAt)
+  }
+  return best
+}
+const proseElapsed = fastestOf(() => mod.findFileRefsInText(PATHOLOGICAL))
 results.push({
   group: 'D5 性能',
-  name: '16KB 病态单行 < 100ms',
+  name: '16KB 病态单行散文 < 5ms',
   input: 'a.b/ * 4000',
-  expected: '<100ms',
-  actual: `${elapsed.toFixed(1)}ms`,
-  ok: elapsed < 100
+  expected: '<5ms',
+  actual: `${proseElapsed.toFixed(2)}ms`,
+  ok: proseElapsed < 5
+})
+const inlineElapsed = fastestOf(() => workspace.render('`' + PATHOLOGICAL + '`'))
+results.push({
+  group: 'D5 性能',
+  name: '16KB 病态串（反引号 code_inline）< 5ms',
+  input: '`a.b/ * 4000`',
+  expected: '<5ms',
+  actual: `${inlineElapsed.toFixed(2)}ms`,
+  ok: inlineElapsed < 5
 })
 
 // ── 输出 ──────────────────────────────────────────────────────

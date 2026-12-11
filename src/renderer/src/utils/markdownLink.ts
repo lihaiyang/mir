@@ -18,10 +18,13 @@ import { activateView } from './viewNavigation'
  * - 文件引用（`.md-file-ref`，见 utils/markdown.ts 的 file_ref 规则）-> 在内置文件标签中预览；
  *   文档类（pdf/doc/docx）由 FileTab 自己渲染内置预览，无需在这里分流。
  *
- * 注意：这里**不再**处理 `file://` 普通链接。markdown-it 的 BAD_PROTO_RE 会拦住 `file:`
- * 协议，`[x](file:///…)` 在会话里只会被渲染成纯文本；`.md-file-ref` 的 file:// href 也在
- * 上面的引用分支提前 return 了。此前那段「file:// -> pdf 走预览」分支实测不可达（死代码），
- * 已删除，避免注释与真实行为不一致。
+ * 注意：这里**不处理** `file://` 普通链接。markdown-it 的 BAD_PROTO_RE 会拦住 `file:`，
+ * 因此 `[x](file:///…)` **不会**变成普通链接，而是整段退化成纯文本 token——随后被
+ * file_ref 规则重新识别成可点的 `.md-file-ref`（实测渲染结果：
+ * `[x](<a class="md-file-ref" data-path="file:///tmp/a.ts">file:///tmp/a.ts</a>)`），
+ * 点击时走上面的 `.md-file-ref` 分支，经 normalizeTargetPath→decodeFileUrl 解成本地路径。
+ * 所以 file:// 的活口只有 `.md-file-ref` 这一条；此前那段「file:// -> pdf 走预览」分支实测不可达
+ * （死代码），已删除，避免注释与真实行为不一致。
  */
 export function handleMarkdownLinkClick(event: MouseEvent): void {
   const target = event.target as HTMLElement | null

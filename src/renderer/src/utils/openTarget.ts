@@ -85,8 +85,9 @@ export function resolveTargetPath(raw: string, projectPath?: string | null): str
   const p = normalizeTargetPath(raw)
   if (!p) return ''
   if (isAbsolutePath(p)) return p
-  // `~/...` 交给 main 进程展开（renderer 拿不到 home 目录），这里只做展示/条目归属判断。
-  if (p.startsWith('~/')) return p
+  // `~/...` 只能在 main 侧展开（renderer 拿不到 home 目录）：fs:readFile / fs:previewDocument
+  // 会先做 `~` -> os.homedir() 展开，所以这里原样返回，保留用户写法。
+  if (p.startsWith('~/') || p === '~') return p
   const root = projectPath ? trimProjectRoot(projectPath) : ''
   if (!root) return p
   return normalizeSlashes(`${root}/${p.replace(/^\.\//, '')}`)
@@ -133,14 +134,11 @@ export function comparablePath(p: string): string {
   return value.toLowerCase()
 }
 
-/** 同上，但额外用 main 侧 realpath 解析符号链接；解析失败回落到字符串归一。 */
+/** 同上，但额外用 main 侧 realpath 解析符号链接；解析失败（路径不存在 / IPC 不可用）回落到字符串归一。 */
 async function canonicalPath(p: string): Promise<string> {
   let resolved = p
   try {
-    const api = window.electronAPI as unknown as {
-      realpath?: (target: string) => Promise<string | null>
-    }
-    const real = api.realpath ? await api.realpath(p) : null
+    const real = await window.electronAPI.realpath(p)
     if (real) resolved = real
   } catch {
     /* 路径不存在 / IPC 不可用时按原路径比较 */

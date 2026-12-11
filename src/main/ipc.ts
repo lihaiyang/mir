@@ -76,6 +76,18 @@ function normalizeUserPath(raw: unknown): string {
   return path.resolve(value)
 }
 
+/**
+ * 只展开 `~/`（不做 resolve / 解码，不改变其他写法）：
+ * renderer 拿不到 home 目录，`~/proj/a.ts` 这种会话里的写法只能在 main 侧展开，
+ * 否则会开出一个读失败的标签。相对路径仍保持相对，语义不变。
+ */
+function expandHomePath(raw: string): string {
+  if (typeof raw !== 'string') return ''
+  if (raw === '~') return os.homedir()
+  if (raw.startsWith('~/')) return path.join(os.homedir(), raw.slice(2))
+  return raw
+}
+
 export function setupIpcHandlers(): void {
   // --- Store ---
   ipcMain.handle('store:get', (_e, key: string) => getStore().get(key))
@@ -124,7 +136,8 @@ export function setupIpcHandlers(): void {
   })
 
   ipcMain.handle('fs:readFile', async (_e, filePath: string, encoding?: string) => {
-    const buf = await fs.promises.readFile(filePath)
+    // `~/...` 在这里展开（renderer 无 home 目录），否则点反引号里的 `~/proj/a.ts` 读不到文件。
+    const buf = await fs.promises.readFile(expandHomePath(filePath))
 
     // UTF-8 BOM detection
     const hasBom = buf.length >= 3 && buf[0] === 0xEF && buf[1] === 0xBB && buf[2] === 0xBF
@@ -181,10 +194,12 @@ export function setupIpcHandlers(): void {
 
   // 去重用的路径归一化（realpath 解析符号链接 / macOS 的 /tmp -> /private/tmp）。
   // 失败（路径不存在）返回 null，由 renderer 回落到字符串归一比较。
+  // 先按 fs:readFile 同口径展开 `~/`；length 帽：这是唯一没有长度校验的 fs IPC，
+  // 超长/非法入参直接拒（与 fs:exists 面等价，不多给信息）。
   ipcMain.handle('fs:realpath', async (_e, p: string) => {
-    if (typeof p !== 'string' || !p.trim()) return null
+    if (typeof p !== 'string' || !p.trim() || p.length > 4096) return null
     try {
-      return await fs.promises.realpath(p)
+      return await fs.promises.realpath(expandHomePath(p))
     } catch {
       return null
     }
@@ -204,7 +219,8 @@ export function setupIpcHandlers(): void {
   })
 
   ipcMain.handle('fs:previewDocument', async (_e, filePath: string) => {
-    return loadDocumentPreview(filePath)
+    // 与 fs:readFile 同口径：`~/` 展开后再交给文档预览（pdf/doc/docx 直接读文件）。
+    return loadDocumentPreview(expandHomePath(filePath))
   })
 
   ipcMain.handle('shell:openPath', async (_e, p: string) => {

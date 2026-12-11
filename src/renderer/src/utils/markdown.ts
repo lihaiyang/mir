@@ -92,15 +92,19 @@ const FILE_EXTENSIONS = [
  * 路径分段允许的字符。
  *
  * 散文（非反引号）与反引号内的首段口径不同：
- * - 散文里一条路径必须从 **ASCII 字符** 起头，避免中文正文把相邻汉字吞进路径
- *   （`见src/main/ipc.ts` 曾经会变成 `见src/main/ipc.ts` 这种幽灵路径）；
- * - 首段之后的段（以及反引号内的首段）允许 CJK，保住 `项目/src/组件/按钮.vue` 这类中文目录名。
+ * - 散文里一条路径的 **首段整段** 必须是 ASCII，避免中文正文把相邻汉字吞进路径：
+ *   - 只限首字符是不够的：`看src/a.ts里的foo和src/b.ts里的bar` 里 `foo和src/b.ts`
+ *     整段都在段字符集内，会把第二条路径吃成第一条的尾巴（实测 1480 条样本中 67 条 4.5%）；
+ *   - `见src/main/ipc.ts` 曾经会变成 `见src/main/ipc.ts` 这种幽灵路径；
+ * - 首段之后的段（以及反引号内的首段）允许 CJK，保住 `src/组件/按钮.vue`、
+ *   `` `项目/src/组件/按钮.vue` `` 这类中文目录名。
  */
 const CJK_RANGE = '\\u4e00-\\u9fff'
 const SEGMENT_TAIL = `[\\w.@+\\-${CJK_RANGE}]`
 /** 散文匹配的首字符：必须 ASCII 起头，CJK 不能开启一条路径。 */
 const SEGMENT_HEAD = '[\\w.@+\\-]'
-const FIRST_SEGMENT = `${SEGMENT_HEAD}${SEGMENT_TAIL}*`
+/** 散文首段：**整段** ASCII（`+` 而非 `[…]*`），否则汉字会把两条路径粘成一条。 */
+const FIRST_SEGMENT = `${SEGMENT_HEAD}+`
 const CONT_SEGMENT = `${SEGMENT_TAIL}+`
 
 /**
@@ -149,8 +153,11 @@ const BARE_FILE_SOURCE = `${CONT_SEGMENT}\\.${FILE_EXT_GROUP}${LINE_COL}`
 
 // 扩展名匹配按大小写不敏感（`src/a.TSX` / `docs/SPEC.PDF` 也要能点，与 isPreviewableDocument 的
 // lowercase 口径统一）。
-const FILE_REF_PATTERN = new RegExp(CODE_FILE_REF_SOURCE, 'i')
-const BARE_FILE_PATTERN = new RegExp(BARE_FILE_SOURCE, 'i')
+// 反引号分支只做「整段匹配」，必须用 `^` 锚住：不带锚时 `exec` 会在每个字符位置重试，
+// 一次失败尝试就可能扫完整串，16KB 病态串（`a.b/` 重复）实测 ~650ms，阻塞 renderer 主线程。
+// 锚定后只会尝试一次，同一用例降到 ~0.3ms（见 selftest 的 D5 反引号护栏）。
+const FILE_REF_PATTERN = new RegExp('^' + CODE_FILE_REF_SOURCE, 'i')
+const BARE_FILE_PATTERN = new RegExp('^' + BARE_FILE_SOURCE, 'i')
 // 全局正则复用（渲染是同步的，不会重入）；避免每个 text token 都重新编译这条大正则。
 const FILE_REF_GLOBAL = new RegExp(PROSE_FILE_REF_SOURCE, 'gi')
 
@@ -232,6 +239,8 @@ export function matchFileRef(text: string): FileRefMatch | null {
 
 function matchWhole(value: string, re: RegExp): FileRefMatch | null {
   re.lastIndex = 0
+  // 传入的正则已带 `^` 锚（见 FILE_REF_PATTERN / BARE_FILE_PATTERN 的定义），
+  // 这里仍保留 index/length 两侧校验，防止调用方传入未锚定的正则时静默变成「从中间匹配」。
   const match = re.exec(value)
   if (!match || match.index !== 0 || match[0].length !== value.length) return null
   // 整段匹配同样要拦住「两条路径被连成一串」：合法结尾必须就是整段长度。
