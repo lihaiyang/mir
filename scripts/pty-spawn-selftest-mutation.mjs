@@ -51,14 +51,24 @@ const MUTATIONS = [
     expect: 'existsSync(candidate/package.json) 做加载门禁'
   },
   {
-    name: 'Fix B 回退：bootstrap 把 unpacked unshift 到首位',
+    // bootstrap.ts 的 Fix B 在当前版本是「明确暂缓」态（改它会抬 runtimeHash，掐断热更通道）。
+    // 因此这个变异双向自适应：
+    //   - 修复态（push）：变异回退成 unshift -> 闸应报「unshift 到 NODE_PATH 首位」；
+    //   - 暂缓态（unshift）：变异成 push（= 典型半吊子，改了 bootstrap 却没发外壳包）
+    //     -> 闸应报「Fix B 仍标记为暂缓」。
+    name: 'Fix B 回退：bootstrap 的 NODE_PATH 顺序被改坏',
     file: 'src/main/bootstrap.ts',
     patch: (src) =>
-      src.replace(
-        'if (fs.existsSync(unpacked)) candidates.push(unpacked)',
-        'if (fs.existsSync(unpacked)) candidates.unshift(unpacked)'
-      ),
-    expect: 'unshift 到 NODE_PATH 首位'
+      src.includes('if (fs.existsSync(unpacked)) candidates.push(unpacked)')
+        ? src.replace(
+            'if (fs.existsSync(unpacked)) candidates.push(unpacked)',
+            'if (fs.existsSync(unpacked)) candidates.unshift(unpacked)'
+          )
+        : src.replace(/if \(fs\.existsSync\(unpacked\)\) candidates\.unshift\(unpacked\)/, 'if (fs.existsSync(unpacked)) candidates.push(unpacked)'),
+    expect: (src) =>
+      src.includes('candidates.push(unpacked)')
+        ? 'unshift 到 NODE_PATH 首位'
+        : 'Fix B 仍标记为暂缓'
   },
   {
     name: 'Fix B 回退：hotRuntime 把 unpacked unshift 到首位',
@@ -168,11 +178,13 @@ try {
     }
     fs.writeFileSync(target, mutated)
     const res = runGate(root)
-    const detected = res.status !== 0 && res.out.includes(m.expect)
+    // expect 可为字符串，也可为 (originalSource) => string，用于双向自适应的变异
+    const expect = typeof m.expect === 'function' ? m.expect(original) : m.expect
+    const detected = res.status !== 0 && res.out.includes(expect)
     if (detected) {
-      console.log(`killed   ${m.name}  -> exit ${res.status}, 命中断言「${m.expect}」`)
+      console.log(`killed   ${m.name}  -> exit ${res.status}, 命中断言「${expect}」`)
     } else {
-      console.error(`SURVIVED ${m.name}  -> exit ${res.status}，未命中断言「${m.expect}」`)
+      console.error(`SURVIVED ${m.name}  -> exit ${res.status}，未命中断言「${expect}」`)
       console.error(res.out.split('\n').slice(-15).join('\n'))
       bad++
     }

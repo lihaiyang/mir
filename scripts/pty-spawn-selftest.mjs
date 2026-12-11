@@ -100,21 +100,45 @@ function checkSourceInvariants() {
     fail('src/main/ptyHelperPath.ts 的 resolveNodePtyHelperPath 不再复刻 node-pty 的 replace 算法（D3 被回退）')
   }
 
-  for (const rel of ['src/main/bootstrap.ts', 'src/main/hotRuntime.ts']) {
-    const src = stripComments(fs.readFileSync(path.join(repoRoot, rel), 'utf8'))
-    // 只允许 push（app.asar 在前）；出现 unshift(unpacked) 即为回归
-    if (/unshift\(\s*unpacked\s*\)/.test(src)) {
-      fail(`${rel} 又把 app.asar.unpacked/node_modules unshift 到 NODE_PATH 首位（Fix B 被回退）`)
-    }
+  // Fix B 分两处落地，可发布性完全不同：
+  //   - hotRuntime.ts：进热更包，且**不参与** runtimeHash —— 改它随热更即时生效，零代价；
+  //   - bootstrap.ts：在外壳 asar 内跑，且参与 runtimeHash
+  //     （sha256(electron|depsLock|bootstrap.ts+hotUpdateUtils.ts+shared/hotUpdate.ts)）。
+  // 而 updater.tryHotUpdate() 对 runtimeHash 是硬门禁：manifest.runtimeHash 与外壳不一致
+  // 就直接 fallback 全量包。0.3.68 定位为「热更版」（用户正卡在终端不可用，要 30KB 补丁
+  // 秒级送达），一旦带上 bootstrap.ts 的改动，runtimeHash 07ca94b5… → 3c38fbb7…，所有还在
+  // 外壳 0.3.60 的客户端都会被踢去全量包，本次 .mirpatch 直接变成死码。
+  // 故 0.3.68 暂缓 bootstrap 半边，完整改动保留在分支 feat/bootstrap-nodepath-next-shell，
+  // 随下一次外壳全量版本发布（那时 runtimeHash 本来就要变）。
+  //
+  // 下面这个开关把「暂缓」这个状态本身也钉死：只允许「两处都修好」或「两处都明确暂缓」，
+  // 不允许半吊子 —— 半吊子 = 有人改了 bootstrap.ts 却没人抬 runtimeHash/发外壳包，
+  // 闸会直接红，避免「以为热更生效了其实没有」。
+  const FIX_B_BOOTSTRAP_DEFERRED = true
+
+  const hotSrc = stripComments(fs.readFileSync(path.join(repoRoot, 'src/main/hotRuntime.ts'), 'utf8'))
+  // hotRuntime 半边必须始终是 push（app.asar 在前）
+  if (/unshift\(\s*unpacked\s*\)/.test(hotSrc)) {
+    fail('src/main/hotRuntime.ts 又把 app.asar.unpacked/node_modules unshift 到 NODE_PATH 首位（Fix B 被回退）')
+  }
+  if (!/paths\.push\(unpacked\)/.test(hotSrc)) {
+    fail('src/main/hotRuntime.ts 未把 app.asar.unpacked/node_modules 以追加方式加入 NODE_PATH 列表')
   }
 
   const bootSrc = stripComments(fs.readFileSync(path.join(repoRoot, 'src/main/bootstrap.ts'), 'utf8'))
-  if (!/candidates\.push\(unpacked\)/.test(bootSrc)) {
+  if (FIX_B_BOOTSTRAP_DEFERRED) {
+    // 暂缓态：bootstrap.ts 必须保持外壳既有行为（unshift）。若有人把它改成 push 却没同步
+    // 移除本开关 + 发外壳全量包，这里报错。
+    if (/candidates\.push\(unpacked\)/.test(bootSrc)) {
+      fail(
+        'src/main/bootstrap.ts 已改为 push(unpacked)，但 Fix B 仍标记为暂缓：' +
+          '请同步移除 FIX_B_BOOTSTRAP_DEFERRED 并发外壳全量包（runtimeHash 会变，热更通道会断）'
+      )
+    } else if (!/unshift\(\s*unpacked\s*\)/.test(bootSrc)) {
+      fail('src/main/bootstrap.ts 既不在暂缓态（unshift）也不在修复态（push）：NODE_PATH 注入逻辑疑似丢失')
+    }
+  } else if (!/candidates\.push\(unpacked\)/.test(bootSrc)) {
     fail('src/main/bootstrap.ts 未把 app.asar.unpacked/node_modules 以追加方式加入 candidates')
-  }
-  const hotSrc = stripComments(fs.readFileSync(path.join(repoRoot, 'src/main/hotRuntime.ts'), 'utf8'))
-  if (!/paths\.push\(unpacked\)/.test(hotSrc)) {
-    fail('src/main/hotRuntime.ts 未把 app.asar.unpacked/node_modules 以追加方式加入 NODE_PATH 列表')
   }
   if (failures.length === before) {
     note('source invariants: ok (pty.ts 显式 asar 加载 + 拒绝 unpacked 回退 + NODE_PATH 顺序 asar 优先)')
