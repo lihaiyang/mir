@@ -28,12 +28,15 @@
  */
 
 import { spawnSync } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
+import { createRequire } from 'node:module'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const require = createRequire(import.meta.url)
 
 const failures = []
 const notes = []
@@ -49,32 +52,157 @@ function note(msg) {
 // ---------------------------------------------------------------- source invariants
 // 这些断言不需要安装包，永远执行：防止有人把 NODE_PATH 顺序或 pty.ts 的加载方式改回去。
 
+/** 去掉注释再匹配 —— 否则文档注释里引用的一行旧代码会让断言恒真（变异测试已抓到这个坑）。 */
+function stripComments(src) {
+  return src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
+}
+
 function checkSourceInvariants() {
-  const ptySrc = fs.readFileSync(path.join(repoRoot, 'src/main/pty.ts'), 'utf8')
+  // D4：只在本次真的没有新增失败时才打印 ok —— 以前不管上面攒了多少 FAIL，
+  // 结尾都会印一行 `source invariants: ok (…)`，exit code 对但日志自相矛盾。
+  const before = failures.length
+  const ptySrc = stripComments(fs.readFileSync(path.join(repoRoot, 'src/main/pty.ts'), 'utf8'))
   if (/import\s+\*\s+as\s+pty\s+from\s+'node-pty'/.test(ptySrc)) {
     fail("src/main/pty.ts 又用回了 `import * as pty from 'node-pty'`（会走 NODE_PATH 隐式解析，重新引入 spawn-helper 双 .unpacked bug）")
   }
   if (!/app\.getAppPath\(\)/.test(ptySrc) || !/node_modules['"],\s*['"]node-pty/.test(ptySrc)) {
     fail("src/main/pty.ts 不再显式从 app.getAppPath()/node_modules/node-pty 加载 node-pty（Fix A 被回退）")
   }
+  // F-b：不要用 existsSync(package.json) 当门禁（依赖 asar 索命命中，miss 时会静默滑到中毒副本）
+  if (/existsSync\(\s*join\(\s*candidate,\s*'package\.json'\s*\)\s*\)/.test(ptySrc)) {
+    fail('src/main/pty.ts 又用 existsSync(candidate/package.json) 做加载门禁（F-b 被回退），应改为 require 后校验解析结果')
+  }
+  // F-a：落到 app.asar.unpacked 时必须报错，不得继续加载
+  if (!/app\.asar\.unpacked/.test(ptySrc) || !/refusing to load node-pty from the unpacked tree/.test(ptySrc)) {
+    fail('src/main/pty.ts 缺少「解析到 app.asar.unpacked 就报错」的守卫（F-a 被回退），静默回退到中毒路径会重新引入 posix_spawnp failed.')
+  }
+  // D3：诊断不得对已在 .unpacked 内的路径再 replace 一次（必须先判 .unpacked 再判 app.asar）
+  const helperSrc = stripComments(fs.readFileSync(path.join(repoRoot, 'src/main/ptyHelperPath.ts'), 'utf8'))
+  const iUnpacked = helperSrc.indexOf("includes('app.asar.unpacked')")
+  const iAsar = helperSrc.indexOf("includes('app.asar')")
+  if (iUnpacked === -1 || iAsar === -1 || iUnpacked > iAsar) {
+    fail('src/main/ptyHelperPath.ts 的 describePath 未先判 app.asar.unpacked 再做 app.asar → 孪生替换（D3：会把已存在的 .unpacked 文件误报成 ENOENT）')
+  }
+  if (!/POISONED/.test(helperSrc)) {
+    fail('src/main/ptyHelperPath.ts 未在 .unpacked 路径上标注 POISONED（D3 被回退）')
+  }
+  // 只看 resolveNodePtyHelperPath 的函数体：describePath 里也有同样的 replace 字面量，
+  // 在全文上匹配会让这条断言变成恒真。
+  const fnStart = helperSrc.indexOf('export function resolveNodePtyHelperPath')
+  const fnBody = fnStart === -1 ? '' : helperSrc.slice(fnStart, helperSrc.indexOf('\n}', fnStart))
+  if (!fnBody || !/replace\('app\.asar',\s*'app\.asar\.unpacked'\)/.test(fnBody)) {
+    fail('src/main/ptyHelperPath.ts 的 resolveNodePtyHelperPath 不再复刻 node-pty 的 replace 算法（D3 被回退）')
+  }
 
   for (const rel of ['src/main/bootstrap.ts', 'src/main/hotRuntime.ts']) {
-    const src = fs.readFileSync(path.join(repoRoot, rel), 'utf8')
+    const src = stripComments(fs.readFileSync(path.join(repoRoot, rel), 'utf8'))
     // 只允许 push（app.asar 在前）；出现 unshift(unpacked) 即为回归
     if (/unshift\(\s*unpacked\s*\)/.test(src)) {
       fail(`${rel} 又把 app.asar.unpacked/node_modules unshift 到 NODE_PATH 首位（Fix B 被回退）`)
     }
   }
 
-  const bootSrc = fs.readFileSync(path.join(repoRoot, 'src/main/bootstrap.ts'), 'utf8')
+  const bootSrc = stripComments(fs.readFileSync(path.join(repoRoot, 'src/main/bootstrap.ts'), 'utf8'))
   if (!/candidates\.push\(unpacked\)/.test(bootSrc)) {
     fail('src/main/bootstrap.ts 未把 app.asar.unpacked/node_modules 以追加方式加入 candidates')
   }
-  const hotSrc = fs.readFileSync(path.join(repoRoot, 'src/main/hotRuntime.ts'), 'utf8')
+  const hotSrc = stripComments(fs.readFileSync(path.join(repoRoot, 'src/main/hotRuntime.ts'), 'utf8'))
   if (!/paths\.push\(unpacked\)/.test(hotSrc)) {
     fail('src/main/hotRuntime.ts 未把 app.asar.unpacked/node_modules 以追加方式加入 NODE_PATH 列表')
   }
-  note('source invariants: ok (pty.ts 显式 asar 加载 + NODE_PATH 顺序 asar 优先)')
+  if (failures.length === before) {
+    note('source invariants: ok (pty.ts 显式 asar 加载 + 拒绝 unpacked 回退 + NODE_PATH 顺序 asar 优先)')
+  } else {
+    console.error(`source invariants: ${failures.length - before} 项不变量失败（上方已逐条列出）`)
+  }
+}
+
+// ---------------------------------------------------------------- helperPath 算术（D3）
+// 把纯函数模块 src/main/ptyHelperPath.ts 用 esbuild 编译成 cjs 直接跑真实源码：
+// 锁死「打印出来的路径 = node-pty 真正会去 spawn 的那条」+「已在 .unpacked 内的路径不得再 replace」。
+function checkHelperPathArithmetic(asar) {
+  const before = failures.length
+  const helperSrc = path.join(repoRoot, 'src/main/ptyHelperPath.ts')
+  if (!fs.existsSync(helperSrc)) {
+    fail('src/main/ptyHelperPath.ts 不存在，无法校 helperPath 算术')
+    return
+  }
+  const esbuildBin = path.join(repoRoot, 'node_modules', '.bin', 'esbuild')
+  if (!fs.existsSync(esbuildBin)) {
+    note('helperPath arithmetic: SKIP (找不到 esbuild)')
+    return
+  }
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mir-pty-helperpath-'))
+  const outFile = path.join(tmpDir, 'ptyHelperPath.cjs')
+  try {
+    execFileSync(
+      esbuildBin,
+      [helperSrc, '--bundle', '--platform=node', '--format=cjs', `--outfile=${outFile}`],
+      { cwd: repoRoot, stdio: 'pipe' }
+    )
+  } catch (e) {
+    fail(`ptyHelperPath.ts 编译失败: ${(e.stderr || e.message || '').toString().trim()}`)
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+    return
+  }
+
+  const mod = require(outFile)
+  const platDir = `prebuilds/${process.platform}-${process.arch}`
+  const expectHealthy = path.join(`${asar}.unpacked`, 'node_modules', 'node-pty', platDir, 'spawn-helper')
+  // 注入「只有 prebuilds 存在」，避免依赖本机是否编译过 build/Release
+  const onlyPrebuilds = (p) => p.includes(platDir)
+
+  const healthy = mod.resolveNodePtyHelperPath(path.join(asar, 'node_modules', 'node-pty'), onlyPrebuilds)
+  if (healthy.helperPath === expectHealthy && healthy.poisoned === false) {
+    note(`helperPath(asar)      : ${healthy.helperPath}  ✓ 与 node-pty 真正会用的路径一致`)
+  } else {
+    fail(`helperPath(asar) 算错: 得到 ${healthy.helperPath}，期望 ${expectHealthy}（poisoned=${healthy.poisoned}）`)
+  }
+
+  const poisoned = mod.resolveNodePtyHelperPath(
+    path.join(`${asar}.unpacked`, 'node_modules', 'node-pty'),
+    onlyPrebuilds
+  )
+  if (poisoned.poisoned === true && poisoned.helperPath.includes('app.asar.unpacked.unpacked')) {
+    note(`helperPath(unpacked)  : 正确标出 POISONED -> ${poisoned.helperPath}`)
+  } else {
+    fail(`helperPath(unpacked) 未识别中毒路径: ${poisoned.helperPath}（poisoned=${poisoned.poisoned}）`)
+  }
+
+  // D3 核心断言：一段已存在的 .unpacked 路径绝不能被二次 replace 成 .unpacked.unpacked
+  const descHealthy = mod.describePath(expectHealthy)
+  if (fs.existsSync(expectHealthy)) {
+    if (descHealthy.includes('disk=')) {
+      fail(`describePath 对已在 .unpacked 内的路径又做了孪生 replace（D3 回归）: ${descHealthy}`)
+    } else if (!/mode=[0-7]{3}/.test(descHealthy)) {
+      fail(`describePath 未报出已存在 helper 的真实权限位: ${descHealthy}`)
+    } else {
+      note(`describePath(真实 helper): ${descHealthy}  ✓ 不再误报 ENOENT`)
+    }
+  }
+  const descPoisoned = mod.describePath(poisoned.helperPath)
+  if (descPoisoned.includes('POISONED')) {
+    note('describePath(中毒路径): 正确标注 POISONED')
+  } else {
+    fail(`describePath 未对 .unpacked.unpacked 标 POISONED: ${descPoisoned}`)
+  }
+
+  // errno 必须来自 statSync，而不是 node-pty 抛的裸 Error（它恒为 undefined）
+  const missing = mod.probePath(path.join(tmpDir, 'definitely-not-here'))
+  if (missing.errno === 'ENOENT') {
+    note('probePath(不存在路径): errno=ENOENT  ✓ errno 不再恒为 -')
+  } else {
+    fail(`probePath 对不存在路径的 errno 不是 ENOENT: ${JSON.stringify(missing)}`)
+  }
+  const present = mod.probePath(expectHealthy)
+  if (present.errno === '-' || !fs.existsSync(expectHealthy)) {
+    note('probePath(真实 helper): 可 stat，errno 不误报')
+  } else {
+    fail(`probePath 对真实存在的 helper 报了 errno=${present.errno}`)
+  }
+
+  if (failures.length === before) note('helperPath arithmetic: ok (D3 断言全部成立)')
+  fs.rmSync(tmpDir, { recursive: true, force: true })
 }
 
 // ---------------------------------------------------------------- locate a real shell
@@ -174,6 +302,20 @@ function runProbe(bin, asar, mode, probePath) {
 // ---------------------------------------------------------------- main
 checkSourceInvariants()
 
+// 变异测试 / CI 源码门禁模式：只跑不需要安装包的断言，不 spawn 任何进程。
+if (process.env.MIR_SELFTEST_SOURCE_ONLY === '1') {
+  checkHelperPathArithmetic(
+    process.env.MIR_APP_ASAR ||
+      path.join(path.dirname(path.dirname(process.env.MIR_APP_BIN || '/Applications/MIR.app/Contents/MacOS/MIR')), 'Resources', 'app.asar')
+  )
+  if (failures.length) {
+    console.error(`\npty-spawn-selftest(source-only): ${failures.length} 项失败`)
+    process.exit(1)
+  }
+  console.log('\npty-spawn-selftest(source-only): ok')
+  process.exit(0)
+}
+
 if (process.platform === 'win32') {
   skip('win32 上 node-pty 用 conpty，本回归（spawn-helper 双 .unpacked）不适用')
 }
@@ -187,6 +329,8 @@ if (!fs.existsSync(`${asar}.unpacked/node_modules/node-pty/package.json`)) {
 
 note(`target: ${bin}`)
 note(`asar  : ${asar}`)
+
+checkHelperPathArithmetic(asar)
 
 const probeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mir-pty-selftest-'))
 const probePath = path.join(probeDir, 'probe.cjs')
