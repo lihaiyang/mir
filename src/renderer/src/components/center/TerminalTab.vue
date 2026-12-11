@@ -371,9 +371,6 @@ onBeforeUnmount(() => {
   -webkit-line-clamp: 3;
   overflow: hidden;
 }
-.terminal-failed-text.is-folded {
-  -webkit-line-clamp: 3;
-}
 .terminal-failed-text:not(.is-folded) {
   -webkit-line-clamp: unset;
   display: block;
