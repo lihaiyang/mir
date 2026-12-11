@@ -36,7 +36,62 @@ const SILENT_INNER_KEYWORD_RE =
 const BARE_SILENT_PLACEHOLDER_RE =
   /^(?:静默等待中|后台等待中|继续等待后台任务完成|保持静默|后台推进中|后台验收中|后台实现中)[。….]*$/
 
+const EXPLICIT_SILENT_MARKER_CORE_RE = /^(?:__)?silent(?:__)?$/i
+
+function isExplicitSilentMarkerLine(line: string): boolean {
+  let current = line.trim().replace(/[。.!！…]+$/, '').trim()
+  if (!current) return false
+
+  for (let i = 0; i < 4; i += 1) {
+    let unwrapped = current
+    if (
+      (unwrapped.startsWith('`') && unwrapped.endsWith('`') && unwrapped.length >= 2) ||
+      (unwrapped.startsWith('(') && unwrapped.endsWith(')') && unwrapped.length >= 2) ||
+      (unwrapped.startsWith('（') && unwrapped.endsWith('）') && unwrapped.length >= 2) ||
+      (unwrapped.startsWith('[') && unwrapped.endsWith(']') && unwrapped.length >= 2) ||
+      (unwrapped.startsWith('【') && unwrapped.endsWith('】') && unwrapped.length >= 2)
+    ) {
+      unwrapped = unwrapped.slice(1, -1).trim().replace(/[。.!！…]+$/, '').trim()
+    }
+    if (unwrapped === current) break
+    current = unwrapped
+    if (!current) return false
+  }
+
+  return EXPLICIT_SILENT_MARKER_CORE_RE.test(current)
+}
+
+/**
+ * 精确识别显式静默标记文本（如 `__SILENT__`、`silent`、`SILENT`、`(__SILENT__)`、`__SILENT__\n__SILENT__`）。
+ * 仅当文本至少包含一个非空行且所有非空行均为静默标记时返回 true；
+ * 包含 `silent` 的正常句子（如 `"the mode is silent now"`）绝不误杀。
+ */
+export function isExplicitSilentMarkerText(text: string): boolean {
+  const lines = text.split(/\r?\n/)
+  let hasNonEmpty = false
+  for (const line of lines) {
+    if (!line.trim()) continue
+    hasNonEmpty = true
+    if (!isExplicitSilentMarkerLine(line)) return false
+  }
+  return hasNonEmpty
+}
+
+/**
+ * 剥离文本中独立成行的显式静默标记（如 `__SILENT__`、`silent`），保留其余正常内容。
+ */
+export function stripExplicitSilentMarkerLines(text: string): string {
+  if (!text) return ''
+  const lines = text.split(/\r?\n/)
+  const kept = lines.filter((line) => !isExplicitSilentMarkerLine(line))
+  return kept
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
 export function isSilentBackgroundPlaceholderText(text: string): boolean {
+  if (isExplicitSilentMarkerText(text)) return true
   const trimmed = text.trim()
   if (!trimmed) return true
   if (trimmed.length > MAX_PLACEHOLDER_LENGTH) return false

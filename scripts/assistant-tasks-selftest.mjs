@@ -390,7 +390,11 @@ async function run() {
   const silentTurnMod = await import(
     pathToFileURL(bundle('src/shared/silentTurn.ts', 'silentTurn.mjs')).href
   )
-  const { isSilentBackgroundPlaceholderText } = silentTurnMod
+  const {
+    isSilentBackgroundPlaceholderText,
+    isExplicitSilentMarkerText,
+    stripExplicitSilentMarkerLines
+  } = silentTurnMod
 
   const silentPlaceholders = [
     '（后台继续等待增量热更新实现完成）',
@@ -482,6 +486,82 @@ async function run() {
         { calledTaskDispatch: false, replyText: reply }
       ) === false,
       `normal/question/multiline reply must not be muted: ${JSON.stringify(reply)}`
+    )
+  }
+
+  // 8.3.6 显式静默标记（__SILENT__ / silent）三层防御单测
+  const explicitSilentMarkers = [
+    '__SILENT__',
+    '__silent__',
+    'silent',
+    'SILENT',
+    '  `__SILENT__`  ',
+    '(__SILENT__)',
+    '（silent）。',
+    '[__SILENT__]',
+    '【SILENT】！',
+    '__SILENT__\n__SILENT__',
+    '\n  silent  \n  `__SILENT__`  \n'
+  ]
+  for (const marker of explicitSilentMarkers) {
+    assert(
+      isExplicitSilentMarkerText(marker) === true,
+      `expected explicit silent marker to be detected: ${JSON.stringify(marker)}`
+    )
+    assert(
+      isSilentBackgroundPlaceholderText(marker) === true,
+      `expected isSilentBackgroundPlaceholderText to catch explicit silent marker: ${JSON.stringify(marker)}`
+    )
+    assert(
+      stripExplicitSilentMarkerLines(marker) === '',
+      `expected stripExplicitSilentMarkerLines to empty marker: ${JSON.stringify(marker)}`
+    )
+  }
+
+  // 绝不误杀包含 silent 的正常句子，且能剥离夹带的独立 __SILENT__ 行
+  const nonExplicitSilentSamples = [
+    'the mode is silent now',
+    '静默模式已开启',
+    'This __SILENT__ token is only mentioned inline',
+    '请回复 silent 来确认'
+  ]
+  for (const sample of nonExplicitSilentSamples) {
+    assert(
+      isExplicitSilentMarkerText(sample) === false,
+      `normal sentence with silent must NOT be treated as explicit marker: ${JSON.stringify(sample)}`
+    )
+    assert(
+      isSilentBackgroundPlaceholderText(sample) === false,
+      `normal sentence with silent must NOT be treated as placeholder: ${JSON.stringify(sample)}`
+    )
+    assert(
+      stripExplicitSilentMarkerLines(sample) === sample,
+      `normal sentence must remain unchanged after stripExplicitSilentMarkerLines: ${JSON.stringify(sample)}`
+    )
+  }
+
+  assert(
+    stripExplicitSilentMarkerLines('第一行正文\n__SILENT__\n第二行正文\n  silent  ') ===
+      '第一行正文\n第二行正文',
+    'stripExplicitSilentMarkerLines should remove standalone marker lines and keep clean body'
+  )
+
+  // 验证 gateway.ts 在 schedule_trigger / hasRemoteInput=true 场景下仍会先剥离 __SILENT__ 并跳过 IM 发送，且三个 IM Bot 均有 sendText 守卫
+  const gatewaySrc = readFileSync(join(root, 'src/main/remote/gateway.ts'), 'utf8')
+  assert(
+    gatewaySrc.includes('stripExplicitSilentMarkerLines(reply)') &&
+      gatewaySrc.includes('if (!cleanedReply.trim())'),
+    'gateway.ts must strip explicit silent marker lines and skip IM send when empty (including schedule_trigger / hasRemoteInput=true)'
+  )
+  for (const botFile of [
+    'src/main/remote/qqBot.ts',
+    'src/main/remote/feishuBot.ts',
+    'src/main/remote/wechatClaw.ts'
+  ]) {
+    const botSrc = readFileSync(join(root, botFile), 'utf8')
+    assert(
+      botSrc.includes('if (isExplicitSilentMarkerText(text)) return'),
+      `${botFile} must guard sendText with isExplicitSilentMarkerText(text)`
     )
   }
 

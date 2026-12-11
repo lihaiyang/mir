@@ -12,6 +12,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import QRCode from 'qrcode'
 import type { WechatClawCredsInput, WechatClawStatusView, WechatPhase } from '../../shared/remote'
+import { isExplicitSilentMarkerText } from '../../shared/silentTurn'
 
 const DEFAULT_ILINK_BASE_URL = 'https://ilinkai.weixin.qq.com'
 const DEFAULT_BOT_TYPE = '3'
@@ -741,6 +742,7 @@ export class WechatClawService {
   }
 
   async sendText(text: string, targetPeer?: WechatPeer): Promise<void> {
+    if (isExplicitSilentMarkerText(text)) return
     const creds = this.creds
     if (!creds?.enabled || !creds.token) return
 

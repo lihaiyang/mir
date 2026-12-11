@@ -22,6 +22,7 @@ import type {
   FeishuOAuthResult,
   FeishuPhase
 } from '../../shared/remote'
+import { isExplicitSilentMarkerText } from '../../shared/silentTurn'
 
 const FEISHU_OPEN_BASE = 'https://open.feishu.cn'
 const LARK_OPEN_BASE = 'https://open.larksuite.com'
@@ -1324,6 +1325,7 @@ export class FeishuBotService {
   }
 
   async sendText(text: string, targetPeer?: FeishuPeer): Promise<void> {
+    if (isExplicitSilentMarkerText(text)) return
     const creds = this.creds
     if (!creds?.enabled || !creds.appId || !creds.appSecret) return
     const peer = targetPeer ?? this.lastPeer
