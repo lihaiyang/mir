@@ -178,16 +178,21 @@ export function createPtyProcess(id: string, cwd: string, shellPath?: string, se
     // undefined): the renderer clamps this string, and the old tail-first layout
     // put the root cause exactly where it got cut off.
     const e = err as NodeJS.ErrnoException
-    const helper = resolveNodePtyHelperPath(ptyModuleDir)
-    const helperStat = probePath(helper.helperPath)
+    // node-pty 整体加载失败时（getPty() 自己抛错）根本不存在「它会去 spawn 的 helper」
+    // 可言：ptyModuleDir 还是 '<not loaded>'，再跑一遍 helperPath 算术只会拼出
+    // /…/<not loaded>/prebuilds/… 这种假路径噪声，把真正的加载错误挤到后面。
+    const ptyLoaded = ptyModuleDir !== '<not loaded>'
+    const helper = ptyLoaded ? resolveNodePtyHelperPath(ptyModuleDir) : null
     const detail =
       `message=${e?.message ?? String(err)} ` +
-      `errno=${helperStat.errno} ` +
+      `errno=${helper ? probePath(helper.helperPath).errno : '-'} ` +
       `shell=${shell} cwd=${cwd} ` +
       `node-pty=${ptyLoadedFrom} ` +
-      `helperPath=${describePath(helper.helperPath)} ` +
-      `node-native-dir=${helper.nativeDir}` +
-      (helper.poisoned ? ' POISONED=1' : '') +
+      (helper
+        ? `helperPath=${describePath(helper.helperPath)} ` +
+          `node-native-dir=${helper.nativeDir}` +
+          (helper.poisoned ? ' POISONED=1' : '')
+        : 'node-pty-load=FAILED') +
       ` node-error(errno=${e?.errno ?? '-'},code=${e?.code ?? '-'})`
     console.error('[pty] spawn failed:', detail, err)
     throw new Error(`Failed to start terminal: ${detail}`)
