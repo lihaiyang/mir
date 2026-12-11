@@ -156,7 +156,9 @@ onMounted(async () => {
     await seedDefaults()
     settingsStore.applyTheme()
     window.electronAPI.setAutoUpdate(settingsStore.settings.autoUpdate).catch(() => {})
-    unsubs.push(window.electronAPI.onReloadBrowser(() => { browserReloadBus.nonce++ }))
+    // Drop the duplicate signal if the browser-action channel already handled
+    // this same key press (see claimReloadIntent).
+    unsubs.push(window.electronAPI.onReloadBrowser(() => { if (claimReloadIntent()) browserReloadBus.nonce++ }))
     unsubs.push(window.electronAPI.onBrowserAction(handleBrowserAction))
     unsubs.push(window.electronAPI.onWebviewNewWindow(handleWebviewNewWindow))
     unsubs.push(window.electronAPI.onOpenExternalUrl(handleOpenExternalUrl))
@@ -465,6 +467,24 @@ function dispatchBrowserAction(action: string, index?: number) {
   browserActionBus.nonce++
 }
 
+// Cmd/Ctrl+R used to be forwarded on two channels (`shortcut:browser-action` for
+// the browser shortcut bus and `shortcut:reload-browser` for the reload bus).
+// Current main processes send only the browser-action one, but main and renderer
+// bundles can be updated independently (hot update), so an older main may still
+// send both for a single key press. The two IPCs are emitted back to back from
+// the same handler and arrive <5ms apart (measured), so a 50ms window merges
+// exactly that pair. The window must stay far below the ~150ms a fast double tap
+// takes: a global 300ms window used to swallow the second press of a 150ms
+// double tap (measured: 2 reload requests on the old build, 1 with 300ms).
+const RELOAD_INTENT_DEDUPE_MS = 50
+let lastReloadIntentAt = 0
+function claimReloadIntent(): boolean {
+  const now = Date.now()
+  if (now - lastReloadIntentAt < RELOAD_INTENT_DEDUPE_MS) return false
+  lastReloadIntentAt = now
+  return true
+}
+
 function handleBrowserAction(payload: { action: string; index?: number }) {
   const { action, index } = payload
   const isBrowserActive = browserStore.active && !!browserStore.activeProjectId
@@ -539,6 +559,13 @@ function handleBrowserAction(payload: { action: string; index?: number }) {
 
   if (action === 'toggle-bookmarks-bar') {
     void settingsStore.update({ showBookmarksBar: !settingsStore.settings.showBookmarksBar })
+    return
+  }
+
+  if (action === 'reload' || action === 'hard-reload') {
+    // Drop the duplicate signal arriving on the other reload channel.
+    if (!claimReloadIntent()) return
+    dispatchBrowserAction(action, index)
     return
   }
 

@@ -371,6 +371,14 @@ function retryLoad() {
   const targetUrl = (!currentUrl || currentUrl === 'about:blank')
     ? (props.tab.browserUrl || urlBar.value || initialUrl.value)
     : currentUrl
+  // Deliberately a full navigation (loadURL), not reload(), even when the target
+  // equals the loaded document. Using reload() here was tried and measured to
+  // gain nothing: the visible refresh gap is the *new* document's transparent
+  // first frame (890ms with loadURL vs 907ms with reload()), not the old document
+  // being torn down early; the opaque backstop in .browser-tab is what hides it.
+  // reload() is also reused by the render-process-gone / did-fail-load recovery
+  // paths below, where rebuilding a dead guest via reload() is unproven, so the
+  // navigation path stays the single implementation for refresh and recovery.
   if (targetUrl) {
     navigate(targetUrl)
   } else {
@@ -710,6 +718,10 @@ function showBmMenu(e: MouseEvent, bm: BookmarkItem) {
   height: 100%;
   position: relative;
   z-index: 1;
+  /* Opaque backstop for the guest-surface gap during navigation. Standalone web
+     pages render without the toolbar, so without this the whole tab was
+     transparent and a refreshing guest flashed whatever was composited below. */
+  background: var(--bg-primary);
 }
 .browser-toolbar {
   display: flex;

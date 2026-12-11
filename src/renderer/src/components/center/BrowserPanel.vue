@@ -3001,6 +3001,11 @@ onUnmounted(() => {
   visibility: visible;
   pointer-events: auto;
   z-index: 2;
+  /* Same class of gap as the standalone slot below: while the active tab's
+     guest is between documents, its surface is empty and the hidden sibling
+     slots used to show through. Paint-only property — never changes webview
+     geometry. */
+  background: var(--bg-primary);
 }
 .bp-webview-slot.hidden {
   visibility: hidden;
