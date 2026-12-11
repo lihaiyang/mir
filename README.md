@@ -211,10 +211,13 @@ npm run harness:steer-selftest  # MIR Harness 执行中插话（Steer）与中�
 npm run assistant:selftest      # Mir 助理持久化任务账本、DAG 依赖与调度自测
 npm run acp:selftest            # ACP Client 协议客户端自测
 npm run userscripts:selftest    # 油猴脚本解析、@match 匹配与备份/恢复自测
+npm run status-badge:selftest   # 状态徽章「进行中 / 空闲」区分度（3 档 × 20 主题，ΔE/对比度/ΔL*）
+npm run selftest                # 离线自测总闸：doc-preview + markdown-ref + userscripts + assistant + status-badge
 npm run i18n:check              # 中英文语言包 key 一致性校验
 ```
 
 > 运行 `harness:*` 或 `acp:selftest` 前，如修改了主进程或 Agent 代码，请先执行一次 `npm run build` 更新 `out/` 产物。
+> `npm run selftest` 只链那些**纯 Node、零外部依赖**的离线自测；需要 `out/` 产物或网络的（`harness:*` / `acp:selftest` / `mcp-probe:selftest`）单独跑。
 
 ---
 

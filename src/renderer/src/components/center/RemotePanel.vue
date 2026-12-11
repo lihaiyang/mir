@@ -1966,7 +1966,17 @@ onUnmounted(() => {
   gap: 2px;
 }
 
-/* ---- bar 档：整行左侧 3px 语义色竖条（--status-color 由行级 :style 提供）---- */
+/* ---- bar 档：整行左侧 3px 语义色竖条 ---- */
+/*
+ * 竖条颜色用 `--status-bar`（行级 :style 由 taskStatusColorVars /
+ * agentRunStateColorVars / scheduleBadgeColorVars 一起写，见 STATUS_TONE_BAR_VAR）：
+ * 「进行中」= --text-accent（对行底对比 7.17–8.05、ΔE 49–61），
+ * 「空闲」= --border-strong（中性发丝线，不再给每个空闲行排一条彩色条）。
+ * 两者的 ΔE 从改前的 17.47–26.02 提到 33.03–48.52（最小值在 mist/dark，
+ * 此前备注写的 33.87 是 verdigris/dark 那一行，属误引）、ΔL* 32.69–45.04。
+ * 竖条宽度恒为 3px（空闲档用 --border-strong 而不是 transparent 占位），
+ * 切换状态时行内容不会左右位移。
+ */
 .ss-mode-bar .session-item::before {
   content: '';
   position: absolute;
@@ -1975,7 +1985,7 @@ onUnmounted(() => {
   bottom: 0;
   width: 3px;
   border-radius: 6px 0 0 6px;
-  background: var(--status-color, transparent);
+  background: var(--status-bar, var(--status-color, transparent));
   pointer-events: none;
 }
 
@@ -2699,8 +2709,20 @@ onUnmounted(() => {
     display: none;
   }
 
-  .session-item-top:has(.task-stage-tag) .sb {
-    min-width: 0;
+  /*
+   * 必须写 `:deep(.sb)`：`.sb` 是子组件 StatusBadge 的根元素，带的是**徽章自己的**
+   * scope id。裸写 `.sb` 会被编译成 `.sb[data-v-…]`（RemotePanel 的 scope id），
+   * 与徽章根元素的 scope id 不同 → **永不命中**，`min-width: 22px` 一直生效。
+   * 实测任务行胶囊档徽章恒为 22px（应是内容宽 18px = 8px 圆点 + 2×5px 内边距），
+   * 白白多占 4px。`:deep()` 编译成 `[data-v-…] .sb`（不带 scope 属性），才能命中。
+   *
+   * 下限用 `min-content` 而不是 `0`：胶囊档 min-content 正好 = 18px（圆点 + 内边距），
+   * 该省掉的 4px 省掉；dotText / bar 档 min-content 仍 = 圆点 + 图标（27 / 23px），
+   * 极端挤压时也不会把图标裁掉 —— 换成 `0` 会让这两档被 flex 压到 14 / 11px
+   * （headless 实测）把图标整个裁没，那是新的回归。
+   */
+  .session-item-top:has(.task-stage-tag) :deep(.sb) {
+    min-width: min-content;
   }
 }
 </style>
