@@ -281,7 +281,8 @@
     "copy": "复制",
     "paste": "粘贴",
     "clear": "清屏",
-    "previousSession": "上次会话"
+    "previousSession": "上次会话",
+    "createFailed": "终端启动失败：{message}"
   },
   "fileTree": {
     "showHidden": "显示隐藏文件",

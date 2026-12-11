@@ -281,7 +281,8 @@
     "copy": "Copy",
     "paste": "Paste",
     "clear": "Clear",
-    "previousSession": "Previous session"
+    "previousSession": "Previous session",
+    "createFailed": "Terminal failed to start: {message}"
   },
   "fileTree": {
     "showHidden": "Show hidden files",
