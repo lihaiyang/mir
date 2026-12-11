@@ -10,7 +10,7 @@
  *   3. `--status-border` 生成了却零消费：胶囊连描边边界都没有；
  *   4. 唯一差异是 10px 图标，还被 `sb-breath`（opacity 1→0.45）压到 2.07–2.58。
  *
- * 本脚本把修复后的判据钉成断言：**3 档 × 20 主题 = 60 格**，每格 5 项：
+ * 本脚本把修复后的判据钉成断言：**3 档 × 22 主题 = 66 格**，每格 5 项：
  *   A. 主信号 ΔE(CIEDE2000) ≥ 12 —— 含行 hover（`--bg-hover`）与选中行
  *      （`--accent-soft` over `--bg-secondary`）两种工况；
  *   B. 文字 WCAG 对比度 ≥ 4.5:1（压在块上就按块算，压在行底上就按行底算）；
@@ -18,7 +18,7 @@
  *   D. 灰度 ΔL* ≥ 10，或存在独立的形状 / 墨量差异（实心圆 vs 空心环等）；
  *   E. reduced-motion（关掉全部动画）后仍有 ≥ 2 条独立静态线索。
  *
- * 数据来源全部是**仓库真实源文件**：`themes.css` 的 20 个主题块、`StatusBadge.vue`
+ * 数据来源全部是**仓库真实源文件**：`themes.css` 的 22 个主题块、`StatusBadge.vue`
  * 的 CSS/脚本/模板、`statusColors.ts` 的 tone→变量映射、`RemotePanel.vue` 的竖条规则。
  *
  * ── 数值层怎么算（2026-12 返工：从「手写常量」改成「解析真实声明后求值」）──────
@@ -403,7 +403,7 @@ function readCssBlocks(css) {
   return out
 }
 
-/** `:root` 默认值（themes.css 的 20 个块只覆盖部分 token） */
+/** `:root` 默认值（themes.css 的 22 个块只覆盖部分 token） */
 function loadRootTokens() {
   const css = readFileSync(MAIN_CSS, 'utf8')
   const block = readCssBlocks(css).find((b) => b.selector.includes(':root'))
@@ -411,7 +411,7 @@ function loadRootTokens() {
   return parseDecls(block.body)
 }
 
-/** 20 个主题块：`[data-theme-preset='x'][data-theme='dark'|'light']` */
+/** 22 个主题块：`[data-theme-preset='x'][data-theme='dark'|'light']` */
 function loadThemes(rootTokens) {
   const css = readFileSync(THEMES_CSS, 'utf8')
   const re = /\[data-theme-preset='([^']+)'\]\[data-theme='([^']+)'\]\s*\{([\s\S]*?)\n\}/g
@@ -420,8 +420,8 @@ function loadThemes(rootTokens) {
   while ((m = re.exec(css))) {
     themes.push({ preset: m[1], variant: m[2], tokens: { ...rootTokens, ...parseDecls(m[3]) } })
   }
-  if (themes.length !== 20) {
-    throw new Error(`themes.css 应解析出 20 个主题块，实际 ${themes.length} 个`)
+  if (themes.length !== 22) {
+    throw new Error(`themes.css 应解析出 22 个主题块，实际 ${themes.length} 个`)
   }
   return themes
 }
@@ -1173,7 +1173,7 @@ function main() {
   }
 
   const wide = (s, n) => String(s).padEnd(n)
-  console.log('状态徽章「进行中 vs 空闲」区分度矩阵（3 档 × 20 主题 = 60 格）')
+  console.log(`状态徽章「进行中 vs 空闲」区分度矩阵（${MODES.length} 档 × ${themes.length} 主题 = ${rows.length} 格）`)
   console.log(
     'ΔE = CIEDE2000（主信号，含 hover / 选中行工况取最差）；文字 = WCAG 最差；图形 = 非文本对比最差；ΔL* = 灰度差'
   )
@@ -1253,7 +1253,7 @@ function main() {
     console.error(`\nstatus-badge:selftest 失败：${bad}/${total} 项不达标`)
     process.exit(1)
   }
-  console.log(`\nstatus-badge:selftest 通过：${total} 项全部达标（60 格 × 5 项 + ${structure.length} 项结构断言）`)
+  console.log(`\nstatus-badge:selftest 通过：${total} 项全部达标（${rows.length} 格 × 5 项 + ${structure.length} 项结构断言）`)
 }
 
 /** 结构断言阶段没有主题上下文：百分比解析只需要本地自定义属性表 */

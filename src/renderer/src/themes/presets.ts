@@ -18,6 +18,7 @@ export type ThemeFamilyId =
   | 'bronze'
   | 'pine'
   | 'verdigris'
+  | 'porcelain'
 
 /** Preset ids that older builds persisted in mir-state.json. */
 export type LegacyThemePresetId =
@@ -181,7 +182,7 @@ function variant(base: ThemeBase, s: ThemeVariantSpec): ThemePalette {
 }
 
 /**
- * 10 families x {dark, light}. Colours come from the design hand-off; the full
+ * 11 families x {dark, light}. Colours come from the design hand-off; the full
  * 34-token palette per variant lives in `assets/themes.css`.
  */
 export const THEME_FAMILIES: ThemeFamily[] = [
@@ -585,6 +586,46 @@ export const THEME_FAMILIES: ThemeFamily[] = [
       }),
     }
   },
+  {
+    id: 'porcelain',
+    nameKey: 'settings.themes.porcelain.name',
+    altKey: 'settings.themes.porcelain.alt',
+    descKey: 'settings.themes.porcelain.desc',
+    variants: {
+      dark: variant('dark', {
+        bgPrimary: '#17191d',
+        bgSecondary: '#1d2025',
+        bgSunken: '#131518',
+        bgHover: '#2f333a',
+        border: 'rgba(244, 246, 249, 0.07)',
+        textPrimary: '#d2d5da',
+        textSecondary: '#9aa0a9',
+        textFaint: '#848a93',
+        accent: '#4a55d0',
+        accentText: '#a3adf4',
+        success: '#4fbb8b',
+        warning: '#c9a04a',
+        danger: '#e68276',
+        violet: '#bb92e8',
+      }),
+      light: variant('light', {
+        bgPrimary: '#ffffff',
+        bgSecondary: '#f7f7f8',
+        bgSunken: '#ffffff',
+        bgHover: '#f0f0f2',
+        border: 'rgba(16, 18, 22, 0.07)',
+        textPrimary: '#22252b',
+        textSecondary: '#4e525a',
+        textFaint: '#6b7079',
+        accent: '#4a55d0',
+        accentText: '#2f3fc8',
+        success: '#176b49',
+        warning: '#77580f',
+        danger: '#b4342a',
+        violet: '#7a3cbf',
+      }),
+    }
+  },
 ]
 
 /** Family used when nothing (or something unknown) is stored. */
@@ -607,7 +648,7 @@ export const LEGACY_THEME_PRESET_MAP: Record<
 }
 
 /**
- * Ids a plugin must not claim: the 10 families plus the 6 legacy ids (which
+ * Ids a plugin must not claim: the 11 families plus the 6 legacy ids (which
  * still resolve, so letting a plugin shadow them would hijack old state).
  */
 export const BUILTIN_THEME_IDS = new Set<string>([
@@ -669,7 +710,7 @@ export function familyPreset(family: ThemeFamily, base: ThemeBase): ThemePreset 
   }
 }
 
-/** All 20 builtin variants (used to pre-define Monaco themes). */
+/** All 22 builtin variants (used to pre-define Monaco themes). */
 export function listBuiltinThemePresets(): ThemePreset[] {
   const out: ThemePreset[] = []
   for (const family of THEME_FAMILIES) {
