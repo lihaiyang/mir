@@ -100,13 +100,22 @@ export function getHotRuntimeInfo(): HotRuntimeInfo {
 /**
  * 构造 app.asar/node_modules（及 app.asar.unpacked/node_modules）的 NODE_PATH 列表，
  * 供热更新主进程与 ELECTRON_RUN_AS_NODE=1 子进程无缝 require 外壳依赖。
+ *
+ * 顺序很重要：app.asar/node_modules 必须在首位。Electron 的 asar 层会自动把
+ * `unpacked: true` 的文件（node-pty / quickjs-wasi…）重定向到 app.asar.unpacked，
+ * 依赖解析不受影响；反之若把 app.asar.unpacked/node_modules 提前，
+ * `require('node-pty')` 会命中磁盘上真实的 unpacked 副本，其 __dirname 已在
+ * ...app.asar.unpacked 内，node-pty 自己再做一次
+ * `helperPath.replace('app.asar','app.asar.unpacked')` 就变成
+ * app.asar.unpacked.unpacked/... → spawn-helper ENOENT → 所有 pty:create 都
+ * 报误导性的 "posix_spawnp failed."。
  */
 export function getShellNodePaths(): string[] {
   const appPath = app.getAppPath()
   const paths: string[] = [path.join(appPath, 'node_modules')]
   if (appPath.endsWith('app.asar')) {
     const unpacked = path.join(`${appPath}.unpacked`, 'node_modules')
-    if (fs.existsSync(unpacked)) paths.unshift(unpacked)
+    if (fs.existsSync(unpacked)) paths.push(unpacked)
   }
   return paths
 }
