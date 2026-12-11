@@ -41,12 +41,8 @@
           <path d="M12 3.2c.55 4.2 3.1 6.75 7.3 7.3-4.2.55-6.75 3.1-7.3 7.3-.55-4.2-3.1-6.75-7.3-7.3 4.2-.55 6.75-3.1 7.3-7.3Z" />
           <path d="M18.6 16.4v2.6M17.3 17.7h2.6" stroke-width="1.5" />
         </svg>
-        <span class="remote-dot" :class="remoteDotClass" />
       </span>
-      <div class="remote-meta">
-        <span class="remote-name">Mir</span>
-        <span class="remote-sub">{{ remoteSubtitle }}</span>
-      </div>
+      <span class="remote-name">Mir</span>
       <button
         class="left-remote-action"
         :class="{ active: projectStore.activeProjectId === MIR_WORKSPACE_PROJECT_ID }"
@@ -85,10 +81,8 @@
         <span class="left-global-icon">
           <Icon :name="gv.icon" :size="16" />
         </span>
-        <div class="left-global-meta">
-          <span class="left-global-name">{{ gv.label }}</span>
-          <span v-if="gv.subtitle" class="left-global-sub">{{ gv.subtitle }}</span>
-        </div>
+        <span class="left-global-name">{{ gv.label }}</span>
+        <span class="left-global-sub" :title="gv.subtitle">{{ gv.subtitle }}</span>
         <span
           v-if="gv.badge"
           class="left-global-badge"
@@ -136,7 +130,7 @@
         @dragend="dragEnd"
       >
         <span class="item-icon">
-          <Icon :name="itemIcon(row.item)" :size="18" />
+          <Icon :name="itemIcon(row.item)" :size="16" />
         </span>
         <span
           v-if="!editing || editingId !== row.item.orderKey"
@@ -187,7 +181,7 @@
 
     <div class="left-footer">
       <button class="left-settings-btn" type="button" :title="$t('common.settings')" @click="openSettings()" :aria-label="$t('common.settings')">
-        <Icon name="settings" :size="16" />
+        <span class="left-settings-icon"><Icon name="settings" :size="16" /></span>
         <span class="left-settings-label">{{ $t('common.settings') }}</span>
       </button>
       <button
@@ -310,29 +304,6 @@ const remoteStore = useRemoteStore()
 const acpStore = useAcpStore()
 const settingsStore = useSettingsStore()
 const { show: showMenu } = useContextMenu()
-
-const remoteDotClass = computed(() => {
-  const s = remoteStore.qqStatus
-  const w = remoteStore.webStatus
-  if ((s.loggedIn && s.ready) || w.running) return 'is-online'
-  if (s.login.phase === 'waiting' || s.loggedIn || w.phase === 'starting') return 'is-pending'
-  return 'is-idle'
-})
-
-const remoteSubtitle = computed(() => {
-  if (remoteStore.opening) return '正在打开远程会话…'
-  const s = remoteStore.qqStatus
-  const w = remoteStore.webStatus
-  if (w.running && s.loggedIn && s.ready) return 'Web 隧道 + QQ 在线'
-  if (w.running) return w.publicUrl ? 'Web 公网隧道在线' : 'Web 局域网在线'
-  if (s.loggedIn && s.ready) {
-    const agent = s.activeAgentId || 'mir-harness'
-    return remoteStore.sessionId ? `${agent} · QQ 实时同步` : `${agent} · 点击开启会话`
-  }
-  if (s.login.phase === 'waiting') return '等待手机 QQ 扫码…'
-  if (s.loggedIn) return '正在连接 QQ 网关…'
-  return '未开启 · 点击扫码连接'
-})
 
 const remoteTooltip = computed(() => {
   const s = remoteStore.qqStatus
@@ -1247,7 +1218,7 @@ function cancelEdit() { editing.value = false }
   position: relative;
   display: flex;
   align-items: center;
-  padding: 4px 10px;
+  padding: 5px 10px;
   cursor: pointer;
   border-radius: var(--radius-sm);
   margin: 2px 8px;
@@ -1261,7 +1232,6 @@ function cancelEdit() { editing.value = false }
 .left-item.active {
   background: var(--bg-active);
   color: var(--text-primary);
-  font-weight: 500;
 }
 .left-item.active::after {
   content: '';
@@ -1301,7 +1271,7 @@ function cancelEdit() { editing.value = false }
 .left-item.section-start {
   margin-top: 5px;
   border-top: 1px solid var(--border-subtle);
-  padding-top: 4px;
+  padding-top: 5px;
 }
 
 /* Pin & quick-agent toggles. Always in the DOM (only opacity changes) so revealing
@@ -1339,6 +1309,7 @@ function cancelEdit() { editing.value = false }
   align-items: center;
   justify-content: center;
   width: 20px;
+  height: 20px;
   color: var(--text-faint);
   flex-shrink: 0;
 }
@@ -1347,17 +1318,23 @@ function cancelEdit() { editing.value = false }
 .item-name {
   flex: 0 1 auto;
   min-width: 40px;
-  font-size: var(--text-md);
-  line-height: var(--leading-md);
+  font-family: var(--font-ui);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
   font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.left-item.active .item-name {
+  font-weight: 600;
+}
 .item-name-input {
   flex: 1 1 auto;
   min-width: 0;
-  font-size: var(--text-md);
+  font-family: var(--font-ui);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
   padding: 2px 6px;
   background: var(--bg-tertiary);
   border: 1px solid var(--accent);
@@ -1370,6 +1347,7 @@ function cancelEdit() { editing.value = false }
   margin-left: 2px;
   font-size: var(--text-xs);
   line-height: var(--leading-xs);
+  font-weight: 400;
   color: var(--text-faint);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1511,9 +1489,10 @@ function cancelEdit() { editing.value = false }
   flex-shrink: 0;
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin: 4px 8px 4px;
-  padding: 5px 8px;
+  gap: 9px;
+  margin: 2px 8px;
+  padding: 5px 10px;
+  min-height: 32px;
   border-radius: var(--radius-sm);
   background: var(--bg-surface, rgba(255, 255, 255, 0.02));
   border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.07));
@@ -1545,47 +1524,20 @@ function cancelEdit() { editing.value = false }
 .mir-avatar {
   display: block;
 }
-.remote-dot {
-  position: absolute;
-  right: -1px;
-  bottom: -1px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  border: 1.5px solid var(--bg-secondary, #14171f);
-  background: var(--text-faint, #6b7280);
-  pointer-events: none;
-}
-.remote-dot.is-online {
-  background: var(--text-success);
-  box-shadow: 0 0 0 1.5px var(--success-soft);
-}
-.remote-dot.is-pending {
-  background: var(--text-warning);
-}
-.remote-meta {
+.remote-name {
   flex: 1;
   min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-.remote-name {
-  font-size: var(--text-xs);
-  font-weight: 600;
-  line-height: 1.3;
+  font-family: var(--font-ui);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  line-height: var(--leading-sm);
   color: var(--text-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.remote-sub {
-  font-size: 10px;
-  line-height: 1.3;
-  color: var(--text-secondary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.left-remote-wrap.active .remote-name {
+  font-weight: 600;
 }
 .left-remote-action {
   position: relative;
@@ -1625,7 +1577,7 @@ function cancelEdit() { editing.value = false }
   border-radius: 999px;
   background: var(--accent);
   color: #fff;
-  font-size: 9px;
+  font-size: var(--text-3xs);
   font-weight: 600;
   line-height: 13px;
   text-align: center;
@@ -1651,19 +1603,21 @@ function cancelEdit() { editing.value = false }
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  margin: 0 8px 6px;
+  margin-bottom: 2px;
 }
 .left-global-item {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 5px 8px;
+  gap: 9px;
+  margin: 2px 8px;
+  padding: 5px 10px;
+  min-height: 32px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.07));
   background: var(--bg-surface, rgba(255, 255, 255, 0.02));
   color: var(--text-primary);
   cursor: pointer;
+  overflow: hidden;
   transition: background var(--transition-fast) ease, border-color var(--transition-fast) ease;
 }
 .left-global-item:hover {
@@ -1685,25 +1639,28 @@ function cancelEdit() { editing.value = false }
 .left-global-item.active .left-global-icon {
   color: var(--accent-strong);
 }
-.left-global-meta {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
 .left-global-name {
-  font-size: var(--text-xs);
-  font-weight: 600;
-  line-height: 1.3;
+  flex: 0 1 auto;
+  min-width: 0;
+  font-family: var(--font-ui);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  line-height: var(--leading-sm);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.left-global-item.active .left-global-name {
+  font-weight: 600;
+}
 .left-global-sub {
-  font-size: 10px;
-  line-height: 1.3;
-  color: var(--text-secondary);
+  flex: 1 1 0;
+  min-width: 0;
+  margin-left: 2px;
+  font-size: var(--text-xs);
+  font-weight: 400;
+  line-height: var(--leading-xs);
+  color: var(--text-faint);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1760,15 +1717,27 @@ function cancelEdit() { editing.value = false }
 .left-settings-btn {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   flex: 1;
   min-width: 0;
-  padding: 7px 10px;
+  min-height: 32px;
+  padding: 5px 10px;
   border-radius: var(--radius-md);
   color: var(--text-secondary);
+  font-family: var(--font-ui);
   font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  font-weight: 500;
   cursor: pointer;
   transition: background var(--transition-fast) ease, color var(--transition-fast) ease;
+}
+.left-settings-icon {
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
 }
 .left-settings-label {
   overflow: hidden;
@@ -1793,7 +1762,7 @@ function cancelEdit() { editing.value = false }
   background: transparent;
   color: var(--text-faint);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--text-2xs);
   line-height: 1;
   cursor: pointer;
   overflow: hidden;
