@@ -179,6 +179,11 @@
         "name": "Verdigris",
         "alt": "青灰",
         "desc": "Blue-green grey canvas with a bronze accent, cooler in the light variant"
+      },
+      "porcelain": {
+        "name": "Porcelain",
+        "alt": "瓷白",
+        "desc": "Pure white canvas and editor well, near-white grey steps layered by hairline borders, 15:1 body text with an indigo accent"
       }
     },
     "uiFontSize": "UI Font Size",
