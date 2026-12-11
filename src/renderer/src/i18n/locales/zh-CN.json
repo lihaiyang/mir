@@ -1234,9 +1234,9 @@
         "apiKey": "API Key",
         "apiKeyHint": "只保存在本机配置文件里，不会上传；界面默认打码。",
         "defaultModel": "默认模型",
-        "defaultModelHint": "新会话默认使用这一条；下拉选项来自左侧模型列表。",
+        "defaultModelHint": "新会话默认使用这一条；选项来自下方模型列表。",
         "listSection": "模型列表",
-        "listHint": "左侧选中一条，右侧编辑它的参数。",
+        "listHint": "点开一条条目就地编辑它的参数；同一时刻只展开一条。",
         "fetch": "从接口拉取",
         "fetching": "拉取中…",
         "fetchHint": "按当前接口地址与密钥请求模型列表",
@@ -1249,7 +1249,6 @@
         "empty": "还没有模型，先新增一条或从接口拉取。",
         "detailSection": "模型参数",
         "detailHint": "只影响选中的这一条模型。",
-        "detailEmpty": "从左侧选择一个模型查看参数。",
         "id": "模型 ID",
         "idHint": "传给接口的 model 字段；改名时默认模型会一起更新。",
         "idPlaceholder": "deepseek-chat",
@@ -1303,7 +1302,7 @@
         }
       },
       "mcp": {
-        "subtitle": "左侧选中服务，右侧配置启动命令、参数与环境变量，随时探测可用性与工具数。",
+        "subtitle": "点开服务就地配置启动命令、参数与环境变量，随时探测可用性与工具数。",
         "savedHint": "已保存。新开的会话会注入启用中的 stdio 服务。",
         "listSection": "MCP 服务",
         "listHint": "开关即时生效；字段改动需要保存。",
@@ -1316,7 +1315,6 @@
         "probeOk": "{count} 个工具",
         "detailSection": "服务详情",
         "detailHint": "只影响当前选中的服务。",
-        "detailEmpty": "从左侧选择一个服务查看详情。",
         "name": "服务名称",
         "nameHint": "留空则用启动命令作为名称。",
         "namePlaceholder": "filesystem",
@@ -1354,7 +1352,8 @@
         "importSkipped": "已跳过 {names}：暂不支持 url / sse 形态，仅导入 stdio",
         "importInvalidJson": "JSON 解析失败：{error}",
         "importInvalidShape": "没有找到 mcpServers 字段，或格式不是对象",
-        "unsaved": "MCP 配置有未保存的改动"
+        "unsaved": "MCP 配置有未保存的改动",
+        "summaryDisabled": "已停用"
       },
       "agents": {
         "generalSection": "全局权限与行为",
@@ -1380,7 +1379,7 @@
         "refresh": "刷新状态",
         "addAgent": "新增智能体",
         "listSection": "智能体",
-        "listHint": "左侧选中一个，右侧编辑它的启动参数。",
+        "listHint": "点开条目就地编辑启动命令、参数与环境变量；同一时刻只展开一个。",
         "empty": "还没有配置智能体。",
         "registryShow": "浏览注册表",
         "registryHide": "收起注册表",
@@ -1392,7 +1391,6 @@
         "registryAdded": "已添加",
         "detailSection": "智能体详情",
         "detailHint": "只影响当前选中的智能体。",
-        "detailEmpty": "从左侧选择一个智能体查看详情。",
         "runtime": "运行状态",
         "runtimeHint": "进程状态与关联会话数，只读。",
         "name": "显示名称",
@@ -1419,7 +1417,8 @@
           "error": "异常",
           "closed": "已关闭"
         },
-        "unsaved": "智能体配置有未保存的改动"
+        "unsaved": "智能体配置有未保存的改动",
+        "summaryDisabled": "已停用"
       }
     },
       "groups": {

@@ -3,7 +3,7 @@
     :title="t('settingsV2.nav.aiAgents')"
     :subtitle="t('settingsV2.ai.agents.subtitle')"
     :breadcrumbs="breadcrumbs"
-    width="wide"
+    width="standard"
     :compact="compact"
     setting-id="ai.agents"
   >
@@ -28,31 +28,41 @@
     <div v-if="errorMsg" class="ag-error">{{ errorMsg }}</div>
     <div v-if="saved" class="ag-success">{{ t('settingsV2.ai.agents.savedHint') }}</div>
 
-    <div class="ag-md">
-      <!-- 左：Agent 列表 ------------------------------------------------------ -->
-      <SettingSection
-        setting-id="ai.agents.list"
-        :title="t('settingsV2.ai.agents.listSection')"
-        :subtitle="t('settingsV2.ai.agents.listHint')"
-      >
-        <template #actions>
-          <button class="ag-btn ag-btn-sm" type="button" @click="toggleRegistry">
-            {{ showRegistry ? t('settingsV2.ai.agents.registryHide') : t('settingsV2.ai.agents.registryShow') }}
-          </button>
-        </template>
+    <!-- 智能体（点条目就地展开编辑） -------------------------------------------- -->
+    <SettingSection
+      setting-id="ai.agents.list"
+      :title="t('settingsV2.ai.agents.listSection')"
+      :subtitle="t('settingsV2.ai.agents.listHint')"
+    >
+      <template #actions>
+        <button class="ag-btn ag-btn-sm" type="button" @click="toggleRegistry">
+          {{ showRegistry ? t('settingsV2.ai.agents.registryHide') : t('settingsV2.ai.agents.registryShow') }}
+        </button>
+      </template>
 
-        <div class="ag-list">
-          <div
-            v-for="agent in draft.agents"
-            :key="agent.id"
-            class="ag-list-item"
-            :class="{ 'is-active': agent.id === activeAgent?.id, 'is-disabled': agent.enabled === false }"
-            role="button"
-            tabindex="0"
-            @click="activeId = agent.id"
-            @keydown.enter="activeId = agent.id"
-            @keydown.space.prevent="activeId = agent.id"
-          >
+      <!-- 空列表态：给明确的新建 / 浏览注册表 CTA -->
+      <div v-if="draft.agents.length === 0" class="ag-empty-block">
+        <p class="ag-empty-text">{{ t('settingsV2.ai.agents.empty') }}</p>
+        <div class="ag-empty-actions">
+          <button class="ag-btn" type="button" @click="addAgent">
+            {{ t('settingsV2.ai.agents.addAgent') }}
+          </button>
+          <button class="ag-btn" type="button" @click="toggleRegistry">
+            {{ t('settingsV2.ai.agents.registryShow') }}
+          </button>
+        </div>
+      </div>
+
+      <div v-else class="ag-list">
+        <SettingAccordionItem
+          v-for="agent in draft.agents"
+          :key="agent.id"
+          :expanded="expandedId === agent.id"
+          :active="expandedId === agent.id"
+          :muted="agent.enabled === false"
+          @toggle="toggleAgentRow(agent)"
+        >
+          <template #summary>
             <span
               class="ag-dot"
               :class="`ag-dot--${agentStatusTone(runtimeStatus(agent.id))}`"
@@ -67,71 +77,34 @@
                 · {{ t('settingsV2.ai.agents.sessionCount', { count: acpStore.sessionsForAgent(agent.id).length }) }}
               </span>
             </span>
+            <span v-if="agent.enabled === false" class="ag-badge-muted">
+              {{ t('settingsV2.ai.agents.summaryDisabled') }}
+            </span>
             <SettingSwitch
               :model-value="agent.enabled !== false"
               :aria-label="t('settingsV2.ai.agents.enabled')"
               @click.stop
               @update:model-value="(value) => toggleAgent(agent, value)"
             />
-          </div>
-          <p v-if="draft.agents.length === 0" class="ag-empty">{{ t('settingsV2.ai.agents.empty') }}</p>
-        </div>
+          </template>
 
-        <!-- 内联注册表 -->
-        <div v-if="showRegistry" class="ag-registry">
-          <div class="ag-registry-head">
-            <input
-              v-model="registryQuery"
-              class="ag-input"
-              type="text"
-              :placeholder="t('settingsV2.ai.agents.registrySearch')"
-            />
-          </div>
-          <div v-if="registryLoading" class="ag-hint">{{ t('settingsV2.ai.agents.registryLoading') }}</div>
-          <div v-else-if="registryError" class="ag-error">{{ registryError }}</div>
-          <div v-else-if="filteredRegistry.length === 0" class="ag-hint">
-            {{ t('settingsV2.ai.agents.registryEmpty') }}
-          </div>
-          <div v-else class="ag-registry-list">
-            <div v-for="item in filteredRegistry" :key="item.id" class="ag-registry-row">
-              <span class="ag-registry-name" :title="item.description || item.name">{{ item.name }}</span>
-              <span v-if="item.installed" class="ag-badge">{{ t('settingsV2.ai.agents.registryInstalled') }}</span>
-              <span v-if="item.unavailableReason" class="ag-registry-unavailable">{{ item.unavailableReason }}</span>
-              <button
-                class="ag-btn ag-btn-sm"
-                type="button"
-                :disabled="Boolean(item.unavailableReason) || isRegistryAgentAdded(item)"
-                @click="addFromRegistry(item)"
-              >
-                {{ isRegistryAgentAdded(item) ? t('settingsV2.ai.agents.registryAdded') : t('settingsV2.ai.agents.registryAdd') }}
-              </button>
-            </div>
-          </div>
-        </div>
-      </SettingSection>
-
-      <!-- 右：单 Agent 详情 --------------------------------------------------- -->
-      <SettingSection
-        :title="t('settingsV2.ai.agents.detailSection')"
-        :subtitle="t('settingsV2.ai.agents.detailHint')"
-      >
-        <div v-if="!activeAgent" class="ag-empty">{{ t('settingsV2.ai.agents.detailEmpty') }}</div>
-        <template v-else>
+          <!-- 就地展开：原右列全部字段，一个不少 -->
           <SettingRow
             setting-id="ai.agents.runtime"
             :label="t('settingsV2.ai.agents.runtime')"
             :description="t('settingsV2.ai.agents.runtimeHint')"
+            hug
           >
             <div class="ag-runtime">
               <span
                 class="ag-dot"
-                :class="`ag-dot--${agentStatusTone(runtimeStatus(activeAgent.id))}`"
-                :style="agentStatusColorVars(runtimeStatus(activeAgent.id))"
+                :class="`ag-dot--${agentStatusTone(runtimeStatus(agent.id))}`"
+                :style="agentStatusColorVars(runtimeStatus(agent.id))"
               />
-              <span class="ag-runtime-text">{{ statusLabel(runtimeStatus(activeAgent.id)) }}</span>
-              <span v-if="runtimePid(activeAgent.id)" class="ag-meta">pid {{ runtimePid(activeAgent.id) }}</span>
+              <span class="ag-runtime-text">{{ statusLabel(runtimeStatus(agent.id)) }}</span>
+              <span v-if="runtimePid(agent.id)" class="ag-meta">pid {{ runtimePid(agent.id) }}</span>
               <span class="ag-meta">
-                {{ t('settingsV2.ai.agents.sessionCount', { count: acpStore.sessionsForAgent(activeAgent.id).length }) }}
+                {{ t('settingsV2.ai.agents.sessionCount', { count: acpStore.sessionsForAgent(agent.id).length }) }}
               </span>
             </div>
           </SettingRow>
@@ -141,19 +114,21 @@
             :label="t('settingsV2.ai.agents.name')"
             :description="t('settingsV2.ai.agents.nameHint')"
             vertical
+            :max-control-width="420"
           >
-            <input v-model="activeAgent.name" class="ag-input" type="text" :placeholder="activeAgent.id" />
+            <input v-model="agent.name" class="ag-input" type="text" :placeholder="agent.id" />
           </SettingRow>
 
           <SettingRow
             setting-id="ai.agents.enabled"
             :label="t('settingsV2.ai.agents.enabled')"
             :description="t('settingsV2.ai.agents.enabledHint')"
+            hug
           >
             <SettingSwitch
-              :model-value="activeAgent.enabled !== false"
+              :model-value="agent.enabled !== false"
               :aria-label="t('settingsV2.ai.agents.enabled')"
-              @update:model-value="(value) => toggleAgent(activeAgent, value)"
+              @update:model-value="(value) => toggleAgent(agent, value)"
             />
           </SettingRow>
 
@@ -164,7 +139,7 @@
             vertical
           >
             <input
-              v-model="activeAgent.command"
+              v-model="agent.command"
               class="ag-input ag-mono"
               type="text"
               spellcheck="false"
@@ -179,7 +154,7 @@
             vertical
           >
             <textarea
-              v-model="activeAgent.argsText"
+              v-model="agent.argsText"
               class="ag-input ag-textarea"
               rows="3"
               spellcheck="false"
@@ -194,7 +169,7 @@
             vertical
           >
             <textarea
-              v-model="activeAgent.envText"
+              v-model="agent.envText"
               class="ag-input ag-textarea"
               rows="3"
               spellcheck="false"
@@ -208,26 +183,59 @@
             :description="t('settingsV2.ai.agents.descriptionHint')"
             vertical
           >
-            <input v-model="activeAgent.description" class="ag-input" type="text" />
+            <input v-model="agent.description" class="ag-input" type="text" />
           </SettingRow>
 
           <SettingRow
             setting-id="ai.agents.remove"
             :label="t('settingsV2.ai.agents.remove')"
             :description="t('settingsV2.ai.agents.removeHint')"
+            hug
           >
             <button
               class="ag-btn ag-btn-sm"
-              :class="pendingRemoveId === activeAgent.id ? 'ag-btn-danger-solid' : 'ag-btn-danger'"
+              :class="pendingRemoveId === agent.id ? 'ag-btn-danger-solid' : 'ag-btn-danger'"
               type="button"
-              @click="removeAgent(activeAgent)"
+              @click="removeAgent(agent)"
             >
-              {{ pendingRemoveId === activeAgent.id ? t('settingsV2.ai.agents.removeConfirm') : t('common.remove') }}
+              {{ pendingRemoveId === agent.id ? t('settingsV2.ai.agents.removeConfirm') : t('common.remove') }}
             </button>
           </SettingRow>
-        </template>
-      </SettingSection>
-    </div>
+        </SettingAccordionItem>
+      </div>
+
+      <!-- 内联注册表 -->
+      <div v-if="showRegistry" class="ag-registry">
+        <div class="ag-registry-head">
+          <input
+            v-model="registryQuery"
+            class="ag-input"
+            type="text"
+            :placeholder="t('settingsV2.ai.agents.registrySearch')"
+          />
+        </div>
+        <div v-if="registryLoading" class="ag-hint">{{ t('settingsV2.ai.agents.registryLoading') }}</div>
+        <div v-else-if="registryError" class="ag-error">{{ registryError }}</div>
+        <div v-else-if="filteredRegistry.length === 0" class="ag-hint">
+          {{ t('settingsV2.ai.agents.registryEmpty') }}
+        </div>
+        <div v-else class="ag-registry-list">
+          <div v-for="item in filteredRegistry" :key="item.id" class="ag-registry-row">
+            <span class="ag-registry-name" :title="item.description || item.name">{{ item.name }}</span>
+            <span v-if="item.installed" class="ag-badge">{{ t('settingsV2.ai.agents.registryInstalled') }}</span>
+            <span v-if="item.unavailableReason" class="ag-registry-unavailable">{{ item.unavailableReason }}</span>
+            <button
+              class="ag-btn ag-btn-sm"
+              type="button"
+              :disabled="Boolean(item.unavailableReason) || isRegistryAgentAdded(item)"
+              @click="addFromRegistry(item)"
+            >
+              {{ isRegistryAgentAdded(item) ? t('settingsV2.ai.agents.registryAdded') : t('settingsV2.ai.agents.registryAdd') }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </SettingSection>
 
     <!-- 全局权限与行为（v0.3.64 的 ACP「General」子页，改动即时生效） -->
     <SettingSection
@@ -239,6 +247,8 @@
         setting-id="ai.agents.permissionMode"
         :label="t('settingsV2.ai.agents.permissionMode')"
         :description="t('settingsV2.ai.agents.permissionModeHint')"
+        vertical
+        :max-control-width="520"
       >
         <SettingSegmented
           :model-value="general.autoApprovePermissions"
@@ -343,6 +353,7 @@ import SettingSwitch from '../ui/SettingSwitch.vue'
 import SettingSegmented from '../ui/SettingSegmented.vue'
 import SettingStatusPill from '../ui/SettingStatusPill.vue'
 import SettingDirtyBar from '../ui/SettingDirtyBar.vue'
+import SettingAccordionItem from '../ui/SettingAccordionItem.vue'
 
 /** 草稿行：持久化配置 + textarea 友好的文本形态。 */
 interface AgentDraft extends AcpAgentConfig {
@@ -373,6 +384,13 @@ const saved = ref(false)
 const errorMsg = ref('')
 const refreshing = ref(false)
 const activeId = ref('')
+/**
+ * 就地展开的 agent id：`null` = 还没初始化，`''` = 用户主动全部收起。
+ *
+ * 单列 + accordion 后右侧详情面板不存在了，点哪一条就在它正下方展开编辑区，
+ * 同一时刻只展开一个；`activeId` 仍是「当前活跃条目」的唯一真源。
+ */
+const expandedId = ref<string | null>(null)
 const pendingRemoveId = ref<string | null>(null)
 
 const showRegistry = ref(false)
@@ -550,6 +568,25 @@ function seed(): void {
   if (!draft.value.agents.some((agent) => agent.id === activeId.value)) {
     activeId.value = draft.value.agents[0]?.id ?? ''
   }
+  // 首次初始化时默认展开当前项；展开项被删掉时回落到当前项；用户主动收起（''）不覆盖。
+  const expanded = expandedId.value
+  if (
+    expanded === null ||
+    (expanded !== '' && !draft.value.agents.some((agent) => agent.id === expanded))
+  ) {
+    expandedId.value = activeId.value
+  }
+}
+
+/** 点条目：展开并设为当前项；再点一次收起（同一时刻只展开一个）。 */
+function toggleAgentRow(agent: AgentDraft): void {
+  if (expandedId.value === agent.id) {
+    expandedId.value = ''
+    return
+  }
+  expandedId.value = agent.id
+  activeId.value = agent.id
+  pendingRemoveId.value = null
 }
 
 seed()
@@ -557,11 +594,6 @@ seed()
 const dirty = computed(
   () => agentSignature(toConfig(draft.value.agents)) !== seedSignature.value
 )
-
-const activeAgent = computed<AgentDraft | undefined>(() => {
-  const agents = draft.value.agents
-  return agents.find((agent) => agent.id === activeId.value) ?? agents[0]
-})
 
 /* ------------------------------- helpers -------------------------------- */
 
@@ -651,6 +683,7 @@ function addAgent(): void {
     enabled: true
   })
   activeId.value = id
+  expandedId.value = id
   pendingRemoveId.value = null
 }
 
@@ -680,6 +713,7 @@ function removeAgent(agent: AgentDraft): void {
   draft.value.agents = draft.value.agents.filter((item) => item.id !== agent.id)
   const next = draft.value.agents[Math.min(Math.max(index, 0), Math.max(0, draft.value.agents.length - 1))]
   activeId.value = next?.id ?? ''
+  expandedId.value = activeId.value
   void saveAgents()
 }
 
@@ -746,7 +780,32 @@ function addFromRegistry(agent: AcpRegistryAgent): void {
     enabled: true
   })
   activeId.value = id
+  expandedId.value = id
 }
+
+/* ------------------------- 深链高亮（搜索面板跳转） ---------------------- */
+
+/** 只存在于展开区里的锚点：命中时先展开当前条目。 */
+const BODY_ANCHORS = new Set([
+  'ai.agents.runtime',
+  'ai.agents.name',
+  'ai.agents.enabled',
+  'ai.agents.command',
+  'ai.agents.args',
+  'ai.agents.env',
+  'ai.agents.description',
+  'ai.agents.remove'
+])
+
+// `flush: 'sync'` + `immediate`：必须早于 `useSettingHighlight` 的 scrollIntoView。
+watch(
+  () => uiStore.settingsHighlightId,
+  (id) => {
+    if (!id || !BODY_ANCHORS.has(id)) return
+    if (!expandedId.value) expandedId.value = activeId.value || (draft.value.agents[0]?.id ?? '')
+  },
+  { flush: 'sync', immediate: true }
+)
 
 /* ------------------------------- runtime -------------------------------- */
 
@@ -786,19 +845,6 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.ag-md {
-  display: grid;
-  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
-  gap: 20px;
-  align-items: start;
-}
-
-@media (max-width: 980px) {
-  .ag-md {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
 .ag-input {
   width: 100%;
   min-width: 0;
@@ -887,40 +933,6 @@ onBeforeUnmount(() => {
 .ag-list {
   display: flex;
   flex-direction: column;
-}
-
-.ag-list-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-  padding: 9px 14px;
-  border-bottom: 1px solid var(--border-subtle);
-  text-align: left;
-  cursor: pointer;
-  transition: background var(--transition-fast) ease;
-}
-
-.ag-list-item:last-child {
-  border-bottom: none;
-}
-
-.ag-list-item:hover {
-  background: var(--bg-hover);
-}
-
-.ag-list-item.is-active {
-  background: var(--accent-soft);
-  box-shadow: inset 2px 0 0 var(--accent);
-}
-
-.ag-list-item.is-disabled .ag-list-main {
-  opacity: 0.55;
-}
-
-.ag-list-item:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
 }
 
 .ag-list-main {
@@ -1073,11 +1085,40 @@ onBeforeUnmount(() => {
   color: var(--text-faint);
 }
 
-.ag-empty {
-  padding: 18px 14px;
-  font-size: var(--text-xs);
-  color: var(--text-faint);
+/* 空列表态：给明确的新建 / 浏览注册表 CTA，而不是一行居中灰字 */
+.ag-empty-block {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 26px 16px;
   text-align: center;
+}
+
+.ag-empty-text {
+  max-width: 380px;
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  color: var(--text-faint);
+}
+
+.ag-empty-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+/* 摘要行的「已停用」轻量标签 */
+.ag-badge-muted {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-tertiary);
+  color: var(--text-faint);
+  font-size: var(--text-3xs);
+  font-weight: 600;
 }
 
 .ag-error {

@@ -3,7 +3,7 @@
     :title="t('settingsV2.nav.aiModels')"
     :subtitle="t('settingsV2.ai.models.subtitle')"
     :breadcrumbs="breadcrumbs"
-    width="wide"
+    width="standard"
     :compact="compact"
     setting-id="ai.models"
   >
@@ -76,276 +76,288 @@
         </SettingRow>
       </SettingSection>
 
-      <!-- Master / Detail ---------------------------------------------------- -->
-      <div class="ai-md">
-        <div class="ai-md-col">
-          <SettingSection :title="t('settingsV2.ai.models.endpointSection')">
+      <!-- 接口与默认模型 -------------------------------------------------------- -->
+      <SettingSection :title="t('settingsV2.ai.models.endpointSection')">
+        <SettingRow
+          setting-id="ai.models.apiBase"
+          :label="t('settingsV2.ai.models.apiBase')"
+          :description="t('settingsV2.ai.models.apiBaseHint')"
+          vertical
+        >
+          <input
+            ref="apiBaseInput"
+            v-model="draft.apiBase"
+            class="ai-input ai-mono"
+            type="text"
+            spellcheck="false"
+            :placeholder="t('settingsV2.ai.models.apiBasePlaceholder')"
+            @blur="onEndpointBlur"
+          />
+        </SettingRow>
+
+        <SettingRow
+          setting-id="ai.models.preset"
+          :label="t('settingsV2.ai.models.preset')"
+          :description="t('settingsV2.ai.models.presetHint')"
+          vertical
+        >
+          <div class="ai-chips">
+            <button
+              v-for="preset in PROVIDER_PRESETS"
+              :key="preset.id"
+              type="button"
+              class="ai-chip"
+              :class="{ 'is-active': activePresetId === preset.id }"
+              @click="applyPreset(preset)"
+            >
+              {{ t(preset.labelKey) }}
+            </button>
+            <button
+              v-if="activePreset?.consoleUrl"
+              type="button"
+              class="ai-link"
+              @click="openConsole(activePreset.consoleUrl)"
+            >
+              {{ t('settingsV2.ai.models.presetConsole') }}
+            </button>
+          </div>
+          <p v-if="activePreset?.hintKey" class="ai-hint">{{ t(activePreset.hintKey) }}</p>
+        </SettingRow>
+
+        <SettingRow
+          setting-id="ai.models.apiKey"
+          :label="t('settingsV2.ai.models.apiKey')"
+          :description="t('settingsV2.ai.models.apiKeyHint')"
+          vertical
+        >
+          <SettingSecretInput
+            v-model="draft.apiKey"
+            :placeholder="activePreset?.keyPlaceholder ?? 'sk-...'"
+            @blur="onEndpointBlur"
+          />
+        </SettingRow>
+
+        <SettingRow
+          setting-id="ai.models.defaultModel"
+          :label="t('settingsV2.ai.models.defaultModel')"
+          :description="t('settingsV2.ai.models.defaultModelHint')"
+          hug
+          :vertical="compact"
+        >
+          <select v-model="draft.model" class="ai-select">
+            <option v-for="option in selectOptions" :key="option.id" :value="option.id">
+              {{ option.label }}
+            </option>
+          </select>
+        </SettingRow>
+      </SettingSection>
+
+      <!-- 模型列表（点条目就地展开编辑） ----------------------------------------- -->
+      <SettingSection
+        setting-id="ai.models.list"
+        :title="t('settingsV2.ai.models.listSection')"
+        :subtitle="t('settingsV2.ai.models.listHint')"
+      >
+        <template #actions>
+          <button
+            class="ai-btn ai-btn-sm"
+            type="button"
+            :disabled="fetchingModels || loading || saving || !draft.apiBase.trim()"
+            :title="t('settingsV2.ai.models.fetchHint')"
+            @click="fetchModels()"
+          >
+            {{ fetchingModels ? t('settingsV2.ai.models.fetching') : t('settingsV2.ai.models.fetch') }}
+          </button>
+          <button class="ai-btn ai-btn-sm" type="button" @click="addModel">
+            {{ t('settingsV2.ai.models.add') }}
+          </button>
+        </template>
+
+        <!-- 空列表态：给明确的新建 / 拉取 CTA，而不是一行灰字 -->
+        <div v-if="draft.models.length === 0 && !loading" class="ai-empty-block">
+          <p class="ai-empty-text">{{ t('settingsV2.ai.models.empty') }}</p>
+          <div class="ai-empty-actions">
+            <button class="ai-btn" type="button" @click="addModel">
+              {{ t('settingsV2.ai.models.add') }}
+            </button>
+            <button
+              class="ai-btn"
+              type="button"
+              :disabled="fetchingModels || loading || saving || !draft.apiBase.trim()"
+              @click="fetchModels()"
+            >
+              {{ fetchingModels ? t('settingsV2.ai.models.fetching') : t('settingsV2.ai.models.fetch') }}
+            </button>
+          </div>
+        </div>
+
+        <div v-else class="ai-list">
+          <SettingAccordionItem
+            v-for="row in draft.models"
+            :key="row.uid"
+            :expanded="expandedUid === row.uid"
+            :active="expandedUid === row.uid"
+            @toggle="toggleRow(row)"
+          >
+            <template #summary>
+              <span class="ai-list-main">
+                <span class="ai-list-title">
+                  {{ row.name.trim() || row.id.trim() || t('settingsV2.ai.models.untitled') }}
+                </span>
+                <span class="ai-list-sub">
+                  {{ providerLabel(row) }} · {{ row.id.trim() || t('settingsV2.ai.models.idEmpty') }}
+                </span>
+              </span>
+              <span class="ai-list-badges">
+                <span v-if="isDefaultModel(row)" class="ai-badge is-accent">
+                  {{ t('settingsV2.ai.models.badgeDefault') }}
+                </span>
+                <span v-if="row.supportsImages" class="ai-badge">
+                  {{ t('settingsV2.ai.models.badgeImages') }}
+                </span>
+                <span v-if="row.apiBase.trim()" class="ai-badge">
+                  {{ t('settingsV2.ai.models.badgeOverride') }}
+                </span>
+              </span>
+            </template>
+
+            <!-- 就地展开的模型参数（原右列全部字段，一个不少） -->
             <SettingRow
-              setting-id="ai.models.apiBase"
-              :label="t('settingsV2.ai.models.apiBase')"
-              :description="t('settingsV2.ai.models.apiBaseHint')"
+              setting-id="ai.models.modelId"
+              :label="t('settingsV2.ai.models.id')"
+              :description="t('settingsV2.ai.models.idHint')"
               vertical
             >
               <input
-                ref="apiBaseInput"
-                v-model="draft.apiBase"
+                v-model="row.id"
                 class="ai-input ai-mono"
                 type="text"
                 spellcheck="false"
-                :placeholder="t('settingsV2.ai.models.apiBasePlaceholder')"
-                @blur="onEndpointBlur"
+                :placeholder="t('settingsV2.ai.models.idPlaceholder')"
+                @change="onModelIdChange(row)"
               />
             </SettingRow>
 
             <SettingRow
-              setting-id="ai.models.preset"
-              :label="t('settingsV2.ai.models.preset')"
-              :description="t('settingsV2.ai.models.presetHint')"
+              setting-id="ai.models.modelName"
+              :label="t('settingsV2.ai.models.name')"
+              :description="t('settingsV2.ai.models.nameHint')"
               vertical
             >
-              <div class="ai-chips">
-                <button
-                  v-for="preset in PROVIDER_PRESETS"
-                  :key="preset.id"
-                  type="button"
-                  class="ai-chip"
-                  :class="{ 'is-active': activePresetId === preset.id }"
-                  @click="applyPreset(preset)"
-                >
-                  {{ t(preset.labelKey) }}
-                </button>
-                <button
-                  v-if="activePreset?.consoleUrl"
-                  type="button"
-                  class="ai-link"
-                  @click="openConsole(activePreset.consoleUrl)"
-                >
-                  {{ t('settingsV2.ai.models.presetConsole') }}
-                </button>
-              </div>
-              <p v-if="activePreset?.hintKey" class="ai-hint">{{ t(activePreset.hintKey) }}</p>
+              <input
+                v-model="row.name"
+                class="ai-input"
+                type="text"
+                :placeholder="t('settingsV2.ai.models.namePlaceholder')"
+              />
             </SettingRow>
 
             <SettingRow
-              setting-id="ai.models.apiKey"
-              :label="t('settingsV2.ai.models.apiKey')"
-              :description="t('settingsV2.ai.models.apiKeyHint')"
+              setting-id="ai.models.reasoningEffort"
+              :label="t('settingsV2.ai.models.reasoningEffort')"
+              :description="t('settingsV2.ai.models.reasoningEffortHint')"
+              hug
+            >
+              <SettingSegmented
+                v-model="row.reasoningEffort"
+                :options="reasoningOptions"
+                :aria-label="t('settingsV2.ai.models.reasoningEffort')"
+              />
+            </SettingRow>
+
+            <SettingRow
+              setting-id="ai.models.contextWindow"
+              :label="t('settingsV2.ai.models.contextWindow')"
+              :description="t('settingsV2.ai.models.contextWindowHint')"
+              hug
+            >
+              <input
+                v-model="row.contextWindow"
+                class="ai-input ai-num"
+                type="number"
+                min="1000"
+                max="10000000"
+                step="1000"
+                @blur="clampRowField(row, 'contextWindow')"
+              />
+            </SettingRow>
+
+            <SettingRow
+              setting-id="ai.models.maxTokens"
+              :label="t('settingsV2.ai.models.maxTokens')"
+              :description="t('settingsV2.ai.models.maxTokensHint')"
+              hug
+            >
+              <input
+                v-model="row.maxTokens"
+                class="ai-input ai-num"
+                type="number"
+                min="1"
+                max="1000000"
+                step="1"
+                @blur="clampRowField(row, 'maxTokens')"
+              />
+            </SettingRow>
+
+            <SettingRow
+              setting-id="ai.models.supportsImages"
+              :label="t('settingsV2.ai.models.supportsImages')"
+              :description="t('settingsV2.ai.models.supportsImagesHint')"
+              hug
+            >
+              <SettingSwitch v-model="row.supportsImages" :aria-label="t('settingsV2.ai.models.supportsImages')" />
+            </SettingRow>
+
+            <SettingRow
+              setting-id="ai.models.overrideApiBase"
+              :label="t('settingsV2.ai.models.overrideApiBase')"
+              :description="t('settingsV2.ai.models.overrideHint')"
+              vertical
+            >
+              <input
+                v-model="row.apiBase"
+                class="ai-input ai-mono"
+                type="text"
+                spellcheck="false"
+                :placeholder="draft.apiBase || t('settingsV2.ai.models.overrideInherit')"
+              />
+            </SettingRow>
+
+            <SettingRow
+              setting-id="ai.models.overrideApiKey"
+              :label="t('settingsV2.ai.models.overrideApiKey')"
+              :description="t('settingsV2.ai.models.overrideHint')"
               vertical
             >
               <SettingSecretInput
-                v-model="draft.apiKey"
-                :placeholder="activePreset?.keyPlaceholder ?? 'sk-...'"
-                @blur="onEndpointBlur"
+                v-model="row.apiKey"
+                :placeholder="t('settingsV2.ai.models.overrideInherit')"
               />
             </SettingRow>
 
             <SettingRow
-              setting-id="ai.models.defaultModel"
-              :label="t('settingsV2.ai.models.defaultModel')"
-              :description="t('settingsV2.ai.models.defaultModelHint')"
+              setting-id="ai.models.removeModel"
+              :label="t('settingsV2.ai.models.removeModel')"
+              :description="t('settingsV2.ai.models.keepOne')"
+              hug
             >
-              <select v-model="draft.model" class="ai-select">
-                <option v-for="option in selectOptions" :key="option.id" :value="option.id">
-                  {{ option.label }}
-                </option>
-              </select>
+              <button
+                class="ai-btn ai-btn-sm ai-btn-danger"
+                type="button"
+                :disabled="draft.models.length <= 1"
+                @click="removeModel(row)"
+              >
+                {{ t('common.remove') }}
+              </button>
             </SettingRow>
-          </SettingSection>
-
-          <SettingSection
-            setting-id="ai.models.list"
-            :title="t('settingsV2.ai.models.listSection')"
-            :subtitle="t('settingsV2.ai.models.listHint')"
-          >
-            <template #actions>
-              <button
-                class="ai-btn ai-btn-sm"
-                type="button"
-                :disabled="fetchingModels || loading || saving || !draft.apiBase.trim()"
-                :title="t('settingsV2.ai.models.fetchHint')"
-                @click="fetchModels()"
-              >
-                {{ fetchingModels ? t('settingsV2.ai.models.fetching') : t('settingsV2.ai.models.fetch') }}
-              </button>
-              <button class="ai-btn ai-btn-sm" type="button" @click="addModel">
-                {{ t('settingsV2.ai.models.add') }}
-              </button>
-            </template>
-
-            <div class="ai-list">
-              <button
-                v-for="row in draft.models"
-                :key="row.uid"
-                type="button"
-                class="ai-list-item"
-                :class="{ 'is-active': row.uid === detailUid }"
-                @click="selectedUid = row.uid"
-              >
-                <span class="ai-list-main">
-                  <span class="ai-list-title">
-                    {{ row.name.trim() || row.id.trim() || t('settingsV2.ai.models.untitled') }}
-                  </span>
-                  <span class="ai-list-sub">{{ row.id.trim() || t('settingsV2.ai.models.idEmpty') }}</span>
-                </span>
-                <span class="ai-list-badges">
-                  <span v-if="isDefaultModel(row)" class="ai-badge is-accent">
-                    {{ t('settingsV2.ai.models.badgeDefault') }}
-                  </span>
-                  <span v-if="row.supportsImages" class="ai-badge">
-                    {{ t('settingsV2.ai.models.badgeImages') }}
-                  </span>
-                  <span v-if="row.apiBase.trim()" class="ai-badge">
-                    {{ t('settingsV2.ai.models.badgeOverride') }}
-                  </span>
-                </span>
-                <Icon name="chevron-right" :size="12" class="ai-list-chevron" />
-              </button>
-              <p v-if="draft.models.length === 0" class="ai-empty">
-                {{ t('settingsV2.ai.models.empty') }}
-              </p>
-            </div>
-
-            <div class="ai-list-foot">
-              <span v-if="fetchMessage" class="ai-success">{{ fetchMessage }}</span>
-              <span v-if="fetchError" class="ai-error-inline">{{ fetchError }}</span>
-            </div>
-          </SettingSection>
+          </SettingAccordionItem>
         </div>
 
-        <div class="ai-md-col">
-          <SettingSection
-            :title="t('settingsV2.ai.models.detailSection')"
-            :subtitle="t('settingsV2.ai.models.detailHint')"
-          >
-            <div v-if="!detailRow" class="ai-empty">{{ t('settingsV2.ai.models.detailEmpty') }}</div>
-            <template v-else>
-              <SettingRow
-                setting-id="ai.models.modelId"
-                :label="t('settingsV2.ai.models.id')"
-                :description="t('settingsV2.ai.models.idHint')"
-                vertical
-              >
-                <input
-                  v-model="detailRow.id"
-                  class="ai-input ai-mono"
-                  type="text"
-                  spellcheck="false"
-                  :placeholder="t('settingsV2.ai.models.idPlaceholder')"
-                  @change="onModelIdChange(detailRow)"
-                />
-              </SettingRow>
-
-              <SettingRow
-                setting-id="ai.models.modelName"
-                :label="t('settingsV2.ai.models.name')"
-                :description="t('settingsV2.ai.models.nameHint')"
-                vertical
-              >
-                <input
-                  v-model="detailRow.name"
-                  class="ai-input"
-                  type="text"
-                  :placeholder="t('settingsV2.ai.models.namePlaceholder')"
-                />
-              </SettingRow>
-
-              <SettingRow
-                setting-id="ai.models.reasoningEffort"
-                :label="t('settingsV2.ai.models.reasoningEffort')"
-                :description="t('settingsV2.ai.models.reasoningEffortHint')"
-              >
-                <SettingSegmented
-                  v-model="detailRow.reasoningEffort"
-                  :options="reasoningOptions"
-                  :aria-label="t('settingsV2.ai.models.reasoningEffort')"
-                />
-              </SettingRow>
-
-              <SettingRow
-                setting-id="ai.models.contextWindow"
-                :label="t('settingsV2.ai.models.contextWindow')"
-                :description="t('settingsV2.ai.models.contextWindowHint')"
-              >
-                <input
-                  v-model="detailRow.contextWindow"
-                  class="ai-input ai-num"
-                  type="number"
-                  min="1000"
-                  max="10000000"
-                  step="1000"
-                  @blur="clampRowField(detailRow, 'contextWindow')"
-                />
-              </SettingRow>
-
-              <SettingRow
-                setting-id="ai.models.maxTokens"
-                :label="t('settingsV2.ai.models.maxTokens')"
-                :description="t('settingsV2.ai.models.maxTokensHint')"
-              >
-                <input
-                  v-model="detailRow.maxTokens"
-                  class="ai-input ai-num"
-                  type="number"
-                  min="1"
-                  max="1000000"
-                  step="1"
-                  @blur="clampRowField(detailRow, 'maxTokens')"
-                />
-              </SettingRow>
-
-              <SettingRow
-                setting-id="ai.models.supportsImages"
-                :label="t('settingsV2.ai.models.supportsImages')"
-                :description="t('settingsV2.ai.models.supportsImagesHint')"
-              >
-                <SettingSwitch v-model="detailRow.supportsImages" :aria-label="t('settingsV2.ai.models.supportsImages')" />
-              </SettingRow>
-
-              <SettingRow
-                setting-id="ai.models.overrideApiBase"
-                :label="t('settingsV2.ai.models.overrideApiBase')"
-                :description="t('settingsV2.ai.models.overrideHint')"
-                vertical
-              >
-                <input
-                  v-model="detailRow.apiBase"
-                  class="ai-input ai-mono"
-                  type="text"
-                  spellcheck="false"
-                  :placeholder="draft.apiBase || t('settingsV2.ai.models.overrideInherit')"
-                />
-              </SettingRow>
-
-              <SettingRow
-                setting-id="ai.models.overrideApiKey"
-                :label="t('settingsV2.ai.models.overrideApiKey')"
-                :description="t('settingsV2.ai.models.overrideHint')"
-                vertical
-              >
-                <SettingSecretInput
-                  v-model="detailRow.apiKey"
-                  :placeholder="t('settingsV2.ai.models.overrideInherit')"
-                />
-              </SettingRow>
-
-              <SettingRow
-                setting-id="ai.models.removeModel"
-                :label="t('settingsV2.ai.models.removeModel')"
-                :description="t('settingsV2.ai.models.keepOne')"
-              >
-                <button
-                  class="ai-btn ai-btn-sm ai-btn-danger"
-                  type="button"
-                  :disabled="draft.models.length <= 1"
-                  @click="removeModel(detailRow)"
-                >
-                  {{ t('common.remove') }}
-                </button>
-              </SettingRow>
-            </template>
-          </SettingSection>
+        <div v-if="fetchMessage || fetchError" class="ai-list-foot">
+          <span v-if="fetchMessage" class="ai-success">{{ fetchMessage }}</span>
+          <span v-if="fetchError" class="ai-error-inline">{{ fetchError }}</span>
         </div>
-      </div>
+      </SettingSection>
 
       <!-- 连接测试 ------------------------------------------------------------ -->
       <SettingSection
@@ -356,6 +368,8 @@
           setting-id="ai.models.test"
           :label="t('settingsV2.ai.models.testConnection')"
           :description="t('settingsV2.ai.models.testDesc')"
+          hug
+          :max-control-width="620"
         >
           <div class="ai-test">
             <SettingStatusPill
@@ -400,6 +414,7 @@
           :description="t('settingsV2.ai.models.maxTurnsHint')"
           :modified="draft.maxTurns !== defaults.maxTurns"
           resettable
+          hug
           @reset="draft.maxTurns = defaults.maxTurns"
         >
           <input
@@ -419,6 +434,7 @@
           :description="t('settingsV2.ai.models.approvalModeHint')"
           :modified="draft.approvalMode !== defaults.approvalMode"
           resettable
+          hug
           @reset="draft.approvalMode = defaults.approvalMode"
         >
           <SettingSegmented
@@ -458,7 +474,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { DEFAULT_HARNESS_CONFIG } from '@shared/harness'
 import type { HarnessConfig, HarnessConfigSnapshot, HarnessReasoningEffort } from '@shared/harness'
@@ -494,6 +510,7 @@ import SettingSegmented from '../ui/SettingSegmented.vue'
 import SettingSecretInput from '../ui/SettingSecretInput.vue'
 import SettingStatusPill from '../ui/SettingStatusPill.vue'
 import SettingDirtyBar from '../ui/SettingDirtyBar.vue'
+import SettingAccordionItem from '../ui/SettingAccordionItem.vue'
 import Icon from '../../ui/Icon.vue'
 
 /** 接口返回的「模型列表格式」→ i18n key（拉取成功提示里展示）。 */
@@ -517,6 +534,13 @@ const breadcrumbs = computed(() => [
 const snapshot = ref<HarnessConfigSnapshot | null>(null)
 const draft = ref<HarnessDraft>(toHarnessDraft(DEFAULT_HARNESS_CONFIG))
 const selectedUid = ref('')
+/**
+ * 就地展开的模型行 uid（`''` = 全部收起）。
+ *
+ * 单列 + accordion 后右侧详情面板不存在了：点哪一条就在那一条**正下方**展开它的参数，
+ * 同一时刻只展开一个。`selectedUid` 仍是保存 / 合并逻辑的唯一真源，展开态只影响渲染。
+ */
+const expandedUid = ref('')
 const loading = ref(false)
 const saving = ref(false)
 const saved = ref(false)
@@ -559,13 +583,29 @@ const dirty = computed(
 
 const selectOptions = computed(() => modelSelectOptions(draft.value.models, draft.value.model))
 
-/** 详情面板当前显示的行；列表为空时为 undefined。 */
+/** 详情/展开区对应的行；列表为空时为 undefined。 */
 const detailRow = computed<ModelRowDraft | undefined>(() => {
   const rows = draft.value.models
   return rows.find((row) => row.uid === selectedUid.value) ?? rows[0]
 })
-/** 实际高亮的行 uid（selectedUid 失效时回落到第一行）。 */
+/** 实际生效的行 uid（selectedUid 失效时回落到第一行）。 */
 const detailUid = computed(() => detailRow.value?.uid ?? '')
+
+/** 点条目：展开它并把它变成当前行；再点一次收起。 */
+function toggleRow(row: ModelRowDraft): void {
+  if (expandedUid.value === row.uid) {
+    expandedUid.value = ''
+    return
+  }
+  expandedUid.value = row.uid
+  selectedUid.value = row.uid
+}
+
+/** 摘要行里的服务商：优先看该行的独立接口地址，回落全局地址。 */
+function providerLabel(row: ModelRowDraft): string {
+  const preset = matchProviderPreset(row.apiBase.trim() || draft.value.apiBase.trim())
+  return preset ? t(preset.labelKey) : t('settingsV2.ai.presets.custom')
+}
 
 const activePreset = computed<ProviderPreset | undefined>(() =>
   matchProviderPreset(draft.value.apiBase)
@@ -617,6 +657,7 @@ function applySnapshot(result: HarnessConfigSnapshot): void {
   snapshot.value = result
   draft.value = toHarnessDraft(result.config)
   selectedUid.value = draft.value.models[0]?.uid ?? ''
+  expandedUid.value = selectedUid.value
   savedSignature.value = signatureOf(result.config)
   testResult.value = null
   testError.value = ''
@@ -638,6 +679,8 @@ async function load(): Promise<void> {
     applySnapshot(result)
     lastFetchSignature = ''
     lastFetchedIds = []
+    // 深链高亮可能在数据到位前就发出去了（首次拉配置是异步的），这里补发一次。
+    repulseIfHighlighted()
   } catch (e) {
     loadError.value = errorText(e)
   } finally {
@@ -689,6 +732,8 @@ function addModel(): void {
   const row = newModelRow()
   draft.value.models.push(row)
   selectedUid.value = row.uid
+  // 新建后自动展开，光标能直接落到参数上（旧布局靠右侧详情面板实现同样效果）。
+  expandedUid.value = row.uid
 }
 
 function removeModel(row: ModelRowDraft): void {
@@ -703,6 +748,10 @@ function removeModel(row: ModelRowDraft): void {
   if (!stillListed) draft.value.model = draft.value.models[0]?.id.trim() ?? ''
   selectedUid.value =
     draft.value.models[Math.min(index, draft.value.models.length - 1)]?.uid ?? ''
+  // 删掉的正是展开项时，把展开态交给相邻条目（否则会整块收起，看不到参数）。
+  if (!draft.value.models.some((item) => item.uid === expandedUid.value)) {
+    expandedUid.value = selectedUid.value
+  }
 }
 
 function onModelIdChange(row: ModelRowDraft): void {
@@ -832,6 +881,39 @@ onMounted(() => {
   })()
 })
 
+/* ------------------------- 深链高亮（搜索面板跳转） ---------------------- */
+
+/** 只存在于展开区里的错点：命中时先把对应行展开，否则 scrollIntoView 会落在空节点上。 */
+const BODY_ANCHORS = new Set([
+  'ai.models.modelId',
+  'ai.models.modelName',
+  'ai.models.reasoningEffort',
+  'ai.models.contextWindow',
+  'ai.models.maxTokens',
+  'ai.models.supportsImages',
+  'ai.models.overrideApiBase',
+  'ai.models.overrideApiKey',
+  'ai.models.removeModel'
+])
+
+// `flush: 'sync'` + `immediate`：必须早于 `useSettingHighlight` 的 scrollIntoView
+// 把展开态切好；否则淡冲到收起条目的字段时，锚点元素根本不在 DOM 里。
+watch(
+  () => uiStore.settingsHighlightId,
+  (id) => {
+    if (!id || !BODY_ANCHORS.has(id)) return
+    if (!expandedUid.value) expandedUid.value = detailUid.value
+  },
+  { flush: 'sync', immediate: true }
+)
+
+/** 数据（模型列表）到位后重新请求同一个 id，让高亮重新跑一次滚动 + 脉冲。 */
+function repulseIfHighlighted(): void {
+  const id = uiStore.settingsHighlightId
+  if (!id || !id.startsWith('ai.models.')) return
+  uiStore.setSettingsHighlight(id)
+}
+
 onBeforeUnmount(() => {
   if (savedTimer) {
     clearTimeout(savedTimer)
@@ -841,26 +923,6 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.ai-md {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
-  gap: 20px;
-  align-items: start;
-}
-
-.ai-md-col {
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-  min-width: 0;
-}
-
-@media (max-width: 980px) {
-  .ai-md {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
 .ai-inline {
   display: flex;
   align-items: center;
@@ -899,7 +961,7 @@ onBeforeUnmount(() => {
 }
 
 .ai-select {
-  min-width: 220px;
+  min-width: min(220px, 100%);
   max-width: 100%;
 }
 
@@ -908,6 +970,9 @@ onBeforeUnmount(() => {
 }
 
 .ai-num {
+  /* 数字输入框固定一个可用宽度：靠 max-width 撑不住时会被 flex 压到 min-content（62px）。 */
+  width: 120px;
+  min-width: 120px;
   max-width: 180px;
   text-align: right;
 }
@@ -1016,31 +1081,6 @@ onBeforeUnmount(() => {
   flex-direction: column;
 }
 
-.ai-list-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-  width: 100%;
-  padding: 9px 14px;
-  border-bottom: 1px solid var(--border-subtle);
-  text-align: left;
-  transition: background var(--transition-fast) ease;
-}
-
-.ai-list-item:last-child {
-  border-bottom: none;
-}
-
-.ai-list-item:hover {
-  background: var(--bg-hover);
-}
-
-.ai-list-item.is-active {
-  background: var(--accent-soft);
-  box-shadow: inset 2px 0 0 var(--accent);
-}
-
 .ai-list-main {
   display: flex;
   flex-direction: column;
@@ -1072,11 +1112,7 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
-}
-
-.ai-list-chevron {
-  flex-shrink: 0;
-  color: var(--text-faint);
+  margin-left: auto;
 }
 
 .ai-badge {
@@ -1112,7 +1148,7 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  padding: 0 14px 10px;
+  padding: 6px 14px 10px;
 }
 
 .ai-test {
@@ -1120,7 +1156,7 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  justify-content: flex-end;
+  justify-content: flex-start;
 }
 
 .ai-meta-text {
@@ -1135,11 +1171,29 @@ onBeforeUnmount(() => {
   color: var(--text-faint);
 }
 
-.ai-empty {
-  padding: 18px 14px;
-  font-size: var(--text-xs);
-  color: var(--text-faint);
+/* 空列表态：给明确的新建 / 拉取 CTA，而不是一行居中灰字 */
+.ai-empty-block {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 26px 16px;
   text-align: center;
+}
+
+.ai-empty-text {
+  max-width: 380px;
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  color: var(--text-faint);
+}
+
+.ai-empty-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: center;
 }
 
 .ai-error {

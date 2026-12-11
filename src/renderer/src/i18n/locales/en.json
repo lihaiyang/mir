@@ -1234,9 +1234,9 @@
         "apiKey": "API key",
         "apiKeyHint": "Stored only in the local config file; masked by default.",
         "defaultModel": "Default model",
-        "defaultModelHint": "New sessions use this one; the options come from the list on the left.",
+        "defaultModelHint": "New sessions use this one; the options come from the model list below.",
         "listSection": "Models",
-        "listHint": "Select a row on the left, edit its parameters on the right.",
+        "listHint": "Expand a row to edit that model in place — one row at a time.",
         "fetch": "Fetch from API",
         "fetching": "Fetching…",
         "fetchHint": "Request the model list with the current endpoint and key",
@@ -1249,7 +1249,6 @@
         "empty": "No models yet — add one or fetch from the API.",
         "detailSection": "Model parameters",
         "detailHint": "Applies to the selected model only.",
-        "detailEmpty": "Select a model on the left to edit its parameters.",
         "id": "Model ID",
         "idHint": "Sent as the model field; renaming also updates the default model.",
         "idPlaceholder": "deepseek-chat",
@@ -1303,7 +1302,7 @@
         }
       },
       "mcp": {
-        "subtitle": "Pick a server on the left; edit its command, arguments and environment on the right, and probe availability and tool count any time.",
+        "subtitle": "Expand a server to edit its command, arguments and environment in place, and probe availability and tool count any time.",
         "savedHint": "Saved. New sessions get the enabled stdio servers.",
         "listSection": "MCP servers",
         "listHint": "Toggles apply immediately; field edits need saving.",
@@ -1316,7 +1315,6 @@
         "probeOk": "{count} tools",
         "detailSection": "Server detail",
         "detailHint": "Applies to the selected server only.",
-        "detailEmpty": "Select a server on the left to see its details.",
         "name": "Server name",
         "nameHint": "Falls back to the command when empty.",
         "namePlaceholder": "filesystem",
@@ -1354,7 +1352,8 @@
         "importSkipped": "Skipped {names}: url / sse entries are not supported yet — stdio only",
         "importInvalidJson": "Invalid JSON: {error}",
         "importInvalidShape": "No mcpServers field found, or it is not an object",
-        "unsaved": "Unsaved MCP changes"
+        "unsaved": "Unsaved MCP changes",
+        "summaryDisabled": "Disabled"
       },
       "agents": {
         "generalSection": "Global permissions & behaviour",
@@ -1380,7 +1379,7 @@
         "refresh": "Refresh status",
         "addAgent": "Add agent",
         "listSection": "Agents",
-        "listHint": "Select an agent on the left to edit its launch parameters.",
+        "listHint": "Expand a row to edit its launch command, arguments and environment in place — one row at a time.",
         "empty": "No agents configured.",
         "registryShow": "Browse registry",
         "registryHide": "Hide registry",
@@ -1392,7 +1391,6 @@
         "registryAdded": "Added",
         "detailSection": "Agent detail",
         "detailHint": "Applies to the selected agent only.",
-        "detailEmpty": "Select an agent on the left to see its details.",
         "runtime": "Runtime",
         "runtimeHint": "Process state and session count (read-only).",
         "name": "Display name",
@@ -1419,7 +1417,8 @@
           "error": "Error",
           "closed": "Closed"
         },
-        "unsaved": "Unsaved agent changes"
+        "unsaved": "Unsaved agent changes",
+        "summaryDisabled": "Disabled"
       }
     },
       "groups": {
