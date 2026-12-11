@@ -19,7 +19,10 @@ import type {
   AcpSessionDetail,
   AcpSessionMetrics,
   AcpSessionSummary,
+  AcpStepMetrics,
   AcpTurnMetrics,
+  AcpUsageMeta,
+  AcpUsageState,
   AgentMonitorEntry,
   AgentRetryNowResult,
   PlanEntry,
@@ -139,6 +142,16 @@ export interface AcpSessionState {
   loading: boolean
   /** 当前正在进行的轮次起始时间 */
   currentTurnStartedAt?: number
+  /** 本轮实时收到的 usage 分布（来自 usage_update._meta） */
+  liveTurnUsage?: {
+    stepCount?: number
+    uncachedInputTokens?: number
+    cacheReadTokens?: number
+    cacheWriteTokens?: number
+    thinkingTokens?: number
+    textOrToolTokens?: number
+    lastStep?: AcpStepMetrics
+  }
   /** 会话级运行统计：轮次、模型/工具时长、TPS、Token 累计 */
   metrics: AcpSessionMetrics
 }
@@ -483,6 +496,7 @@ export const useAcpStore = defineStore('acp', () => {
           state.promptInFlight = true
           const startedAt = now()
           state.currentTurnStartedAt = startedAt
+          state.liveTurnUsage = undefined
           if (event.source === 'assistant-wake' || event.source === 'worker-dispatch') {
             const summary = event.wakeLabel || '后台任务通知 · 已唤醒'
             const last = state.items[state.items.length - 1]
@@ -560,6 +574,10 @@ export const useAcpStore = defineStore('acp', () => {
           const effectiveModelSec = Math.max(0.05, modelDurationMs / 1000)
           const tps = outputTokens > 0 ? Number((outputTokens / effectiveModelSec).toFixed(1)) : 0
           const turnIndex = state.metrics.turns + 1
+          const liveTurn = state.liveTurnUsage
+          state.liveTurnUsage = undefined
+          const usageState = state.session.usage
+          const lastStep = liveTurn?.lastStep ?? usageState?.lastStep ?? state.metrics.lastStep
           const turnMetrics: AcpTurnMetrics = {
             turnIndex,
             startedAt,
@@ -570,7 +588,14 @@ export const useAcpStore = defineStore('acp', () => {
             toolCount: turnToolCount,
             inputTokens,
             outputTokens,
-            tps
+            tps,
+            ...(liveTurn?.stepCount !== undefined ? { stepCount: liveTurn.stepCount } : {}),
+            ...(liveTurn?.uncachedInputTokens !== undefined ? { uncachedInputTokens: liveTurn.uncachedInputTokens } : {}),
+            ...(liveTurn?.cacheReadTokens !== undefined ? { cacheReadTokens: liveTurn.cacheReadTokens } : {}),
+            ...(liveTurn?.cacheWriteTokens !== undefined ? { cacheWriteTokens: liveTurn.cacheWriteTokens } : {}),
+            ...(liveTurn?.thinkingTokens !== undefined ? { thinkingTokens: liveTurn.thinkingTokens } : {}),
+            ...(liveTurn?.textOrToolTokens !== undefined ? { textOrToolTokens: liveTurn.textOrToolTokens } : {}),
+            ...(lastStep ? { lastStep } : {})
           }
           state.metrics = {
             turns: turnIndex,
@@ -580,6 +605,37 @@ export const useAcpStore = defineStore('acp', () => {
             totalToolCount: state.metrics.totalToolCount + turnToolCount,
             totalInputTokens: state.metrics.totalInputTokens + inputTokens,
             totalOutputTokens: state.metrics.totalOutputTokens + outputTokens,
+            ...(usageState?.totalCalls !== undefined
+              ? { totalCalls: usageState.totalCalls }
+              : state.metrics.totalCalls !== undefined
+                ? { totalCalls: state.metrics.totalCalls }
+                : {}),
+            ...(usageState?.totalUncachedInputTokens !== undefined
+              ? { totalUncachedInputTokens: usageState.totalUncachedInputTokens }
+              : state.metrics.totalUncachedInputTokens !== undefined
+                ? { totalUncachedInputTokens: state.metrics.totalUncachedInputTokens }
+                : {}),
+            ...(usageState?.totalCacheReadTokens !== undefined
+              ? { totalCacheReadTokens: usageState.totalCacheReadTokens }
+              : state.metrics.totalCacheReadTokens !== undefined
+                ? { totalCacheReadTokens: state.metrics.totalCacheReadTokens }
+                : {}),
+            ...(usageState?.totalCacheWriteTokens !== undefined
+              ? { totalCacheWriteTokens: usageState.totalCacheWriteTokens }
+              : state.metrics.totalCacheWriteTokens !== undefined
+                ? { totalCacheWriteTokens: state.metrics.totalCacheWriteTokens }
+                : {}),
+            ...(usageState?.totalThinkingTokens !== undefined
+              ? { totalThinkingTokens: usageState.totalThinkingTokens }
+              : state.metrics.totalThinkingTokens !== undefined
+                ? { totalThinkingTokens: state.metrics.totalThinkingTokens }
+                : {}),
+            ...(usageState?.totalTextOrToolTokens !== undefined
+              ? { totalTextOrToolTokens: usageState.totalTextOrToolTokens }
+              : state.metrics.totalTextOrToolTokens !== undefined
+                ? { totalTextOrToolTokens: state.metrics.totalTextOrToolTokens }
+                : {}),
+            ...(lastStep ? { lastStep } : {}),
             lastTurn: turnMetrics
           }
           if (event.error) pushNotice(state, 'error', event.error)
@@ -774,7 +830,13 @@ export const useAcpStore = defineStore('acp', () => {
         agentName: state.session.agentName,
         title: state.session.role === 'assistant-main' ? undefined : state.session.title,
         cwd: state.session.cwd,
-        items: JSON.parse(JSON.stringify(state.items)) as AcpPersistedChatItem[]
+        items: JSON.parse(JSON.stringify(state.items)) as AcpPersistedChatItem[],
+        ...(state.session.usage
+          ? { usage: JSON.parse(JSON.stringify(state.session.usage)) as AcpUsageState }
+          : {}),
+        ...(state.metrics.turns > 0 || state.metrics.lastStep || (state.metrics.totalCalls ?? 0) > 0
+          ? { metrics: JSON.parse(JSON.stringify(state.metrics)) as AcpSessionMetrics }
+          : {})
       })
     }, 400)
     saveTimers.set(sessionId, timer)
@@ -1118,6 +1180,12 @@ export const useAcpStore = defineStore('acp', () => {
         if (saved.updatedAt && saved.updatedAt > current.session.updatedAt) {
           current.session.updatedAt = saved.updatedAt
         }
+        if (saved.usage && !current.session.usage) {
+          current.session.usage = saved.usage
+        }
+        if (saved.metrics && current.metrics.turns === 0 && !current.metrics.lastStep) {
+          current.metrics = saved.metrics
+        }
 
         const normalized = normalizeReplayedItems(
           saved.items.map((item) => ({
@@ -1333,34 +1401,86 @@ export const useAcpStore = defineStore('acp', () => {
         break
       }
       case 'usage_update': {
-        const meta = (update._meta ?? null) as {
-          totalTokens?: unknown
-          totalInputTokens?: unknown
-          totalOutputTokens?: unknown
-        } | null
+        const meta = (update._meta ?? null) as Record<string, unknown> | null
         const prev = state.session.usage
-        const totalInputTokens =
-          typeof meta?.totalInputTokens === 'number' && Number.isFinite(meta.totalInputTokens)
-            ? Math.max(0, Math.round(meta.totalInputTokens))
-            : prev?.totalInputTokens
-        const totalOutputTokens =
-          typeof meta?.totalOutputTokens === 'number' && Number.isFinite(meta.totalOutputTokens)
-            ? Math.max(0, Math.round(meta.totalOutputTokens))
-            : prev?.totalOutputTokens
+        const nonNegInt = (v: unknown): number | undefined =>
+          typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.round(v) : undefined
+
+        const totalInputTokens = nonNegInt(meta?.totalInputTokens) ?? prev?.totalInputTokens
+        const totalOutputTokens = nonNegInt(meta?.totalOutputTokens) ?? prev?.totalOutputTokens
         const totalTokens =
-          typeof meta?.totalTokens === 'number' && Number.isFinite(meta.totalTokens)
-            ? Math.max(0, Math.round(meta.totalTokens))
-            : totalInputTokens !== undefined || totalOutputTokens !== undefined
-              ? (totalInputTokens ?? 0) + (totalOutputTokens ?? 0)
-              : prev?.totalTokens
+          nonNegInt(meta?.totalTokens) ??
+          (totalInputTokens !== undefined || totalOutputTokens !== undefined
+            ? (totalInputTokens ?? 0) + (totalOutputTokens ?? 0)
+            : prev?.totalTokens)
+        const totalCalls = nonNegInt(meta?.totalCalls) ?? prev?.totalCalls
+        const totalUncachedInputTokens =
+          nonNegInt(meta?.totalUncachedInputTokens) ?? prev?.totalUncachedInputTokens
+        const totalCacheReadTokens =
+          nonNegInt(meta?.totalCacheReadTokens) ?? prev?.totalCacheReadTokens
+        const totalCacheWriteTokens =
+          nonNegInt(meta?.totalCacheWriteTokens) ?? prev?.totalCacheWriteTokens
+        const totalThinkingTokens =
+          nonNegInt(meta?.totalThinkingTokens) ?? prev?.totalThinkingTokens
+        const totalTextOrToolTokens =
+          nonNegInt(meta?.totalTextOrToolTokens) ?? prev?.totalTextOrToolTokens
+        const lastStep =
+          meta?.lastStep && typeof meta.lastStep === 'object' && !Array.isArray(meta.lastStep)
+            ? (meta.lastStep as AcpStepMetrics)
+            : prev?.lastStep
+
         state.session.usage = {
           used: update.used,
           size: update.size,
           cost: update.cost,
-          ...(meta ? { _meta: update._meta ?? undefined } : {}),
+          ...(meta ? { _meta: meta as AcpUsageMeta } : prev?._meta ? { _meta: prev._meta } : {}),
           ...(totalTokens !== undefined ? { totalTokens } : {}),
           ...(totalInputTokens !== undefined ? { totalInputTokens } : {}),
-          ...(totalOutputTokens !== undefined ? { totalOutputTokens } : {})
+          ...(totalOutputTokens !== undefined ? { totalOutputTokens } : {}),
+          ...(totalCalls !== undefined ? { totalCalls } : {}),
+          ...(totalUncachedInputTokens !== undefined ? { totalUncachedInputTokens } : {}),
+          ...(totalCacheReadTokens !== undefined ? { totalCacheReadTokens } : {}),
+          ...(totalCacheWriteTokens !== undefined ? { totalCacheWriteTokens } : {}),
+          ...(totalThinkingTokens !== undefined ? { totalThinkingTokens } : {}),
+          ...(totalTextOrToolTokens !== undefined ? { totalTextOrToolTokens } : {}),
+          ...(lastStep ? { lastStep } : {})
+        }
+
+        const turnStepCount = nonNegInt(meta?.turnStepCount)
+        const turnUncachedInputTokens = nonNegInt(meta?.turnUncachedInputTokens)
+        const turnCacheReadTokens = nonNegInt(meta?.turnCacheReadTokens)
+        const turnCacheWriteTokens = nonNegInt(meta?.turnCacheWriteTokens)
+        const turnThinkingTokens = nonNegInt(meta?.turnThinkingTokens)
+        const turnTextOrToolTokens = nonNegInt(meta?.turnTextOrToolTokens)
+        if (
+          turnStepCount !== undefined ||
+          turnUncachedInputTokens !== undefined ||
+          turnCacheReadTokens !== undefined ||
+          turnCacheWriteTokens !== undefined ||
+          lastStep
+        ) {
+          state.liveTurnUsage = {
+            ...(turnStepCount !== undefined ? { stepCount: turnStepCount } : {}),
+            ...(turnUncachedInputTokens !== undefined ? { uncachedInputTokens: turnUncachedInputTokens } : {}),
+            ...(turnCacheReadTokens !== undefined ? { cacheReadTokens: turnCacheReadTokens } : {}),
+            ...(turnCacheWriteTokens !== undefined ? { cacheWriteTokens: turnCacheWriteTokens } : {}),
+            ...(turnThinkingTokens !== undefined ? { thinkingTokens: turnThinkingTokens } : {}),
+            ...(turnTextOrToolTokens !== undefined ? { textOrToolTokens: turnTextOrToolTokens } : {}),
+            ...(lastStep ? { lastStep } : {})
+          }
+        }
+
+        state.metrics = {
+          ...state.metrics,
+          ...(totalInputTokens !== undefined ? { totalInputTokens } : {}),
+          ...(totalOutputTokens !== undefined ? { totalOutputTokens } : {}),
+          ...(totalCalls !== undefined ? { totalCalls } : {}),
+          ...(totalUncachedInputTokens !== undefined ? { totalUncachedInputTokens } : {}),
+          ...(totalCacheReadTokens !== undefined ? { totalCacheReadTokens } : {}),
+          ...(totalCacheWriteTokens !== undefined ? { totalCacheWriteTokens } : {}),
+          ...(totalThinkingTokens !== undefined ? { totalThinkingTokens } : {}),
+          ...(totalTextOrToolTokens !== undefined ? { totalTextOrToolTokens } : {}),
+          ...(lastStep ? { lastStep } : {})
         }
         break
       }
@@ -1786,9 +1906,16 @@ export const useAcpStore = defineStore('acp', () => {
       updatedAt: entry.lastActiveAt ?? saved.updatedAt,
       status: 'closed',
       supportsLoad: Boolean(runtimeFor(entry.agentId)?.capabilities?.loadSession),
-      supportsResume: Boolean(runtimeFor(entry.agentId)?.capabilities?.resumeSession)
+      supportsResume: Boolean(runtimeFor(entry.agentId)?.capabilities?.resumeSession),
+      ...(saved.usage ? { usage: saved.usage } : {})
     }
     const state = ensureSessionState(detail)
+    if (saved.usage && !state.session.usage) {
+      state.session.usage = saved.usage
+    }
+    if (saved.metrics) {
+      state.metrics = saved.metrics
+    }
     state.items = normalizeReplayedItems(
       saved.items.map((item) => ({
         ...(item as unknown as ChatItem),

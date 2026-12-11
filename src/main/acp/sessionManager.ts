@@ -42,7 +42,9 @@ import type {
   AcpSessionRole,
   AcpSessionSummary,
   AcpStateSnapshot,
+  AcpStepMetrics,
   AcpSubmitInputResult,
+  AcpUsageMeta,
   AgentMonitorEntry,
   AgentMonitorRetryInfo,
   AgentRetryNowResult,
@@ -2382,33 +2384,41 @@ export function applySessionUpdate(notification: SessionNotification): void {
       break
     }
     case 'usage_update': {
-      const meta = (update._meta ?? null) as {
-        totalTokens?: unknown
-        totalInputTokens?: unknown
-        totalOutputTokens?: unknown
-      } | null
-      const totalInputTokens =
-        typeof meta?.totalInputTokens === 'number' && Number.isFinite(meta.totalInputTokens)
-          ? Math.max(0, Math.round(meta.totalInputTokens))
-          : undefined
-      const totalOutputTokens =
-        typeof meta?.totalOutputTokens === 'number' && Number.isFinite(meta.totalOutputTokens)
-          ? Math.max(0, Math.round(meta.totalOutputTokens))
-          : undefined
+      const meta = (update._meta ?? null) as Record<string, unknown> | null
+      const nonNegInt = (v: unknown): number | undefined =>
+        typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.round(v) : undefined
+      const totalInputTokens = nonNegInt(meta?.totalInputTokens)
+      const totalOutputTokens = nonNegInt(meta?.totalOutputTokens)
       const totalTokens =
-        typeof meta?.totalTokens === 'number' && Number.isFinite(meta.totalTokens)
-          ? Math.max(0, Math.round(meta.totalTokens))
-          : totalInputTokens !== undefined || totalOutputTokens !== undefined
-            ? (totalInputTokens ?? 0) + (totalOutputTokens ?? 0)
-            : undefined
+        nonNegInt(meta?.totalTokens) ??
+        (totalInputTokens !== undefined || totalOutputTokens !== undefined
+          ? (totalInputTokens ?? 0) + (totalOutputTokens ?? 0)
+          : undefined)
+      const totalCalls = nonNegInt(meta?.totalCalls)
+      const totalUncachedInputTokens = nonNegInt(meta?.totalUncachedInputTokens)
+      const totalCacheReadTokens = nonNegInt(meta?.totalCacheReadTokens)
+      const totalCacheWriteTokens = nonNegInt(meta?.totalCacheWriteTokens)
+      const totalThinkingTokens = nonNegInt(meta?.totalThinkingTokens)
+      const totalTextOrToolTokens = nonNegInt(meta?.totalTextOrToolTokens)
+      const lastStep =
+        meta?.lastStep && typeof meta.lastStep === 'object' && !Array.isArray(meta.lastStep)
+          ? (meta.lastStep as AcpStepMetrics)
+          : undefined
       session.detail.usage = {
         used: update.used,
         size: update.size,
         cost: update.cost,
-        ...(meta ? { _meta: update._meta ?? undefined } : {}),
+        ...(meta ? { _meta: meta as AcpUsageMeta } : {}),
         ...(totalTokens !== undefined ? { totalTokens } : {}),
         ...(totalInputTokens !== undefined ? { totalInputTokens } : {}),
-        ...(totalOutputTokens !== undefined ? { totalOutputTokens } : {})
+        ...(totalOutputTokens !== undefined ? { totalOutputTokens } : {}),
+        ...(totalCalls !== undefined ? { totalCalls } : {}),
+        ...(totalUncachedInputTokens !== undefined ? { totalUncachedInputTokens } : {}),
+        ...(totalCacheReadTokens !== undefined ? { totalCacheReadTokens } : {}),
+        ...(totalCacheWriteTokens !== undefined ? { totalCacheWriteTokens } : {}),
+        ...(totalThinkingTokens !== undefined ? { totalThinkingTokens } : {}),
+        ...(totalTextOrToolTokens !== undefined ? { totalTextOrToolTokens } : {}),
+        ...(lastStep ? { lastStep } : {})
       }
       break
     }

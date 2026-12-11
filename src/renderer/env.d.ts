@@ -200,6 +200,8 @@ interface ElectronAPI {
     title?: string
     cwd?: string
     items: import('@shared/acp').AcpPersistedChatItem[]
+    usage?: import('@shared/acp').AcpUsageState
+    metrics?: import('@shared/acp').AcpSessionMetrics
   }) => Promise<void>
   acpLoadChatItems: (sessionId: string) => Promise<{
     sessionId: string
@@ -209,6 +211,8 @@ interface ElectronAPI {
     cwd?: string
     updatedAt: number
     items: import('@shared/acp').AcpPersistedChatItem[]
+    usage?: import('@shared/acp').AcpUsageState
+    metrics?: import('@shared/acp').AcpSessionMetrics
   } | null>
   acpDeleteChatItems: (sessionId: string) => Promise<void>
   acpSearchChats: (query: string) => Promise<import('@shared/acp').AcpChatSearchResult[]>

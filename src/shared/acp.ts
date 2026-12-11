@@ -155,10 +155,42 @@ export interface AcpSessionSummary {
   supportsResume: boolean
 }
 
+export interface AcpStepMetrics {
+  genIndex: number
+  turnStepIndex: number
+  uncachedInputTokens: number
+  cacheReadTokens: number
+  cacheWriteTokens: number
+  contextUsed: number
+  contextWindow: number
+  outputTokens: number
+  thinkingTokens?: number
+  textOrToolTokens?: number
+  startedAt: number
+  ttftMs?: number
+  streamDurationMs?: number
+  durationMs: number
+  genTps?: number
+  e2eTps?: number
+}
+
 export interface AcpUsageMeta {
   totalTokens?: number
   totalInputTokens?: number
   totalOutputTokens?: number
+  totalCalls?: number
+  totalUncachedInputTokens?: number
+  totalCacheReadTokens?: number
+  totalCacheWriteTokens?: number
+  totalThinkingTokens?: number
+  totalTextOrToolTokens?: number
+  lastStep?: AcpStepMetrics
+  turnStepCount?: number
+  turnUncachedInputTokens?: number
+  turnCacheReadTokens?: number
+  turnCacheWriteTokens?: number
+  turnThinkingTokens?: number
+  turnTextOrToolTokens?: number
 }
 
 export interface AcpUsageState {
@@ -169,6 +201,13 @@ export interface AcpUsageState {
   totalTokens?: number
   totalInputTokens?: number
   totalOutputTokens?: number
+  totalCalls?: number
+  totalUncachedInputTokens?: number
+  totalCacheReadTokens?: number
+  totalCacheWriteTokens?: number
+  totalThinkingTokens?: number
+  totalTextOrToolTokens?: number
+  lastStep?: AcpStepMetrics
 }
 
 export interface AcpSessionDetail extends AcpSessionSummary {
@@ -350,6 +389,13 @@ export interface AcpTurnMetrics {
   outputTokens: number
   tps: number
   modelId?: string
+  stepCount?: number
+  uncachedInputTokens?: number
+  cacheReadTokens?: number
+  cacheWriteTokens?: number
+  thinkingTokens?: number
+  textOrToolTokens?: number
+  lastStep?: AcpStepMetrics
 }
 
 export interface AcpSessionMetrics {
@@ -360,6 +406,13 @@ export interface AcpSessionMetrics {
   totalToolCount: number
   totalInputTokens: number
   totalOutputTokens: number
+  totalCalls?: number
+  totalUncachedInputTokens?: number
+  totalCacheReadTokens?: number
+  totalCacheWriteTokens?: number
+  totalThinkingTokens?: number
+  totalTextOrToolTokens?: number
+  lastStep?: AcpStepMetrics
   lastTurn?: AcpTurnMetrics
 }
 

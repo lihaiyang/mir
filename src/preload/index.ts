@@ -26,11 +26,13 @@ import type {
   AcpRemoteSession,
   AcpRegistryAgent,
   AcpSessionDetail,
+  AcpSessionMetrics,
   AcpSessionSummary,
   AcpStateSnapshot,
   AcpSubmitInputResult,
   AcpTokenStatsSummary,
   AcpTrafficEntry,
+  AcpUsageState,
   AcpAgentRuntimeInfo,
   AcpAuthMethod,
   AgentMonitorEntry,
@@ -331,6 +333,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     title?: string
     cwd?: string
     items: AcpPersistedChatItem[]
+    usage?: AcpUsageState
+    metrics?: AcpSessionMetrics
   }): Promise<void> => ipcRenderer.invoke('acp:save-chat-items', params),
   acpLoadChatItems: (sessionId: string): Promise<{
     sessionId: string
@@ -340,6 +344,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     cwd?: string
     updatedAt: number
     items: AcpPersistedChatItem[]
+    usage?: AcpUsageState
+    metrics?: AcpSessionMetrics
   } | null> => ipcRenderer.invoke('acp:load-chat-items', sessionId),
   acpDeleteChatItems: (sessionId: string): Promise<void> =>
     ipcRenderer.invoke('acp:delete-chat-items', sessionId),

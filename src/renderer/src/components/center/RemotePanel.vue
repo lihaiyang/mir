@@ -1359,7 +1359,8 @@ async function pickHistory(sessionId: string): Promise<void> {
               updatedAt: entry.lastActiveAt ?? saved.updatedAt,
               status: 'closed',
               supportsLoad: Boolean(acpStore.runtimeFor(entry.agentId)?.capabilities?.loadSession),
-              supportsResume: Boolean(acpStore.runtimeFor(entry.agentId)?.capabilities?.resumeSession)
+              supportsResume: Boolean(acpStore.runtimeFor(entry.agentId)?.capabilities?.resumeSession),
+              ...(saved.usage ? { usage: saved.usage } : {})
             },
             items: saved.items.map((item) => ({
               ...(item as unknown as ChatItem),
@@ -1370,7 +1371,7 @@ async function pickHistory(sessionId: string): Promise<void> {
             queuedInputs: 0,
             queuedItems: [],
             loading: false,
-            metrics: {
+            metrics: saved.metrics ?? {
               turns: 0,
               totalDurationMs: 0,
               totalModelDurationMs: 0,

@@ -618,6 +618,18 @@ async function main() {
         usageUpdate?._meta?.totalTokens === 41,
       `got ${JSON.stringify(usageUpdate)}`
     )
+    check(
+      'usage_update._meta 含详细步级统计（lastStep / totalCalls / uncached / thinking）',
+      usageUpdate?._meta?.totalCalls === 1 &&
+        usageUpdate?._meta?.totalUncachedInputTokens === 32 &&
+        usageUpdate?._meta?.lastStep?.genIndex === 1 &&
+        usageUpdate?._meta?.lastStep?.turnStepIndex === 1 &&
+        usageUpdate?._meta?.lastStep?.outputTokens === 9 &&
+        typeof usageUpdate?._meta?.lastStep?.durationMs === 'number' &&
+        typeof usageUpdate?._meta?.lastStep?.ttftMs === 'number' &&
+        typeof usageUpdate?._meta?.lastStep?.streamDurationMs === 'number',
+      `got ${JSON.stringify(usageUpdate?._meta)}`
+    )
 
     const textGaps = textChunks.slice(1).map((entry, index) => entry.at - textChunks[index].at)
     check('文本 chunk 之间存在间隔（证明是流式而非一次性返回）', textGaps.some((gap) => gap >= 5), `gaps=${JSON.stringify(textGaps)}`)

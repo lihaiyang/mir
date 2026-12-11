@@ -17,6 +17,7 @@ import type {
   ToolDefinition
 } from '@earendil-works/pi-coding-agent'
 import type { ImageContent } from '@earendil-works/pi-ai/compat'
+import type { AcpStepMetrics } from '../shared/acp'
 import type { HarnessConfig } from '../shared/harness'
 import { resolveHarnessModel } from '../shared/harness'
 import type { SessionMcpRegistry } from './mcp'
@@ -139,13 +140,117 @@ export function isRetryableLlmError(msg: string): boolean {
   )
 }
 
+export interface PiStepUsageEvent {
+  inputTokens: number
+  outputTokens: number
+  contextTokens: number
+  step: AcpStepMetrics
+}
+
+export interface ComputeStepMetricsInput {
+  usage: {
+    input?: number
+    output?: number
+    cacheRead?: number
+    cacheWrite?: number
+    reasoning?: number
+    totalTokens?: number
+  }
+  msgTimestamp?: number
+  msgDurationMs?: number
+  activeStepStartedAt: number
+  activeStepFirstTokenAt: number
+  nowMs?: number
+  kernelContextTokens?: number
+  contextWindow: number
+  genIndex: number
+  turnStepIndex: number
+}
+
+export function computeStepMetrics(input: ComputeStepMetricsInput): {
+  inputTokens: number
+  outputTokens: number
+  contextTokens: number
+  step: AcpStepMetrics
+} {
+  const uncachedInputTokens = Math.max(0, Math.round(input.usage.input ?? 0))
+  const cacheReadTokens = Math.max(0, Math.round(input.usage.cacheRead ?? 0))
+  const cacheWriteTokens = Math.max(0, Math.round(input.usage.cacheWrite ?? 0))
+  const totalInput = uncachedInputTokens + cacheReadTokens + cacheWriteTokens
+  const outputTokens = Math.max(0, Math.round(input.usage.output ?? 0))
+  const hasReasoningField =
+    typeof input.usage.reasoning === 'number' && Number.isFinite(input.usage.reasoning)
+  const thinkingTokens = hasReasoningField ? Math.max(0, Math.round(input.usage.reasoning!)) : undefined
+  const textOrToolTokens =
+    thinkingTokens !== undefined ? Math.max(0, outputTokens - thinkingTokens) : undefined
+
+  const singleTurnTotal = Math.max(0, Math.round(input.usage.totalTokens ?? totalInput + outputTokens))
+  const kernelTokens =
+    typeof input.kernelContextTokens === 'number' && Number.isFinite(input.kernelContextTokens) && input.kernelContextTokens > 0
+      ? Math.round(input.kernelContextTokens)
+      : 0
+  const contextTokens = kernelTokens > 0 ? kernelTokens : singleTurnTotal
+
+  const nowMs = input.nowMs ?? Date.now()
+  const startedAt =
+    input.activeStepStartedAt > 0
+      ? input.activeStepStartedAt
+      : typeof input.msgTimestamp === 'number' && Number.isFinite(input.msgTimestamp) && input.msgTimestamp > 0
+        ? input.msgTimestamp
+        : nowMs
+  const durationMs =
+    typeof input.msgDurationMs === 'number' && Number.isFinite(input.msgDurationMs) && input.msgDurationMs >= 0
+      ? Math.round(input.msgDurationMs)
+      : Math.max(0, nowMs - startedAt)
+  const ttftMs =
+    input.activeStepFirstTokenAt > 0 && input.activeStepFirstTokenAt >= startedAt
+      ? Math.min(durationMs, Math.max(0, input.activeStepFirstTokenAt - startedAt))
+      : undefined
+  const streamDurationMs =
+    ttftMs !== undefined ? Math.max(0, durationMs - ttftMs) : undefined
+  const genTps =
+    streamDurationMs !== undefined && streamDurationMs > 0 && outputTokens > 0
+      ? Number((outputTokens / (streamDurationMs / 1000)).toFixed(1))
+      : undefined
+  const e2eTps =
+    durationMs > 0 && outputTokens > 0
+      ? Number((outputTokens / (durationMs / 1000)).toFixed(1))
+      : undefined
+
+  const contextWindow = Math.max(1, Math.round(input.contextWindow || 1))
+  const step: AcpStepMetrics = {
+    genIndex: Math.max(1, Math.round(input.genIndex)),
+    turnStepIndex: Math.max(1, Math.round(input.turnStepIndex)),
+    uncachedInputTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    contextUsed: contextTokens,
+    contextWindow,
+    outputTokens,
+    ...(thinkingTokens !== undefined ? { thinkingTokens } : {}),
+    ...(textOrToolTokens !== undefined ? { textOrToolTokens } : {}),
+    startedAt,
+    ...(ttftMs !== undefined ? { ttftMs } : {}),
+    ...(streamDurationMs !== undefined ? { streamDurationMs } : {}),
+    durationMs,
+    ...(genTps !== undefined ? { genTps } : {}),
+    ...(e2eTps !== undefined ? { e2eTps } : {})
+  }
+  return {
+    inputTokens: totalInput,
+    outputTokens,
+    contextTokens,
+    step
+  }
+}
+
 export interface PiEngineCallbacks {
   onTextDelta: (text: string) => void
   onThinkingDelta: (text: string) => void
   onToolStart: (toolCallId: string, toolName: string, args: Record<string, unknown>) => void
   onToolUpdate: (toolCallId: string, toolName: string, args: Record<string, unknown>, output: string) => void
   onToolEnd: (toolCallId: string, toolName: string, output: string, isError: boolean) => void
-  onUsage: (inputTokens: number, outputTokens: number, contextTokens?: number) => void
+  onUsage: (inputTokens: number, outputTokens: number, contextTokens?: number, detail?: PiStepUsageEvent) => void
   checkPermission: (toolName: string, args: Record<string, unknown>) => Promise<void>
   /** 排队中的插话队列变化（用于在 UI 上显示「待投递 N 条」） */
   onQueueChange?: (pending: number) => void
@@ -285,6 +390,8 @@ export class PiSessionEngine {
   private compactingPromise: Promise<string> | null = null
   /** 最近一次已知上下文占用（在消息刚结束但内核尚未刷新或压缩后同步） */
   private lastKnownContextTokens = 0
+  /** 会话累计有效模型调用次数（Gen #N，持久化恢复） */
+  private genIndex = 0
   /** 当前轮次是否被取消（用于打断 L2 重试等待） */
   private turnAborted = false
   /** 跳过当前 L2 重试等待的唤醒器 */
@@ -300,6 +407,17 @@ export class PiSessionEngine {
     this.mcp = params.mcp
     this.sessionRole = params.sessionRole ?? 'assistant-branch'
     this.callbacks = params.callbacks
+  }
+
+  /**
+   * 同步已持久化的会话累计有效调用次数（session/load、session/resume 时恢复 Gen #N）。
+   */
+  setGenIndex(genIndex: number): void {
+    this.genIndex = Number.isFinite(genIndex) && genIndex > 0 ? Math.round(genIndex) : 0
+  }
+
+  getGenIndex(): number {
+    return this.genIndex
   }
 
   /**
@@ -659,6 +777,9 @@ export class PiSessionEngine {
     let compactedThisTurn = false
     let hasProgress = false
     let retryStateActive = false
+    let turnStepIndex = 0
+    let activeStepStartedAt = 0
+    let activeStepFirstTokenAt = 0
     this.turnAborted = Boolean(params.signal?.aborted)
 
     const onExternalAbort = (): void => {
@@ -673,8 +794,27 @@ export class PiSessionEngine {
         return
       }
 
+      if (event.type === 'message_start') {
+        const msg = event.message as { role?: string; timestamp?: number }
+        if (msg?.role === 'assistant') {
+          activeStepStartedAt =
+            typeof msg.timestamp === 'number' && Number.isFinite(msg.timestamp) && msg.timestamp > 0
+              ? msg.timestamp
+              : Date.now()
+          activeStepFirstTokenAt = 0
+        }
+        return
+      }
+
       if (event.type === 'message_update') {
         const ae = event.assistantMessageEvent
+        if (
+          activeStepFirstTokenAt === 0 &&
+          (ae.type === 'thinking_delta' || ae.type === 'text_delta' || ae.type === 'toolcall_delta')
+        ) {
+          if (activeStepStartedAt <= 0) activeStepStartedAt = Date.now()
+          activeStepFirstTokenAt = Date.now()
+        }
         if (ae.type === 'text_delta' && ae.delta) {
           fullText += ae.delta
           if (ae.delta.trim()) hasProgress = true
@@ -691,28 +831,49 @@ export class PiSessionEngine {
           role?: string
           stopReason?: string
           errorMessage?: string
+          timestamp?: number
+          durationMs?: number
           usage?: {
             input?: number
             output?: number
             cacheRead?: number
             cacheWrite?: number
+            reasoning?: number
             totalTokens?: number
           }
         }
         if (msg?.role === 'assistant') {
           if (msg.usage) {
-            const input = Math.max(
-              0,
-              Math.round((msg.usage.input ?? 0) + (msg.usage.cacheRead ?? 0) + (msg.usage.cacheWrite ?? 0))
-            )
-            const output = Math.max(0, Math.round(msg.usage.output ?? 0))
-            const singleTurnTotal = Math.max(0, Math.round(msg.usage.totalTokens ?? input + output))
-            const kernelTokens = this.readKernelContextTokens(session)
-            const contextTokens = kernelTokens > 0 ? kernelTokens : singleTurnTotal
-            if (contextTokens > 0) {
-              this.lastKnownContextTokens = contextTokens
+            this.genIndex += 1
+            turnStepIndex += 1
+            const stepResult = computeStepMetrics({
+              usage: msg.usage,
+              msgTimestamp: msg.timestamp,
+              msgDurationMs: msg.durationMs,
+              activeStepStartedAt,
+              activeStepFirstTokenAt,
+              kernelContextTokens: this.readKernelContextTokens(session),
+              contextWindow: resolved.contextWindow,
+              genIndex: this.genIndex,
+              turnStepIndex
+            })
+            if (stepResult.contextTokens > 0) {
+              this.lastKnownContextTokens = stepResult.contextTokens
+            } else {
+              stepResult.step.contextUsed = this.lastKnownContextTokens
             }
-            this.callbacks.onUsage(input, output, this.lastKnownContextTokens)
+            activeStepStartedAt = 0
+            activeStepFirstTokenAt = 0
+
+            this.callbacks.onUsage(stepResult.inputTokens, stepResult.outputTokens, this.lastKnownContextTokens, {
+              inputTokens: stepResult.inputTokens,
+              outputTokens: stepResult.outputTokens,
+              contextTokens: this.lastKnownContextTokens,
+              step: stepResult.step
+            })
+          } else {
+            activeStepStartedAt = 0
+            activeStepFirstTokenAt = 0
           }
           if (msg.stopReason === 'aborted') aborted = true
           if (msg.stopReason === 'error' && msg.errorMessage) {
@@ -1034,6 +1195,7 @@ export class PiSessionEngine {
     // /clear：只清上下文。provider 注册与模型清单可以留着复用，下一轮继续用同一个 runtime
     this.activeModelId = ''
     this.lastKnownContextTokens = 0
+    this.genIndex = 0
     this.compactingPromise = null
   }
 
