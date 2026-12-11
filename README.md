@@ -48,6 +48,8 @@ MIR 以左栏顶部的 **Mir** 作为全局协同大脑，将内置执行内核�
   - 会话头部实时显示上下文真实 Token 占用率，并在达到 **65% 上下文阈值** 时自动静默触发压缩，长程协同不失焦、不爆窗。
 - **输入框 `@` 本机文件与目录感知补全**：
   - 在对话框输入 `@` 即可实时模糊检索当前项目文件与目录（相对路径），或直接补全本机任意绝对路径 / `~/` 路径，快速向智能体注入精准上下文。
+- **消息内联时间戳**：
+  - 每条消息内部直接内联显示时间（今天 `HH:mm` / 昨天 `昨天 HH:mm` / 更早 `MM-DD HH:mm` / 跨年 `YYYY-MM-DD HH:mm`），不再依赖 hover 浮层；可在设置「显示消息时间戳」一键关闭（默认开启）。
 
 ---
 
@@ -212,7 +214,8 @@ npm run assistant:selftest      # Mir 助理持久化任务账本、DAG 依赖�
 npm run acp:selftest            # ACP Client 协议客户端自测
 npm run userscripts:selftest    # 油猴脚本解析、@match 匹配与备份/恢复自测
 npm run status-badge:selftest   # 状态徽章「进行中 / 空闲」区分度（3 档 × 20 主题，ΔE/对比度/ΔL*）
-npm run selftest                # 离线自测总闸：doc-preview + markdown-ref + userscripts + assistant + status-badge
+npm run message-time:selftest   # 消息时间戳格式规则（含夏令时/跨年/非法值）与 4 类消息渲染层开关联动
+npm run selftest                # 离线自测总闸：doc-preview + markdown-ref + userscripts + assistant + status-badge + message-time
 npm run i18n:check              # 中英文语言包 key 一致性校验
 ```
 
