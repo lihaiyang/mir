@@ -9,33 +9,83 @@
       />
       <span class="agent-name" :title="agentName">{{ agentName }}</span>
       <span v-if="cwdName" class="cwd" :title="session.cwd">{{ cwdName }}</span>
-      <div v-if="metricsChips.length || usagePercent !== null || totalUsageText" class="header-metrics">
-        <div v-if="usageText" class="context-pill" :title="usageTitle">
-          <span class="context-label">{{ t('acp.header.context', 'Context') }}</span>
-          <span v-if="usagePercent !== null" class="context-bar">
-            <span
-              class="context-bar-fill"
-              :class="{ 'is-warn': usagePercent >= 55, 'is-high': usagePercent >= 65 }"
-              :style="{ width: `${Math.min(100, usagePercent)}%` }"
-            />
+      <div
+        v-if="metricsChips.length || usagePercent !== null || totalUsageText"
+        ref="metricsWrapRef"
+        class="metrics-wrap"
+      >
+        <button
+          v-if="canShowStatsPopover"
+          type="button"
+          class="header-metrics header-metrics--interactive"
+          :class="{ 'is-open': statsOpen }"
+          :aria-expanded="statsOpen"
+          :title="t('acp.stats.openHint', '点击查看详细统计面板')"
+          @click="toggleStatsPopover"
+        >
+          <Icon name="activity" :size="12" class-name="metrics-trigger-icon" />
+          <div v-if="usageText" class="context-pill" :title="usageTitle">
+            <span class="context-label">{{ t('acp.header.context', 'Context') }}</span>
+            <span v-if="usagePercent !== null" class="context-bar">
+              <span
+                class="context-bar-fill"
+                :class="{ 'is-warn': usagePercent >= 55, 'is-high': usagePercent >= 65 }"
+                :style="{ width: `${Math.min(100, usagePercent)}%` }"
+              />
+            </span>
+            <span class="metric-mono">{{ usageText }}<template v-if="usagePercent !== null"> ({{ usagePercent }}%)</template></span>
+          </div>
+
+          <span v-if="totalUsageText" class="metric-chip" :title="totalUsageTitle">
+            <span class="metric-label">{{ t('acp.header.cumulative', 'Total') }}</span>
+            <span class="metric-mono">{{ totalUsageText }}</span>
           </span>
-          <span class="metric-mono">{{ usageText }}<template v-if="usagePercent !== null"> ({{ usagePercent }}%)</template></span>
+
+          <span
+            v-for="chip in metricsChips"
+            :key="chip.key"
+            class="metric-chip"
+            :title="chip.title"
+          >
+            <span class="metric-label">{{ chip.label }}</span>
+            <span class="metric-mono">{{ chip.value }}</span>
+          </span>
+        </button>
+
+        <div v-else class="header-metrics">
+          <div v-if="usageText" class="context-pill" :title="usageTitle">
+            <span class="context-label">{{ t('acp.header.context', 'Context') }}</span>
+            <span v-if="usagePercent !== null" class="context-bar">
+              <span
+                class="context-bar-fill"
+                :class="{ 'is-warn': usagePercent >= 55, 'is-high': usagePercent >= 65 }"
+                :style="{ width: `${Math.min(100, usagePercent)}%` }"
+              />
+            </span>
+            <span class="metric-mono">{{ usageText }}<template v-if="usagePercent !== null"> ({{ usagePercent }}%)</template></span>
+          </div>
+
+          <span v-if="totalUsageText" class="metric-chip" :title="totalUsageTitle">
+            <span class="metric-label">{{ t('acp.header.cumulative', 'Total') }}</span>
+            <span class="metric-mono">{{ totalUsageText }}</span>
+          </span>
+
+          <span
+            v-for="chip in metricsChips"
+            :key="chip.key"
+            class="metric-chip"
+            :title="chip.title"
+          >
+            <span class="metric-label">{{ chip.label }}</span>
+            <span class="metric-mono">{{ chip.value }}</span>
+          </span>
         </div>
 
-        <span v-if="totalUsageText" class="metric-chip" :title="totalUsageTitle">
-          <span class="metric-label">{{ t('acp.header.cumulative', 'Total') }}</span>
-          <span class="metric-mono">{{ totalUsageText }}</span>
-        </span>
-
-        <span
-          v-for="chip in metricsChips"
-          :key="chip.key"
-          class="metric-chip"
-          :title="chip.title"
-        >
-          <span class="metric-label">{{ chip.label }}</span>
-          <span class="metric-mono">{{ chip.value }}</span>
-        </span>
+        <SessionStatsPopover
+          v-if="statsOpen && canShowStatsPopover"
+          :usage="session.usage"
+          :metrics="metrics"
+        />
       </div>
 
       <span class="spacer" />
@@ -159,9 +209,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '../../ui/Icon.vue'
+import SessionStatsPopover from './SessionStatsPopover.vue'
 import { useAcpStore } from '../../../stores/acp'
 import { openSettings } from '../../../composables/useGlobalActions'
 import type { AcpSessionDetail, AcpSessionMetrics, SessionConfigOption } from '@shared/acp'
@@ -190,6 +241,58 @@ const { t } = useI18n()
 const acpStore = useAcpStore()
 
 const moreOpen = ref(false)
+const statsOpen = ref(false)
+const metricsWrapRef = ref<HTMLElement | null>(null)
+
+const canShowStatsPopover = computed(() => {
+  if (props.session.agentId === 'mir-harness') return true
+  const u = props.session.usage
+  if (u?.lastStep || u?._meta?.lastStep) return true
+  if (props.metrics?.lastStep || props.metrics?.lastTurn?.lastStep) return true
+  return false
+})
+
+function toggleStatsPopover(): void {
+  if (!canShowStatsPopover.value) return
+  statsOpen.value = !statsOpen.value
+}
+
+function onGlobalPointerDown(event: PointerEvent): void {
+  if (!statsOpen.value) return
+  const target = event.target as Node | null
+  if (metricsWrapRef.value && target && !metricsWrapRef.value.contains(target)) {
+    statsOpen.value = false
+  }
+}
+
+function onGlobalKeyDown(event: KeyboardEvent): void {
+  if (event.key === 'Escape' && statsOpen.value) {
+    statsOpen.value = false
+  }
+}
+
+watch(statsOpen, (open) => {
+  if (open) {
+    window.addEventListener('pointerdown', onGlobalPointerDown, true)
+    window.addEventListener('keydown', onGlobalKeyDown, true)
+  } else {
+    window.removeEventListener('pointerdown', onGlobalPointerDown, true)
+    window.removeEventListener('keydown', onGlobalKeyDown, true)
+  }
+})
+
+watch(
+  () => props.session.sessionId,
+  () => {
+    statsOpen.value = false
+    moreOpen.value = false
+  }
+)
+
+onBeforeUnmount(() => {
+  window.removeEventListener('pointerdown', onGlobalPointerDown, true)
+  window.removeEventListener('keydown', onGlobalKeyDown, true)
+})
 
 const agentName = computed(() => props.agentName || t('acp.header.unknownAgent', 'Agent'))
 
@@ -524,12 +627,41 @@ function openAcpSettings(): void {
 
 .spacer { flex: 1; }
 
+.metrics-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+
 .header-metrics {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
   overflow: hidden;
+}
+
+.header-metrics--interactive {
+  padding: 2px 5px;
+  margin: -2px 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  cursor: pointer;
+  transition: background var(--transition-fast) ease, border-color var(--transition-fast) ease;
+}
+
+.header-metrics--interactive:hover,
+.header-metrics--interactive.is-open {
+  background: var(--bg-hover);
+  border-color: var(--border-subtle);
+}
+
+.metrics-trigger-icon {
+  color: var(--text-accent);
+  opacity: 0.85;
+  flex-shrink: 0;
 }
 
 .context-pill,

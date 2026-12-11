@@ -7,9 +7,14 @@
 import { app } from 'electron'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { AcpChatSearchResult, AcpPersistedChatItem } from '../../shared/acp'
+import type {
+  AcpChatSearchResult,
+  AcpPersistedChatItem,
+  AcpSessionMetrics,
+  AcpUsageState
+} from '../../shared/acp'
 
-interface PersistedChatFile {
+export interface PersistedChatFile {
   sessionId: string
   agentId: string
   agentName: string
@@ -17,6 +22,8 @@ interface PersistedChatFile {
   cwd?: string
   updatedAt: number
   items: AcpPersistedChatItem[]
+  usage?: AcpUsageState
+  metrics?: AcpSessionMetrics
 }
 
 const SAFE_ID_RE = /^[a-zA-Z0-9._-]+$/
@@ -39,6 +46,8 @@ export function saveChatItems(payload: {
   title?: string
   cwd?: string
   items: AcpPersistedChatItem[]
+  usage?: AcpUsageState
+  metrics?: AcpSessionMetrics
 }): void {
   const filePath = chatFilePath(payload.sessionId)
   if (!filePath) return
@@ -53,7 +62,9 @@ export function saveChatItems(payload: {
     title: payload.title,
     cwd: payload.cwd,
     updatedAt: Date.now(),
-    items
+    items,
+    ...(payload.usage ? { usage: payload.usage } : {}),
+    ...(payload.metrics ? { metrics: payload.metrics } : {})
   }
   const tmpPath = `${filePath}.tmp`
   writeFileSync(tmpPath, JSON.stringify(record), 'utf-8')

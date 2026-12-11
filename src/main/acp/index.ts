@@ -23,10 +23,14 @@ import type {
   AcpRegistryAgent,
   AcpRemoteSession,
   AcpSessionDetail,
+  AcpSessionMetrics,
   AcpStateSnapshot,
+  AcpStepMetrics,
   AcpSubmitInputResult,
   AcpTokenStatsSummary,
   AcpTrafficEntry,
+  AcpUsageMeta,
+  AcpUsageState,
   AgentMonitorEntry,
   AgentRetryNowResult,
   SessionConfigOption
@@ -445,6 +449,8 @@ export function registerAcpIpc(): void {
         title?: string
         cwd?: string
         items: AcpPersistedChatItem[]
+        usage?: AcpUsageState
+        metrics?: AcpSessionMetrics
       }
     ): void => {
       if (params?.sessionId) saveChatItems(params)

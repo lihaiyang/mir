@@ -14,6 +14,7 @@ import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { HARNESS_DIR_NAME } from '../shared/harness'
+import type { AcpSessionMetrics, AcpStepMetrics, AcpTurnMetrics } from '../shared/acp'
 import type {
   ChatImage,
   ChatMessage,
@@ -146,6 +147,91 @@ function isFiniteNonNegativeNumber(value: unknown): value is number {
   return isFiniteNumber(value) && value >= 0
 }
 
+function normalizeStepMetrics(raw: unknown): AcpStepMetrics | undefined {
+  if (!isRecord(raw)) return undefined
+  if (!isFiniteNonNegativeNumber(raw.genIndex) || !isFiniteNonNegativeNumber(raw.turnStepIndex)) return undefined
+  const step: AcpStepMetrics = {
+    genIndex: Math.round(raw.genIndex),
+    turnStepIndex: Math.round(raw.turnStepIndex),
+    uncachedInputTokens: isFiniteNonNegativeNumber(raw.uncachedInputTokens) ? Math.round(raw.uncachedInputTokens) : 0,
+    cacheReadTokens: isFiniteNonNegativeNumber(raw.cacheReadTokens) ? Math.round(raw.cacheReadTokens) : 0,
+    cacheWriteTokens: isFiniteNonNegativeNumber(raw.cacheWriteTokens) ? Math.round(raw.cacheWriteTokens) : 0,
+    contextUsed: isFiniteNonNegativeNumber(raw.contextUsed) ? Math.round(raw.contextUsed) : 0,
+    contextWindow: isFiniteNonNegativeNumber(raw.contextWindow) ? Math.round(raw.contextWindow) : 0,
+    outputTokens: isFiniteNonNegativeNumber(raw.outputTokens) ? Math.round(raw.outputTokens) : 0,
+    startedAt: isFiniteNonNegativeNumber(raw.startedAt) ? raw.startedAt : 0,
+    durationMs: isFiniteNonNegativeNumber(raw.durationMs) ? Math.round(raw.durationMs) : 0
+  }
+  if (isFiniteNonNegativeNumber(raw.thinkingTokens)) step.thinkingTokens = Math.round(raw.thinkingTokens)
+  if (isFiniteNonNegativeNumber(raw.textOrToolTokens)) step.textOrToolTokens = Math.round(raw.textOrToolTokens)
+  if (isFiniteNonNegativeNumber(raw.ttftMs)) step.ttftMs = Math.round(raw.ttftMs)
+  if (isFiniteNonNegativeNumber(raw.streamDurationMs)) step.streamDurationMs = Math.round(raw.streamDurationMs)
+  if (isFiniteNonNegativeNumber(raw.genTps)) step.genTps = raw.genTps
+  if (isFiniteNonNegativeNumber(raw.e2eTps)) step.e2eTps = raw.e2eTps
+  return step
+}
+
+function normalizeTurnMetrics(raw: unknown): AcpTurnMetrics | undefined {
+  if (!isRecord(raw)) return undefined
+  if (!isFiniteNonNegativeNumber(raw.turnIndex)) return undefined
+  const turn: AcpTurnMetrics = {
+    turnIndex: Math.round(raw.turnIndex),
+    startedAt: isFiniteNonNegativeNumber(raw.startedAt) ? raw.startedAt : 0,
+    durationMs: isFiniteNonNegativeNumber(raw.durationMs) ? Math.round(raw.durationMs) : 0,
+    modelDurationMs: isFiniteNonNegativeNumber(raw.modelDurationMs) ? Math.round(raw.modelDurationMs) : 0,
+    toolDurationMs: isFiniteNonNegativeNumber(raw.toolDurationMs) ? Math.round(raw.toolDurationMs) : 0,
+    toolCount: isFiniteNonNegativeNumber(raw.toolCount) ? Math.round(raw.toolCount) : 0,
+    inputTokens: isFiniteNonNegativeNumber(raw.inputTokens) ? Math.round(raw.inputTokens) : 0,
+    outputTokens: isFiniteNonNegativeNumber(raw.outputTokens) ? Math.round(raw.outputTokens) : 0,
+    tps: isFiniteNonNegativeNumber(raw.tps) ? raw.tps : 0
+  }
+  if (isFiniteNonNegativeNumber(raw.endedAt)) turn.endedAt = raw.endedAt
+  if (typeof raw.modelId === 'string' && raw.modelId) turn.modelId = raw.modelId
+  if (isFiniteNonNegativeNumber(raw.stepCount)) turn.stepCount = Math.round(raw.stepCount)
+  if (isFiniteNonNegativeNumber(raw.uncachedInputTokens)) turn.uncachedInputTokens = Math.round(raw.uncachedInputTokens)
+  if (isFiniteNonNegativeNumber(raw.cacheReadTokens)) turn.cacheReadTokens = Math.round(raw.cacheReadTokens)
+  if (isFiniteNonNegativeNumber(raw.cacheWriteTokens)) turn.cacheWriteTokens = Math.round(raw.cacheWriteTokens)
+  if (isFiniteNonNegativeNumber(raw.thinkingTokens)) turn.thinkingTokens = Math.round(raw.thinkingTokens)
+  if (isFiniteNonNegativeNumber(raw.textOrToolTokens)) turn.textOrToolTokens = Math.round(raw.textOrToolTokens)
+  const lastStep = normalizeStepMetrics(raw.lastStep)
+  if (lastStep) turn.lastStep = lastStep
+  return turn
+}
+
+function normalizeSessionMetrics(raw: unknown): AcpSessionMetrics | undefined {
+  if (!isRecord(raw)) return undefined
+  const metrics: AcpSessionMetrics = {
+    turns: isFiniteNonNegativeNumber(raw.turns) ? Math.round(raw.turns) : 0,
+    totalDurationMs: isFiniteNonNegativeNumber(raw.totalDurationMs) ? Math.round(raw.totalDurationMs) : 0,
+    totalModelDurationMs: isFiniteNonNegativeNumber(raw.totalModelDurationMs) ? Math.round(raw.totalModelDurationMs) : 0,
+    totalToolDurationMs: isFiniteNonNegativeNumber(raw.totalToolDurationMs) ? Math.round(raw.totalToolDurationMs) : 0,
+    totalToolCount: isFiniteNonNegativeNumber(raw.totalToolCount) ? Math.round(raw.totalToolCount) : 0,
+    totalInputTokens: isFiniteNonNegativeNumber(raw.totalInputTokens) ? Math.round(raw.totalInputTokens) : 0,
+    totalOutputTokens: isFiniteNonNegativeNumber(raw.totalOutputTokens) ? Math.round(raw.totalOutputTokens) : 0
+  }
+  if (isFiniteNonNegativeNumber(raw.totalCalls)) metrics.totalCalls = Math.round(raw.totalCalls)
+  if (isFiniteNonNegativeNumber(raw.totalUncachedInputTokens)) {
+    metrics.totalUncachedInputTokens = Math.round(raw.totalUncachedInputTokens)
+  }
+  if (isFiniteNonNegativeNumber(raw.totalCacheReadTokens)) {
+    metrics.totalCacheReadTokens = Math.round(raw.totalCacheReadTokens)
+  }
+  if (isFiniteNonNegativeNumber(raw.totalCacheWriteTokens)) {
+    metrics.totalCacheWriteTokens = Math.round(raw.totalCacheWriteTokens)
+  }
+  if (isFiniteNonNegativeNumber(raw.totalThinkingTokens)) {
+    metrics.totalThinkingTokens = Math.round(raw.totalThinkingTokens)
+  }
+  if (isFiniteNonNegativeNumber(raw.totalTextOrToolTokens)) {
+    metrics.totalTextOrToolTokens = Math.round(raw.totalTextOrToolTokens)
+  }
+  const lastStep = normalizeStepMetrics(raw.lastStep)
+  if (lastStep) metrics.lastStep = lastStep
+  const lastTurn = normalizeTurnMetrics(raw.lastTurn)
+  if (lastTurn) metrics.lastTurn = lastTurn
+  return metrics
+}
+
 /**
  * 工具调用历史：字段不对就整条丢弃。
  * 这是「重启后还能不能看到工具卡片」的唯一依据（Pi 内核的 tool 调用不进 messages）。
@@ -233,11 +319,51 @@ function normalizeSession(raw: unknown): PersistedSession | null {
     const contextTokens = isFiniteNonNegativeNumber(raw.usage.contextTokens)
       ? Math.round(raw.usage.contextTokens)
       : undefined
-    if (inputTokens > 0 || outputTokens > 0 || (contextTokens !== undefined && contextTokens > 0)) {
+    const totalCalls = isFiniteNonNegativeNumber(raw.usage.totalCalls) ? Math.round(raw.usage.totalCalls) : undefined
+    const totalUncachedInputTokens = isFiniteNonNegativeNumber(raw.usage.totalUncachedInputTokens)
+      ? Math.round(raw.usage.totalUncachedInputTokens)
+      : undefined
+    const totalCacheReadTokens = isFiniteNonNegativeNumber(raw.usage.totalCacheReadTokens)
+      ? Math.round(raw.usage.totalCacheReadTokens)
+      : undefined
+    const totalCacheWriteTokens = isFiniteNonNegativeNumber(raw.usage.totalCacheWriteTokens)
+      ? Math.round(raw.usage.totalCacheWriteTokens)
+      : undefined
+    const totalThinkingTokens = isFiniteNonNegativeNumber(raw.usage.totalThinkingTokens)
+      ? Math.round(raw.usage.totalThinkingTokens)
+      : undefined
+    const totalTextOrToolTokens = isFiniteNonNegativeNumber(raw.usage.totalTextOrToolTokens)
+      ? Math.round(raw.usage.totalTextOrToolTokens)
+      : undefined
+    const turns = isFiniteNonNegativeNumber(raw.usage.turns) ? Math.round(raw.usage.turns) : undefined
+    const totalDurationMs = isFiniteNonNegativeNumber(raw.usage.totalDurationMs)
+      ? Math.round(raw.usage.totalDurationMs)
+      : undefined
+    const lastStep = normalizeStepMetrics(raw.usage.lastStep)
+    const lastTurn = normalizeTurnMetrics(raw.usage.lastTurn)
+    const metrics = normalizeSessionMetrics(raw.usage.metrics)
+    if (
+      inputTokens > 0 ||
+      outputTokens > 0 ||
+      (contextTokens !== undefined && contextTokens > 0) ||
+      (totalCalls !== undefined && totalCalls > 0) ||
+      lastStep !== undefined
+    ) {
       session.usage = {
         inputTokens,
         outputTokens,
-        ...(contextTokens !== undefined ? { contextTokens } : {})
+        ...(contextTokens !== undefined ? { contextTokens } : {}),
+        ...(totalCalls !== undefined ? { totalCalls } : {}),
+        ...(totalUncachedInputTokens !== undefined ? { totalUncachedInputTokens } : {}),
+        ...(totalCacheReadTokens !== undefined ? { totalCacheReadTokens } : {}),
+        ...(totalCacheWriteTokens !== undefined ? { totalCacheWriteTokens } : {}),
+        ...(totalThinkingTokens !== undefined ? { totalThinkingTokens } : {}),
+        ...(totalTextOrToolTokens !== undefined ? { totalTextOrToolTokens } : {}),
+        ...(turns !== undefined ? { turns } : {}),
+        ...(totalDurationMs !== undefined ? { totalDurationMs } : {}),
+        ...(lastStep ? { lastStep } : {}),
+        ...(lastTurn ? { lastTurn } : {}),
+        ...(metrics ? { metrics } : {})
       }
     }
   }

@@ -52,6 +52,7 @@ import type {
   SetSessionModeResponse,
   ToolCallContent
 } from '@agentclientprotocol/sdk'
+import type { AcpStepMetrics, AcpTurnMetrics, AcpUsageMeta } from '../shared/acp'
 import type { HarnessConfig } from '../shared/harness'
 import { formatExactNumber, formatTokenCount } from '../shared/tokenFormat'
 import { loadHarnessConfig, modelChoices, resolveModelForSession } from './config'
@@ -249,6 +250,20 @@ interface HarnessSession {
   abort: AbortController | null
   /** 会话历史累计消耗 tokens（usage_update._meta 展示用） */
   usage: TurnUsage
+  /** 会话历史累计分布统计（Gen #N / 缓存分布 / 思考 vs 正文） */
+  sessionStats: {
+    totalCalls: number
+    totalUncachedInputTokens: number
+    totalCacheReadTokens: number
+    totalCacheWriteTokens: number
+    totalThinkingTokens: number
+    totalTextOrToolTokens: number
+    hasThinkingSplit: boolean
+    turns: number
+    totalDurationMs: number
+    lastStep?: AcpStepMetrics
+    lastTurn?: AcpTurnMetrics
+  }
   /** 当前真实上下文占用（tokens，最新一次有效上下文大小） */
   contextTokens: number
   /** 已经发过 ACP tool_call 的 id，避免同一 id 的卡片互相覆盖 */
@@ -564,6 +579,17 @@ export class HarnessAgent implements Agent {
       allowances: new Set<string>(),
       abort: null,
       usage: { inputTokens: 0, outputTokens: 0 },
+      sessionStats: {
+        totalCalls: 0,
+        totalUncachedInputTokens: 0,
+        totalCacheReadTokens: 0,
+        totalCacheWriteTokens: 0,
+        totalThinkingTokens: 0,
+        totalTextOrToolTokens: 0,
+        hasThinkingSplit: false,
+        turns: 0,
+        totalDurationMs: 0
+      },
       contextTokens: 0,
       usedToolCallIds: new Set<string>(),
       pendingInputs: new Map<string, string>(),
@@ -601,7 +627,12 @@ export class HarnessAgent implements Agent {
     this.seedEngineHistory(session)
     await this.replayHistory(session)
     this.announceCommands(session)
-    if (session.contextTokens > 0 || session.usage.inputTokens > 0 || session.usage.outputTokens > 0) {
+    if (
+      session.contextTokens > 0 ||
+      session.usage.inputTokens > 0 ||
+      session.usage.outputTokens > 0 ||
+      session.sessionStats.totalCalls > 0
+    ) {
       await this.emitUsage(session, config)
     }
 
@@ -620,7 +651,12 @@ export class HarnessAgent implements Agent {
     this.register(session)
     this.seedEngineHistory(session)
     this.announceCommands(session)
-    if (session.contextTokens > 0 || session.usage.inputTokens > 0 || session.usage.outputTokens > 0) {
+    if (
+      session.contextTokens > 0 ||
+      session.usage.inputTokens > 0 ||
+      session.usage.outputTokens > 0 ||
+      session.sessionStats.totalCalls > 0
+    ) {
       await this.emitUsage(session, config)
     }
 
@@ -908,10 +944,18 @@ export class HarnessAgent implements Agent {
     await this.persist(session)
     debug(`session/prompt ${session.sessionId} messages=${session.messages.length} images=${userImages.length}`)
 
+    const turnStartedAt = Date.now()
     const controller = new AbortController()
     session.abort = controller
     const signal = controller.signal
-    const turnUsage: TurnUsage = { inputTokens: 0, outputTokens: 0 }
+    const turnUsage: TurnUsage = {
+      inputTokens: 0,
+      outputTokens: 0,
+      stepCount: 0,
+      uncachedInputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0
+    }
     // 上一轮遗留的排队插话不算数，避免送达回执串到新一轮
     session.pendingInputs.clear()
     session.preemptedInTurn = false
@@ -966,7 +1010,34 @@ export class HarnessAgent implements Agent {
         void this.emitInputDelivered(session, inputId)
       }
       session.pendingInputs.clear()
-      session.updatedAt = Date.now()
+      const turnEndedAt = Date.now()
+      const turnDurationMs = Math.max(0, turnEndedAt - turnStartedAt)
+      session.sessionStats.turns += 1
+      session.sessionStats.totalDurationMs += turnDurationMs
+      session.sessionStats.lastTurn = {
+        turnIndex: session.sessionStats.turns,
+        startedAt: turnStartedAt,
+        endedAt: turnEndedAt,
+        durationMs: turnDurationMs,
+        modelDurationMs: turnDurationMs,
+        toolDurationMs: 0,
+        toolCount: 0,
+        inputTokens: Math.max(0, Math.round(turnUsage.inputTokens)),
+        outputTokens: Math.max(0, Math.round(turnUsage.outputTokens)),
+        tps:
+          turnDurationMs > 0 && turnUsage.outputTokens > 0
+            ? Number((turnUsage.outputTokens / Math.max(0.05, turnDurationMs / 1000)).toFixed(1))
+            : 0,
+        modelId: session.config.model,
+        ...(turnUsage.stepCount ? { stepCount: turnUsage.stepCount } : {}),
+        ...(turnUsage.uncachedInputTokens !== undefined ? { uncachedInputTokens: turnUsage.uncachedInputTokens } : {}),
+        ...(turnUsage.cacheReadTokens !== undefined ? { cacheReadTokens: turnUsage.cacheReadTokens } : {}),
+        ...(turnUsage.cacheWriteTokens !== undefined ? { cacheWriteTokens: turnUsage.cacheWriteTokens } : {}),
+        ...(turnUsage.thinkingTokens !== undefined ? { thinkingTokens: turnUsage.thinkingTokens } : {}),
+        ...(turnUsage.textOrToolTokens !== undefined ? { textOrToolTokens: turnUsage.textOrToolTokens } : {}),
+        ...(turnUsage.lastStep ? { lastStep: turnUsage.lastStep } : {})
+      }
+      session.updatedAt = turnEndedAt
       await this.persist(session)
       await this.emitUsage(session, config)
       return {
@@ -1008,6 +1079,17 @@ export class HarnessAgent implements Agent {
     session.toolHistory = []
     session.openToolCalls.clear()
     session.usage = { inputTokens: 0, outputTokens: 0 }
+    session.sessionStats = {
+      totalCalls: 0,
+      totalUncachedInputTokens: 0,
+      totalCacheReadTokens: 0,
+      totalCacheWriteTokens: 0,
+      totalThinkingTokens: 0,
+      totalTextOrToolTokens: 0,
+      hasThinkingSplit: false,
+      turns: 0,
+      totalDurationMs: 0
+    }
     session.contextTokens = 0
     session.updatedAt = Date.now()
     log(`session ${session.sessionId} 上下文已清空`)
@@ -1386,15 +1468,35 @@ export class HarnessAgent implements Agent {
     const totalInputTokens = Math.max(0, Math.round(session.usage.inputTokens))
     const totalOutputTokens = Math.max(0, Math.round(session.usage.outputTokens))
     const totalTokens = totalInputTokens + totalOutputTokens
+    const stats = session.sessionStats
+    const turn = session.turnContext?.turnUsage
+    const meta: AcpUsageMeta = {
+      totalTokens,
+      totalInputTokens,
+      totalOutputTokens,
+      totalCalls: stats.totalCalls,
+      totalUncachedInputTokens: stats.totalUncachedInputTokens,
+      totalCacheReadTokens: stats.totalCacheReadTokens,
+      totalCacheWriteTokens: stats.totalCacheWriteTokens,
+      ...(stats.hasThinkingSplit
+        ? {
+            totalThinkingTokens: stats.totalThinkingTokens,
+            totalTextOrToolTokens: stats.totalTextOrToolTokens
+          }
+        : {}),
+      ...(stats.lastStep ? { lastStep: stats.lastStep } : {}),
+      ...(turn?.stepCount !== undefined ? { turnStepCount: turn.stepCount } : {}),
+      ...(turn?.uncachedInputTokens !== undefined ? { turnUncachedInputTokens: turn.uncachedInputTokens } : {}),
+      ...(turn?.cacheReadTokens !== undefined ? { turnCacheReadTokens: turn.cacheReadTokens } : {}),
+      ...(turn?.cacheWriteTokens !== undefined ? { turnCacheWriteTokens: turn.cacheWriteTokens } : {}),
+      ...(turn?.thinkingTokens !== undefined ? { turnThinkingTokens: turn.thinkingTokens } : {}),
+      ...(turn?.textOrToolTokens !== undefined ? { turnTextOrToolTokens: turn.textOrToolTokens } : {})
+    }
     await this.emitQuiet(session, {
       sessionUpdate: 'usage_update',
       used,
       size,
-      _meta: {
-        totalTokens,
-        totalInputTokens,
-        totalOutputTokens
-      }
+      _meta: meta as Record<string, unknown>
     })
   }
 
@@ -1409,11 +1511,31 @@ export class HarnessAgent implements Agent {
     }
     if (session.title) record.title = session.title
     if (session.toolHistory.length > 0) record.toolHistory = session.toolHistory
-    if (session.usage.inputTokens > 0 || session.usage.outputTokens > 0 || session.contextTokens > 0) {
+    const stats = session.sessionStats
+    if (
+      session.usage.inputTokens > 0 ||
+      session.usage.outputTokens > 0 ||
+      session.contextTokens > 0 ||
+      stats.totalCalls > 0
+    ) {
       record.usage = {
         inputTokens: Math.max(0, Math.round(session.usage.inputTokens)),
         outputTokens: Math.max(0, Math.round(session.usage.outputTokens)),
-        contextTokens: Math.max(0, Math.round(session.contextTokens))
+        contextTokens: Math.max(0, Math.round(session.contextTokens)),
+        totalCalls: stats.totalCalls,
+        totalUncachedInputTokens: stats.totalUncachedInputTokens,
+        totalCacheReadTokens: stats.totalCacheReadTokens,
+        totalCacheWriteTokens: stats.totalCacheWriteTokens,
+        ...(stats.hasThinkingSplit
+          ? {
+              totalThinkingTokens: stats.totalThinkingTokens,
+              totalTextOrToolTokens: stats.totalTextOrToolTokens
+            }
+          : {}),
+        turns: stats.turns,
+        totalDurationMs: stats.totalDurationMs,
+        ...(stats.lastStep ? { lastStep: stats.lastStep } : {}),
+        ...(stats.lastTurn ? { lastTurn: stats.lastTurn } : {})
       }
     }
     try {
@@ -1478,6 +1600,10 @@ export class HarnessAgent implements Agent {
         ? persistedConfig.mode
         : defaultMode(config)
 
+    const persistedUsage = persisted.usage
+    const hasThinkingSplit =
+      typeof persistedUsage?.totalThinkingTokens === 'number' ||
+      typeof persistedUsage?.totalTextOrToolTokens === 'number'
     return {
       sessionId: persisted.sessionId,
       cwd,
@@ -1489,10 +1615,23 @@ export class HarnessAgent implements Agent {
       allowances: new Set<string>(),
       abort: null,
       usage: {
-        inputTokens: persisted.usage?.inputTokens ?? 0,
-        outputTokens: persisted.usage?.outputTokens ?? 0
+        inputTokens: persistedUsage?.inputTokens ?? 0,
+        outputTokens: persistedUsage?.outputTokens ?? 0
       },
-      contextTokens: persisted.usage?.contextTokens ?? 0,
+      sessionStats: {
+        totalCalls: persistedUsage?.totalCalls ?? persistedUsage?.lastStep?.genIndex ?? 0,
+        totalUncachedInputTokens: persistedUsage?.totalUncachedInputTokens ?? 0,
+        totalCacheReadTokens: persistedUsage?.totalCacheReadTokens ?? 0,
+        totalCacheWriteTokens: persistedUsage?.totalCacheWriteTokens ?? 0,
+        totalThinkingTokens: persistedUsage?.totalThinkingTokens ?? 0,
+        totalTextOrToolTokens: persistedUsage?.totalTextOrToolTokens ?? 0,
+        hasThinkingSplit,
+        turns: persistedUsage?.turns ?? persistedUsage?.lastTurn?.turnIndex ?? 0,
+        totalDurationMs: persistedUsage?.totalDurationMs ?? 0,
+        ...(persistedUsage?.lastStep ? { lastStep: persistedUsage.lastStep } : {}),
+        ...(persistedUsage?.lastTurn ? { lastTurn: persistedUsage.lastTurn } : {})
+      },
+      contextTokens: persistedUsage?.contextTokens ?? 0,
       usedToolCallIds: new Set<string>(),
       pendingInputs: new Map<string, string>(),
       toolHistory: persisted.toolHistory ? [...persisted.toolHistory] : [],
@@ -1862,9 +2001,13 @@ export class HarnessAgent implements Agent {
    * 若磁盘历史过长（主会话跨天/跨重启长期复用），按预算自动保留摘要与最近消息，避免撑爆上下文。
    */
   private seedEngineHistory(session: HarnessSession): void {
+    const engine = this.ensurePiEngine(session)
+    if (session.sessionStats.totalCalls > 0) {
+      engine.setGenIndex(session.sessionStats.totalCalls)
+    }
     if (session.messages.length === 0) return
     const bounded = this.boundSeedHistory(session.messages)
-    this.ensurePiEngine(session).seedHistory(bounded)
+    engine.seedHistory(bounded)
   }
 
   private boundSeedHistory(messages: ChatMessage[], maxMessages = 40, maxChars = 60_000): ChatMessage[] {
@@ -2000,13 +2143,41 @@ export class HarnessAgent implements Agent {
                 .catch(() => undefined)
             }
           },
-          onUsage: (input, output, contextTokens) => {
+          onUsage: (input, output, contextTokens, detail) => {
             if (session.turnContext) {
-              session.turnContext.turnUsage.inputTokens += input
-              session.turnContext.turnUsage.outputTokens += output
+              const turn = session.turnContext.turnUsage
+              turn.inputTokens += input
+              turn.outputTokens += output
+              if (detail?.step) {
+                const s = detail.step
+                turn.stepCount = (turn.stepCount ?? 0) + 1
+                turn.uncachedInputTokens = (turn.uncachedInputTokens ?? 0) + s.uncachedInputTokens
+                turn.cacheReadTokens = (turn.cacheReadTokens ?? 0) + s.cacheReadTokens
+                turn.cacheWriteTokens = (turn.cacheWriteTokens ?? 0) + s.cacheWriteTokens
+                if (s.thinkingTokens !== undefined) {
+                  turn.thinkingTokens = (turn.thinkingTokens ?? 0) + s.thinkingTokens
+                }
+                if (s.textOrToolTokens !== undefined) {
+                  turn.textOrToolTokens = (turn.textOrToolTokens ?? 0) + s.textOrToolTokens
+                }
+                turn.lastStep = s
+              }
             }
             session.usage.inputTokens += input
             session.usage.outputTokens += output
+            if (detail?.step) {
+              const s = detail.step
+              session.sessionStats.totalCalls = Math.max(session.sessionStats.totalCalls + 1, s.genIndex)
+              session.sessionStats.totalUncachedInputTokens += s.uncachedInputTokens
+              session.sessionStats.totalCacheReadTokens += s.cacheReadTokens
+              session.sessionStats.totalCacheWriteTokens += s.cacheWriteTokens
+              if (s.thinkingTokens !== undefined || s.textOrToolTokens !== undefined) {
+                session.sessionStats.hasThinkingSplit = true
+                session.sessionStats.totalThinkingTokens += s.thinkingTokens ?? 0
+                session.sessionStats.totalTextOrToolTokens += s.textOrToolTokens ?? 0
+              }
+              session.sessionStats.lastStep = s
+            }
             if (typeof contextTokens === 'number' && Number.isFinite(contextTokens) && contextTokens > 0) {
               session.contextTokens = Math.round(contextTokens)
             } else {

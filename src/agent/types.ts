@@ -4,6 +4,7 @@
  * 这一层只描述「模型客户端 / 工具 / 会话持久化」之间怎么互相调用，
  * 具体的 ACP 协议实现放在 agent.ts，进程入口放 index.ts。
  */
+import type { AcpSessionMetrics, AcpStepMetrics, AcpTurnMetrics } from '../shared/acp'
 import { harnessModelLabel } from '../shared/harness'
 import type { HarnessConfig, HarnessReasoningEffort } from '../shared/harness'
 
@@ -200,6 +201,17 @@ export interface PersistedSession {
     inputTokens: number
     outputTokens: number
     contextTokens?: number
+    totalCalls?: number
+    totalUncachedInputTokens?: number
+    totalCacheReadTokens?: number
+    totalCacheWriteTokens?: number
+    totalThinkingTokens?: number
+    totalTextOrToolTokens?: number
+    lastStep?: AcpStepMetrics
+    lastTurn?: AcpTurnMetrics
+    turns?: number
+    totalDurationMs?: number
+    metrics?: AcpSessionMetrics
   }
 }
 
@@ -216,6 +228,13 @@ export interface PersistedSessionSummary {
 export interface TurnUsage {
   inputTokens: number
   outputTokens: number
+  stepCount?: number
+  uncachedInputTokens?: number
+  cacheReadTokens?: number
+  cacheWriteTokens?: number
+  thinkingTokens?: number
+  textOrToolTokens?: number
+  lastStep?: AcpStepMetrics
 }
 
 /* ------------------------------ 共用常量 / 工具 ------------------------------ */
