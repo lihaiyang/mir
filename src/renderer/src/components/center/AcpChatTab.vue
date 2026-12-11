@@ -1536,6 +1536,58 @@ function openAcpSettings(): void {
   color: var(--text-accent);
   opacity: 0.95;
 }
+/* ── 「思考中」悬浮条（block.active 时才渲染 .steps-working-fx）：
+   ① 紧贴上方：空隙来自「上方元素」的 margin-bottom/padding-bottom 与自身 margin-top，
+      这里只收与悬浮条相邻的那一处（:has(+ …)），不影响其它兄弟节点的间距；
+      悬浮条与下方仍保留 .steps-group 自身的 margin-bottom。
+   ② 低对比加强：底色深一档、左侧强调条、图标与文字加粗、耗时用强调色。
+      不加高、不加粗边框、不加阴影与新动画，仍是一条细条。 ── */
+.steps-group:has(.steps-working-fx) {
+  margin-top: 0;
+}
+:is(.steps-group, .bg-turn, .tool-card, .plan-card, .chat-message):has(+ .steps-group:has(.steps-working-fx)) {
+  margin-bottom: 0;
+  padding-bottom: 0;
+}
+.steps-group:has(+ .steps-group:has(.steps-working-fx)) .steps-items > :last-child {
+  margin-bottom: 0;
+  padding-bottom: 0;
+}
+.steps-group:has(+ .steps-group:has(.steps-working-fx)) .steps-items > :last-child :deep(.tool-body),
+.steps-group:has(+ .steps-group:has(.steps-working-fx)) .steps-items > :last-child :deep(.thought-body),
+:is(.tool-card, .chat-message):has(+ .steps-group:has(.steps-working-fx)) :deep(.tool-body),
+:is(.tool-card, .chat-message):has(+ .steps-group:has(.steps-working-fx)) :deep(.thought-body) {
+  margin-bottom: 0;
+}
+/* 左侧强调条放在 .steps-toggle 上（而不是 .steps-header）：
+   toggle 自带 padding-left，不会与 chevron 重叠，且只加宽不高度，不改变行高。 */
+.steps-group:has(.steps-working-fx) > .steps-header {
+  background: color-mix(in srgb, var(--accent-soft) 40%, var(--bg-secondary));
+}
+.steps-group:has(.steps-working-fx) > .steps-header:not(.is-sticky) {
+  border-radius: var(--radius-sm);
+}
+.steps-group:has(.steps-working-fx) > .steps-header.is-sticky {
+  background: color-mix(in srgb, var(--accent-soft) 40%, var(--bg-secondary) 94%);
+}
+.steps-group:has(.steps-working-fx) .steps-toggle {
+  border-left: 2px solid color-mix(in srgb, var(--text-accent) 70%, transparent);
+  /* 左上/左下改成 2px：避免 2px 竖线跟着 8px 圆角拐弯成一段弧线，保证强调条是干净的一竖 */
+  border-top-left-radius: 2px;
+  border-bottom-left-radius: 2px;
+  /* 原来 padding-left: 6px，加 2px 边框后保持 6px，内容仅右移 2px，不与 chevron 重叠、不改行高 */
+  padding-left: 6px;
+}
+.steps-group:has(.steps-working-fx) .steps-orbit {
+  border-width: 2px;
+}
+.steps-group:has(.steps-working-fx) .steps-stats.is-active {
+  font-weight: 600;
+}
+.steps-group:has(.steps-working-fx) .steps-duration.is-active {
+  color: var(--accent-strong);
+  opacity: 1;
+}
 /* ── 主会话后台协调轮次：默认折叠成一行，不刷消息流 ── */
 .bg-turn {
   margin: 2px 0 6px;
