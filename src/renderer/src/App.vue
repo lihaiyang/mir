@@ -156,7 +156,9 @@ onMounted(async () => {
     await seedDefaults()
     settingsStore.applyTheme()
     window.electronAPI.setAutoUpdate(settingsStore.settings.autoUpdate).catch(() => {})
-    unsubs.push(window.electronAPI.onReloadBrowser(() => { browserReloadBus.nonce++ }))
+    // Drop the duplicate signal if the browser-action channel already handled
+    // this same key press (see claimReloadIntent).
+    unsubs.push(window.electronAPI.onReloadBrowser(() => { if (claimReloadIntent()) browserReloadBus.nonce++ }))
     unsubs.push(window.electronAPI.onBrowserAction(handleBrowserAction))
     unsubs.push(window.electronAPI.onWebviewNewWindow(handleWebviewNewWindow))
     unsubs.push(window.electronAPI.onOpenExternalUrl(handleOpenExternalUrl))
@@ -465,6 +467,23 @@ function dispatchBrowserAction(action: string, index?: number) {
   browserActionBus.nonce++
 }
 
+// Cmd/Ctrl+R is forwarded by the main process on two channels
+// (`shortcut:browser-action` for the browser shortcut bus and
+// `shortcut:reload-browser` for the reload bus) so that both host-focused and
+// webview-focused presses were covered. Current main processes send only the
+// browser-action one, but main and renderer bundles can be updated
+// independently (hot update), so an older main may still send both: merging the
+// two within a short window keeps one key press from asking for the same reload
+// twice (measured: a duplicate arriving ~100ms later restarts the navigation).
+const RELOAD_INTENT_DEDUPE_MS = 300
+let lastReloadIntentAt = 0
+function claimReloadIntent(): boolean {
+  const now = Date.now()
+  if (now - lastReloadIntentAt < RELOAD_INTENT_DEDUPE_MS) return false
+  lastReloadIntentAt = now
+  return true
+}
+
 function handleBrowserAction(payload: { action: string; index?: number }) {
   const { action, index } = payload
   const isBrowserActive = browserStore.active && !!browserStore.activeProjectId
@@ -539,6 +558,13 @@ function handleBrowserAction(payload: { action: string; index?: number }) {
 
   if (action === 'toggle-bookmarks-bar') {
     void settingsStore.update({ showBookmarksBar: !settingsStore.settings.showBookmarksBar })
+    return
+  }
+
+  if (action === 'reload' || action === 'hard-reload') {
+    // Drop the duplicate signal arriving on the other reload channel.
+    if (!claimReloadIntent()) return
+    dispatchBrowserAction(action, index)
     return
   }
 

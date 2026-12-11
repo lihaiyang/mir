@@ -428,10 +428,15 @@ function createWindow(): void {
     const matched = matchBrowserShortcut(input)
     if (matched && (matched.action === 'reload' || matched.action === 'hard-reload' || matched.action === 'close-tab')) {
       event.preventDefault()
+      // Single IPC for every browser action: the renderer routes reload / hard
+      // reload to whichever browser surface is active (standalone web page or
+      // the browser panel tab), so it also covers presses made while focus is
+      // inside a webview (see the webview handler below). Do not also send the
+      // legacy `shortcut:reload-browser` channel: that asked the renderer for a
+      // second reload of the same webview and, whenever the two signals are not
+      // coalesced by the guest, cost a second navigation (measured: two
+      // navigations when the duplicate arrives ~100ms later).
       win.webContents.send('shortcut:browser-action', matched)
-      if (matched.action === 'reload' || matched.action === 'hard-reload') {
-        win.webContents.send('shortcut:reload-browser')
-      }
     }
   })
 
@@ -633,10 +638,9 @@ app.on('web-contents-created', (_event, webContents) => {
         event.preventDefault()
         const host = webContents.hostWebContents
         if (host && !host.isDestroyed()) {
+          // One IPC covers both focus contexts (see the host before-input-event
+          // handler above); the renderer decides which surface reloads.
           host.send('shortcut:browser-action', matched)
-          if (matched.action === 'reload' || matched.action === 'hard-reload') {
-            host.send('shortcut:reload-browser')
-          }
         }
       }
     })

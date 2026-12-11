@@ -362,6 +362,13 @@ function navigate(url: string) {
   })
 }
 
+// Trailing-slash-insensitive comparison so "https://x.com/" and "https://x.com"
+// are recognized as the same document (a plain refresh, not a new target).
+function sameDocumentUrl(a: string, b: string): boolean {
+  const norm = (u: string) => u.trim().replace(/\/+$/, '')
+  return norm(a) === norm(b)
+}
+
 function retryLoad() {
   clearCrashReloadTimer()
   clearNetworkRetryTimer()
@@ -371,6 +378,18 @@ function retryLoad() {
   const targetUrl = (!currentUrl || currentUrl === 'about:blank')
     ? (props.tab.browserUrl || urlBar.value || initialUrl.value)
     : currentUrl
+  // Plain refresh of the document already loaded: use reload() instead of
+  // loadURL(). A refresh is a reload, not a new navigation to the same address,
+  // so it must not go back through the address-bar path (normalizeUrl + urlBar
+  // rewrite) nor restart the navigation from scratch — the old document then
+  // stays on screen until the new one commits instead of being replaced by an
+  // empty guest surface for an extra round trip. Anything else (no URL yet,
+  // about:blank, guest not dom-ready) keeps the loadURL fallback so the
+  // recovery paths still work.
+  if (domReadyOnce.value && targetUrl && sameDocumentUrl(currentUrl, targetUrl)) {
+    wv.value?.reload()
+    return
+  }
   if (targetUrl) {
     navigate(targetUrl)
   } else {
@@ -710,6 +729,10 @@ function showBmMenu(e: MouseEvent, bm: BookmarkItem) {
   height: 100%;
   position: relative;
   z-index: 1;
+  /* Opaque backstop for the guest-surface gap during navigation. Standalone web
+     pages render without the toolbar, so without this the whole tab was
+     transparent and a refreshing guest flashed whatever was composited below. */
+  background: var(--bg-primary);
 }
 .browser-toolbar {
   display: flex;

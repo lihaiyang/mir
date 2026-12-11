@@ -54,7 +54,7 @@
     <template v-for="bp in mountedBrowserProjects" :key="bp.id">
       <div
         class="browser-panel-host"
-        :class="{ 'browser-panel-hidden': browserStore.activeProjectId !== bp.id || !!activeGlobalViewId || remoteStore.active }"
+        :class="{ 'browser-panel-hidden': browserStore.activeProjectId !== bp.id || !!selectedWebPage || !!activeGlobalViewId || remoteStore.active }"
       >
         <BrowserPanel :project-id="bp.id" />
       </div>
@@ -816,6 +816,14 @@ async function openFolder() {
   visibility: visible;
   pointer-events: auto;
   z-index: 3;
+  /* Opaque backstop: while a guest navigates (refresh/new document) Electron's
+     guest surface is briefly empty, and the slot used to have no background, so
+     whatever composited underneath (the hidden browser panel's guest) showed
+     through as a "wrong page" flash. Nothing that could change webview layout
+     is added here — only paint properties. `isolation` keeps this a private
+     stacking context so the backstop can never escape over the app chrome. */
+  background: var(--bg-primary);
+  isolation: isolate;
 }
 /* visibility:hidden instead of display:none — preserves webview compositor state */
 .standalone-hidden {
