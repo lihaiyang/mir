@@ -90,7 +90,7 @@
                       <span class="steps-orbit" />
                       <span class="steps-core" />
                     </span>
-                    <span class="steps-summary" :class="{ 'is-active': block.active }">{{ stepsSummary(block) }}</span>
+                    <span class="steps-stats" :class="{ 'is-active': block.active }" :title="stepsSummary(block)">{{ stepsSummary(block) }}</span>
                     <span v-if="stepBlockDurationMs(block) > 0" class="steps-duration" :class="{ 'is-active': block.active }">
                       · {{ formatDuration(stepBlockDurationMs(block)) }}
                     </span>
@@ -146,7 +146,16 @@
                       <span class="steps-core" />
                     </span>
                     <span class="bg-turn-tag">{{ t('acp.chat.backgroundTag', '后台调度') }}</span>
-                    <span class="steps-summary" :class="{ 'is-active': block.active }">{{ backgroundSummary(block) }}</span>
+                    <span
+                      class="steps-summary"
+                      :class="{ 'is-active': block.active }"
+                      :title="backgroundTitle(block)"
+                    >{{ backgroundTitle(block) }}</span>
+                    <span
+                      v-if="backgroundStats(block)"
+                      class="steps-stats"
+                      :class="{ 'is-active': block.active }"
+                    >{{ backgroundStats(block) }}</span>
                     <span v-if="backgroundDurationMs(block) > 0" class="steps-duration" :class="{ 'is-active': block.active }">
                       · {{ formatDuration(backgroundDurationMs(block)) }}
                     </span>
@@ -867,8 +876,16 @@ function stepsSummary(block: Extract<DisplayBlock, { kind: 'steps' }>): string {
   return parts.join(' · ') || t('acp.chat.stepsDefault', '执行过程')
 }
 
-function backgroundSummary(block: Extract<DisplayBlock, { kind: 'background' }>): string {
-  const base = block.trigger.wakeMeta?.summary || block.trigger.text || t('acp.chat.backgroundDefault', '后台调度')
+/**
+ * 后台调度折叠行的标题（触发来源：watchdog 告警摘要 / 唤醒文本）。
+ * 与统计区分开渲染：折叠行里标题是唯一可被截断的部分，统计区禁止被挤压。
+ */
+function backgroundTitle(block: Extract<DisplayBlock, { kind: 'background' }>): string {
+  return block.trigger.wakeMeta?.summary || block.trigger.text || t('acp.chat.backgroundDefault', '后台调度')
+}
+
+/** 后台调度折叠行的统计区（工具 / 思考 / 回复），不可换行、不可收缩。 */
+function backgroundStats(block: Extract<DisplayBlock, { kind: 'background' }>): string {
   const parts: string[] = []
   if (block.toolCount > 0) {
     parts.push(t('acp.chat.stepsTools', { count: block.toolCount }, `调用 ${block.toolCount} 个工具`))
@@ -879,7 +896,7 @@ function backgroundSummary(block: Extract<DisplayBlock, { kind: 'background' }>)
   if (block.messageCount > 0) {
     parts.push(t('acp.chat.backgroundReplies', { count: block.messageCount }, `${block.messageCount} 条回复`))
   }
-  return parts.length ? `${base} · ${parts.join(' · ')}` : base
+  return parts.join(' · ')
 }
 
 function isBackgroundAlert(block: Extract<DisplayBlock, { kind: 'background' }>): boolean {
@@ -1380,6 +1397,7 @@ function openAcpSettings(): void {
 .steps-header {
   display: flex;
   align-items: center;
+  min-width: 0;
 }
 /* sticky 偏移相对滚动视口（padding box）计算，会忽略 .chat-list 自身的 padding-top，
    因此必须用 top: 0；若用负值去抵消 padding，浮动行会被推到可视区上方而被裁掉。 */
@@ -1396,8 +1414,15 @@ function openAcpSettings(): void {
   border-radius: var(--radius-sm) var(--radius-sm) 0 0;
 }
 .steps-toggle {
-  display: inline-flex;
+  /* 折叠行即一行 flex：chevron / 胶囊 / 标题 / 统计 / 耗时全部在同一行。
+     min-width:0 是必须的——flex 子项默认 min-width:auto，CJK 的
+     min-content 是单字宽，会让标题一路缩到把文字折成两行。 */
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
   align-items: center;
+  justify-content: flex-start;
   gap: 6px;
   padding: 3px 6px;
   margin-left: -6px;
@@ -1407,6 +1432,11 @@ function openAcpSettings(): void {
   color: var(--text-faint);
   font-size: var(--text-xs);
   cursor: pointer;
+  /* button 的 UA 默认是 text-align:center —— 标题一旦折行，第二行会居中，
+     看起来就像“孤零零一行被居中”。这里显式复位为左对齐。 */
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
   transition: color var(--transition-fast) ease, background var(--transition-fast) ease;
 }
 .steps-toggle:hover,
@@ -1417,6 +1447,12 @@ function openAcpSettings(): void {
 }
 .steps-chevron {
   display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  /* 固定尺寸：旋转动画（is-open）期间不参与重排，收起/展开不抖动 */
+  width: 11px;
+  height: 11px;
   transition: transform var(--transition-fast) ease;
 }
 .steps-chevron.is-open { transform: rotate(90deg); }
@@ -1453,11 +1489,45 @@ function openAcpSettings(): void {
   0%, 100% { transform: scale(0.75); opacity: 0.6; }
   50% { transform: scale(1.15); opacity: 1; }
 }
-.steps-summary { font-weight: 500; }
+.steps-summary {
+  /* 标题：唯一允许被压缩的部分，超长省略号，绝不换行 */
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 500;
+}
 .steps-summary.is-active {
   color: var(--text-secondary);
 }
+/* 展开态：完整提示词可以多行阅读（单行约束只作用于折叠标题行） */
+.bg-turn.is-expanded .steps-summary {
+  white-space: normal;
+  overflow: visible;
+  overflow-wrap: break-word;
+}
+.steps-stats {
+  /* 统计区：永远和标题同行、贴右，不换行不被挤压 */
+  flex: 0 0 auto;
+  white-space: nowrap;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.steps-stats.is-active {
+  color: var(--text-secondary);
+}
+/* 「执行过程」步骤行没有标题，统计区就是整行内容：空间不足时让它自己省略，
+   而不是折成两行或被裁掉；后台调度行有标题可缩，统计区始终 flex:0 0 auto。 */
+.steps-group .steps-stats {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .steps-duration {
+  flex: 0 0 auto;
+  white-space: nowrap;
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   opacity: 0.75;
@@ -1473,9 +1543,11 @@ function openAcpSettings(): void {
 .bg-turn-header {
   display: flex;
   align-items: center;
+  min-width: 0;
 }
 .bg-turn-tag {
   flex-shrink: 0;
+  white-space: nowrap;
   padding: 1px 6px;
   border-radius: 999px;
   border: 1px solid var(--border-subtle);
@@ -1489,6 +1561,9 @@ function openAcpSettings(): void {
   color: var(--text-warning);
 }
 .bg-turn.is-alert .steps-summary {
+  color: var(--text-warning);
+}
+.bg-turn.is-alert .steps-stats {
   color: var(--text-warning);
 }
 .bg-turn-detail {
