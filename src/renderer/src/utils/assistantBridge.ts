@@ -75,6 +75,8 @@ async function runAction(req: AssistantCommandRequest): Promise<unknown> {
         pinned: projectStore.isPinned(`project:${proj.id}`),
         tabs: tabStore.getAllTabs(proj.id).map((t) => ({
           id: t.id,
+          // 全局编号：AI 一上来就能拿到 `#N`，后续浏览器工具按编号引用
+          tabNo: t.tabNo ?? null,
           type: t.type,
           title: t.title,
           filePath: t.filePath,

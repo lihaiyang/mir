@@ -11,6 +11,14 @@ import { BrowserWindow, webContents, type WebContents } from 'electron'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { isRegisteredWebContents, resolveTabTargetSpec, tabIdOfWebContents, tabNoOfWebContents, type TabTargetSpec } from './tabTargets'
+
+/**
+ * 标签引用：`{ kind: 'no', no }`（按编号，`target: "#3"`）或 `{ kind: 'id', id }`
+ * （裸 webContentsId，旧参数 `targetId`）。来源区分在 bridge 层完成，见
+ * tabTargets.ts 的 TabTargetSpec 注释 —— 两种写法绝不互相回退。
+ */
+export type TargetRef = TabTargetSpec | null | undefined
 
 const MAX_NETWORK_ENTRIES = 500
 const MAX_WS_FRAMES = 200
@@ -143,22 +151,71 @@ function ensureAttached(wc: WebContents, state: TargetState): void {
   void wc.debugger.sendCommand('Runtime.enable').catch(() => {})
 }
 
-function resolveTarget(targetId?: number): { wc: WebContents; state: TargetState } {
-  const id = targetId ?? defaultTargetId
-  if (!id) throw new Error('尚未打开或附着任何受控浏览器标签页，请先调用 mir_browser_open 或 mir_browser_attach')
+/**
+ * 把目标归一成 `{ wc, state }`。
+ *
+ * 安全边界（H2）：只有以下两种目标可以被**附着**（= 允许 `debugger` 注入与 eval）：
+ * 1. 已经在 `targets` 里受控的目标（后台 BrowserWindow 标签 / 之前显式 attach 过的 webview）；
+ * 2. 渲染侧**登记过的 `<webview>`**（`wc.getType() === 'webview'` 且出现在
+ *    tabTargets 登记表里）——这就是「按 `#N` 引用工作区标签」需要的那一类。
+ *
+ * 其余一律报错并提示先 attach：主窗口 renderer（`getType() === 'window'`）、插件授权窗、
+ * 独立网页、以及任何未登记的裸 wcId 都不能被静默附着 —— 否则模型只需传一个数字就能在
+ * 主 UI 上下文里跑 JS。`kind` 由 wc 类型推导，不再硬编码 `'webview'`。
+ */
+function resolveTarget(targetId?: number, ref?: TargetRef): { wc: WebContents; state: TargetState } {
+  // `ref` 优先，且语义由 spec.kind 决定：编号查不到会在这里抛「未找到编号 #N」，不回退裸 wcId。
+  let id: number | undefined
+  if (ref) id = resolveTabTargetSpec(ref)
+  if (id === undefined) id = targetId ?? defaultTargetId ?? undefined
+  if (!id) {
+    throw new Error(
+      '尚未打开或附着任何受控浏览器标签页：请先调用 mir_browser_open，或用 target="#N" 引用工作区里已登记的标签'
+    )
+  }
   const wc = webContents.fromId(id)
-  const state = targets.get(id)
-  if (!wc || wc.isDestroyed() || !state) {
+  if (!wc || wc.isDestroyed()) {
     targets.delete(id)
     if (defaultTargetId === id) defaultTargetId = null
-    throw new Error(`目标浏览器标签页 (${id}) 已关闭或不存在`)
+    throw new Error('目标浏览器标签页已关闭或不存在（可用 mir_browser_targets 查看当前可用编号）')
   }
+
+  const existing = targets.get(id)
+  if (existing) {
+    ensureAttached(wc, existing)
+    return { wc, state: existing }
+  }
+
+  const type = wc.getType()
+  if (type !== 'webview' || !isRegisteredWebContents(id)) {
+    throw new Error(
+      '该目标未附着且不允许按需附着：只能按编号引用工作区里已登记过的标签，或先调用 mir_browser_attach 显式附着'
+    )
+  }
+
+  const state: TargetState = {
+    id,
+    kind: type === 'webview' ? 'webview' : 'background',
+    attached: false,
+    requests: [],
+    requestMap: new Map(),
+    wsFrames: []
+  }
+  targets.set(id, state)
+  wc.once('destroyed', () => {
+    targets.delete(id)
+    if (defaultTargetId === id) defaultTargetId = null
+  })
   ensureAttached(wc, state)
   return { wc, state }
 }
 
-export function listBrowserTargets(): Array<{
+export interface BrowserTargetInfo {
   targetId: number
+  /** 全局标签编号 `#N`（未登记的 webview / 后台窗口为 null）。 */
+  no: number | null
+  /** 编号对应的标签 id（渲染进程 tabs.ts 的 Tab.id）。 */
+  tabId?: string
   kind: 'background' | 'webview'
   attached: boolean
   active: boolean
@@ -166,26 +223,23 @@ export function listBrowserTargets(): Array<{
   url: string
   title: string
   capturedRequests: number
-}> {
-  const result: Array<{
-    targetId: number
-    kind: 'background' | 'webview'
-    attached: boolean
-    active: boolean
-    visible: boolean
-    url: string
-    title: string
-    capturedRequests: number
-  }> = []
+}
+
+export function listBrowserTargets(): BrowserTargetInfo[] {
+  const result: BrowserTargetInfo[] = []
 
   for (const wc of webContents.getAllWebContents()) {
     if (wc.isDestroyed()) continue
     const tracked = targets.get(wc.id)
     const isWebview = wc.getType() === 'webview'
     if (!tracked && !isWebview) continue
+    const no = tabNoOfWebContents(wc.id)
+    const tabId = tabIdOfWebContents(wc.id)
     result.push({
       targetId: wc.id,
-      kind: tracked?.kind ?? 'webview',
+      no,
+      ...(tabId ? { tabId } : {}),
+      kind: tracked?.kind ?? (isWebview ? 'webview' : 'background'),
       attached: Boolean(tracked?.attached),
       active: wc.id === defaultTargetId,
       visible: tracked?.kind === 'background' ? Boolean(tracked.win && !tracked.win.isDestroyed() && tracked.win.isVisible()) : true,
@@ -247,14 +301,14 @@ async function navigateWithTimeout(wc: WebContents, rawUrl: string, timeoutMs = 
   })
 }
 
-export async function openBackgroundTab(url: string, targetId?: number): Promise<{
+export async function openBackgroundTab(url: string, targetId?: number, ref?: TargetRef): Promise<{
   targetId: number
   url: string
   title: string
   loading: boolean
 }> {
-  if (targetId) {
-    const { wc } = resolveTarget(targetId)
+  if (targetId !== undefined || Boolean(ref)) {
+    const { wc } = resolveTarget(targetId, ref)
     await navigateWithTimeout(wc, url)
     defaultTargetId = wc.id
     return { targetId: wc.id, url: wc.getURL(), title: wc.getTitle(), loading: wc.isLoading() }
@@ -308,38 +362,48 @@ export async function openBackgroundTab(url: string, targetId?: number): Promise
   return { targetId: wc.id, url: wc.getURL(), title: wc.getTitle(), loading: wc.isLoading() }
 }
 
-export function attachExistingTarget(targetId: number): {
+export function attachExistingTarget(targetId?: number, ref?: TargetRef): {
   targetId: number
   url: string
   title: string
 } {
-  const wc = webContents.fromId(targetId)
-  if (!wc || wc.isDestroyed()) {
-    throw new Error(`未找到 webContents (${targetId})`)
+  // 允许只给 `#N`：按 spec 语义解析（编号查不到会抛「未找到编号 #N」，绝不回退裸 wcId）
+  const resolved = ref ? resolveTabTargetSpec(ref) : targetId
+  if (resolved === undefined) {
+    throw new Error('缺少 target（#N 标签编号）或 targetId')
   }
-  let state = targets.get(targetId)
+  const wc = webContents.fromId(resolved)
+  if (!wc || wc.isDestroyed()) {
+    throw new Error('未找到目标浏览器标签页（可用 mir_browser_targets 查看当前可用编号）')
+  }
+  // 显式 attach 也只能针对 <webview> 或已受控的后台窗口，不能把主窗口 renderer 拖进来（H2）
+  const type = wc.getType()
+  if (!targets.has(resolved) && type !== 'webview') {
+    throw new Error('只能附着到 <webview> 标签页或已受控的后台浏览器窗口')
+  }
+  let state = targets.get(resolved)
   if (!state) {
     state = {
-      id: targetId,
-      kind: 'webview',
+      id: resolved,
+      kind: type === 'webview' ? 'webview' : 'background',
       attached: false,
       requests: [],
       requestMap: new Map(),
       wsFrames: []
     }
-    targets.set(targetId, state)
+    targets.set(resolved, state)
     wc.once('destroyed', () => {
-      targets.delete(targetId)
-      if (defaultTargetId === targetId) defaultTargetId = null
+      targets.delete(resolved)
+      if (defaultTargetId === resolved) defaultTargetId = null
     })
   }
   ensureAttached(wc, state)
-  defaultTargetId = targetId
-  return { targetId, url: wc.getURL(), title: wc.getTitle() }
+  defaultTargetId = resolved
+  return { targetId: resolved, url: wc.getURL(), title: wc.getTitle() }
 }
 
-export async function readTargetPage(targetId?: number): Promise<Record<string, unknown>> {
-  const { wc } = resolveTarget(targetId)
+export async function readTargetPage(targetId?: number, ref?: TargetRef): Promise<Record<string, unknown>> {
+  const { wc } = resolveTarget(targetId, ref)
   const res = (await wc.debugger.sendCommand('Runtime.evaluate', {
     expression: `(() => ({
       url: location.href,
@@ -353,8 +417,8 @@ export async function readTargetPage(targetId?: number): Promise<Record<string, 
   return { targetId: wc.id, ...(res.result?.value as Record<string, unknown>) }
 }
 
-export async function evalTargetJs(code: string, targetId?: number): Promise<unknown> {
-  const { wc } = resolveTarget(targetId)
+export async function evalTargetJs(code: string, targetId?: number, ref?: TargetRef): Promise<unknown> {
+  const { wc } = resolveTarget(targetId, ref)
   const res = (await wc.debugger.sendCommand('Runtime.evaluate', {
     expression: code,
     returnByValue: true,
@@ -369,13 +433,14 @@ export async function evalTargetJs(code: string, targetId?: number): Promise<unk
 
 export function queryTargetNetwork(params: {
   targetId?: number
+  ref?: TargetRef
   urlFilter?: string
   method?: string
   status?: number
   resourceType?: string
   limit?: number
 }): NetworkEntry[] {
-  const { state } = resolveTarget(params.targetId)
+  const { state } = resolveTarget(params.targetId, params.ref)
   const q = params.urlFilter?.toLowerCase()
   const method = params.method?.toUpperCase()
   const limit = Math.max(1, Math.min(200, params.limit ?? 50))
@@ -403,8 +468,8 @@ export function queryTargetNetwork(params: {
   }))
 }
 
-export async function getTargetNetworkDetail(requestId: string, targetId?: number): Promise<Record<string, unknown>> {
-  const { wc, state } = resolveTarget(targetId)
+export async function getTargetNetworkDetail(requestId: string, targetId?: number, ref?: TargetRef): Promise<Record<string, unknown>> {
+  const { wc, state } = resolveTarget(targetId, ref)
   const entry = state.requestMap.get(requestId)
   if (!entry) throw new Error(`未找到请求 ${requestId}`)
 
@@ -433,15 +498,16 @@ export async function getTargetNetworkDetail(requestId: string, targetId?: numbe
 
 export function queryTargetWsFrames(params: {
   targetId?: number
+  ref?: TargetRef
   limit?: number
 }): WsFrameEntry[] {
-  const { state } = resolveTarget(params.targetId)
+  const { state } = resolveTarget(params.targetId, params.ref)
   const limit = Math.max(1, Math.min(200, params.limit ?? 50))
   return state.wsFrames.slice(-limit)
 }
 
-export async function getTargetCookies(targetId?: number, urls?: string[]): Promise<unknown> {
-  const { wc } = resolveTarget(targetId)
+export async function getTargetCookies(targetId?: number, urls?: string[], ref?: TargetRef): Promise<unknown> {
+  const { wc } = resolveTarget(targetId, ref)
   const res = (await wc.debugger.sendCommand(
     'Network.getCookies',
     urls && urls.length > 0 ? { urls } : {}
@@ -449,25 +515,25 @@ export async function getTargetCookies(targetId?: number, urls?: string[]): Prom
   return res.cookies ?? []
 }
 
-export async function setTargetHeaders(headers: Record<string, string>, targetId?: number): Promise<void> {
-  const { wc } = resolveTarget(targetId)
+export async function setTargetHeaders(headers: Record<string, string>, targetId?: number, ref?: TargetRef): Promise<void> {
+  const { wc } = resolveTarget(targetId, ref)
   await wc.debugger.sendCommand('Network.setExtraHTTPHeaders', { headers })
 }
 
-export function clearTargetNetwork(targetId?: number): void {
-  const { state } = resolveTarget(targetId)
+export function clearTargetNetwork(targetId?: number, ref?: TargetRef): void {
+  const { state } = resolveTarget(targetId, ref)
   state.requests = []
   state.requestMap.clear()
   state.wsFrames = []
 }
 
-export async function captureTargetScreenshot(targetId?: number): Promise<{
+export async function captureTargetScreenshot(targetId?: number, ref?: TargetRef): Promise<{
   targetId: number
   path: string
   width: number
   height: number
 }> {
-  const { wc } = resolveTarget(targetId)
+  const { wc } = resolveTarget(targetId, ref)
   const image = await wc.capturePage()
   mkdirSync(SCREENSHOT_DIR, { recursive: true })
   const filePath = join(SCREENSHOT_DIR, `browser-${Date.now()}.png`)
@@ -476,8 +542,8 @@ export async function captureTargetScreenshot(targetId?: number): Promise<{
   return { targetId: wc.id, path: filePath, width: size.width, height: size.height }
 }
 
-export function showBrowserTarget(targetId?: number, visible = true): { targetId: number; visible: boolean } {
-  const { wc, state } = resolveTarget(targetId)
+export function showBrowserTarget(targetId?: number, visible = true, ref?: TargetRef): { targetId: number; visible: boolean } {
+  const { wc, state } = resolveTarget(targetId, ref)
   if (state.kind !== 'background' || !state.win || state.win.isDestroyed()) {
     return { targetId: wc.id, visible: true }
   }
@@ -495,8 +561,8 @@ export function showBrowserTarget(targetId?: number, visible = true): { targetId
   return { targetId: wc.id, visible: state.win.isVisible() }
 }
 
-export function closeBrowserTarget(targetId?: number): { closed: number } {
-  const { wc, state } = resolveTarget(targetId)
+export function closeBrowserTarget(targetId?: number, ref?: TargetRef): { closed: number } {
+  const { wc, state } = resolveTarget(targetId, ref)
   const id = wc.id
   try {
     if (wc.debugger.isAttached()) wc.debugger.detach()

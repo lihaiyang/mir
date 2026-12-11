@@ -5,6 +5,10 @@ import { toPlainObject } from '../utils'
 import { resolveTabTitle } from '../plugins/registries'
 import { useRecentStore } from './recent'
 import { useTerminalStore } from './terminal'
+import {
+  allocateTabNo,
+  hydrateTabNumbers
+} from './tabNumbers'
 
 export type BuiltinTabType =
   | 'terminal'
@@ -22,6 +26,11 @@ export interface Tab {
   projectId: string
   type: TabType
   title: string
+  /**
+   * 全局唯一下发编号（Mir 工作区 `#N`）。只增不复用：关闭标签不回收编号，
+   * 新标签永远拿更大的号，这样 AI 引用的 `#3` 不会指向后来新建的标签。
+   */
+  tabNo?: number
   modified?: boolean
   terminalCwd?: string
   browserUrl?: string
@@ -255,6 +264,78 @@ export const useTabStore = defineStore('tabs', () => {
     if (Object.keys(paneTrees.value).length === 0) {
       await migrateFromLegacy()
     }
+
+    // 编号签发器：backfill 内部会先把计数器抬到 max(持久化 seq, 现有最大 tabNo)，
+    // 再给缺失编号的存量标签逐个发号 —— 幂等，每次启动都跑。
+    await backfillTabNumbers()
+  }
+
+  /** 现有标签里最大的 tabNo（没有则 0）。 */
+  function maxExistingTabNo(): number {
+    let max = 0
+    for (const groups of Object.values(tabGroups.value)) {
+      for (const group of Object.values(groups)) {
+        for (const tab of group.tabs) {
+          if (typeof tab.tabNo === 'number' && Number.isFinite(tab.tabNo) && tab.tabNo > max) {
+            max = Math.floor(tab.tabNo)
+          }
+        }
+      }
+    }
+    return max
+  }
+
+  /**
+   * 补齐存量标签的 `tabNo` —— **幂等**，每次启动、每次工作区恢复都跑一遍（M1）。
+   *
+   * 为什么不再用一次性 flag：存档恢复（workspaces.ts apply）会把 tabGroups 整体
+   * 替换成存档里的内容，那里面可能全是没编号的老标签；flag 早已是 true，于是
+   * 这些标签永远拿不到编号。现在改成「扫一遍，缺就补」，没有 flag 可失效。
+   *
+   * 分配顺序：项目顺序（与左栏一致）→ paneTree leaf 顺序 → group 内 tabs 数组顺序，
+   * 保证编号与用户看到的标签顺序一致且可复现。
+   * 项目顺序直接读持久化里的 projects，避免 tabs↔projects 两个 store 互相 import。
+   *
+   * 开头先 hydrate：把签发器抬到 max(持久化 seq, 现有最大 tabNo) 之上，避免存档里
+   * 带来的大编号与新签发的号撞车。
+   */
+  async function backfillTabNumbers() {
+    await hydrateTabNumbers(maxExistingTabNo())
+
+    const order: string[] = []
+    try {
+      const storedProjects = await window.electronAPI.storeGet('projects')
+      if (Array.isArray(storedProjects)) {
+        for (const p of storedProjects as Array<{ id?: unknown }>) {
+          if (p && typeof p.id === 'string') order.push(p.id)
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+    // 兜底：没有对应项目的 paneTree（项目已删除等）追加在后面，也要补齐编号
+    for (const pid of Object.keys(paneTrees.value)) {
+      if (!order.includes(pid)) order.push(pid)
+    }
+
+    let changed = false
+    for (const pid of order) {
+      const tree = paneTrees.value[pid]
+      if (!tree) continue
+      for (const gid of collectGroupIds(tree)) {
+        const group = tabGroups.value[pid]?.[gid]
+        if (!group) continue
+        for (const tab of group.tabs) {
+          if (typeof tab.tabNo === 'number' && tab.tabNo > 0) continue
+          tab.tabNo = allocateTabNo()
+          changed = true
+        }
+      }
+    }
+
+    if (changed) {
+      await doPersist()
+    }
   }
 
   async function migrateFromLegacy() {
@@ -294,6 +375,23 @@ export const useTabStore = defineStore('tabs', () => {
     const terminalStore = useTerminalStore()
     for (const t of tabs) {
       if (t.type === 'terminal') terminalStore.removeSession(t.id)
+    }
+    releaseTabTargets(tabs)
+  }
+
+  /**
+   * 回收标签在**主进程**的 `#N → webContentsId` 映射（标签已消失）。
+   * 注意：这里绝不改动编号签发计数器 —— 关闭标签不释放编号，只是让 `#N` 变成
+   * 「未找到」，避免旧编号被下一个新标签复用。
+   */
+  function releaseTabTargets(tabs: Tab[]) {
+    for (const t of tabs) {
+      if (typeof t.tabNo !== 'number') continue
+      try {
+        void window.electronAPI.assistantTabUnregister(t.tabNo).catch(() => {})
+      } catch {
+        /* preload 未就绪时忽略 */
+      }
     }
   }
 
@@ -382,8 +480,10 @@ export const useTabStore = defineStore('tabs', () => {
 
     let newTabs: Tab[] = []
     if (templateTab) {
-      // Clone the template tab but with new ID
-      newTabs = [{ ...templateTab, id: uuidv4() }]
+      // Clone the template tab but with new ID. tabNo MUST be re-issued: the
+      // spread would otherwise copy the template's number and create a
+      // duplicate global id.
+      newTabs = [{ ...templateTab, id: uuidv4(), tabNo: allocateTabNo() }]
     }
     tabGroups.value[projectId][newGroupId] = {
       id: newGroupId,
@@ -462,7 +562,10 @@ export const useTabStore = defineStore('tabs', () => {
       projectId,
       type,
       title: defaultTitle(type),
-      ...extra
+      ...extra,
+      // Spread first, then issue: callers must never be able to hand us a
+      // duplicate global number.
+      tabNo: allocateTabNo()
     }
     group.tabs.push(tab)
     group.activeTabId = tab.id
@@ -488,6 +591,8 @@ export const useTabStore = defineStore('tabs', () => {
 
     group.tabs.splice(idx, 1)
     if (tab.type === 'terminal') removeTerminalSessions([tab])
+    // 非终端标签不会走 removeTerminalSessions，这里单独回收主进程的 #N 映射
+    else releaseTabTargets([tab])
     if (group.activeTabId === tabId) {
       group.activeTabId =
         group.tabs[Math.max(0, idx - 1)]?.id ?? group.tabs[0]?.id ?? null
@@ -563,7 +668,7 @@ export const useTabStore = defineStore('tabs', () => {
     if (!result) return
     const tab = result.group.tabs.find(t => t.id === tabId)
     if (!tab) return
-    const newTab: Tab = { ...tab, id: uuidv4() }
+    const newTab: Tab = { ...tab, id: uuidv4(), tabNo: allocateTabNo() }
     result.group.tabs.push(newTab)
     result.group.activeTabId = newTab.id
     focusedGroupId.value[projectId] = result.groupId
@@ -628,6 +733,7 @@ export const useTabStore = defineStore('tabs', () => {
     findTabGroup,
     load,
     doPersist,
+    backfillTabNumbers,
     purgeProject,
     splitPane,
     closePane,

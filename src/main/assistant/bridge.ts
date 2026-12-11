@@ -133,6 +133,7 @@ import {
   showBrowserTarget,
   shutdownBrowserInspector
 } from './browserInspector'
+import { parseTabNo, type TabTargetSpec } from './tabTargets'
 
 /**
  * 主会话（assistant-main）工具白名单 —— 默认拒绝（default-deny）。
@@ -457,6 +458,59 @@ function numArg(args: Record<string, unknown>, key: string): number | undefined 
   const v = args[key]
   return typeof v === 'number' && Number.isFinite(v) ? v : undefined
 }
+
+/**
+ * 解析标签引用参数 —— **参数来源在这里就分开**（H1）。
+ *
+ * - `target`（新写法）：`"#3"` / `"3"` / `3`，**一律按编号**解析 → `{ kind: 'no', no }`；
+ * - `targetId`（旧写法）：裸 webContentsId，**一律按 id** 解析 → `{ kind: 'id', id }`，
+ *   绝不当编号用（否则旧脚本传 `targetId: 3` 会静默打到 `#3` 标签上）。
+ *
+ * **只要显式给了 `target` 就必须能用**：`""` / `null` / `true` / `{}` / `"abc"` / `3.9`
+ * 一律报错，绝不静默退化成「上一次的目标」（`defaultTargetId`）。那个退化正是
+ * 「模型搞不清自己在操作哪个标签」的根源：报错至少能让它重新问一遍。
+ * 只有 `target` **缺失**（`undefined` / 不存在该键）才允许走 defaultTargetId / targetId。
+ *
+ * 非法写法直接抛错，错误由 callTool 的 try/catch 转成工具错误。
+ */
+export function targetRefFromArgs(args: Record<string, unknown>): TabTargetSpec | undefined {
+  const raw = args.target
+  if (raw !== undefined) {
+    // parseTabNo 自身对「无法识别 / 非整数」会报错；空串与 null 它会返回 undefined，
+    // 这里统一转成「显式给了 target 但不合法」的报错。
+    const no = parseTabNo(raw)
+    if (no === undefined) {
+      throw new Error(
+        `无效的 target 参数：${formatTargetArg(raw)}（期望 "#3" / "3" / 3；不指定 target 时才使用上一次的目标）`
+      )
+    }
+    return { kind: 'no', no }
+  }
+  const id = numArg(args, 'targetId')
+  if (id !== undefined) return { kind: 'id', id }
+  return undefined
+}
+
+/** 把非法的 `target` 值渲染成能看懂的片段（不铺 JSON.stringify，避免奇怪对象报错）。 */
+function formatTargetArg(raw: unknown): string {
+  if (raw === null) return 'null'
+  if (typeof raw === 'string') return raw.trim() ? `"${raw}"` : '空字符串'
+  if (typeof raw === 'number' || typeof raw === 'boolean') return String(raw)
+  if (Array.isArray(raw)) return '数组'
+  if (typeof raw === 'object') return '对象'
+  return typeof raw
+}
+
+/**
+ * 所有浏览器工具共享的「按编号指定标签」schema 片段。
+ *
+ * 只给单一 `type: 'string'`：联合 type（`['number', 'string']`）在部分 MCP /
+ * OpenAI 兼容网关上会被判非法 schema；`"3"` 与 `"#3"` 两种写法都收。
+ */
+export const TAB_TARGET_SCHEMA = {
+  type: 'string',
+  description: '#N 标签编号，如 "#3"（也接受 "3"）；旧参数请继续用 targetId（裸 webContentsId）'
+} as const
 
 /* -------------------------------------------------------------------------- */
 /* 工具定义                                                                    */
@@ -1054,28 +1108,31 @@ const TOOLS: ToolDescriptor[] = [
   // 6. 后台静默浏览器、网络抓包逆向、独立网页与截图
   {
     name: 'mir_browser_open',
-    description: '在后台静默新建托管浏览器标签页（或指定 targetId 跳转），与内置浏览器共享登录态，绝不抢占桌面焦点；自动挂载 CDP 网络抓包。',
+    description: '在后台静默新建托管浏览器标签页（或按标签编号 #N / targetId 跳转），与内置浏览器共享登录态，绝不抢占桌面焦点；自动挂载 CDP 网络抓包。',
     inputSchema: {
       type: 'object',
       properties: {
         url: { type: 'string', description: '要访问的网页 URL' },
-        targetId: { type: 'number', description: '可选：已有受控 targetId；不传则新建独立后台标签页' }
+        target: TAB_TARGET_SCHEMA,
+        targetId: { type: 'number', description: '（旧参数）已有受控 targetId；不传则新建独立后台标签页' }
       },
       required: ['url']
     }
   },
   {
     name: 'mir_browser_targets',
-    description: '列出所有后台托管浏览器标签页与当前已打开的 <webview> 标签页（含 targetId、URL、标题、已抓包数）。',
+    description: '列出所有后台托管浏览器标签页与当前已打开的 <webview> 标签页（含全局标签编号 no、targetId、tabId、URL、标题、已抓包数）。no 即界面上标签栏显示的 #N，可直接作为其它浏览器工具的 target 传入。',
     inputSchema: { type: 'object', properties: {} }
   },
   {
     name: 'mir_browser_attach',
-    description: '显式附着到某个已打开的 <webview> 标签页（传入 targetId），开启后台 CDP 网络监听与逆向分析，不切换前台焦点。',
+    description: '显式附着到某个已打开的 <webview> 标签页（传标签编号 #N 或 targetId），开启后台 CDP 网络监听与逆向分析，不切换前台焦点。',
     inputSchema: {
       type: 'object',
-      properties: { targetId: { type: 'number', description: '从 mir_browser_targets 获取的 targetId' } },
-      required: ['targetId']
+      properties: {
+        target: TAB_TARGET_SCHEMA,
+        targetId: { type: 'number', description: '（旧参数）从 mir_browser_targets 获取的 targetId' }
+      }
     }
   },
   {
@@ -1083,7 +1140,10 @@ const TOOLS: ToolDescriptor[] = [
     description: '后台静默读取受控标签页的 URL、标题和正文文本摘要。',
     inputSchema: {
       type: 'object',
-      properties: { targetId: { type: 'number', description: '可选：目标 targetId，默认当前活跃受控页' } }
+      properties: {
+        target: TAB_TARGET_SCHEMA,
+        targetId: { type: 'number', description: '（旧参数）目标 targetId，默认当前活跃受控页' }
+      }
     }
   },
   {
@@ -1093,7 +1153,8 @@ const TOOLS: ToolDescriptor[] = [
       type: 'object',
       properties: {
         code: { type: 'string', description: '要在网页上下文执行的 JS 代码' },
-        targetId: { type: 'number', description: '可选：目标 targetId' }
+        target: TAB_TARGET_SCHEMA,
+        targetId: { type: 'number', description: '（旧参数）目标 targetId' }
       },
       required: ['code']
     }
@@ -1104,7 +1165,8 @@ const TOOLS: ToolDescriptor[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        targetId: { type: 'number' },
+        target: TAB_TARGET_SCHEMA,
+        targetId: { type: 'number', description: '（旧参数）目标 targetId' },
         urlFilter: { type: 'string', description: 'URL 包含关键词' },
         method: { type: 'string', description: '如 GET / POST' },
         status: { type: 'number', description: '如 200 / 403' },
@@ -1121,7 +1183,8 @@ const TOOLS: ToolDescriptor[] = [
       type: 'object',
       properties: {
         requestId: { type: 'string', description: '从 mir_browser_network_list 获取的 requestId' },
-        targetId: { type: 'number' }
+        target: TAB_TARGET_SCHEMA,
+        targetId: { type: 'number', description: '（旧参数）目标 targetId' }
       },
       required: ['requestId']
     }
@@ -1132,7 +1195,8 @@ const TOOLS: ToolDescriptor[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        targetId: { type: 'number' },
+        target: TAB_TARGET_SCHEMA,
+        targetId: { type: 'number', description: '（旧参数）目标 targetId' },
         limit: { type: 'number' }
       }
     }
@@ -1143,7 +1207,8 @@ const TOOLS: ToolDescriptor[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        targetId: { type: 'number' },
+        target: TAB_TARGET_SCHEMA,
+        targetId: { type: 'number', description: '（旧参数）目标 targetId' },
         urls: { type: 'array', items: { type: 'string' }, description: '可选：过滤指定 URL' }
       }
     }
@@ -1155,7 +1220,8 @@ const TOOLS: ToolDescriptor[] = [
       type: 'object',
       properties: {
         headers: { type: 'object', description: '键值对请求头' },
-        targetId: { type: 'number' }
+        target: TAB_TARGET_SCHEMA,
+        targetId: { type: 'number', description: '（旧参数）目标 targetId' }
       },
       required: ['headers']
     }
@@ -1165,7 +1231,10 @@ const TOOLS: ToolDescriptor[] = [
     description: '后台截取受控浏览器标签页画面并保存为 PNG（不显示窗口、不抢焦点）。',
     inputSchema: {
       type: 'object',
-      properties: { targetId: { type: 'number' } }
+      properties: {
+        target: TAB_TARGET_SCHEMA,
+        targetId: { type: 'number', description: '（旧参数）目标 targetId' }
+      }
     }
   },
   {
@@ -1174,7 +1243,8 @@ const TOOLS: ToolDescriptor[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        targetId: { type: 'number' },
+        target: TAB_TARGET_SCHEMA,
+        targetId: { type: 'number', description: '（旧参数）目标 targetId' },
         visible: { type: 'boolean', description: 'true 显示窗口，false 隐藏回后台，默认 true' }
       }
     }
@@ -1184,7 +1254,10 @@ const TOOLS: ToolDescriptor[] = [
     description: '关闭后台托管标签页，或断开对已有 <webview> 的 CDP 调试附着。',
     inputSchema: {
       type: 'object',
-      properties: { targetId: { type: 'number' } }
+      properties: {
+        target: TAB_TARGET_SCHEMA,
+        targetId: { type: 'number', description: '（旧参数）目标 targetId' }
+      }
     }
   },
   {
@@ -2057,27 +2130,29 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
 
       // 6. 后台静默浏览器、网络抓包逆向、独立网页与截图
       case 'mir_browser_open':
-        return okText(await openBackgroundTab(strArg(args, 'url'), numArg(args, 'targetId')))
+        return okText(await openBackgroundTab(strArg(args, 'url'), undefined, targetRefFromArgs(args)))
       case 'mir_browser_targets':
         return okText(listBrowserTargets())
       case 'mir_browser_attach': {
-        const targetId = numArg(args, 'targetId')
-        if (targetId === undefined) return errText('缺少 targetId')
-        return okText(attachExistingTarget(targetId))
+        const ref = targetRefFromArgs(args)
+        if (ref === undefined) return errText('缺少 target（#N 标签编号）或 targetId')
+        return okText(attachExistingTarget(undefined, ref))
       }
       case 'mir_browser_read':
-        return okText(await readTargetPage(numArg(args, 'targetId')))
+        return okText(await readTargetPage(undefined, targetRefFromArgs(args)))
       case 'mir_browser_eval':
-        return okText(await evalTargetJs(strArg(args, 'code'), numArg(args, 'targetId')))
+        return okText(await evalTargetJs(strArg(args, 'code'), undefined, targetRefFromArgs(args)))
       case 'mir_browser_network_list': {
-        const targetId = numArg(args, 'targetId')
+        // 目标来源统一由 targetRefFromArgs 归一（旧 targetId 已包成 { kind: 'id' }），
+        // 不再把裸 targetId 并行传下去 —— 双通道容易再次出现「数字被当编号」的语义漂移。
+        const targetRef = targetRefFromArgs(args)
         if (boolArg(args, 'clear')) {
-          clearTargetNetwork(targetId)
+          clearTargetNetwork(undefined, targetRef)
           return okText({ cleared: true })
         }
         return okText(
           queryTargetNetwork({
-            targetId,
+            ref: targetRef,
             urlFilter: strArg(args, 'urlFilter') || undefined,
             method: strArg(args, 'method') || undefined,
             status: numArg(args, 'status'),
@@ -2089,27 +2164,27 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
       case 'mir_browser_network_detail': {
         const requestId = strArg(args, 'requestId')
         if (!requestId) return errText('缺少 requestId')
-        return okText(await getTargetNetworkDetail(requestId, numArg(args, 'targetId')))
+        return okText(await getTargetNetworkDetail(requestId, undefined, targetRefFromArgs(args)))
       }
       case 'mir_browser_ws_frames':
-        return okText(queryTargetWsFrames({ targetId: numArg(args, 'targetId'), limit: numArg(args, 'limit') }))
+        return okText(queryTargetWsFrames({ ref: targetRefFromArgs(args), limit: numArg(args, 'limit') }))
       case 'mir_browser_cookies': {
         const urls = Array.isArray(args.urls)
           ? args.urls.filter((u): u is string => typeof u === 'string')
           : undefined
-        return okText(await getTargetCookies(numArg(args, 'targetId'), urls))
+        return okText(await getTargetCookies(undefined, urls, targetRefFromArgs(args)))
       }
       case 'mir_browser_set_headers': {
         const headers = (args.headers && typeof args.headers === 'object' ? args.headers : {}) as Record<string, string>
-        await setTargetHeaders(headers, numArg(args, 'targetId'))
+        await setTargetHeaders(headers, undefined, targetRefFromArgs(args))
         return okText({ ok: true })
       }
       case 'mir_browser_screenshot':
-        return okText(await captureTargetScreenshot(numArg(args, 'targetId')))
+        return okText(await captureTargetScreenshot(undefined, targetRefFromArgs(args)))
       case 'mir_browser_show':
-        return okText(showBrowserTarget(numArg(args, 'targetId'), boolArg(args, 'visible') ?? true))
+        return okText(showBrowserTarget(undefined, boolArg(args, 'visible') ?? true, targetRefFromArgs(args)))
       case 'mir_browser_close':
-        return okText(closeBrowserTarget(numArg(args, 'targetId')))
+        return okText(closeBrowserTarget(undefined, targetRefFromArgs(args)))
       case 'mir_browser_tabs': {
         const op = strArg(args, 'op')
         if (op === 'set_vertical') {

@@ -452,6 +452,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   assistantBrowserTargets: (): Promise<
     Array<{
       targetId: number
+      no: number | null
+      tabId?: string
       kind: 'background' | 'webview'
       attached: boolean
       active: boolean
@@ -461,6 +463,22 @@ contextBridge.exposeInMainWorld('electronAPI', {
       capturedRequests: number
     }>
   > => ipcRenderer.invoke('assistant:browser-targets'),
+  assistantTabRegister: (target: {
+    no?: number | null
+    webContentsId: number
+    tabId?: string
+    projectId?: string
+  }): Promise<{
+    no: number | null
+    ok: boolean
+    /** 失败原因码（如 'not-webview' / 'webcontents-unavailable'），ok:true 时无 */
+    error?: 'invalid-no' | 'invalid-webcontents-id' | 'webcontents-unavailable' | 'not-webview'
+    /** 给人看的失败说明，ok:true 时无 */
+    message?: string
+  }> =>
+    ipcRenderer.invoke('assistant:tab-register', target),
+  assistantTabUnregister: (no: number): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('assistant:tab-unregister', no),
   assistantBrowserShow: (targetId: number, visible: boolean): Promise<{ targetId: number; visible: boolean }> =>
     ipcRenderer.invoke('assistant:browser-show', targetId, visible),
   assistantBrowserClose: (targetId: number): Promise<{ closed: number }> =>

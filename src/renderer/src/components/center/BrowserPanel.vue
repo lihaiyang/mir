@@ -1795,6 +1795,7 @@ function onStartLoading(id: string) {
   userScriptCommandsByTab[id] = []
 }
 function onStopLoading(id: string) { state(id).isLoading = false }
+
 function onDomReady(id: string) {
   const st = state(id)
   st.domReadyOnce = true
