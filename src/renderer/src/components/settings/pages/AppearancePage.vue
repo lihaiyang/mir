@@ -227,6 +227,20 @@
       </SettingRow>
 
       <SettingRow
+        setting-id="appearance.showMessageTimestamps"
+        :label="t('settings.showMessageTimestamps')"
+        :description="t('settingsV2.appearance.messageTimestampsDesc')"
+        :modified="settings.showMessageTimestamps !== defaults.showMessageTimestamps"
+        resettable
+        @reset="settingsStore.update({ showMessageTimestamps: defaults.showMessageTimestamps })"
+      >
+        <SettingSwitch
+          :model-value="settings.showMessageTimestamps !== false"
+          @update:model-value="(val) => settingsStore.update({ showMessageTimestamps: val })"
+        />
+      </SettingRow>
+
+      <SettingRow
         setting-id="appearance.statusStyle"
         :label="t('settings.statusStyle')"
         :description="t('settingsV2.appearance.statusStyleDesc')"

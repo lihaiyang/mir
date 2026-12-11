@@ -84,6 +84,8 @@ export interface Settings {
   editorWordWrapColumn: number
   autoUpdate: boolean
   showPanelIcons: boolean
+  /** 主会话每条消息内联显示时间戳（替代旧的 hover title 浮层） */
+  showMessageTimestamps: boolean
   markdownPreview: boolean
   showNotificationToasts: boolean
   startupPage: StartupPageConfig
@@ -120,6 +122,7 @@ const defaults: Settings = {
   editorWordWrapColumn: 80,
   autoUpdate: true,
   showPanelIcons: true,
+  showMessageTimestamps: true,
   markdownPreview: true,
   showNotificationToasts: false,
   startupPage: { mode: 'restore' }

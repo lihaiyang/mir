@@ -1,7 +1,9 @@
 <template>
-  <div class="chat-message" :class="`chat-message--${item.kind}`" :title="timeLabel">
+  <div class="chat-message" :class="`chat-message--${item.kind}`">
     <!-- User message: right-aligned plain-text bubble + 送达回执 -->
     <div v-if="item.kind === 'user'" class="user-row">
+      <!-- 内联时间戳：贴在气泡左下角，不额外占一行高度（原来的 hover title 浮层已移除） -->
+      <span v-if="timeText" class="msg-time msg-time--user">{{ timeText }}</span>
       <div class="user-col">
         <div class="user-bubble" :class="{ 'is-pending': item.delivery === 'pending' }">
           <div v-if="item.images?.length" class="user-images">
@@ -55,6 +57,8 @@
           </span>
         </div>
       </div>
+      <!-- 内联时间戳：右侧对齐首行，用 flex 预留宽度 —— 不叠字、不额外占行高 -->
+      <span v-if="timeText" class="msg-time msg-time--agent">{{ timeText }}</span>
     </div>
 
     <!-- Thought block: collapsible, muted, collapsed once finished -->
@@ -68,6 +72,7 @@
           {{ t('acp.chat.thinkingChars', '{count} chars', { named: { count: item.text.length } }) }}
         </span>
         <span v-if="thoughtDurationText" class="thought-meta">· {{ thoughtDurationText }}</span>
+        <span v-if="timeText" class="thought-meta msg-time msg-time--faint">· {{ timeText }}</span>
       </button>
       <pre v-if="expanded" class="thought-body">{{ item.text }}</pre>
     </div>
@@ -100,6 +105,7 @@
     <div v-else-if="item.kind === 'notice'" class="notice-row" :class="`notice-row--${item.level}`">
       <Icon :name="noticeIcon" :size="13" class="notice-icon" />
       <span class="notice-text">{{ item.text }}</span>
+      <span v-if="timeText" class="msg-time msg-time--faint msg-time--trailing">{{ timeText }}</span>
     </div>
   </div>
 </template>
@@ -110,6 +116,8 @@ import { useI18n } from 'vue-i18n'
 import Icon from '../../ui/Icon.vue'
 import { useAcpStore } from '../../../stores/acp'
 import type { ChatItem } from '../../../stores/acp'
+import { useSettingsStore } from '../../../stores/settings'
+import { formatMessageTime } from '../../../utils/messageTime'
 import { renderChatMarkdown } from '../../../utils/markdown'
 import {
   handleMarkdownLinkClick,
@@ -156,6 +164,17 @@ const receiptText = computed(() => {
 
 const { t } = useI18n()
 const acpStore = useAcpStore()
+const settingsStore = useSettingsStore()
+
+/**
+ * 内联时间戳（设置项 settings.showMessageTimestamps，默认开启）。
+ * 旧实现是挂在本组件根节点的 `title`（浏览器原生 hover 浮层），已移除；
+ * 现在直接渲染在消息旁边，关掉开关时整个节点不渲染。
+ */
+const timeText = computed(() => {
+  if (settingsStore.settings.showMessageTimestamps === false) return ''
+  return formatMessageTime(props.item.at, Date.now(), t('acp.chat.timeYesterday', 'Yesterday'))
+})
 
 /** Very large messages are truncated until the user asks for the full text. */
 const MAX_MESSAGE_CHARS = 200_000
@@ -259,19 +278,44 @@ const noticeIcon = computed(() => {
   if (props.item.level === 'error') return 'x-circle'
   return 'info'
 })
-
-const timeLabel = computed(() => {
-  try {
-    return new Date(props.item.at).toLocaleTimeString()
-  } catch {
-    return ''
-  }
-})
 </script>
 
 <style scoped>
 .chat-message {
   padding: 6px 0;
+}
+
+/* ── inline timestamps（替代旧的 hover title 浮层） ──
+   小号 + 低对比度；white-space: nowrap 保证永不换行，flex 布局只预留宽度、
+   不加高度，所以长列表下消息密度基本不变。 */
+.msg-time {
+  flex: 0 0 auto;
+  font-size: 11px;
+  line-height: 1.2;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  user-select: none;
+}
+/* 用户消息：贴在气泡左侧底部，与气泡同一行（不占额外行高） */
+.msg-time--user {
+  align-self: flex-end;
+  margin-right: 8px;
+  margin-bottom: 1px;
+}
+/* 助手消息：右侧对齐首行，flex 预留宽度避免叠字 / 换行 */
+.msg-time--agent {
+  align-self: flex-start;
+  margin-left: 10px;
+  padding-top: 1px;
+}
+/* 思考 / 系统类消息：更淡 */
+.msg-time--faint {
+  opacity: 0.7;
+}
+.msg-time--trailing {
+  margin-left: auto;
+  padding-left: 8px;
 }
 
 /* ── user ── */
