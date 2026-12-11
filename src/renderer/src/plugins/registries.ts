@@ -23,6 +23,8 @@ export interface GlobalViewRegistration {
   component: Component
   /** 可选徽标/状态文本（如已连接容器数） */
   badge?: string | (() => string)
+  /** 可选徽标样式类型（默认 'default'） */
+  badgeType?: 'default' | 'danger' | 'accent' | (() => 'default' | 'danger' | 'accent')
   /** 在左栏全局入口区中的排序权重（越小越靠前，默认 100） */
   order?: number
   /** 右侧快捷齿轮/设置按钮回调（可选） */

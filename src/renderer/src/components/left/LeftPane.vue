@@ -89,7 +89,11 @@
           <span class="left-global-name">{{ gv.label }}</span>
           <span v-if="gv.subtitle" class="left-global-sub">{{ gv.subtitle }}</span>
         </div>
-        <span v-if="gv.badge" class="left-global-badge">{{ gv.badge }}</span>
+        <span
+          v-if="gv.badge"
+          class="left-global-badge"
+          :class="gv.badgeType && gv.badgeType !== 'default' ? 'is-' + gv.badgeType : ''"
+        >{{ gv.badge }}</span>
         <button
           v-if="gv.onSettings"
           class="left-global-gear"
@@ -352,6 +356,7 @@ const globalViews = computed(() =>
     subtitle: v.subtitle ? (typeof v.subtitle === 'function' ? v.subtitle() : v.subtitle) : '',
     icon: v.icon,
     badge: v.badge ? (typeof v.badge === 'function' ? v.badge() : v.badge) : '',
+    badgeType: (typeof v.badgeType === 'function' ? v.badgeType() : v.badgeType) || 'default',
     onSettings: v.onSettings
   }))
 )
@@ -1712,6 +1717,22 @@ function cancelEdit() { editing.value = false }
   font-size: var(--text-3xs);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+}
+.left-global-badge.is-danger {
+  background: var(--text-danger, #f53f3f);
+  color: #ffffff;
+  font-weight: 700;
+  min-width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 5px;
+  line-height: 1;
+}
+.left-global-badge.is-accent {
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 .left-global-gear {
   flex-shrink: 0;
