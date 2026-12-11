@@ -105,11 +105,12 @@
       <aside
         v-if="sidebarOpen"
         class="session-sidebar"
+        :class="[`ss-mode-${statusStyle}`, { 'ss--narrow': narrowSidebar }]"
         :style="{ width: layout.remoteSidebarWidth + 'px' }"
         aria-label="Mir 会话侧边栏"
       >
         <div class="sidebar-head" :class="{ 'sidebar-head--searching': searchExpanded && sectionTab !== 'schedules' }">
-          <template v-if="!searchExpanded || sectionTab === 'schedules'">
+          <template v-if="headShowsTabs">
             <div class="sidebar-tabs">
               <button
                 type="button"
@@ -127,24 +128,6 @@
               >
                 已归档
               </button>
-            </div>
-            <div class="sidebar-head-actions">
-              <button
-                v-if="sectionTab !== 'schedules'"
-                type="button"
-                class="sidebar-search-trigger"
-                :class="{ active: hasSearchQuery }"
-                :title="t('remote.searchOpen')"
-                :aria-label="t('remote.searchOpen')"
-                @click="openSearch"
-              >
-                <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.45">
-                  <circle cx="7" cy="7" r="4.5" />
-                  <path d="M10.5 10.5L13.5 13.5" stroke-linecap="round" />
-                </svg>
-                <span v-if="hasSearchQuery" class="sidebar-search-dot" />
-              </button>
-              <button type="button" class="pop-refresh" title="刷新会话列表" @click="remoteStore.refreshHistory()">刷新</button>
             </div>
           </template>
           <div v-else class="sidebar-search-inline">
@@ -186,6 +169,75 @@
               </svg>
             </button>
           </div>
+
+          <!-- 常驻操作区：状态样式切换按钮在搜索展开时也要可用（设置项承诺「随时可切换」） -->
+          <div class="sidebar-head-actions">
+            <template v-if="headShowsTabs">
+              <button
+                v-if="sectionTab !== 'schedules'"
+                type="button"
+                class="sidebar-search-trigger"
+                :class="{ active: hasSearchQuery }"
+                :title="t('remote.searchOpen')"
+                :aria-label="t('remote.searchOpen')"
+                @click="openSearch"
+              >
+                <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.45">
+                  <circle cx="7" cy="7" r="4.5" />
+                  <path d="M10.5 10.5L13.5 13.5" stroke-linecap="round" />
+                </svg>
+                <span v-if="hasSearchQuery" class="sidebar-search-dot" />
+              </button>
+              <button type="button" class="pop-refresh" title="刷新会话列表" @click="remoteStore.refreshHistory()">刷新</button>
+            </template>
+
+            <!-- 状态样式快速循环切换：胶囊 → 圆点 → 色条（同时可在设置里修改） -->
+            <button
+              type="button"
+              class="sidebar-search-trigger status-style-trigger"
+              :title="statusStyleTitle"
+              :aria-label="statusStyleTitle"
+              @click="cycleStatusStyle"
+            >
+              <svg
+                v-if="statusStyle === 'capsule'"
+                viewBox="0 0 16 16"
+                width="13"
+                height="13"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.35"
+              >
+                <rect x="1.6" y="5.4" width="12.8" height="5.2" rx="2" />
+                <circle cx="4.6" cy="8" r="1.1" fill="currentColor" stroke="none" />
+                <path d="M7.4 8h4.8" stroke-linecap="round" />
+              </svg>
+              <svg
+                v-else-if="statusStyle === 'dotText'"
+                viewBox="0 0 16 16"
+                width="13"
+                height="13"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.35"
+              >
+                <circle cx="3.1" cy="8" r="1.9" fill="currentColor" stroke="none" />
+                <path d="M7.2 8h5.4" stroke-linecap="round" />
+              </svg>
+              <svg
+                v-else
+                viewBox="0 0 16 16"
+                width="13"
+                height="13"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.35"
+              >
+                <rect x="1.4" y="3.2" width="2.4" height="9.6" rx="1.2" fill="currentColor" stroke="none" />
+                <path d="M7.2 5.4h5.6M7.2 8h5.6M7.2 10.6h4" stroke-linecap="round" />
+              </svg>
+            </button>
+          </div>
         </div>
 
         <div class="sidebar-scroll">
@@ -197,11 +249,17 @@
               tabindex="0"
               class="session-item session-item--main"
               :class="{ active: !schedulesStore.isEditingView && !remoteStore.selectedTaskId && remoteStore.primaryEntry.sessionId === remoteStore.sessionId }"
+              :style="sessionRowStyle(remoteStore.primaryEntry.sessionId)"
               @click="pickHistory(remoteStore.primaryEntry.sessionId)"
               @keydown.enter="pickHistory(remoteStore.primaryEntry.sessionId)"
             >
               <div class="session-item-top session-item-top--main">
-                <span class="session-dot" :class="{ live: isSessionLive(remoteStore.primaryEntry.sessionId), busy: isSessionBusy(remoteStore.primaryEntry.sessionId) }" />
+                <StatusBadge
+                  kind="session"
+                  :status="sessionRunState(remoteStore.primaryEntry.sessionId)"
+                  :live-text="sessionBadgeLiveText(remoteStore.primaryEntry.sessionId)"
+                  :title="sessionBadgeTitle(remoteStore.primaryEntry.sessionId)"
+                />
                 <span class="session-title">Mir 主会话</span>
                 <span class="sidebar-section-badge">常驻</span>
               </div>
@@ -331,12 +389,18 @@
                       tabindex="0"
                       class="session-item"
                       :class="{ active: !schedulesStore.isEditingView && !remoteStore.selectedTaskId && entry.sessionId === remoteStore.sessionId }"
+                      :style="sessionRowStyle(entry.sessionId)"
                       @click="pickHistory(entry.sessionId)"
                       @keydown.enter="pickHistory(entry.sessionId)"
                     >
                       <div class="session-item-main">
                         <div class="session-item-top">
-                          <span class="session-dot" :class="{ live: isSessionLive(entry.sessionId), busy: isSessionBusy(entry.sessionId) }" />
+                          <StatusBadge
+                            kind="session"
+                            :status="sessionRunState(entry.sessionId)"
+                            :live-text="sessionBadgeLiveText(entry.sessionId)"
+                            :title="sessionBadgeTitle(entry.sessionId)"
+                          />
                           <span class="session-title" :title="branchDisplayTitle(entry)">
                             {{ branchDisplayTitle(entry) }}
                           </span>
@@ -414,12 +478,18 @@
                   tabindex="0"
                   class="session-item"
                   :class="{ active: !schedulesStore.isEditingView && !remoteStore.selectedTaskId && entry.sessionId === remoteStore.sessionId }"
+                  :style="sessionRowStyle(entry.sessionId)"
                   @click="pickHistory(entry.sessionId)"
                   @keydown.enter="pickHistory(entry.sessionId)"
                 >
                   <div class="session-item-main">
                     <div class="session-item-top">
-                      <span class="session-dot" :class="{ live: isSessionLive(entry.sessionId), busy: isSessionBusy(entry.sessionId) }" />
+                      <StatusBadge
+                        kind="session"
+                        :status="sessionRunState(entry.sessionId)"
+                        :live-text="sessionBadgeLiveText(entry.sessionId)"
+                        :title="sessionBadgeTitle(entry.sessionId)"
+                      />
                       <span class="session-title" :title="branchDisplayTitle(entry)">
                         {{ branchDisplayTitle(entry) }}
                       </span>
@@ -518,19 +588,25 @@
                       tabindex="0"
                       class="session-item task-list-item"
                       :class="{ active: !schedulesStore.isEditingView && task.taskId === remoteStore.selectedTaskId }"
+                      :style="taskRowStyle(task)"
                       @click="openTaskDetail(task.taskId)"
                       @keydown.enter="openTaskDetail(task.taskId)"
                     >
                       <div class="session-item-main">
                         <div class="session-item-top">
-                          <span class="task-dot" :style="taskStatusColorVars(task.status)" :title="taskStatusLabel(task.status)" />
+                          <StatusBadge
+                            kind="task"
+                            :status="task.status"
+                            :attention-kind="taskAttentionKind(task)"
+                            :title="taskBadgeTitle(task)"
+                          />
                           <span class="session-title" :title="task.goal">{{ task.goal }}</span>
                           <span v-if="task.stage" class="task-stage-tag">{{ taskStageLabel(task.stage) }}</span>
                           <span v-if="task.checklistProgress" class="task-progress-tag">{{ task.checklistProgress }}</span>
                         </div>
                         <div class="session-meta">
                           <span class="history-cwd" :title="`${task.executorAgentId}${task.executorSessionId ? ' · ' + task.executorSessionId : ''}`">
-                            {{ taskStatusLabel(task.status) }} · {{ task.executorAgentId }}
+                            {{ taskMetaText(task) }}
                           </span>
                           <span
                             v-if="task.queueText"
@@ -561,19 +637,25 @@
                   tabindex="0"
                   class="session-item task-list-item"
                   :class="{ active: !schedulesStore.isEditingView && task.taskId === remoteStore.selectedTaskId }"
+                  :style="taskRowStyle(task)"
                   @click="openTaskDetail(task.taskId)"
                   @keydown.enter="openTaskDetail(task.taskId)"
                 >
                   <div class="session-item-main">
                     <div class="session-item-top">
-                      <span class="task-dot" :style="taskStatusColorVars(task.status)" :title="taskStatusLabel(task.status)" />
+                      <StatusBadge
+                        kind="task"
+                        :status="task.status"
+                        :attention-kind="taskAttentionKind(task)"
+                        :title="taskBadgeTitle(task)"
+                      />
                       <span class="session-title" :title="task.goal">{{ task.goal }}</span>
                       <span v-if="task.stage" class="task-stage-tag">{{ taskStageLabel(task.stage) }}</span>
                       <span v-if="task.checklistProgress" class="task-progress-tag">{{ task.checklistProgress }}</span>
                     </div>
                     <div class="session-meta">
                       <span class="history-cwd" :title="`${task.executorAgentId}${task.executorSessionId ? ' · ' + task.executorSessionId : ''}`">
-                        {{ taskStatusLabel(task.status) }} · {{ task.executorAgentId }}
+                        {{ taskMetaText(task) }}
                       </span>
                       <span
                         v-if="task.queueText"
@@ -622,27 +704,22 @@
                   tabindex="0"
                   class="session-item schedule-list-item"
                   :class="{ active: !schedulesStore.creatingNew && job.id === schedulesStore.selectedScheduleId, 'is-disabled': !job.enabled }"
+                  :style="scheduleRowStyle(job)"
                   @click="openScheduleDetail(job.id)"
                   @keydown.enter="openScheduleDetail(job.id)"
                 >
                   <div class="session-item-main">
                     <div class="session-item-top">
-                      <span
-                        class="schedule-dot"
-                        :class="{
-                          enabled: job.enabled,
-                          running: job.lastStatus === 'running',
-                          error: job.lastStatus === 'error'
-                        }"
-                        :title="job.enabled ? t('schedules.enabled') : t('schedules.paused')"
+                      <StatusBadge
+                        kind="schedule"
+                        :status="scheduleBadgeStatus(job)"
+                        :title="job.lastError || scheduleTimingText(job)"
                       />
                       <span class="session-title" :title="job.name">{{ job.name }}</span>
                       <span class="schedule-kind-tag">{{ scheduleKindLabel(job.kind) }}</span>
                     </div>
                     <div class="session-meta">
-                      <span class="history-cwd">
-                        {{ job.enabled ? t('schedules.enabled') : t('schedules.paused') }} · {{ scheduleTimingText(job) }}
-                      </span>
+                      <span class="history-cwd">{{ scheduleMetaText(job) }}</span>
                       <span :title="job.cronExpr || job.naturalExpr || ''">{{ scheduleTimeBadge(job) }}</span>
                     </div>
                   </div>
@@ -762,14 +839,21 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { describeScheduleJob, type ScheduleLocale } from '@shared/scheduleNaturalLanguage'
-import type { AcpHistoryEntry } from '@shared/acp'
+import type { AcpHistoryEntry, AgentMonitorEntry, AgentRunState } from '@shared/acp'
 import type { AssistantTaskStage, AssistantTaskStatus, AssistantTaskView } from '@shared/assistantTasks'
-import { queueStateColorVars, taskStatusColorVars } from '@shared/statusColors'
+import {
+  agentRunStateColorVars,
+  queueStateColorVars,
+  scheduleBadgeColorVars,
+  taskStatusColorVars
+} from '@shared/statusColors'
 import { useAcpStore, type ChatItem } from '../../stores/acp'
 import { useLayoutStore } from '../../stores/layout'
 import { useRemoteStore } from '../../stores/remote'
 import { useSchedulesStore, type ScheduleJob, type ScheduleKind } from '../../stores/schedules'
+import { useSettingsStore, type StatusStyle } from '../../stores/settings'
 import { startDragShield, endDragShield } from '../../utils/dragShield'
+import StatusBadge from '../ui/StatusBadge.vue'
 import AcpChatTab from './AcpChatTab.vue'
 import AssistantTaskDetail from './AssistantTaskDetail.vue'
 import AssistantSchedulesPanel from './AssistantSchedulesPanel.vue'
@@ -796,6 +880,7 @@ const acpStore = useAcpStore()
 const layout = useLayoutStore()
 const remoteStore = useRemoteStore()
 const schedulesStore = useSchedulesStore()
+const settingsStore = useSettingsStore()
 const targets = ref<BrowserTargetInfo[]>([])
 const sidebarOpen = ref(localStorage.getItem(SIDEBAR_STORAGE_KEY) !== 'false')
 const resizingSidebar = ref(false)
@@ -821,6 +906,17 @@ const searchQuery = ref('')
 const searchExpanded = ref(false)
 const searchInputRef = ref<HTMLInputElement | null>(null)
 const hasSearchQuery = computed(() => searchQuery.value.trim().length > 0)
+/** 头部是否显示「进行中/已归档」tab（否则显示内联搜索框） */
+const headShowsTabs = computed(() => !searchExpanded.value || sectionTab.value === 'schedules')
+/**
+ * 窄侧栏（≤220px）才压缩行内留白，把省下来的宽度让给标题。
+ *
+ * 曾在上一轮提到 ≤300px，把 268px **默认宽**也当成窄档；实测这档只能多给标题
+ * 12px（268 下容器 237 → 245、标题宽 155.79 → 167.79），而 8px 内边距观感更舒展，
+ * 所以只留给真正拥挤的最小宽区间（200–220px）。回退到 ≤220 后，268/480 均走常规
+ * 8px 内边距，徽章容器宽也随之变宽 8px（237/449），会话/定时行的状态文字得以保留。
+ */
+const narrowSidebar = computed(() => layout.remoteSidebarWidth <= 220)
 let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null
 let pollTimer: ReturnType<typeof setInterval> | null = null
 let nowTickTimer: ReturnType<typeof setInterval> | null = null
@@ -1110,13 +1206,129 @@ function startSidebarResize(e: MouseEvent): void {
   startDragShield({ cursor: 'col-resize', onEnd: stopSidebarResize })
 }
 
-function isSessionLive(sid: string): boolean {
-  const s = acpStore.sessions[sid]?.session
-  return Boolean(s && s.status !== 'closed')
+/* --------------------------- 状态表达样式（可设置） --------------------------- */
+
+const STATUS_STYLE_ORDER: StatusStyle[] = ['capsule', 'dotText', 'bar']
+const STATUS_STYLE_LABEL_KEYS: Record<StatusStyle, string> = {
+  capsule: 'settingsV2.appearance.statusStyleCapsule',
+  dotText: 'settingsV2.appearance.statusStyleDotText',
+  bar: 'settingsV2.appearance.statusStyleBar'
 }
 
-function isSessionBusy(sid: string): boolean {
-  return Boolean(acpStore.sessions[sid]?.promptInFlight)
+const statusStyle = computed<StatusStyle>(() => settingsStore.settings.statusStyle)
+/** capsule / dotText 行内已有状态文字，第二行不再重复状态文案 */
+const statusTextInline = computed(() => statusStyle.value !== 'bar')
+
+function cycleStatusStyle(): void {
+  const idx = STATUS_STYLE_ORDER.indexOf(statusStyle.value)
+  const next = STATUS_STYLE_ORDER[(idx + 1) % STATUS_STYLE_ORDER.length]
+  void settingsStore.update({ statusStyle: next })
+}
+
+const statusStyleTitle = computed(() =>
+  t('remote.statusStyleSwitch', { name: t(STATUS_STYLE_LABEL_KEYS[statusStyle.value]) })
+)
+
+/* ------------------ 会话运行态：接主进程 monitorEntries 推送 ------------------ */
+
+const monitorBySessionId = computed<Record<string, AgentMonitorEntry>>(() => {
+  const map: Record<string, AgentMonitorEntry> = {}
+  for (const entry of acpStore.monitorEntries) map[entry.sessionId] = entry
+  return map
+})
+
+/**
+ * 同一会话的多个来源（主进程监控推送 / 本地待授权 / 进行中的提问）取最需要注意的：
+ * 等待授权 > 异常 > 重试中 > 进行中 > 空闲。
+ */
+const RUN_STATE_PRIORITY: Record<AgentRunState, number> = {
+  waiting_permission: 0,
+  error: 1,
+  retrying: 2,
+  running: 3,
+  idle: 4
+}
+
+function sessionRunState(sid: string): AgentRunState {
+  const candidates: AgentRunState[] = []
+  const monitored = monitorBySessionId.value[sid]
+  if (monitored) candidates.push(monitored.runState)
+  const state = acpStore.sessions[sid]
+  if (state) {
+    if (state.pendingPermissions.length > 0) candidates.push('waiting_permission')
+    if (state.promptInFlight) candidates.push('running')
+  }
+  if (candidates.length === 0) return 'idle'
+  return candidates.reduce((acc, cur) => (RUN_STATE_PRIORITY[cur] < RUN_STATE_PRIORITY[acc] ? cur : acc))
+}
+
+/**
+ * 重试中显示「重试 3/4」。进度来自主进程推送的 retryInfo，**不新增定时器**，
+ * 因此不会为了秒级倒计时把整个列表重渲染（列表性能红线）。
+ */
+function sessionBadgeLiveText(sid: string): string | undefined {
+  const info = monitorBySessionId.value[sid]?.retryInfo
+  if (!info) return undefined
+  return t('remote.status.retryProgress', { attempt: info.attempt, max: info.maxAttempts })
+}
+
+function sessionBadgeTitle(sid: string): string | undefined {
+  const entry = monitorBySessionId.value[sid]
+  if (!entry) return undefined
+  if (entry.runState === 'error' && entry.error) return entry.error
+  if (entry.runState === 'retrying' && entry.retryInfo?.lastError) return entry.retryInfo.lastError
+  return entry.currentTool || undefined
+}
+
+/** bar 档：把 --status-color 提到行上，供 .session-item::before 画 3px 竖条 */
+function sessionRowStyle(sid: string): Record<string, string> {
+  return statusStyle.value === 'bar' ? agentRunStateColorVars(sessionRunState(sid)) : {}
+}
+
+function taskRowStyle(task: AssistantTaskView): Record<string, string> {
+  return statusStyle.value === 'bar' ? taskStatusColorVars(task.status) : {}
+}
+
+function scheduleRowStyle(job: ScheduleJob): Record<string, string> {
+  return statusStyle.value === 'bar' ? scheduleBadgeColorVars(scheduleBadgeStatus(job)) : {}
+}
+
+/* ------------------------------ 任务 / 定时辅助 ------------------------------ */
+
+/** blocked 且有 attention 时升级为「待你处理」，并按 kind 区分 提问 / 审批 / 决策 */
+function taskAttentionKind(task: AssistantTaskView): 'question' | 'approval' | 'decision' | undefined {
+  if (task.status !== 'blocked' || !task.attention) return undefined
+  return task.attention.kind
+}
+
+function taskBadgeTitle(task: AssistantTaskView): string {
+  const label = taskStatusLabel(task.status)
+  if (task.status === 'blocked') {
+    const detail = task.attention?.question || task.blockedReason
+    return detail ? `${label} · ${detail}` : label
+  }
+  if (task.status === 'failed' && task.failure?.message) return `${label} · ${task.failure.message}`
+  return label
+}
+
+/** capsule / dotText 行内已有状态文字，第二行只留 agent 信息，避免重复 */
+function taskMetaText(task: AssistantTaskView): string {
+  return statusTextInline.value
+    ? task.executorAgentId
+    : `${taskStatusLabel(task.status)} · ${task.executorAgentId}`
+}
+
+function scheduleBadgeStatus(job: ScheduleJob): string {
+  if (!job.enabled) return 'paused'
+  if (job.lastStatus === 'running') return 'running'
+  if (job.lastStatus === 'error') return 'error'
+  return 'enabled'
+}
+
+function scheduleMetaText(job: ScheduleJob): string {
+  const timing = scheduleTimingText(job)
+  if (statusTextInline.value) return timing
+  return `${job.enabled ? t('schedules.enabled') : t('schedules.paused')} · ${timing}`
 }
 
 async function pickHistory(sessionId: string): Promise<void> {
@@ -1389,16 +1601,18 @@ async function openWorkerSession(sessionId: string): Promise<void> {
   await pickHistory(sessionId)
 }
 
+const TASK_STATUS_LABEL_KEYS: Record<AssistantTaskStatus, string> = {
+  open: 'remote.status.taskOpen',
+  working: 'remote.status.taskWorking',
+  blocked: 'remote.status.taskBlocked',
+  done: 'remote.status.taskDone',
+  failed: 'remote.status.taskFailed',
+  cancelled: 'remote.status.taskCancelled'
+}
+
 function taskStatusLabel(status: AssistantTaskStatus): string {
-  const map: Record<AssistantTaskStatus, string> = {
-    open: '待派发',
-    working: '进行中',
-    blocked: '阻塞',
-    done: '已完成',
-    failed: '失败',
-    cancelled: '已取消'
-  }
-  return map[status] ?? status
+  const key = TASK_STATUS_LABEL_KEYS[status]
+  return key ? t(key) : status
 }
 
 function taskStageLabel(stage: AssistantTaskStage | undefined): string {
@@ -1752,13 +1966,22 @@ onUnmounted(() => {
   gap: 2px;
 }
 
-.task-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  flex-shrink: 0;
-  /* 颜色来自 :style="taskStatusColorVars(...)" 的统一映射 */
-  background: var(--status-color, var(--text-faint));
+/* ---- bar 档：整行左侧 3px 语义色竖条（--status-color 由行级 :style 提供）---- */
+.ss-mode-bar .session-item::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  border-radius: 6px 0 0 6px;
+  background: var(--status-color, transparent);
+  pointer-events: none;
+}
+
+/* 选中态本身带 accent 描边 + 底色：竖条降低存在感，避免两种强调糊在一起 */
+.ss-mode-bar .session-item.active::before {
+  opacity: 0.55;
 }
 
 /* 队列卡住时（dependency_alert / blocked）才上色，其余保持中性 */
@@ -1792,26 +2015,6 @@ onUnmounted(() => {
   opacity: 0.68;
 }
 
-.schedule-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  flex-shrink: 0;
-  background: var(--text-faint);
-}
-
-.schedule-dot.enabled {
-  background: var(--text-success);
-}
-
-.schedule-dot.running {
-  background: var(--text-accent);
-}
-
-.schedule-dot.error {
-  background: var(--text-danger);
-}
-
 .schedule-kind-tag {
   flex-shrink: 0;
   font-size: 10px;
@@ -1826,23 +2029,30 @@ onUnmounted(() => {
   align-items: flex-start;
   gap: 7px;
   min-width: 0;
+  /*
+   * 状态徽章按「行内可用宽度」降级（见 StatusBadge.vue 的 @container 规则）：
+   * 窄行先隐去徽章文字、再只留圆点，保证标题永远优先、行高不被撑高。
+   * 只用 inline-size containment，不改变自身宽高计算（宽度仍由父级决定）。
+   */
+  container-type: inline-size;
 }
 
-.session-dot {
-  width: 6px;
-  height: 6px;
-  margin-top: 5px;
-  border-radius: 50%;
-  flex-shrink: 0;
-  background: var(--text-faint);
+/*
+ * 窄侧栏（≤220px）压缩行内留白，把省下来的宽度全部让给标题。
+ * 只改左右内边距与间距、不碰行高与字号，视觉上仅是列表更贴边一点。
+ *
+ * 注意：这一档会把 StatusBadge 的容器宽 +8px（padding 8→4、gap 7→5），所以
+ * 220 → 221 处容器宽是「反向下跳 7px」（实测 197 → 190）。徽章的文字/图标隐藏阈值
+ * 因此不能落在 [190, 197]（详见 StatusBadge.vue 窄行降级注释），否则会出现
+ * 「侧栏拉宽反而隐文字」的中间态。
+ */
+.ss--narrow .session-item {
+  padding-left: 4px;
+  padding-right: 4px;
 }
 
-.session-dot.live {
-  background: var(--text-success);
-}
-
-.session-dot.busy {
-  background: var(--text-warning);
+.ss--narrow .session-item-top {
+  gap: 5px;
 }
 
 .session-title {
@@ -1989,6 +2199,15 @@ onUnmounted(() => {
   height: 5px;
   border-radius: 50%;
   background: var(--accent-strong);
+}
+
+.status-style-trigger {
+  /* 侧栏头部在自定义标题栏体系内，按钮必须显式退出拖拽区域才能点击 */
+  -webkit-app-region: no-drag;
+}
+
+.status-style-trigger svg {
+  display: block;
 }
 
 .history-empty {
@@ -2459,5 +2678,29 @@ onUnmounted(() => {
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
+}
+
+/* -------------------------------------------------------------------------- */
+/* 任务行带「阶段 / 进度」标签时的降级（全宽度生效）                             */
+/*                                                                             */
+/* 任务行进阶：目标 + 阶段标签 + 进度 + 队列文案，标题本就没有余量。实测         */
+/* 480px 侧栏下「核查状态徽章在极窄侧栏下的紧凑度并补充单元测试覆盖矩阵」这种     */
+/* 324px 长标题，徽章只要带文字（含 88px 截断）就会把它顶成两行；268px 下         */
+/* 「已完成任务（实心圆 + 对勾）」只剩 16.65px 余量。因此这类行里状态**只保留     */
+/* 形状图标**（文字交给原生 title 与任务详情页），三档都不隐图标（bar 档同样）。  */
+/*                                                                             */
+/* 放在样式末尾：容器查询/`:has()` 都不提升特异性，靠后才会覆盖前面的基础规则。   */
+/* 这条规则是带阶段标签任务行的**唯一**降解入口（`normalizeStage` 缺省 implement，  */
+/* 任务行必带 stage 标签）；StatusBadge 里 ≤200 的文字/图标规则只对会话/定时类       */
+/* 单标签行生效，≤460 与 ≤200 是超集关系、不重叠，两条规则不会互相干扰。           */
+/* -------------------------------------------------------------------------- */
+@container (max-width: 460px) {
+  .session-item-top:has(.task-stage-tag) :deep(.sb-txt) {
+    display: none;
+  }
+
+  .session-item-top:has(.task-stage-tag) .sb {
+    min-width: 0;
+  }
 }
 </style>

@@ -110,6 +110,26 @@ export const TOOL_CALL_STATUS_TONE: Record<ToolCallStatus, StatusTone> = {
 }
 
 /* -------------------------------------------------------------------------- */
+/* 列表徽章展示态（会话 / 任务 / 定时）                                          */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * 定时任务在侧栏列表里的 4 个展示态。
+ * 与 `ScheduleRunStatus` 的区别：这里额外区分「已启用但还没跑」与「已暂停」，
+ * 而 `running` / `error` 直接复用运行结果的语义。
+ */
+export type ScheduleBadgeStatus = 'enabled' | 'running' | 'paused' | 'error'
+
+export const SCHEDULE_BADGE_TONE: Record<ScheduleBadgeStatus, StatusTone> = {
+  // 已启用 = 正常待命（历史上是绿色圆点）
+  enabled: 'done',
+  running: 'active',
+  // 暂停是人主动收尾，不是异常
+  paused: 'inactive',
+  error: 'error'
+}
+
+/* -------------------------------------------------------------------------- */
 /* 队列态                                                                      */
 /* -------------------------------------------------------------------------- */
 
@@ -218,6 +238,22 @@ export function agentRunStateTone(state: AgentRunState): StatusTone {
 /** Agent 运行态 → `:style` 变量对象 */
 export function agentRunStateColorVars(state: AgentRunState): Record<string, string> {
   const tone = agentRunStateTone(state)
+  return {
+    '--status-color': toneColor(tone)!,
+    '--status-soft': toneSoftColor(tone)!,
+    '--status-border': toneBorderColor(tone)!
+  }
+}
+
+/** 定时任务展示态 → 语义分类 */
+export function scheduleBadgeTone(status: string | null | undefined): StatusTone {
+  if (!status) return 'inactive'
+  return SCHEDULE_BADGE_TONE[status as ScheduleBadgeStatus] ?? 'inactive'
+}
+
+/** 定时任务展示态 → `:style` 变量对象 */
+export function scheduleBadgeColorVars(status: string | null | undefined): Record<string, string> {
+  const tone = scheduleBadgeTone(status)
   return {
     '--status-color': toneColor(tone)!,
     '--status-soft': toneSoftColor(tone)!,
