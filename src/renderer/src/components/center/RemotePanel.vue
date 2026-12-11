@@ -908,8 +908,15 @@ const searchInputRef = ref<HTMLInputElement | null>(null)
 const hasSearchQuery = computed(() => searchQuery.value.trim().length > 0)
 /** 头部是否显示「进行中/已归档」tab（否则显示内联搜索框） */
 const headShowsTabs = computed(() => !searchExpanded.value || sectionTab.value === 'schedules')
-/** 窄侧栏（≤300px）压缩行内留白，把宽度让给标题（268 默认宽也在其中） */
-const narrowSidebar = computed(() => layout.remoteSidebarWidth <= 300)
+/**
+ * 窄侧栏（≤220px）才压缩行内留白，把省下来的宽度让给标题。
+ *
+ * 曾在上一轮提到 ≤300px，把 268px **默认宽**也当成窄档；实测这档只能多给标题
+ * 12px（268 下容器 237 → 245、标题宽 155.79 → 167.79），而 8px 内边距观感更舒展，
+ * 所以只留给真正拥挤的最小宽区间（200–220px）。回退到 ≤220 后，268/480 均走常规
+ * 8px 内边距，徽章容器宽也随之变宽 8px（237/449），会话/定时行的状态文字得以保留。
+ */
+const narrowSidebar = computed(() => layout.remoteSidebarWidth <= 220)
 let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null
 let pollTimer: ReturnType<typeof setInterval> | null = null
 let nowTickTimer: ReturnType<typeof setInterval> | null = null
@@ -2031,8 +2038,13 @@ onUnmounted(() => {
 }
 
 /*
- * 窄侧栏（≤300px）压缩行内留白，把省下来的宽度全部让给标题。
+ * 窄侧栏（≤220px）压缩行内留白，把省下来的宽度全部让给标题。
  * 只改左右内边距与间距、不碰行高与字号，视觉上仅是列表更贴边一点。
+ *
+ * 注意：这一档会把 StatusBadge 的容器宽 +8px（padding 8→4、gap 7→5），所以
+ * 220 → 221 处容器宽是「反向下跳 7px」（实测 197 → 190）。徽章的文字/图标隐藏阈值
+ * 因此不能落在 [190, 197]（详见 StatusBadge.vue 窄行降级注释），否则会出现
+ * 「侧栏拉宽反而隐文字」的中间态。
  */
 .ss--narrow .session-item {
   padding-left: 4px;
@@ -2678,6 +2690,9 @@ onUnmounted(() => {
 /* 形状图标**（文字交给原生 title 与任务详情页），三档都不隐图标（bar 档同样）。  */
 /*                                                                             */
 /* 放在样式末尾：容器查询/`:has()` 都不提升特异性，靠后才会覆盖前面的基础规则。   */
+/* 这条规则是带阶段标签任务行的**唯一**降解入口（`normalizeStage` 缺省 implement，  */
+/* 任务行必带 stage 标签）；StatusBadge 里 ≤200 的文字/图标规则只对会话/定时类       */
+/* 单标签行生效，≤460 与 ≤200 是超集关系、不重叠，两条规则不会互相干扰。           */
 /* -------------------------------------------------------------------------- */
 @container (max-width: 460px) {
   .session-item-top:has(.task-stage-tag) :deep(.sb-txt) {
