@@ -404,9 +404,7 @@ function registerBuiltinCommands() {
     group: 'Terminal',
     icon: 'terminal',
     keybinding: s.newTab,
-    run: () => {
-      if (projectStore.activeProject) tabStore.addTab(projectStore.activeProject.id, 'terminal')
-    }
+    run: () => openNewTerminalTab()
   })
   registerCommand({
     id: 'mir.toggleFiles',
@@ -515,9 +513,7 @@ function handleBrowserAction(payload: { action: string; index?: number }) {
       dispatchBrowserAction('focus-address')
       return
     }
-    if (projectStore.activeProjectId) {
-      tabStore.addTab(projectStore.activeProjectId, 'terminal')
-    }
+    openNewTerminalTab()
     return
   }
 
@@ -570,6 +566,29 @@ function handleBrowserAction(payload: { action: string; index?: number }) {
   }
 
   dispatchBrowserAction(action, index)
+}
+
+/**
+ * 新建终端标签页的统一入口（命令面板的 mir.newTerminal 与欢迎页 ⌘T 都走这里）。
+ * 之前各入口都是 `if (activeProject) ...` 的静默 no-op：activeProjectId 为 null 时
+ * 按了也毫无反应。这里改为「有激活项目就用它 → 否则自动选中第一个项目 → 一个项目
+ * 都没有才提示用户去左栏添加」，让失败方式可见。
+ */
+function openNewTerminalTab() {
+  const pid = projectStore.activeProjectId
+  if (pid) {
+    tabStore.addTab(pid, 'terminal')
+    return
+  }
+  const first = projectStore.projects[0]
+  if (first) {
+    void projectStore.setActiveProject(first.id)
+    tabStore.addTab(first.id, 'terminal')
+    return
+  }
+  window.dispatchEvent(new CustomEvent('mir-notification', {
+    detail: { type: 'warning', text: t('centerPane.noProjectHint') }
+  }))
 }
 
 function handleGlobalKey(e: KeyboardEvent) {
@@ -631,6 +650,11 @@ function handleGlobalKey(e: KeyboardEvent) {
   if (mod && e.shiftKey && e.key === 'F') { e.preventDefault(); layout.rightActivePanel = 'search'; layout.rightCollapsed = false; layout.persist(); return }
   if (mod && e.key === 'p') { e.preventDefault(); showQuickOpen.value = true; return }
   if (mod && e.shiftKey && e.key === 'T') { e.preventDefault(); reopenLastClosedTab(); return }
+  // ⌘T / Ctrl+T — 欢迎页宣传的「新建终端」。
+  // 有激活项目时 CenterPane.handleKey 已经在 window 上处理同一条快捷键（它是独立的
+  // 监听器，不会因为这里 return 而停止），这里再处理一次就会重复建两个标签；
+  // 所以只补它跳过的那条路径：没有激活项目（欢迎页）时 ⌘T 以前完全无效。
+  if (!projectStore.activeProjectId && matchesShortcut(e, s.newTab)) { e.preventDefault(); openNewTerminalTab(); return }
   if (mod && e.key === 'b') { e.preventDefault(); layout.rightCollapsed = !layout.rightCollapsed; layout.persist(); return }
 }
 
