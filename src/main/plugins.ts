@@ -7,6 +7,7 @@ import { execFile } from 'child_process'
 import { promisify } from 'util'
 import { getStore } from './store'
 import { dispatchAssistantTask } from './assistant/taskCoordinator'
+import { evalTargetJs, listBrowserTargets } from './assistant/browserInspector'
 import { getRemoteState } from './remote/gateway'
 import type { AcpMcpServerConfig } from '../shared/acp'
 import type {
@@ -93,6 +94,20 @@ export interface MainPluginContext {
   }
   assistant: {
     dispatchBackground: (params: PluginBackgroundDispatchParams) => Promise<PluginBackgroundDispatchResult>
+  }
+  /** 受控网页桥接 API：仅允许枚举并操作后台托管窗口与已登记 `<webview>`，绝不触碰主窗口 renderer。 */
+  browser: {
+    listTargets: () => Promise<
+      Array<{
+        targetId: number
+        no: number | null
+        tabId?: string
+        kind: 'background' | 'webview'
+        url: string
+        title: string
+      }>
+    >
+    evalTarget: (targetId: number, code: string) => Promise<unknown>
   }
   notify: (text: string, type?: 'info' | 'success' | 'error') => void
   onDispose: (fn: () => void | Promise<void>) => void
@@ -524,7 +539,7 @@ function broadcastPluginToast(text: string, type: 'info' | 'success' | 'error' =
   }
 }
 
-function createMainContext(
+export function createMainContext(
   pluginId: string,
   pluginDir: string
 ): {
@@ -631,6 +646,35 @@ function createMainContext(
               ok: false,
               error: err instanceof Error ? err.message : String(err)
             }
+          }
+        }
+      },
+      browser: {
+        async listTargets() {
+          return listBrowserTargets().map((t) => ({
+            targetId: t.targetId,
+            no: t.no,
+            ...(t.tabId ? { tabId: t.tabId } : {}),
+            kind: t.kind,
+            url: t.url,
+            title: t.title
+          }))
+        },
+        async evalTarget(targetId: number, code: string) {
+          if (typeof targetId !== 'number' || !Number.isInteger(targetId) || targetId <= 0) {
+            throw new Error('targetId 必须为正整数')
+          }
+          if (typeof code !== 'string' || !code.trim()) {
+            throw new Error('code 不能为空')
+          }
+          const allowed = listBrowserTargets().some((t) => t.targetId === targetId)
+          if (!allowed) {
+            throw new Error(`目标浏览器页面不存在或不在受控范围内: ${targetId}`)
+          }
+          try {
+            return await evalTargetJs(code, targetId)
+          } catch (err) {
+            throw err instanceof Error ? err : new Error(String(err))
           }
         }
       },
