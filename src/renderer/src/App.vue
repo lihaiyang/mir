@@ -32,8 +32,9 @@
     <!-- Global modals -->
      <CommandPalette v-if="showPalette" @close="showPalette = false" />
      <ContextMenuHost />
+     <!-- 版本更新提示不再弹右下角气泡（用户要求）；更新检查/下载/安装能力保留，
+          更新状态在设置-系统/关于 与左栏版本徽标中查看。 -->
      <ToastHost>
-       <UpdateToast />
        <NotificationToast ref="notificationToast" />
      </ToastHost>
      <QuickOpenModal v-if="showQuickOpen" @close="showQuickOpen = false" @open="openQuickOpenFile" />
@@ -69,7 +70,6 @@ import CenterPane from './components/center/CenterPane.vue'
 import RightPane from './components/right/RightPane.vue'
 import ContextMenuHost from './components/ContextMenuHost.vue'
 import CommandPalette from './components/CommandPalette.vue'
-import UpdateToast from './components/UpdateToast.vue'
 import NotificationToast from './components/NotificationToast.vue'
 import ToastHost from './components/ui/ToastHost.vue'
 import QuickOpenModal from './components/QuickOpenModal.vue'
