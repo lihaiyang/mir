@@ -41,6 +41,14 @@ jobs:
       - name: Selftest
         run: npm run selftest
 
+      # pty-spawn 闸必须真的跑起来：npm run selftest 里的 pty-spawn:selftest 在没有
+      # MIR.app 的 CI 容器里会整体 skip()（找不到外壳就 exit 0），于是 helperPath 算术
+      # 与三条 spawn 断言一条都不执行，只剩源码不变量 —— 这正是「spawn-helper 双 .unpacked」
+      # 回归能活到线上的机制。SOURCE_ONLY 模式不需要安装包：源码不变量照跑，算术断言在
+      # 没有真实 asar 树时用自建最小树做真实 stat 断言，所以这一关在 CI 里也是有效的。
+      - name: pty-spawn selftest (source-only gate)
+        run: MIR_SELFTEST_SOURCE_ONLY=1 npm run pty-spawn:selftest
+
       # 裸写的 @ 会被 vue-i18n 当成链接消息语法而在渲染期抛错（整页白屏）
       - name: Check i18n messages
         run: npm run i18n:check
