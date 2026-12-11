@@ -9,6 +9,8 @@ export type AssistantTaskStatus = 'open' | 'working' | 'blocked' | 'done' | 'fai
 
 export type AssistantTaskStage = 'research' | 'design' | 'implement' | 'verify' | 'release'
 
+export type AssistantTaskKind = 'requirement' | 'step'
+
 export type AssistantWaitingOn =
   | 'assistant'
   | 'worker'
@@ -87,8 +89,10 @@ export interface AssistantTask {
   taskId: string
   goal: string
   acceptance: string
+  kind?: AssistantTaskKind
   stage?: AssistantTaskStage
   parentTaskId?: string | null
+  relatedTaskIds?: string[]
   targetFiles?: string[]
   status: AssistantTaskStatus
   waitingOn: AssistantWaitingOn
@@ -140,12 +144,43 @@ export interface AssistantTaskRefs {
   worktreePath: string | null
 }
 
+export interface AssistantTaskRollupSession {
+  taskId: string
+  goal: string
+  stage: AssistantTaskStage
+  status: AssistantTaskStatus
+  sessionId: string | null
+  cwd: string | null
+  worktreePath: string | null
+  updatedAt: number
+  blockedReason: string
+}
+
+export interface AssistantTaskRollup {
+  totalSteps: number
+  openCount: number
+  workingCount: number
+  blockedCount: number
+  doneCount: number
+  failedCount: number
+  cancelledCount: number
+  activeSessions: AssistantTaskRollupSession[]
+  stages: Array<{
+    stage: AssistantTaskStage
+    total: number
+    working: number
+    blocked: number
+    done: number
+  }>
+}
+
 export interface AssistantTaskView extends AssistantTask {
   checklistProgress: string
   queueState: AssistantQueueState
   queueText: string
   queueToken: string | null
   refs: AssistantTaskRefs
+  rollup?: AssistantTaskRollup
   archived?: boolean
 }
 

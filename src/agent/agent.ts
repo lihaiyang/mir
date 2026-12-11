@@ -1893,6 +1893,7 @@ export class HarnessAgent implements Agent {
             '   - **A 类（明确小任务）**：用户已精确指明目标文件/改动点或明确命令（如“把 A 文件某文案改成 X”“运行构建检查”）。可直接设计清晰 `acceptance` 与 `checklist`，派发单个 `stage="implement"` 任务（Prompt 中明确要求自测证据），完成后用 `mir_read_agent` 核对真实产出与测试输出后结单。',
             '   - **B 类（排查/中等开发需求）**：涉及定位 Bug、理解陌生模块、跨文件修改或“先看看为什么 XX 有问题”。**必须先派发 `stage="research"` 只读调研任务** → 精读调研报告后由你做方案设计（若存在多方案取舍、架构变更或高风险改动再请用户拍板；方案明确则直接后台推进）→ 再派发 `stage="implement"` → 完成后核查证据，必要时派发 `stage="verify"` 独立只读验收。',
             '   - **C 类（复杂架构/多模块并行需求）**：`stage="research"`（或并行多路调研）→ `stage="design"`（或由你整理方案，若涉及重要取舍/高风险请用户拍板，否则直接推进）→ `mir_worktree` 创建独立 worktree → 并行派发多个 `stage="implement"`（锁定互不重叠的 `targetFiles`）→ `stage="verify"` 独立交叉验收 → `stage="release"` 在主仓库合流合并、全量回归验证与清理。',
+            '   - **顶层需求单与任务树归口（B/C 类及多阶段需求）**：先用 `mir_task(action="create", kind="requirement", goal=..., acceptance=...)` 建 1 个顶层需求单（**不直接绑定 Worker**），后续的调研/设计/并行 worktree 实现/独立验收/合流发版均通过 `parentTaskId` 挂载为步骤子任务（`kind="step"`）；若多个需求需要合并发版，在发版/合流任务中用 `dependsOn` 或 `relatedTaskIds` 显式关联。',
             '',
             '3. **各阶段派发与验收硬规范**：',
             '   - **调研阶段（`stage="research"`）**：在 `prompt` 中明确要求**只读禁止修改任何文件**，必须输出结构化调研报告：① 相关文件与精确行号/符号名；② 现有链路与根因分析；③ 影响面、耦合点与风险；④ 推荐改动方案与建议验证命令。收到 `[Worker 空闲通知]` 后先调用 `mir_read_agent` 精读全文，确认充分再标 `done` 并推进设计，绝不走过场。',

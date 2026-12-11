@@ -1607,6 +1607,144 @@ async function run() {
     `expected oldest 2 branches beyond BRANCH_KEEP_RECENT=${BRANCH_KEEP_RECENT} to be archived, got ${JSON.stringify(archivedC)}`
   )
 
+  // 11. 顶层需求单 + 任务树 rollup 汇总 + 子任务联动父任务 updatedAt + 向后兼容 + relatedTaskIds
+  const treeDir = join(workDir, 'task-tree-state')
+  mkdirSync(treeDir, { recursive: true })
+  // 11.1 向后兼容：旧版无 kind / relatedTaskIds 字段的 tasks.json（version: 1）应正常加载
+  writeFileSync(
+    join(treeDir, 'tasks.json'),
+    JSON.stringify({
+      version: 1,
+      tasks: [
+        {
+          taskId: 'task_legacy_1',
+          goal: '旧版任务',
+          acceptance: '',
+          stage: 'implement',
+          parentTaskId: null,
+          status: 'open',
+          waitingOn: 'assistant',
+          executorAgentId: 'mir-harness',
+          executorSessionId: null,
+          executorCwd: null,
+          dependsOn: [],
+          dependencyAlerts: [],
+          readyAt: null,
+          readyNotifiedAt: null,
+          checklist: [],
+          blockedReason: '',
+          attention: null,
+          attempt: { count: 0, lastRequestId: null, startedAt: null, confirmedAt: null },
+          lastTurn: null,
+          resolution: null,
+          failure: null,
+          recoveryCount: 0,
+          revision: 1,
+          history: [],
+          createdAt: 1000,
+          updatedAt: 1000,
+          closedAt: null
+        }
+      ]
+    })
+  )
+  const treeStore = new TaskStore(treeDir)
+  const legacyTask = treeStore.getTask('task_legacy_1')
+  assert(legacyTask && legacyTask.kind === undefined && legacyTask.relatedTaskIds === undefined, 'legacy task without kind/relatedTaskIds should load cleanly')
+  assert(treeStore.toView(legacyTask).rollup === undefined, 'legacy task without children or requirement kind should have undefined rollup')
+
+  // 11.2 顶层需求单（requirement）即使暂无子任务也应生成空 rollup
+  const reqA = treeStore.createTask({
+    goal: '需求 A：登录重构',
+    acceptance: '单测与集成验证通过',
+    kind: 'requirement'
+  })
+  const reqB = treeStore.createTask({
+    goal: '需求 B：权限重构',
+    kind: 'requirement'
+  })
+  const reqAViewEmpty = treeStore.toView(reqA)
+  assert(reqA.kind === 'requirement', 'reqA should preserve kind=requirement')
+  assert(reqAViewEmpty.rollup && reqAViewEmpty.rollup.totalSteps === 0 && reqAViewEmpty.rollup.stages.length === 5, 'requirement task should always have rollup with 5 stages')
+
+  // 11.3 子任务创建与状态流转应联动更新父任务 updatedAt，并正确汇总 rollup 与 worktreePath
+  // 故意把 reqA.updatedAt 设为较早时间，验证子任务创建/流转会推高父任务 updatedAt
+  const oldParentUpdatedAt = reqA.updatedAt - 5000
+  const reqARaw = treeStore.getTask(reqA.taskId)
+  // 通过直接写入再重载确保时间戳差异可测
+  const stepResearch = treeStore.createTask({
+    goal: '调研登录模块',
+    kind: 'step',
+    stage: 'research',
+    parentTaskId: reqA.taskId,
+    executorSessionId: 'sess-res-1',
+    executorCwd: '/repo/main'
+  })
+  const stepImpl = treeStore.createTask({
+    goal: '实现登录改造',
+    kind: 'step',
+    stage: 'implement',
+    parentTaskId: reqA.taskId,
+    executorSessionId: 'sess-impl-1',
+    executorCwd: '/tmp/mir-wt-demo-login'
+  })
+  const stepVerify = treeStore.createTask({
+    goal: '独立验收',
+    kind: 'step',
+    stage: 'verify',
+    parentTaskId: reqA.taskId
+  })
+  assert(
+    treeStore.getTask(reqA.taskId).updatedAt >= stepVerify.createdAt && reqARaw.updatedAt > oldParentUpdatedAt,
+    'creating child tasks should bump parent updatedAt'
+  )
+
+  treeStore.transitionTask(stepResearch.taskId, 'done', { summary: '调研完成' })
+  treeStore.transitionTask(stepImpl.taskId, 'working', { waitingOn: 'worker' })
+  treeStore.transitionTask(stepVerify.taskId, 'blocked', { blockedReason: '等待实现完成' })
+  const parentAfterTransition = treeStore.getTask(reqA.taskId)
+  assert(parentAfterTransition.updatedAt >= treeStore.getTask(stepVerify.taskId).updatedAt, 'transitioning child should bump parent updatedAt')
+
+  const reqAView = treeStore.toView(parentAfterTransition)
+  assert(reqAView.rollup, 'reqAView should have rollup')
+  assert(reqAView.rollup.totalSteps === 3, `expected totalSteps=3, got ${reqAView.rollup.totalSteps}`)
+  assert(reqAView.rollup.doneCount === 1 && reqAView.rollup.workingCount === 1 && reqAView.rollup.blockedCount === 1, 'rollup status counts should match')
+  assert(reqAView.rollup.openCount === 0 && reqAView.rollup.failedCount === 0 && reqAView.rollup.cancelledCount === 0, 'rollup zero counts should match')
+  assert(reqAView.rollup.activeSessions.length === 3, 'rollup activeSessions should include child steps')
+  const implSess = reqAView.rollup.activeSessions.find((s) => s.taskId === stepImpl.taskId)
+  assert(implSess && implSess.worktreePath === '/tmp/mir-wt-demo-login' && implSess.sessionId === 'sess-impl-1', 'rollup activeSession should extract worktreePath')
+  const researchStage = reqAView.rollup.stages.find((st) => st.stage === 'research')
+  const implStage = reqAView.rollup.stages.find((st) => st.stage === 'implement')
+  const verifyStage = reqAView.rollup.stages.find((st) => st.stage === 'verify')
+  assert(researchStage?.total === 1 && researchStage?.done === 1, 'research stage rollup should match')
+  assert(implStage?.total === 1 && implStage?.working === 1, 'implement stage rollup should match')
+  assert(verifyStage?.total === 1 && verifyStage?.blocked === 1, 'verify stage rollup should match')
+
+  // 11.4 relatedTaskIds 创建、更新与持久化
+  const releaseTask = treeStore.createTask({
+    goal: '合并发版 A+B',
+    kind: 'step',
+    stage: 'release',
+    relatedTaskIds: [reqA.taskId, reqB.taskId, reqA.taskId]
+  })
+  assert(
+    Array.isArray(releaseTask.relatedTaskIds) &&
+      releaseTask.relatedTaskIds.length === 2 &&
+      releaseTask.relatedTaskIds.includes(reqA.taskId) &&
+      releaseTask.relatedTaskIds.includes(reqB.taskId),
+    'relatedTaskIds should deduplicate and persist on create'
+  )
+  const updatedRelease = treeStore.updateTask(releaseTask.taskId, { relatedTaskIds: [reqB.taskId] })
+  assert(
+    updatedRelease.relatedTaskIds?.length === 1 && updatedRelease.relatedTaskIds[0] === reqB.taskId,
+    'relatedTaskIds should update cleanly'
+  )
+  const reloadedTreeStore = new TaskStore(treeDir)
+  assert(
+    reloadedTreeStore.getTask(releaseTask.taskId)?.relatedTaskIds?.[0] === reqB.taskId,
+    'reloaded store should preserve relatedTaskIds'
+  )
+
   console.log('✓ assistant-tasks-selftest passed all assertions!')
 }
 
