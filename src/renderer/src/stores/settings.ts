@@ -89,6 +89,25 @@ export interface Settings {
   markdownPreview: boolean
   showNotificationToasts: boolean
   startupPage: StartupPageConfig
+  /** Mir 工作区最大标签数（0 = 不限制，1..50） */
+  mirWorkspaceMaxTabs: number
+  /** 后台静默浏览器最大窗口数（0 = 不限制，1..20） */
+  mirBgBrowserMaxWindows: number
+  /** 后台静默浏览器空闲自动关闭分钟数（0 = 不自动关闭，1..240） */
+  mirBgBrowserIdleMinutes: number
+}
+
+/**
+ * 钳制支持 `0`（不限制/禁用）与 `[1, max]` 的数字设置项。
+ * 非法/NaN/负数按 0 或 defaultValue 兜底。
+ */
+export function clampLimitSetting(raw: unknown, max: number, fallback: number): number {
+  const n = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : NaN
+  if (!Number.isFinite(n)) return fallback
+  const rounded = Math.round(n)
+  if (rounded <= 0) return 0
+  if (rounded > max) return max
+  return rounded
 }
 
 const defaults: Settings = {
@@ -125,7 +144,10 @@ const defaults: Settings = {
   showMessageTimestamps: true,
   markdownPreview: true,
   showNotificationToasts: false,
-  startupPage: { mode: 'restore' }
+  startupPage: { mode: 'restore' },
+  mirWorkspaceMaxTabs: 10,
+  mirBgBrowserMaxWindows: 5,
+  mirBgBrowserIdleMinutes: 30
 }
 
 function log(msg: string) {
@@ -242,7 +264,22 @@ export const useSettingsStore = defineStore('settings', () => {
       const merged: Settings = {
         ...defaults,
         ...(cleaned as Partial<Settings>),
-        startupPage: normalizeStartupPage(rawStartupPage)
+        startupPage: normalizeStartupPage(rawStartupPage),
+        mirWorkspaceMaxTabs: clampLimitSetting(
+          (cleaned as Partial<Settings>).mirWorkspaceMaxTabs,
+          50,
+          defaults.mirWorkspaceMaxTabs
+        ),
+        mirBgBrowserMaxWindows: clampLimitSetting(
+          (cleaned as Partial<Settings>).mirBgBrowserMaxWindows,
+          20,
+          defaults.mirBgBrowserMaxWindows
+        ),
+        mirBgBrowserIdleMinutes: clampLimitSetting(
+          (cleaned as Partial<Settings>).mirBgBrowserIdleMinutes,
+          240,
+          defaults.mirBgBrowserIdleMinutes
+        )
       }
       // Preserve stored custom/plugin themePreset string before plugins load;
       // DOM rendering falls back safely via resolveThemePreset() until
@@ -308,9 +345,31 @@ export const useSettingsStore = defineStore('settings', () => {
     // Remove any stale keys that might be in the patch
     const cleanPatch: Partial<Settings> = { ...patch }
     delete (cleanPatch as any).wordWrap
+    const prevMaxTabs = settings.value.mirWorkspaceMaxTabs
     if ('startupPage' in cleanPatch) {
       cleanPatch.startupPage = normalizeStartupPage(cleanPatch.startupPage)
       hasStoredStartupPage.value = true
+    }
+    if ('mirWorkspaceMaxTabs' in cleanPatch) {
+      cleanPatch.mirWorkspaceMaxTabs = clampLimitSetting(
+        cleanPatch.mirWorkspaceMaxTabs,
+        50,
+        defaults.mirWorkspaceMaxTabs
+      )
+    }
+    if ('mirBgBrowserMaxWindows' in cleanPatch) {
+      cleanPatch.mirBgBrowserMaxWindows = clampLimitSetting(
+        cleanPatch.mirBgBrowserMaxWindows,
+        20,
+        defaults.mirBgBrowserMaxWindows
+      )
+    }
+    if ('mirBgBrowserIdleMinutes' in cleanPatch) {
+      cleanPatch.mirBgBrowserIdleMinutes = clampLimitSetting(
+        cleanPatch.mirBgBrowserIdleMinutes,
+        240,
+        defaults.mirBgBrowserIdleMinutes
+      )
     }
 
     const hasPreset = 'themePreset' in cleanPatch && cleanPatch.themePreset !== undefined
@@ -352,6 +411,18 @@ export const useSettingsStore = defineStore('settings', () => {
     settings.value = { ...settings.value, ...cleanPatch }
     log('update: AFTER settings.value.editorWordWrap=' + settings.value.editorWordWrap)
     await save()
+    if (
+      'mirWorkspaceMaxTabs' in cleanPatch &&
+      settings.value.mirWorkspaceMaxTabs > 0 &&
+      settings.value.mirWorkspaceMaxTabs !== prevMaxTabs
+    ) {
+      try {
+        const { useTabStore } = await import('./tabs')
+        useTabStore().enforceMirWorkspaceTabLimit(settings.value.mirWorkspaceMaxTabs)
+      } catch {
+        /* ignore if tab store unavailable */
+      }
+    }
   }
 
   function applyTheme() {

@@ -5,10 +5,12 @@ import { toPlainObject } from '../utils'
 import { resolveTabTitle } from '../plugins/registries'
 import { useRecentStore } from './recent'
 import { useTerminalStore } from './terminal'
+import { useSettingsStore } from './settings'
 import {
   allocateTabNo,
   hydrateTabNumbers
 } from './tabNumbers'
+import { MIR_WORKSPACE_PROJECT_ID, selectMirWorkspaceTabsToEvict } from './tabEviction'
 
 export type BuiltinTabType =
   | 'terminal'
@@ -45,6 +47,10 @@ export interface Tab {
   lineEnding?: 'lf' | 'crlf'
   /** ACP chat tab: the session this tab renders. */
   acpSessionId?: string
+  /** 最近一次访问/操作时间戳（用于 Mir 工作区 LRU 标签淘汰）。 */
+  lastAccessedAt?: number
+  /** 是否固定（固定标签不参与自动淘汰）。 */
+  pinned?: boolean
 }
 
 // --- Split pane tree types ---
@@ -151,6 +157,16 @@ export const useTabStore = defineStore('tabs', () => {
   const paneTrees = ref<Record<string, TreeNode>>({})
   const tabGroups = ref<Record<string, Record<string, TabGroup>>>({})
   const focusedGroupId = ref<Record<string, string | null>>({})
+  /** 运行时活跃（未退出）的终端标签 ID 集合，用于保护运行中的终端不被 LRU 自动关闭 */
+  const activeTerminalIds = ref<Set<string>>(new Set())
+
+  function markTerminalActive(tabId: string) {
+    activeTerminalIds.value.add(tabId)
+  }
+
+  function markTerminalInactive(tabId: string) {
+    activeTerminalIds.value.delete(tabId)
+  }
 
   // --- Basic accessors ---
 
@@ -263,6 +279,20 @@ export const useTabStore = defineStore('tabs', () => {
 
     if (Object.keys(paneTrees.value).length === 0) {
       await migrateFromLegacy()
+    }
+
+    // 为缺少 lastAccessedAt 的存量标签按顺序补齐递增时间戳，避免 LRU 淘汰乱序
+    const baseTs = Date.now()
+    let offset = 0
+    for (const groups of Object.values(tabGroups.value)) {
+      for (const group of Object.values(groups)) {
+        for (const tab of group.tabs) {
+          if (typeof tab.lastAccessedAt !== 'number' || !Number.isFinite(tab.lastAccessedAt)) {
+            tab.lastAccessedAt = baseTs + offset
+            offset++
+          }
+        }
+      }
     }
 
     // 编号签发器：backfill 内部会先把计数器抬到 max(持久化 seq, 现有最大 tabNo)，
@@ -548,6 +578,49 @@ export const useTabStore = defineStore('tabs', () => {
     doPersist()
   }
 
+  /**
+   * 强制执行 Mir 工作区（`mir-workspace`）的标签数量上限（LRU 淘汰）。
+   * 返回实际被关闭的标签 ID 列表。
+   */
+  function enforceMirWorkspaceTabLimit(overrideMaxTabs?: number): string[] {
+    const groupsMap = tabGroups.value[MIR_WORKSPACE_PROJECT_ID]
+    if (!groupsMap) return []
+    let maxTabs = overrideMaxTabs
+    if (maxTabs === undefined) {
+      try {
+        maxTabs = useSettingsStore().settings.mirWorkspaceMaxTabs
+      } catch {
+        maxTabs = 10
+      }
+    }
+    const groups = Object.values(groupsMap)
+    const toEvict = selectMirWorkspaceTabsToEvict({
+      groups,
+      maxTabs,
+      activeTerminalIds: activeTerminalIds.value
+    })
+    if (toEvict.length === 0) return []
+
+    const evictedIds: string[] = []
+    for (const { groupId, tab } of toEvict) {
+      const group = groupsMap[groupId]
+      if (!group) continue
+      const idx = group.tabs.findIndex(t => t.id === tab.id)
+      if (idx === -1) continue
+      const [removed] = group.tabs.splice(idx, 1)
+      if (removed.type === 'terminal') removeTerminalSessions([removed])
+      else releaseTabTargets([removed])
+      evictedIds.push(removed.id)
+      if (group.tabs.length === 0) {
+        nextTick(() => closePane(MIR_WORKSPACE_PROJECT_ID, groupId))
+      }
+    }
+    if (evictedIds.length > 0) {
+      doPersist()
+    }
+    return evictedIds
+  }
+
   // --- Tab CRUD ---
 
   async function addTab(
@@ -565,10 +638,14 @@ export const useTabStore = defineStore('tabs', () => {
       ...extra,
       // Spread first, then issue: callers must never be able to hand us a
       // duplicate global number.
-      tabNo: allocateTabNo()
+      tabNo: allocateTabNo(),
+      lastAccessedAt: Date.now()
     }
     group.tabs.push(tab)
     group.activeTabId = tab.id
+    if (projectId === MIR_WORKSPACE_PROJECT_ID) {
+      enforceMirWorkspaceTabLimit()
+    }
     doPersist()
     return tab
   }
@@ -609,6 +686,8 @@ export const useTabStore = defineStore('tabs', () => {
     const result = findTabGroup(projectId, tabId)
     if (!result) return
     result.group.activeTabId = tabId
+    const tab = result.group.tabs.find(t => t.id === tabId)
+    if (tab) tab.lastAccessedAt = Date.now()
     focusedGroupId.value[projectId] = result.groupId
     doPersist()
   }
@@ -629,6 +708,20 @@ export const useTabStore = defineStore('tabs', () => {
     const tab = result.group.tabs.find(t => t.id === tabId)
     if (tab) {
       Object.assign(tab, patch)
+      if (!('lastAccessedAt' in patch)) {
+        tab.lastAccessedAt = Date.now()
+      }
+      doPersist()
+    }
+  }
+
+  async function togglePinTab(projectId: string, tabId: string) {
+    const result = findTabGroup(projectId, tabId)
+    if (!result) return
+    const tab = result.group.tabs.find(t => t.id === tabId)
+    if (tab) {
+      tab.pinned = !tab.pinned
+      tab.lastAccessedAt = Date.now()
       doPersist()
     }
   }
@@ -668,10 +761,13 @@ export const useTabStore = defineStore('tabs', () => {
     if (!result) return
     const tab = result.group.tabs.find(t => t.id === tabId)
     if (!tab) return
-    const newTab: Tab = { ...tab, id: uuidv4(), tabNo: allocateTabNo() }
+    const newTab: Tab = { ...tab, id: uuidv4(), tabNo: allocateTabNo(), lastAccessedAt: Date.now() }
     result.group.tabs.push(newTab)
     result.group.activeTabId = newTab.id
     focusedGroupId.value[projectId] = result.groupId
+    if (projectId === MIR_WORKSPACE_PROJECT_ID) {
+      enforceMirWorkspaceTabLimit()
+    }
     doPersist()
   }
 
@@ -744,12 +840,16 @@ export const useTabStore = defineStore('tabs', () => {
     setActiveTab,
     renameTab,
     updateTab,
+    togglePinTab,
     reorderTabs,
     closeOtherTabs,
     closeTabsToRight,
     duplicateTab,
     moveTab,
-    ensureProject
+    ensureProject,
+    enforceMirWorkspaceTabLimit,
+    markTerminalActive,
+    markTerminalInactive
   }
 })
 

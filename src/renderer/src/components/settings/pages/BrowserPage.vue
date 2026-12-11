@@ -124,6 +124,77 @@
         </button>
       </SettingRow>
     </SettingSection>
+
+    <SettingSection
+      :title="t('settingsV2.browser.assistantLimitsSection')"
+      :subtitle="t('settingsV2.browser.assistantLimitsSubtitle')"
+    >
+      <SettingRow
+        setting-id="browser.mirWorkspaceMaxTabs"
+        :label="t('settingsV2.browser.mirWorkspaceMaxTabs')"
+        :description="t('settingsV2.browser.mirWorkspaceMaxTabsDesc')"
+        :modified="settings.mirWorkspaceMaxTabs !== defaults.mirWorkspaceMaxTabs"
+        resettable
+        @reset="settingsStore.update({ mirWorkspaceMaxTabs: defaults.mirWorkspaceMaxTabs })"
+      >
+        <div class="br-num">
+          <input
+            type="number"
+            class="br-num-input"
+            :value="settings.mirWorkspaceMaxTabs"
+            min="0"
+            max="50"
+            step="1"
+            @change="onNumber('mirWorkspaceMaxTabs', $event, 0, 50)"
+          />
+          <span class="br-unit">{{ t('settingsV2.browser.tabsUnit') }}</span>
+        </div>
+      </SettingRow>
+
+      <SettingRow
+        setting-id="browser.mirBgBrowserMaxWindows"
+        :label="t('settingsV2.browser.mirBgBrowserMaxWindows')"
+        :description="t('settingsV2.browser.mirBgBrowserMaxWindowsDesc')"
+        :modified="settings.mirBgBrowserMaxWindows !== defaults.mirBgBrowserMaxWindows"
+        resettable
+        @reset="settingsStore.update({ mirBgBrowserMaxWindows: defaults.mirBgBrowserMaxWindows })"
+      >
+        <div class="br-num">
+          <input
+            type="number"
+            class="br-num-input"
+            :value="settings.mirBgBrowserMaxWindows"
+            min="0"
+            max="20"
+            step="1"
+            @change="onNumber('mirBgBrowserMaxWindows', $event, 0, 20)"
+          />
+          <span class="br-unit">{{ t('settingsV2.browser.windowsUnit') }}</span>
+        </div>
+      </SettingRow>
+
+      <SettingRow
+        setting-id="browser.mirBgBrowserIdleMinutes"
+        :label="t('settingsV2.browser.mirBgBrowserIdleMinutes')"
+        :description="t('settingsV2.browser.mirBgBrowserIdleMinutesDesc')"
+        :modified="settings.mirBgBrowserIdleMinutes !== defaults.mirBgBrowserIdleMinutes"
+        resettable
+        @reset="settingsStore.update({ mirBgBrowserIdleMinutes: defaults.mirBgBrowserIdleMinutes })"
+      >
+        <div class="br-num">
+          <input
+            type="number"
+            class="br-num-input"
+            :value="settings.mirBgBrowserIdleMinutes"
+            min="0"
+            max="240"
+            step="1"
+            @change="onNumber('mirBgBrowserIdleMinutes', $event, 0, 240)"
+          />
+          <span class="br-unit">{{ t('settingsV2.browser.minutesUnit') }}</span>
+        </div>
+      </SettingRow>
+    </SettingSection>
   </SettingPage>
 </template>
 
@@ -165,6 +236,18 @@ const searchEngines = computed(() => [
 
 function onText(key: 'browserHomeUrl' | 'defaultSearchEngine', e: Event) {
   void settingsStore.update({ [key]: (e.target as HTMLInputElement).value.trim() } as Partial<Settings>)
+}
+
+function onNumber(
+  key: 'mirWorkspaceMaxTabs' | 'mirBgBrowserMaxWindows' | 'mirBgBrowserIdleMinutes',
+  e: Event,
+  min: number,
+  max: number
+) {
+  const raw = Number((e.target as HTMLInputElement).value)
+  if (!Number.isFinite(raw)) return
+  const clamped = Math.max(min, Math.min(max, Math.round(raw)))
+  void settingsStore.update({ [key]: clamped } as Partial<Settings>)
 }
 
 async function setAsDefaultBrowser() {
@@ -221,5 +304,22 @@ onMounted(() => {
 .br-preset.active:not(:disabled):hover {
   background: var(--accent-soft);
   border-radius: var(--radius-sm);
+}
+
+.br-num {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.br-num-input {
+  width: 84px;
+  text-align: right;
+}
+
+.br-unit {
+  font-size: var(--text-xs);
+  color: var(--text-faint);
+  min-width: 34px;
 }
 </style>
