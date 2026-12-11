@@ -3,9 +3,12 @@ import type * as Monaco from 'monaco-editor'
 import type { LoadedPluginTheme } from '@shared/plugins'
 import {
   BUILTIN_THEME_IDS,
-  THEME_PRESETS,
+  THEME_FAMILIES,
   defaultPresetForBase,
+  defaultThemePalette,
+  listBuiltinThemePresets,
   setDynamicThemeLookup,
+  type ThemeFamily,
   type ThemePreset
 } from './presets'
 import { syncMonacoTheme } from '../utils/monacoTheme'
@@ -19,14 +22,21 @@ export const pluginThemes = reactive(new Map<string, ThemePreset>())
 
 setDynamicThemeLookup((id) => pluginThemes.get(id))
 
+/** 10 builtin families — one settings card each, both variants included. */
+export const builtinThemeFamilies = computed<ThemeFamily[]>(() => THEME_FAMILIES)
+
+/**
+ * Every builtin *variant* (10 families x 2) plus plugin themes. Used to
+ * pre-define Monaco themes, which need a distinct id per dark/light variant.
+ */
 export const allThemePresets = computed<ThemePreset[]>(() => [
-  ...THEME_PRESETS.map((p) => ({ ...p, source: 'builtin' as const })),
+  ...listBuiltinThemePresets().map((p) => ({ ...p, source: 'builtin' as const })),
   ...Array.from(pluginThemes.values())
 ])
 
 function buildFallbackMonacoThemeData(theme: LoadedPluginTheme): Monaco.editor.IStandaloneThemeData {
   const isLight = theme.base === 'light'
-  const fallbackBuiltin = THEME_PRESETS.find((p) => p.id === defaultPresetForBase(theme.base)) ?? THEME_PRESETS[0]
+  const fallbackBuiltin = defaultThemePalette(theme.base)
   const bg = theme.cssVars['--bg-sunken'] || theme.preview.bgSunken || (isLight ? '#ffffff' : '#111114')
   const fg = theme.cssVars['--text-primary'] || theme.preview.text || (isLight ? '#16181d' : '#f3f4f6')
   const lineBg = theme.cssVars['--bg-secondary'] || theme.preview.bgSecondary
@@ -55,7 +65,15 @@ function buildThemeCss(themeId: string, cssVars: Record<string, string>): string
     if (!trimmed || UNSAFE_CSS_VAR_VALUE.test(trimmed)) continue
     declarations.push(`  ${key}: ${trimmed};`)
   }
-  return `[data-theme-preset='${themeId}'] {\n${declarations.join('\n')}\n}`
+  // Builtin blocks are keyed on BOTH data-theme-preset and data-theme, so the
+  // plugin block must carry the same specificity (and it is injected later, so
+  // it wins). A plugin theme only ships one mode, hence the shared declaration
+  // list is duplicated for dark and light: switching the mode keeps the plugin
+  // palette instead of half-falling back to a builtin variant.
+  return (
+    `[data-theme-preset='${themeId}'][data-theme='dark'],\n` +
+    `[data-theme-preset='${themeId}'][data-theme='light'] {\n${declarations.join('\n')}\n}`
+  )
 }
 
 function upsertThemeStyleElement(pluginId: string, themeId: string, cssText: string): void {

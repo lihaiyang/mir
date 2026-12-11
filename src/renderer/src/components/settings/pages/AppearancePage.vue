@@ -31,9 +31,76 @@
       </template>
 
       <div class="ap-gallery-wrap" @mouseleave="clearHoverPreview">
+        <div class="ap-mode-row">
+          <span class="ap-mode-label">{{ t('settingsV2.appearance.themeMode') }}</span>
+          <div class="ap-seg" role="radiogroup" :aria-label="t('settingsV2.appearance.themeMode')">
+            <button
+              v-for="mode in themeModes"
+              :key="mode.value"
+              type="button"
+              role="radio"
+              :aria-checked="activeVariant === mode.value"
+              class="ap-seg-btn"
+              :class="{ active: activeVariant === mode.value }"
+              @click="selectVariant(mode.value)"
+            >
+              {{ mode.label }}
+            </button>
+          </div>
+          <span class="ap-mode-hint">{{ t('settingsV2.appearance.themeModeHint') }}</span>
+        </div>
+
         <div class="ap-theme-grid" role="radiogroup" :aria-label="t('settings.theme')">
+          <!-- 10 builtin families: one card each, both variants shipped -->
           <button
-            v-for="preset in allThemePresets"
+            v-for="family in themeFamilies"
+            :key="family.id"
+            type="button"
+            role="radio"
+            :aria-checked="activeThemePresetId === family.id"
+            class="ap-theme-card"
+            :class="{
+              active: activeThemePresetId === family.id,
+              previewing: hoveredPresetId === family.id && activeThemePresetId !== family.id
+            }"
+            @mouseenter="previewFamily(family)"
+            @click="selectFamily(family)"
+          >
+            <div class="ap-theme-preview" :style="{ borderColor: familyColors(family).border }">
+              <!-- Both variants previewed in one card: canvas / panel / text / accent -->
+              <div
+                v-for="row in variantRows(family)"
+                :key="row.base"
+                class="ap-variant-row"
+                :class="{ on: activeVariant === row.base }"
+              >
+                <span class="ap-variant-tag">{{ row.label }}</span>
+                <span
+                  v-for="(chip, i) in row.chips"
+                  :key="i"
+                  class="ap-chip"
+                  :style="{ background: chip.color }"
+                  :title="chip.title"
+                />
+              </div>
+            </div>
+
+            <div class="ap-theme-meta">
+              <div class="ap-theme-head">
+                <span class="ap-theme-name">{{ familyName(family) }}</span>
+                <span class="ap-theme-alt">{{ familyAltName(family) }}</span>
+              </div>
+              <div class="ap-theme-desc">{{ familyDesc(family) }}</div>
+            </div>
+
+            <span v-if="activeThemePresetId === family.id" class="ap-theme-check" aria-hidden="true">
+              <Icon name="check" :size="11" />
+            </span>
+          </button>
+
+          <!-- Plugin / market themes: single variant each, shown after the builtins -->
+          <button
+            v-for="preset in pluginThemePresets"
             :key="preset.id"
             type="button"
             role="radio"
@@ -46,31 +113,18 @@
             @mouseenter="previewThemePreset(preset)"
             @click="selectThemePreset(preset)"
           >
-            <div
-              class="ap-theme-preview"
-              :style="{
-                background: preset.preview.bgSunken,
-                borderColor: preset.preview.border
-              }"
-            >
-              <div
-                class="ap-theme-preview-sidebar"
-                :style="{
-                  background: preset.preview.bgSecondary,
-                  borderRightColor: preset.preview.border
-                }"
-              >
-                <span class="ap-dot" :style="{ background: preset.preview.accent }" />
-                <span class="ap-bar short" :style="{ background: preset.preview.text }" />
-                <span class="ap-bar" :style="{ background: preset.preview.text }" />
-              </div>
-              <div
-                class="ap-theme-preview-editor"
-                :style="{ background: preset.preview.bgPrimary }"
-              >
-                <span class="ap-code" :style="{ background: preset.preview.syntax[0], width: '62%' }" />
-                <span class="ap-code" :style="{ background: preset.preview.syntax[1], width: '80%' }" />
-                <span class="ap-code" :style="{ background: preset.preview.syntax[2], width: '48%' }" />
+            <div class="ap-theme-preview" :style="{ borderColor: preset.preview.border }">
+              <div class="ap-variant-row" :class="{ on: activeVariant === preset.base }">
+                <span class="ap-variant-tag">
+                  {{ preset.base === 'dark' ? t('settings.dark') : t('settings.light') }}
+                </span>
+                <span
+                  v-for="(chip, i) in pluginChips(preset)"
+                  :key="i"
+                  class="ap-chip"
+                  :style="{ background: chip.color }"
+                  :title="chip.title"
+                />
               </div>
             </div>
 
@@ -78,9 +132,7 @@
               <div class="ap-theme-head">
                 <span class="ap-theme-name">{{ themePresetDisplayName(preset) }}</span>
                 <span class="ap-theme-badges">
-                  <span v-if="preset.source === 'plugin'" class="ap-badge market">
-                    {{ t('settings.themeMarketBadge') }}
-                  </span>
+                  <span class="ap-badge market">{{ t('settings.themeMarketBadge') }}</span>
                   <span class="ap-badge">
                     {{ preset.base === 'dark' ? t('settings.dark') : t('settings.light') }}
                   </span>
@@ -182,8 +234,13 @@ import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useSettingsStore, ACCENT_SWATCHES, type Settings } from '../../../stores/settings'
 import { useUIStore } from '../../../stores/ui'
-import { resolveThemePreset, type ThemePreset } from '../../../themes/presets'
-import { allThemePresets } from '../../../themes/registry'
+import {
+  resolveThemePreset,
+  type ThemeBase,
+  type ThemeFamily,
+  type ThemePreset
+} from '../../../themes/presets'
+import { builtinThemeFamilies, pluginThemes } from '../../../themes/registry'
 import SettingPage from '../ui/SettingPage.vue'
 import SettingSection from '../ui/SettingSection.vue'
 import SettingRow from '../ui/SettingRow.vue'
@@ -204,6 +261,92 @@ const activeThemePreset = computed(() =>
 )
 const activeThemePresetId = computed(() => activeThemePreset.value.id)
 const hoveredPresetId = ref<string | null>(null)
+
+/** Dark/light is an independent axis: the family choice is never reset by it. */
+const activeVariant = computed<ThemeBase>(() =>
+  settings.value.theme === 'light' ? 'light' : 'dark'
+)
+const themeModes = computed<Array<{ value: ThemeBase; label: string }>>(() => [
+  { value: 'dark', label: t('settings.dark') },
+  { value: 'light', label: t('settings.light') }
+])
+
+const themeFamilies = computed<ThemeFamily[]>(() => builtinThemeFamilies.value)
+const pluginThemePresets = computed<ThemePreset[]>(() => Array.from(pluginThemes.values()))
+
+/** Preview colours of a family in the variant currently selected. */
+function familyColors(family: ThemeFamily) {
+  const palette = family.variants[activeVariant.value].preview
+  return {
+    canvas: palette.bgPrimary,
+    panel: palette.bgSecondary,
+    text: palette.text,
+    accent: palette.accent,
+    border: palette.border
+  }
+}
+
+interface PreviewChip {
+  color: string
+  title: string
+}
+
+/** canvas / panel / text / accent chips for one palette. */
+function chipsOf(palette: ThemePreset['preview']): PreviewChip[] {
+  return [
+    { color: palette.bgPrimary, title: t('settingsV2.appearance.chipCanvas') },
+    { color: palette.bgSecondary, title: t('settingsV2.appearance.chipPanel') },
+    { color: palette.text, title: t('settingsV2.appearance.chipText') },
+    { color: palette.accent, title: t('settingsV2.appearance.chipAccent') }
+  ]
+}
+
+/**
+ * Both variants of a family, so one card previews dark AND light at once.
+ * Clicking the card applies the family; the segmented control picks the variant.
+ */
+function variantRows(family: ThemeFamily) {
+  return (['dark', 'light'] as const).map((base) => ({
+    base,
+    label: base === 'dark' ? t('settings.dark') : t('settings.light'),
+    chips: chipsOf(family.variants[base].preview)
+  }))
+}
+
+function pluginChips(preset: ThemePreset): PreviewChip[] {
+  return chipsOf(preset.preview)
+}
+
+function familyName(family: ThemeFamily): string {
+  return t(family.nameKey)
+}
+
+function familyAltName(family: ThemeFamily): string {
+  return t(family.altKey)
+}
+
+function familyDesc(family: ThemeFamily): string {
+  return t(family.descKey)
+}
+
+function previewFamily(family: ThemeFamily) {
+  hoveredPresetId.value = family.id
+  const root = document.documentElement
+  // Preview the family in the variant the user already picked.
+  root.setAttribute('data-theme', activeVariant.value)
+  root.setAttribute('data-theme-preset', family.id)
+}
+
+function selectFamily(family: ThemeFamily) {
+  hoveredPresetId.value = null
+  // Do not pass `theme`: update() keeps the current variant for a family.
+  void settingsStore.update({ themePreset: family.id })
+}
+
+function selectVariant(base: ThemeBase) {
+  if (activeVariant.value === base) return
+  void settingsStore.update({ theme: base })
+}
 
 function themePresetDisplayName(preset: ThemePreset): string {
   if (preset.nameKey) return t(preset.nameKey)
@@ -349,53 +492,105 @@ onBeforeUnmount(() => {
   border-color: var(--accent-strong);
 }
 
+/* Dark/light segmented — one axis, two states, no dropdown. */
+.ap-mode-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.ap-mode-label {
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.ap-mode-hint {
+  font-size: var(--text-2xs);
+  color: var(--text-faint);
+}
+
+.ap-seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-sunken);
+  border: 1px solid var(--border-subtle);
+}
+
+.ap-seg-btn {
+  padding: 2px 12px;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-2xs);
+  font-weight: 500;
+}
+
+.ap-seg-btn:hover {
+  background: var(--bg-hover);
+  border-radius: 5px;
+}
+
+.ap-seg-btn.active {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-1);
+}
+
+/* Two variant rows x 4 chips: canvas / panel / text / accent */
 .ap-theme-preview {
   display: flex;
-  height: 58px;
+  flex-direction: column;
+  gap: 3px;
+  padding: 3px;
   border-radius: var(--radius-sm);
   border: 1px solid transparent;
   overflow: hidden;
 }
 
-.ap-theme-preview-sidebar {
-  width: 28%;
-  padding: 7px 6px;
+.ap-variant-row {
   display: flex;
-  flex-direction: column;
-  gap: 5px;
-  border-right: 1px solid transparent;
+  align-items: center;
+  gap: 3px;
+  padding: 2px;
+  border-radius: 4px;
+  border: 1px solid transparent;
 }
 
-.ap-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
+/* The row matching the current dark/light selection is outlined. */
+.ap-variant-row.on {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
 }
 
-.ap-bar {
-  height: 4px;
-  border-radius: 2px;
-  opacity: 0.3;
-  width: 85%;
+.ap-variant-tag {
+  flex-shrink: 0;
+  width: 22px;
+  font-size: var(--text-3xs);
+  line-height: 1;
+  color: var(--text-faint);
+  text-align: left;
 }
 
-.ap-bar.short {
-  width: 55%;
-}
-
-.ap-theme-preview-editor {
+.ap-chip {
   flex: 1;
-  padding: 9px 10px;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 6px;
+  height: 13px;
+  border-radius: 3px;
+  /* --border-strong (not --border-subtle): on the dark card surface a hairline
+     ring is invisible, and the four swatches must stay separable. */
+  box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 
-.ap-code {
-  height: 5px;
-  border-radius: 3px;
-  opacity: 0.9;
+.ap-theme-alt {
+  flex-shrink: 0;
+  font-size: var(--text-3xs);
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ap-theme-meta {

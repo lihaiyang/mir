@@ -130,29 +130,55 @@
     "light": "浅色",
     "accentDefault": "跟随主题默认",
     "themes": {
-      "obsidian": {
-        "name": "曜石深黑",
-        "desc": "克制深灰与冷蓝点缀"
+      "graphite": {
+        "name": "石墨",
+        "alt": "Graphite",
+        "desc": "中性冷灰，靠明度阶梯与 1px 描边分层，靛蓝是唯一的彩色出口"
       },
-      "tokyoNight": {
-        "name": "东京夜色",
-        "desc": "深靛蓝夜空与霓虹蓝"
+      "mist": {
+        "name": "雾蓝",
+        "alt": "Mist Blue",
+        "desc": "冷蓝灰掺一点雾感，天蓝做强调，通透不刺"
       },
-      "everforest": {
-        "name": "苍松暮绿",
-        "desc": "护眼暖墨绿与苔藓色"
+      "slate": {
+        "name": "石板",
+        "alt": "Slate",
+        "desc": "低彩度蓝灰板岩，比雾蓝更暗更沉，钢蓝强调，适合长时间夜读"
       },
-      "catppuccin": {
-        "name": "焦糖摩卡",
-        "desc": "柔和深紫褐与薰衣草"
+      "indigo": {
+        "name": "靛紫",
+        "alt": "Indigo",
+        "desc": "画布带靛蓝底，浮层往紫偏移，紫罗兰强调，夜里最有精神"
       },
-      "paperLight": {
-        "name": "素笺晴白",
-        "desc": "清爽高对比日间浅色"
+      "mauve": {
+        "name": "藕灰",
+        "alt": "Mauve",
+        "desc": "灰里透一点藕紫，几乎不带攻击性，长时间看眼睛不累"
       },
-      "solarizedWarm": {
-        "name": "暖羊皮纸",
-        "desc": "低眩光米白与暖陶红"
+      "rosewood": {
+        "name": "豆沙",
+        "alt": "Rosewood",
+        "desc": "暖红棕底，枣玫强调，与危险红刻意拉开明度"
+      },
+      "sand": {
+        "name": "暖砂",
+        "alt": "Warm Sand",
+        "desc": "米黄底配陶土橙，暖色系里最明快的一套，适合暖光环境"
+      },
+      "bronze": {
+        "name": "旧铜",
+        "alt": "Bronze",
+        "desc": "赭黄褐底配青铜绿，复古耐看，和琥珀黄、松间嫩绿刻意区分"
+      },
+      "pine": {
+        "name": "松间",
+        "alt": "Pine",
+        "desc": "墨绿倾向的冷画布，松针绿强调，护眼"
+      },
+      "verdigris": {
+        "name": "青灰",
+        "alt": "Verdigris",
+        "desc": "青蓝绿调的青灰底，青铜强调，浅色版偏冷青灰白"
       }
     },
     "uiFontSize": "界面字号",
@@ -1475,6 +1501,12 @@
         "accentAmber": "琥珀",
         "subtitle": "主题、强调色与界面密度，鼠标悬停即可实时预览。",
         "hoverHint": "鼠标悬停即时预览，移开恢复，点击应用。",
+        "themeMode": "深浅模式",
+        "themeModeHint": "每套主题都有深色与浅色两版",
+        "chipCanvas": "画布",
+        "chipPanel": "面板",
+        "chipText": "正文",
+        "chipAccent": "强调色",
         "interfaceSection": "强调色与界面",
         "accentDesc": "用于按钮、选中态与高亮的强调色。",
         "fontSizeDesc": "界面基础字号（10–24）。",

@@ -1,6 +1,26 @@
 import type * as Monaco from 'monaco-editor'
 
-export type BuiltinThemePresetId =
+/** The two orthogonal axes of a theme: family (palette identity) x variant. */
+export type ThemeBase = 'dark' | 'light'
+
+/**
+ * Built-in theme families. Every family ships a dark AND a light variant, so
+ * the dark/light switch never forces the user to give up their chosen palette.
+ */
+export type ThemeFamilyId =
+  | 'graphite'
+  | 'mist'
+  | 'slate'
+  | 'indigo'
+  | 'mauve'
+  | 'rosewood'
+  | 'sand'
+  | 'bronze'
+  | 'pine'
+  | 'verdigris'
+
+/** Preset ids that older builds persisted in mir-state.json. */
+export type LegacyThemePresetId =
   | 'obsidian'
   | 'tokyo-night'
   | 'everforest'
@@ -8,7 +28,10 @@ export type BuiltinThemePresetId =
   | 'paper-light'
   | 'solarized-warm'
 
-export type ThemePresetId = BuiltinThemePresetId
+export type BuiltinThemePresetId = ThemeFamilyId
+
+/** A preset id is a family id (builtin) or a plugin-provided theme id. */
+export type ThemePresetId = string
 
 export interface ThemePresetPreview {
   bgPrimary: string
@@ -20,9 +43,31 @@ export interface ThemePresetPreview {
   syntax: [string, string, string]
 }
 
+/** Everything one variant of a family can render into. */
+export interface ThemePalette {
+  preview: ThemePresetPreview
+  themeData: Monaco.editor.IStandaloneThemeData
+}
+
+export interface ThemeFamily {
+  id: ThemeFamilyId
+  /** Localised family name, e.g. 石墨 / Graphite. */
+  nameKey: string
+  /** The same family name in the other language, shown next to it on the card. */
+  altKey: string
+  descKey: string
+  variants: Record<ThemeBase, ThemePalette>
+}
+
+/**
+ * The resolved view of one (family|plugin, variant) pair. `id` doubles as the
+ * value of `data-theme-preset`, and `base` as the value of `data-theme`.
+ */
 export interface ThemePreset {
   id: string
-  base: 'dark' | 'light'
+  base: ThemeBase
+  /** Set for builtin presets — lets the UI group the two variants. */
+  familyId?: ThemeFamilyId
   nameKey?: string
   descKey?: string
   name?: string
@@ -35,310 +80,540 @@ export interface ThemePreset {
   themeData: Monaco.editor.IStandaloneThemeData
 }
 
-export const THEME_PRESETS: ThemePreset[] = [
-  {
-    id: 'obsidian',
-    base: 'dark',
-    nameKey: 'settings.themes.obsidian.name',
-    descKey: 'settings.themes.obsidian.desc',
-    preview: {
-      bgPrimary: '#101012',
-      bgSecondary: '#17171a',
-      bgSunken: '#0b0b0d',
-      border: 'rgba(255, 255, 255, 0.12)',
-      accent: '#3f6ae0',
-      text: '#f9fafb',
-      syntax: ['#7aaaff', '#4ade80', '#a78bfa']
-    },
-    themeData: {
-      base: 'vs-dark',
-      inherit: true,
-      rules: [
-        { token: 'comment', foreground: '6b7280', fontStyle: 'italic' },
-        { token: 'keyword', foreground: 'a78bfa' },
-        { token: 'keyword.control', foreground: 'c084fc' },
-        { token: 'string', foreground: '4ade80' },
-        { token: 'number', foreground: 'f59e0b' },
-        { token: 'type', foreground: '67e8f9' },
-        { token: 'type.identifier', foreground: '67e8f9' },
-        { token: 'identifier.function', foreground: '7aaaff' },
-        { token: 'function', foreground: '7aaaff' },
-        { token: 'variable', foreground: 'e5e7eb' },
-        { token: 'operator', foreground: '9ca3af' },
-        { token: 'delimiter', foreground: '9ca3af' }
-      ],
-      colors: {
-        'editor.background': '#0b0b0d',
-        'editor.foreground': '#f3f4f6',
-        'editorLineNumber.foreground': '#52555c',
-        'editorLineNumber.activeForeground': '#adb2b8',
-        'editor.lineHighlightBackground': '#17171a',
-        'editor.selectionBackground': '#3f6ae044',
-        'editor.inactiveSelectionBackground': '#3f6ae024',
-        'editorCursor.foreground': '#7aaaff',
-        'editorIndentGuide.background1': '#232329',
-        'editorIndentGuide.activeBackground1': '#3c3d45',
-        'editorWidget.background': '#17171a',
-        'editorWidget.border': '#2c2c32',
-        'editorGutter.background': '#0b0b0d',
-        'diffEditor.insertedTextBackground': '#1f312480',
-        'diffEditor.removedTextBackground': '#3c1f1b80'
-      }
-    }
-  },
-  {
-    id: 'tokyo-night',
-    base: 'dark',
-    nameKey: 'settings.themes.tokyoNight.name',
-    descKey: 'settings.themes.tokyoNight.desc',
-    preview: {
-      bgPrimary: '#161822',
-      bgSecondary: '#1c1f2e',
-      bgSunken: '#11131b',
-      border: 'rgba(130, 160, 255, 0.16)',
-      accent: '#5b7cfa',
-      text: '#c8d3f5',
-      syntax: ['#7aa2f7', '#9ece6a', '#bb9af7']
-    },
-    themeData: {
-      base: 'vs-dark',
-      inherit: true,
-      rules: [
-        { token: 'comment', foreground: '565f89', fontStyle: 'italic' },
-        { token: 'keyword', foreground: 'bb9af7' },
-        { token: 'keyword.control', foreground: 'bb9af7' },
-        { token: 'string', foreground: '9ece6a' },
-        { token: 'number', foreground: 'ff9e64' },
-        { token: 'type', foreground: '2ac3de' },
-        { token: 'type.identifier', foreground: '2ac3de' },
-        { token: 'identifier.function', foreground: '7aa2f7' },
-        { token: 'function', foreground: '7aa2f7' },
-        { token: 'variable', foreground: 'c0caf5' },
-        { token: 'operator', foreground: '89ddff' },
-        { token: 'delimiter', foreground: '89ddff' }
-      ],
-      colors: {
-        'editor.background': '#11131b',
-        'editor.foreground': '#c8d3f5',
-        'editorLineNumber.foreground': '#475072',
-        'editorLineNumber.activeForeground': '#8f9ec9',
-        'editor.lineHighlightBackground': '#1c1f2e',
-        'editor.selectionBackground': '#5b7cfa40',
-        'editor.inactiveSelectionBackground': '#5b7cfa22',
-        'editorCursor.foreground': '#7aa2f7',
-        'editorIndentGuide.background1': '#24293d',
-        'editorIndentGuide.activeBackground1': '#3b4261',
-        'editorWidget.background': '#1c1f2e',
-        'editorWidget.border': '#2f354d',
-        'editorGutter.background': '#11131b',
-        'diffEditor.insertedTextBackground': '#1c332980',
-        'diffEditor.removedTextBackground': '#3d1e2880'
-      }
-    }
-  },
-  {
-    id: 'everforest',
-    base: 'dark',
-    nameKey: 'settings.themes.everforest.name',
-    descKey: 'settings.themes.everforest.desc',
-    preview: {
-      bgPrimary: '#232a2e',
-      bgSecondary: '#293236',
-      bgSunken: '#1c2225',
-      border: 'rgba(180, 195, 170, 0.14)',
-      accent: '#5a8a67',
-      text: '#d3c6aa',
-      syntax: ['#a7c080', '#7fbbb3', '#d699b6']
-    },
-    themeData: {
-      base: 'vs-dark',
-      inherit: true,
-      rules: [
-        { token: 'comment', foreground: '7a8478', fontStyle: 'italic' },
-        { token: 'keyword', foreground: 'e67e80' },
-        { token: 'keyword.control', foreground: 'e67e80' },
-        { token: 'string', foreground: 'a7c080' },
-        { token: 'number', foreground: 'd699b6' },
-        { token: 'type', foreground: 'dbbc7f' },
-        { token: 'type.identifier', foreground: 'dbbc7f' },
-        { token: 'identifier.function', foreground: '7fbbb3' },
-        { token: 'function', foreground: '7fbbb3' },
-        { token: 'variable', foreground: 'd3c6aa' },
-        { token: 'operator', foreground: 'e69875' },
-        { token: 'delimiter', foreground: '9da9a0' }
-      ],
-      colors: {
-        'editor.background': '#1c2225',
-        'editor.foreground': '#d3c6aa',
-        'editorLineNumber.foreground': '#616c68',
-        'editorLineNumber.activeForeground': '#a7b5a8',
-        'editor.lineHighlightBackground': '#293236',
-        'editor.selectionBackground': '#5a8a6744',
-        'editor.inactiveSelectionBackground': '#5a8a6724',
-        'editorCursor.foreground': '#a7c080',
-        'editorIndentGuide.background1': '#2f3a3f',
-        'editorIndentGuide.activeBackground1': '#475658',
-        'editorWidget.background': '#293236',
-        'editorWidget.border': '#3b474b',
-        'editorGutter.background': '#1c2225',
-        'diffEditor.insertedTextBackground': '#2a3c2f80',
-        'diffEditor.removedTextBackground': '#44282b80'
-      }
-    }
-  },
-  {
-    id: 'catppuccin',
-    base: 'dark',
-    nameKey: 'settings.themes.catppuccin.name',
-    descKey: 'settings.themes.catppuccin.desc',
-    preview: {
-      bgPrimary: '#181825',
-      bgSecondary: '#1e1e2e',
-      bgSunken: '#11111b',
-      border: 'rgba(180, 190, 254, 0.14)',
-      accent: '#7c5ce6',
-      text: '#cdd6f4',
-      syntax: ['#b4befe', '#a6e3a1', '#f5c2e7']
-    },
-    themeData: {
-      base: 'vs-dark',
-      inherit: true,
-      rules: [
-        { token: 'comment', foreground: '6c7086', fontStyle: 'italic' },
-        { token: 'keyword', foreground: 'cba6f7' },
-        { token: 'keyword.control', foreground: 'cba6f7' },
-        { token: 'string', foreground: 'a6e3a1' },
-        { token: 'number', foreground: 'fab387' },
-        { token: 'type', foreground: 'f9e2af' },
-        { token: 'type.identifier', foreground: 'f9e2af' },
-        { token: 'identifier.function', foreground: '89b4fa' },
-        { token: 'function', foreground: '89b4fa' },
-        { token: 'variable', foreground: 'cdd6f4' },
-        { token: 'operator', foreground: '89dceb' },
-        { token: 'delimiter', foreground: '9399b2' }
-      ],
-      colors: {
-        'editor.background': '#11111b',
-        'editor.foreground': '#cdd6f4',
-        'editorLineNumber.foreground': '#585b70',
-        'editorLineNumber.activeForeground': '#a6adc8',
-        'editor.lineHighlightBackground': '#1e1e2e',
-        'editor.selectionBackground': '#7c5ce644',
-        'editor.inactiveSelectionBackground': '#7c5ce624',
-        'editorCursor.foreground': '#b4befe',
-        'editorIndentGuide.background1': '#29293d',
-        'editorIndentGuide.activeBackground1': '#45475a',
-        'editorWidget.background': '#1e1e2e',
-        'editorWidget.border': '#313244',
-        'editorGutter.background': '#11111b',
-        'diffEditor.insertedTextBackground': '#1f362c80',
-        'diffEditor.removedTextBackground': '#3f203080'
-      }
-    }
-  },
-  {
-    id: 'paper-light',
-    base: 'light',
-    nameKey: 'settings.themes.paperLight.name',
-    descKey: 'settings.themes.paperLight.desc',
-    preview: {
-      bgPrimary: '#ffffff',
-      bgSecondary: '#f8f9fb',
-      bgSunken: '#eceef2',
-      border: 'rgba(15, 23, 42, 0.12)',
-      accent: '#0b6da9',
-      text: '#16181d',
-      syntax: ['#0b6da9', '#1a7f37', '#6d28d9']
-    },
-    themeData: {
-      base: 'vs',
-      inherit: true,
-      rules: [
-        { token: 'comment', foreground: '6e7781', fontStyle: 'italic' },
-        { token: 'keyword', foreground: '6d28d9' },
-        { token: 'keyword.control', foreground: '6d28d9' },
-        { token: 'string', foreground: '1a7f37' },
-        { token: 'number', foreground: '9a6700' },
-        { token: 'type', foreground: '0b6da9' },
-        { token: 'type.identifier', foreground: '0b6da9' },
-        { token: 'identifier.function', foreground: '095c8f' },
-        { token: 'function', foreground: '095c8f' },
-        { token: 'variable', foreground: '16181d' },
-        { token: 'operator', foreground: '4b5563' },
-        { token: 'delimiter', foreground: '5c6470' }
-      ],
-      colors: {
-        'editor.background': '#ffffff',
-        'editor.foreground': '#16181d',
-        'editorLineNumber.foreground': '#94a3b8',
-        'editorLineNumber.activeForeground': '#334155',
-        'editor.lineHighlightBackground': '#f4f6f9',
-        'editor.selectionBackground': '#0b6da928',
-        'editor.inactiveSelectionBackground': '#0b6da916',
-        'editorCursor.foreground': '#0b6da9',
-        'editorIndentGuide.background1': '#e5e9f0',
-        'editorIndentGuide.activeBackground1': '#cbd5e1',
-        'editorWidget.background': '#f8f9fb',
-        'editorWidget.border': '#dce1e8',
-        'editorGutter.background': '#ffffff',
-        'diffEditor.insertedTextBackground': '#e8f6ec99',
-        'diffEditor.removedTextBackground': '#fdeceb99'
-      }
-    }
-  },
-  {
-    id: 'solarized-warm',
-    base: 'light',
-    nameKey: 'settings.themes.solarizedWarm.name',
-    descKey: 'settings.themes.solarizedWarm.desc',
-    preview: {
-      bgPrimary: '#faf6ef',
-      bgSecondary: '#f3ede2',
-      bgSunken: '#eae2d3',
-      border: 'rgba(92, 68, 42, 0.14)',
-      accent: '#b8562b',
-      text: '#3b2f24',
-      syntax: ['#b8562b', '#4d7c3f', '#2e6f8c']
-    },
-    themeData: {
-      base: 'vs',
-      inherit: true,
-      rules: [
-        { token: 'comment', foreground: '8f816f', fontStyle: 'italic' },
-        { token: 'keyword', foreground: 'b8562b' },
-        { token: 'keyword.control', foreground: '9a421c' },
-        { token: 'string', foreground: '4d7c3f' },
-        { token: 'number', foreground: 'a65e18' },
-        { token: 'type', foreground: '2e6f8c' },
-        { token: 'type.identifier', foreground: '2e6f8c' },
-        { token: 'identifier.function', foreground: '7c4a9c' },
-        { token: 'function', foreground: '7c4a9c' },
-        { token: 'variable', foreground: '3b2f24' },
-        { token: 'operator', foreground: '6e5d4c' },
-        { token: 'delimiter', foreground: '7d6c5a' }
-      ],
-      colors: {
-        'editor.background': '#faf6ef',
-        'editor.foreground': '#3b2f24',
-        'editorLineNumber.foreground': '#a69885',
-        'editorLineNumber.activeForeground': '#5c4d3e',
-        'editor.lineHighlightBackground': '#f3ede2',
-        'editor.selectionBackground': '#b8562b26',
-        'editor.inactiveSelectionBackground': '#b8562b14',
-        'editorCursor.foreground': '#b8562b',
-        'editorIndentGuide.background1': '#e8dfd0',
-        'editorIndentGuide.activeBackground1': '#d3c5b0',
-        'editorWidget.background': '#f3ede2',
-        'editorWidget.border': '#ddd2c0',
-        'editorGutter.background': '#faf6ef',
-        'diffEditor.insertedTextBackground': '#e2f0dd99',
-        'diffEditor.removedTextBackground': '#f8e3dc99'
-      }
+/** Colours a variant contributes to the Monaco theme + settings preview. */
+interface ThemeVariantSpec {
+  bgPrimary: string
+  bgSecondary: string
+  bgSunken: string
+  bgHover: string
+  border: string
+  textPrimary: string
+  textSecondary: string
+  textFaint: string
+  /** `--accent`: the fill colour, always usable under white text. */
+  accent: string
+  /** `--accent-strong` / `--text-accent`: readable as text on the canvas. */
+  accentText: string
+  success: string
+  warning: string
+  danger: string
+  violet: string
+}
+
+function hexToRgb(hex: string): [number, number, number] {
+  const h = hex.replace('#', '')
+  return [
+    parseInt(h.slice(0, 2), 16),
+    parseInt(h.slice(2, 4), 16),
+    parseInt(h.slice(4, 6), 16)
+  ]
+}
+
+/** Linear sRGB mix; `t = 0` returns `a`, `t = 1` returns `b`. Hex in, hex out. */
+function mixHex(a: string, b: string, t: number): string {
+  const ra = hexToRgb(a)
+  const rb = hexToRgb(b)
+  const out = ra.map((c, i) => Math.round(c + (rb[i] - c) * t))
+  return '#' + out.map((c) => Math.max(0, Math.min(255, c)).toString(16).padStart(2, '0')).join('')
+}
+
+function withAlpha(hex: string, alpha: string): string {
+  return hex.replace('#', '#') + alpha
+}
+
+function buildMonacoThemeData(
+  base: ThemeBase,
+  s: ThemeVariantSpec
+): Monaco.editor.IStandaloneThemeData {
+  const isLight = base === 'light'
+  const raw = (hex: string): string => hex.replace('#', '')
+  return {
+    base: isLight ? 'vs' : 'vs-dark',
+    inherit: true,
+    rules: [
+      { token: 'comment', foreground: raw(s.textFaint), fontStyle: 'italic' },
+      { token: 'keyword', foreground: raw(s.violet) },
+      { token: 'keyword.control', foreground: raw(s.accentText) },
+      { token: 'string', foreground: raw(s.success) },
+      { token: 'number', foreground: raw(s.warning) },
+      { token: 'type', foreground: raw(s.accentText) },
+      { token: 'type.identifier', foreground: raw(s.accentText) },
+      { token: 'identifier.function', foreground: raw(s.accentText) },
+      { token: 'function', foreground: raw(s.accentText) },
+      { token: 'variable', foreground: raw(s.textPrimary) },
+      { token: 'operator', foreground: raw(s.textSecondary) },
+      { token: 'delimiter', foreground: raw(s.textSecondary) }
+    ],
+    colors: {
+      'editor.background': s.bgSunken,
+      'editor.foreground': s.textPrimary,
+      'editorLineNumber.foreground': s.textFaint,
+      'editorLineNumber.activeForeground': s.textSecondary,
+      'editor.lineHighlightBackground': s.bgSecondary,
+      'editor.selectionBackground': withAlpha(s.accent, '44'),
+      'editor.inactiveSelectionBackground': withAlpha(s.accent, '24'),
+      'editorCursor.foreground': s.accentText,
+      'editorIndentGuide.background1': s.bgHover,
+      'editorIndentGuide.activeBackground1': mixHex(s.bgHover, s.textPrimary, isLight ? 0.32 : 0.26),
+      'editorWidget.background': s.bgSecondary,
+      'editorWidget.border': mixHex(s.bgSecondary, s.textPrimary, isLight ? 0.16 : 0.14),
+      'editorGutter.background': s.bgSunken,
+      'diffEditor.insertedTextBackground': `${mixHex(s.bgSunken, s.success, isLight ? 0.22 : 0.2)}80`,
+      'diffEditor.removedTextBackground': `${mixHex(s.bgSunken, s.danger, isLight ? 0.22 : 0.2)}80`
     }
   }
+}
+
+/** Turns a compact colour spec into the preview + Monaco payload for one variant. */
+function variant(base: ThemeBase, s: ThemeVariantSpec): ThemePalette {
+  return {
+    preview: {
+      bgPrimary: s.bgPrimary,
+      bgSecondary: s.bgSecondary,
+      bgSunken: s.bgSunken,
+      border: s.border,
+      accent: s.accent,
+      text: s.textPrimary,
+      syntax: [s.accentText, s.success, s.violet]
+    },
+    themeData: buildMonacoThemeData(base, s)
+  }
+}
+
+/**
+ * 10 families x {dark, light}. Colours come from the design hand-off; the full
+ * 34-token palette per variant lives in `assets/themes.css`.
+ */
+export const THEME_FAMILIES: ThemeFamily[] = [
+  {
+    id: 'graphite',
+    nameKey: 'settings.themes.graphite.name',
+    altKey: 'settings.themes.graphite.alt',
+    descKey: 'settings.themes.graphite.desc',
+    variants: {
+      dark: variant('dark', {
+        bgPrimary: '#1e2023',
+        bgSecondary: '#25272b',
+        bgSunken: '#1b1c1f',
+        bgHover: '#383b41',
+        border: 'rgba(249, 250, 250, 0.1)',
+        textPrimary: '#d8d9db',
+        textSecondary: '#a4a6ac',
+        textFaint: '#858991',
+        accent: '#5c69cb',
+        accentText: '#a7b0f0',
+        success: '#30b580',
+        warning: '#ba8d31',
+        danger: '#dc6e61',
+        violet: '#b17fdd',
+      }),
+      light: variant('light', {
+        bgPrimary: '#f5f5f7',
+        bgSecondary: '#f8f8f9',
+        bgSunken: '#e9eaed',
+        bgHover: '#ebecef',
+        border: 'rgba(35, 38, 47, 0.11)',
+        textPrimary: '#36383c',
+        textSecondary: '#5c6068',
+        textFaint: '#727784',
+        accent: '#5c69cb',
+        accentText: '#283ac2',
+        success: '#1f7552',
+        warning: '#826222',
+        danger: '#c23a2b',
+        violet: '#8b40cc',
+      }),
+    }
+  },
+  {
+    id: 'mist',
+    nameKey: 'settings.themes.mist.name',
+    altKey: 'settings.themes.mist.alt',
+    descKey: 'settings.themes.mist.desc',
+    variants: {
+      dark: variant('dark', {
+        bgPrimary: '#1d2329',
+        bgSecondary: '#242a31',
+        bgSunken: '#1a1f24',
+        bgHover: '#343e49',
+        border: 'rgba(249, 250, 251, 0.1)',
+        textPrimary: '#dadde0',
+        textSecondary: '#a2aab2',
+        textFaint: '#818d9b',
+        accent: '#2f76b0',
+        accentText: '#84bdeb',
+        success: '#2eb881',
+        warning: '#be8f30',
+        danger: '#df7063',
+        violet: '#b481e0',
+      }),
+      light: variant('light', {
+        bgPrimary: '#f4f6f8',
+        bgSecondary: '#f8f9fa',
+        bgSunken: '#e7ecf0',
+        bgHover: '#e9eef2',
+        border: 'rgba(27, 41, 54, 0.11)',
+        textPrimary: '#323940',
+        textSecondary: '#54626f',
+        textFaint: '#667a8e',
+        accent: '#2f76b0',
+        accentText: '#155080',
+        success: '#1d7552',
+        warning: '#836221',
+        danger: '#c43828',
+        violet: '#8c3fcf',
+      }),
+    }
+  },
+  {
+    id: 'slate',
+    nameKey: 'settings.themes.slate.name',
+    altKey: 'settings.themes.slate.alt',
+    descKey: 'settings.themes.slate.desc',
+    variants: {
+      dark: variant('dark', {
+        bgPrimary: '#1c1e24',
+        bgSecondary: '#23252c',
+        bgSunken: '#191b1f',
+        bgHover: '#353843',
+        border: 'rgba(249, 250, 251, 0.1)',
+        textPrimary: '#d6d7db',
+        textSecondary: '#9fa3ac',
+        textFaint: '#818794',
+        accent: '#4b72ae',
+        accentText: '#94b4e3',
+        success: '#37ae7f',
+        warning: '#b68c39',
+        danger: '#d66f63',
+        violet: '#ae7fd7',
+      }),
+      light: variant('light', {
+        bgPrimary: '#f4f5f6',
+        bgSecondary: '#f7f8f9',
+        bgSunken: '#e8e9ed',
+        bgHover: '#eaebef',
+        border: 'rgba(33, 38, 49, 0.11)',
+        textPrimary: '#35383d',
+        textSecondary: '#5a606b',
+        textFaint: '#6f7787',
+        accent: '#4b72ae',
+        accentText: '#274c84',
+        success: '#257454',
+        warning: '#7f6228',
+        danger: '#bc4032',
+        violet: '#8945c4',
+      }),
+    }
+  },
+  {
+    id: 'indigo',
+    nameKey: 'settings.themes.indigo.name',
+    altKey: 'settings.themes.indigo.alt',
+    descKey: 'settings.themes.indigo.desc',
+    variants: {
+      dark: variant('dark', {
+        bgPrimary: '#201d27',
+        bgSecondary: '#272330',
+        bgSunken: '#1c1922',
+        bgHover: '#393447',
+        border: 'rgba(249, 249, 251, 0.1)',
+        textPrimary: '#d8d7dc',
+        textSecondary: '#a39faf',
+        textFaint: '#888199',
+        accent: '#8459cf',
+        accentText: '#c0a5f0',
+        success: '#30b580',
+        warning: '#b98c31',
+        danger: '#dc6b5f',
+        violet: '#b07ddd',
+      }),
+      light: variant('light', {
+        bgPrimary: '#f5f4f7',
+        bgSecondary: '#f8f7f9',
+        bgSunken: '#e9e8ee',
+        bgHover: '#ebeaf0',
+        border: 'rgba(36, 31, 51, 0.11)',
+        textPrimary: '#393641',
+        textSecondary: '#625c72',
+        textFaint: '#7a7391',
+        accent: '#8459cf',
+        accentText: '#5d23c0',
+        success: '#1f7452',
+        warning: '#816122',
+        danger: '#c23a2a',
+        violet: '#8b40cc',
+      }),
+    }
+  },
+  {
+    id: 'mauve',
+    nameKey: 'settings.themes.mauve.name',
+    altKey: 'settings.themes.mauve.alt',
+    descKey: 'settings.themes.mauve.desc',
+    variants: {
+      dark: variant('dark', {
+        bgPrimary: '#241e25',
+        bgSecondary: '#2c252d',
+        bgSunken: '#1f1b20',
+        bgHover: '#413743',
+        border: 'rgba(250, 249, 251, 0.1)',
+        textPrimary: '#dbd8dc',
+        textSecondary: '#aba3ad',
+        textFaint: '#928594',
+        accent: '#9b56ac',
+        accentText: '#d5a3e2',
+        success: '#39ac7e',
+        warning: '#b78e3d',
+        danger: '#d47368',
+        violet: '#ae82d5',
+      }),
+      light: variant('light', {
+        bgPrimary: '#f7f5f7',
+        bgSecondary: '#f9f8f9',
+        bgSunken: '#ede9ed',
+        bgHover: '#efebf0',
+        border: 'rgba(46, 33, 48, 0.11)',
+        textPrimary: '#3c363e',
+        textSecondary: '#695c6b',
+        textFaint: '#847188',
+        accent: '#9b56ac',
+        accentText: '#732f85',
+        success: '#277455',
+        warning: '#7f632a',
+        danger: '#bb4235',
+        violet: '#8847c2',
+      }),
+    }
+  },
+  {
+    id: 'rosewood',
+    nameKey: 'settings.themes.rosewood.name',
+    altKey: 'settings.themes.rosewood.alt',
+    descKey: 'settings.themes.rosewood.desc',
+    variants: {
+      dark: variant('dark', {
+        bgPrimary: '#251f20',
+        bgSecondary: '#2d2627',
+        bgSunken: '#211c1c',
+        bgHover: '#433839',
+        border: 'rgba(251, 249, 249, 0.1)',
+        textPrimary: '#ddd9da',
+        textSecondary: '#ada4a5',
+        textFaint: '#948688',
+        accent: '#b34e81',
+        accentText: '#e6a0c3',
+        success: '#37ae7f',
+        warning: '#b88e3a',
+        danger: '#d77267',
+        violet: '#af82d7',
+      }),
+      light: variant('light', {
+        bgPrimary: '#f7f5f5',
+        bgSecondary: '#f9f8f8',
+        bgSunken: '#eee8e9',
+        bgHover: '#f0eaeb',
+        border: 'rgba(49, 32, 35, 0.11)',
+        textPrimary: '#3f3637',
+        textSecondary: '#6e5b5e',
+        textFaint: '#8b7175',
+        accent: '#b34e81',
+        accentText: '#872858',
+        success: '#257454',
+        warning: '#806328',
+        danger: '#bd4032',
+        violet: '#8945c4',
+      }),
+    }
+  },
+  {
+    id: 'sand',
+    nameKey: 'settings.themes.sand.name',
+    altKey: 'settings.themes.sand.alt',
+    descKey: 'settings.themes.sand.desc',
+    variants: {
+      dark: variant('dark', {
+        bgPrimary: '#272420',
+        bgSecondary: '#2f2c27',
+        bgSunken: '#23201d',
+        bgHover: '#464039',
+        border: 'rgba(251, 250, 249, 0.1)',
+        textPrimary: '#e0dfdd',
+        textSecondary: '#b2aea9',
+        textFaint: '#968f86',
+        accent: '#ac5b39',
+        accentText: '#eaad92',
+        success: '#32b380',
+        warning: '#bf9136',
+        danger: '#dc756a',
+        violet: '#b485dd',
+      }),
+      light: variant('light', {
+        bgPrimary: '#f8f6f3',
+        bgSecondary: '#faf9f7',
+        bgSunken: '#f0ece6',
+        bgHover: '#f2eee8',
+        border: 'rgba(55, 44, 26, 0.11)',
+        textPrimary: '#3d382f',
+        textSecondary: '#6a5f4d',
+        textFaint: '#86765d',
+        accent: '#ac5b39',
+        accentText: '#7e391c',
+        success: '#217554',
+        warning: '#816325',
+        danger: '#c23c2d',
+        violet: '#8b43ca',
+      }),
+    }
+  },
+  {
+    id: 'bronze',
+    nameKey: 'settings.themes.bronze.name',
+    altKey: 'settings.themes.bronze.alt',
+    descKey: 'settings.themes.bronze.desc',
+    variants: {
+      dark: variant('dark', {
+        bgPrimary: '#25231d',
+        bgSecondary: '#2d2b24',
+        bgSunken: '#201f1a',
+        bgHover: '#444135',
+        border: 'rgba(251, 250, 249, 0.1)',
+        textPrimary: '#deddda',
+        textSecondary: '#b1aea5',
+        textFaint: '#949082',
+        accent: '#667843',
+        accentText: '#a3c561',
+        success: '#35b17f',
+        warning: '#bc9038',
+        danger: '#d97469',
+        violet: '#b284da',
+      }),
+      light: variant('light', {
+        bgPrimary: '#f7f6f3',
+        bgSecondary: '#f9f9f7',
+        bgSunken: '#efece6',
+        bgHover: '#f1eee8',
+        border: 'rgba(53, 47, 29, 0.11)',
+        textPrimary: '#3b3830',
+        textSecondary: '#66604f',
+        textFaint: '#80775f',
+        accent: '#667843',
+        accentText: '#425322',
+        success: '#237554',
+        warning: '#816326',
+        danger: '#c03e30',
+        violet: '#8a44c7',
+      }),
+    }
+  },
+  {
+    id: 'pine',
+    nameKey: 'settings.themes.pine.name',
+    altKey: 'settings.themes.pine.alt',
+    descKey: 'settings.themes.pine.desc',
+    variants: {
+      dark: variant('dark', {
+        bgPrimary: '#1e2522',
+        bgSecondary: '#252d29',
+        bgSunken: '#1b211e',
+        bgHover: '#37443e',
+        border: 'rgba(249, 251, 250, 0.1)',
+        textPrimary: '#dbdfdd',
+        textSecondary: '#a6b1ac',
+        textFaint: '#84948c',
+        accent: '#4b7d43',
+        accentText: '#7bcc6e',
+        success: '#39ac7e',
+        warning: '#bb913e',
+        danger: '#d6776c',
+        violet: '#b186d7',
+      }),
+      light: variant('light', {
+        bgPrimary: '#f5f7f6',
+        bgSecondary: '#f8f9f8',
+        bgSunken: '#e9edeb',
+        bgHover: '#ebefed',
+        border: 'rgba(34, 48, 41, 0.11)',
+        textPrimary: '#343a37',
+        textSecondary: '#56645d',
+        textFaint: '#697c73',
+        accent: '#4b7d43',
+        accentText: '#295722',
+        success: '#277556',
+        warning: '#80632b',
+        danger: '#bc4335',
+        violet: '#8948c2',
+      }),
+    }
+  },
+  {
+    id: 'verdigris',
+    nameKey: 'settings.themes.verdigris.name',
+    altKey: 'settings.themes.verdigris.alt',
+    descKey: 'settings.themes.verdigris.desc',
+    variants: {
+      dark: variant('dark', {
+        bgPrimary: '#1e2426',
+        bgSecondary: '#242d2e',
+        bgSunken: '#1a2021',
+        bgHover: '#364345',
+        border: 'rgba(249, 251, 251, 0.1)',
+        textPrimary: '#dadede',
+        textSecondary: '#a6b0b1',
+        textFaint: '#829395',
+        accent: '#387b82',
+        accentText: '#5ec8d4',
+        success: '#39ac7e',
+        warning: '#ba913e',
+        danger: '#d6776c',
+        violet: '#b085d6',
+      }),
+      light: variant('light', {
+        bgPrimary: '#f4f6f7',
+        bgSecondary: '#f8f9f9',
+        bgSunken: '#e8eded',
+        bgHover: '#eaefef',
+        border: 'rgba(33, 47, 49, 0.11)',
+        textPrimary: '#33393b',
+        textSecondary: '#556365',
+        textFaint: '#687b7e',
+        accent: '#387b82',
+        accentText: '#1b555b',
+        success: '#277455',
+        warning: '#7f632a',
+        danger: '#bb4235',
+        violet: '#8847c2',
+      }),
+    }
+  },
 ]
 
-export const BUILTIN_THEME_IDS = new Set<string>(THEME_PRESETS.map((p) => p.id))
+/** Family used when nothing (or something unknown) is stored. */
+export const DEFAULT_THEME_FAMILY: ThemeFamilyId = 'graphite'
+
+/**
+ * One-way migration for ids that builds <= 0.3.x persisted in mir-state.json.
+ * Each legacy preset had a single variant, so it maps to family + fixed base.
+ */
+export const LEGACY_THEME_PRESET_MAP: Record<
+  LegacyThemePresetId,
+  { preset: ThemeFamilyId; base: ThemeBase }
+> = {
+  obsidian: { preset: 'graphite', base: 'dark' },
+  'tokyo-night': { preset: 'indigo', base: 'dark' },
+  everforest: { preset: 'pine', base: 'dark' },
+  catppuccin: { preset: 'mauve', base: 'dark' },
+  'paper-light': { preset: 'graphite', base: 'light' },
+  'solarized-warm': { preset: 'sand', base: 'light' }
+}
+
+/**
+ * Ids a plugin must not claim: the 10 families plus the 6 legacy ids (which
+ * still resolve, so letting a plugin shadow them would hijack old state).
+ */
+export const BUILTIN_THEME_IDS = new Set<string>([
+  ...THEME_FAMILIES.map((f) => f.id),
+  ...Object.keys(LEGACY_THEME_PRESET_MAP)
+])
 
 let dynamicThemeLookup: ((presetId: string) => ThemePreset | undefined) | null = null
 
@@ -346,23 +621,100 @@ export function setDynamicThemeLookup(fn: (presetId: string) => ThemePreset | un
   dynamicThemeLookup = fn
 }
 
-export function defaultPresetForBase(base: 'dark' | 'light'): BuiltinThemePresetId {
-  return base === 'light' ? 'paper-light' : 'obsidian'
+/** Runtime guard: anything that is not exactly 'light' is treated as dark. */
+export function normalizeThemeBase(raw: unknown): ThemeBase {
+  return raw === 'light' ? 'light' : 'dark'
 }
 
-export function findThemePresetById(presetId?: string): ThemePreset | undefined {
+export function isThemeFamilyId(id?: string): id is ThemeFamilyId {
+  return !!id && THEME_FAMILIES.some((f) => f.id === id)
+}
+
+export function findThemeFamily(id?: string): ThemeFamily | undefined {
+  if (!id) return undefined
+  return THEME_FAMILIES.find((f) => f.id === id)
+}
+
+/** Resolves a legacy preset id to its family + fixed variant. */
+export function migrateLegacyThemePreset(
+  id?: string
+): { preset: ThemeFamilyId; base: ThemeBase } | undefined {
+  if (!id) return undefined
+  return (LEGACY_THEME_PRESET_MAP as Record<string, { preset: ThemeFamilyId; base: ThemeBase }>)[id]
+}
+
+/** Both variants of every family ship, so the fallback family is base-agnostic. */
+export function defaultPresetForBase(_base: ThemeBase): BuiltinThemePresetId {
+  return DEFAULT_THEME_FAMILY
+}
+
+/**
+ * Resolved (family, variant) pair for the DOM/Monaco layer.
+ *
+ * `base` can come from persisted state, so it is normalised here as well: an
+ * unknown value must never turn into `family.variants[undefined]` (that threw
+ * during startup and aborted every store load in onMounted).
+ */
+export function familyPreset(family: ThemeFamily, base: ThemeBase): ThemePreset {
+  const variant = normalizeThemeBase(base)
+  const palette = family.variants[variant]
+  return {
+    id: family.id,
+    base: variant,
+    familyId: family.id,
+    nameKey: family.nameKey,
+    descKey: family.descKey,
+    preview: palette.preview,
+    themeData: palette.themeData
+  }
+}
+
+/** All 20 builtin variants (used to pre-define Monaco themes). */
+export function listBuiltinThemePresets(): ThemePreset[] {
+  const out: ThemePreset[] = []
+  for (const family of THEME_FAMILIES) {
+    out.push(familyPreset(family, 'dark'))
+    out.push(familyPreset(family, 'light'))
+  }
+  return out
+}
+
+/** Palette used as the base for plugin themes that ship no Monaco data. */
+export function defaultThemePalette(base: ThemeBase): ThemePalette {
+  const family = findThemeFamily(DEFAULT_THEME_FAMILY) ?? THEME_FAMILIES[0]
+  return family.variants[normalizeThemeBase(base)]
+}
+
+/** Plugin-provided preset (registered at runtime through the registry). */
+export function findPluginTheme(presetId?: string): ThemePreset | undefined {
   if (!presetId) return undefined
-  const builtin = THEME_PRESETS.find((p) => p.id === presetId)
-  if (builtin) return builtin
   return dynamicThemeLookup?.(presetId)
 }
 
+/**
+ * The single entry point for "what should the DOM look like".
+ *
+ * Handles three id kinds in one place so a stale `themePreset` can never leave
+ * the <html> element without a matching CSS block:
+ *  - builtin family id  -> variant chosen by `fallbackBase` (the theme toggle)
+ *  - legacy preset id   -> migrated family, variant pinned by the legacy preset
+ *  - plugin theme id    -> the plugin preset, its own base wins
+ * Anything unknown falls back to the default family for the requested base.
+ */
 export function resolveThemePreset(
   presetId?: string,
-  fallbackBase: 'dark' | 'light' = 'dark'
+  fallbackBase: ThemeBase = 'dark'
 ): ThemePreset {
-  const found = findThemePresetById(presetId)
-  if (found) return found
-  const fallbackId = defaultPresetForBase(fallbackBase)
-  return THEME_PRESETS.find((p) => p.id === fallbackId) || THEME_PRESETS[0]
+  const legacy = migrateLegacyThemePreset(presetId)
+  const effectiveId = legacy?.preset ?? presetId
+  const effectiveBase = normalizeThemeBase(legacy?.base ?? fallbackBase)
+
+  const family = findThemeFamily(effectiveId)
+  if (family) return familyPreset(family, effectiveBase)
+
+  const plugin = findPluginTheme(effectiveId)
+  if (plugin) return plugin
+
+  const fallback = findThemeFamily(DEFAULT_THEME_FAMILY) ?? THEME_FAMILIES[0]
+  return familyPreset(fallback, normalizeThemeBase(fallbackBase))
 }
