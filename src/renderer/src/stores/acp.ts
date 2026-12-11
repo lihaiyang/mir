@@ -35,6 +35,7 @@ import type {
 import i18n from '../i18n'
 import { useTabStore } from './tabs'
 import { useProjectStore } from './projects'
+import { stripExplicitSilentMarkerLines } from '@shared/silentTurn'
 
 /* -------------------------------------------------------------------------- */
 /* Chat items                                                                   */
@@ -546,6 +547,20 @@ export const useAcpStore = defineStore('acp', () => {
         if (state) {
           state.promptInFlight = false
           finishStreaming(state)
+          // 剥离本轮已结束流式的 AgentChatItem 中独立成行的显式静默标记（如 `__SILENT__`），
+          // 若剥离后为空串则移除该空项，避免持久化到 acp-chats/<sessionId>.json 或在历史回放中出现。
+          for (let i = state.items.length - 1; i >= 0; i -= 1) {
+            const item = state.items[i]
+            if (item.kind === 'user' || (item.kind === 'notice' && item.wakeMeta)) break
+            if (item.kind === 'agent' && !item.streaming) {
+              const stripped = stripExplicitSilentMarkerLines(item.text)
+              if (!stripped) {
+                state.items.splice(i, 1)
+              } else if (stripped !== item.text) {
+                item.text = stripped
+              }
+            }
+          }
           const endedAt = now()
           const startedAt = state.currentTurnStartedAt ?? endedAt
           state.currentTurnStartedAt = undefined
