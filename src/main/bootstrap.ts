@@ -38,18 +38,10 @@ if (process.env.ELECTRON_RENDERER_URL || app.getVersion().includes('-dev')) {
 
 function injectShellNodePaths(): void {
   const appPath = app.getAppPath()
-  // App.asar/node_modules MUST stay first: Electron's asar layer transparently
-  // redirects `unpacked: true` files (node-pty, quickjs-wasi, …) to
-  // app.asar.unpacked, so dependencies still resolve there. Putting the real
-  // app.asar.unpacked/node_modules *first* instead makes `require('node-pty')`
-  // return the on-disk copy whose __dirname is already ...app.asar.unpacked,
-  // and node-pty's own `helperPath.replace('app.asar','app.asar.unpacked')`
-  // then yields app.asar.unpacked.unpacked/... → spawn-helper ENOENT →
-  // "posix_spawnp failed." for every pty:create.
   const candidates: string[] = [path.join(appPath, 'node_modules')]
   if (appPath.endsWith('app.asar')) {
     const unpacked = path.join(`${appPath}.unpacked`, 'node_modules')
-    if (fs.existsSync(unpacked)) candidates.push(unpacked)
+    if (fs.existsSync(unpacked)) candidates.unshift(unpacked)
   }
 
   const sep = process.platform === 'win32' ? ';' : ':'
@@ -60,7 +52,7 @@ function injectShellNodePaths(): void {
   const mod = Module as unknown as { _initPaths?: () => void; globalPaths?: string[] }
   if (Array.isArray(mod.globalPaths)) {
     for (const p of candidates) {
-      if (!mod.globalPaths.includes(p)) mod.globalPaths.push(p)
+      if (!mod.globalPaths.includes(p)) mod.globalPaths.unshift(p)
     }
   }
   mod._initPaths?.()
