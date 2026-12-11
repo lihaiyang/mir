@@ -291,6 +291,29 @@ export const SETTINGS_REGISTRY: SettingRegistryItem[] = [
     keywords: ['icon', 'panel', 'tubiao', 'tb', 'mianban', '图标', '面板', '侧边栏']
   },
   {
+    id: 'appearance.showMessageTimestamps',
+    route: 'appearance',
+    groupKey: 'settingsV2.groups.generalAppearance',
+    routeTitleKey: 'settingsV2.nav.appearance',
+    titleKey: 'settings.showMessageTimestamps',
+    descKey: 'settingsV2.appearance.messageTimestampsDesc',
+    settingKey: 'showMessageTimestamps',
+    control: 'switch',
+    keywords: [
+      'timestamp',
+      'time',
+      'message',
+      'clock',
+      'shijian',
+      'shijianchuo',
+      'xiaoxi',
+      '时间',
+      '时间戳',
+      '消息时间',
+      '时间显示'
+    ]
+  },
+  {
     id: 'appearance.statusStyle',
     route: 'appearance',
     groupKey: 'settingsV2.groups.generalAppearance',
