@@ -448,7 +448,8 @@ function buildStepsBlock(
   turnStartedAt?: number,
   turnEndedAt?: number,
   turnActive?: boolean,
-  hasTrailingReply?: boolean
+  hasTrailingReply?: boolean,
+  turnKey?: string
 ): Extract<DisplayBlock, { kind: 'steps' }> {
   let thoughtCount = 0
   let toolCount = 0
@@ -561,7 +562,7 @@ function buildStepsBlock(
 
   return {
     kind: 'steps',
-    key: `steps:${stepItems[0].id}`,
+    key: turnKey ?? `steps:${stepItems[0].id}`,
     items: stepItems,
     gaps,
     thoughtCount,
@@ -586,8 +587,9 @@ const displayBlocks = computed<DisplayBlock[]>(() => {
   let turnTriggerItem: Extract<ChatItem, { kind: 'user' | 'notice' }> | undefined
   let turnBackground = false
   const flushTurn = (end: number, isLatestTurn: boolean) => {
-    if (turnStart >= end) return
-    const slice = list.slice(turnStart, end)
+    const isEmptySlice = turnStart >= end
+    if (isEmptySlice && !(isLatestTurn && isTurnInFlight && !turnBackground)) return
+    const slice = isEmptySlice ? [] : list.slice(turnStart, end)
 
     // 主会话后台协调轮次：唤醒通知 + 思考/工具/计划 + 中间过程叙述默认折叠成一行，不刷消息流；
     // - 纯后台中间调度轮次（继续派发了新任务且无 blocked/attention/error）：整轮（含 trailing 文本）全部折叠进后台块；
@@ -646,6 +648,17 @@ const displayBlocks = computed<DisplayBlock[]>(() => {
       return
     }
 
+    const triggerAt =
+      turnTriggerItem?.turnStartedAt ||
+      (turnTriggerItem && turnTriggerItem.at > 0 ? turnTriggerItem.at : undefined)
+    const turnStartTime =
+      isLatestTurn && activeTurnStart && activeTurnStart > 0
+        ? triggerAt && triggerAt > 0
+          ? Math.min(triggerAt, activeTurnStart)
+          : activeTurnStart
+        : triggerAt
+    const turnStepsKey = turnTriggerItem ? `steps:turn:${turnTriggerItem.id}` : undefined
+
     let firstStepIdx = -1
     let lastStepIdx = -1
     for (let i = 0; i < slice.length; i += 1) {
@@ -656,10 +669,34 @@ const displayBlocks = computed<DisplayBlock[]>(() => {
     }
 
     if (firstStepIdx === -1) {
-      for (const item of slice) {
-        if (!isEmptyAgentItem(item)) {
-          result.push({ kind: 'item', key: item.id, item })
-        }
+      const nonEmptyItems = slice.filter((item) => !isEmptyAgentItem(item))
+      const hasTrailingReply = nonEmptyItems.some((item) => item.kind === 'agent')
+      if (isLatestTurn && isTurnInFlight && !hasTrailingReply) {
+        const startedAt = turnStartTime ?? 0
+        result.push({
+          kind: 'steps',
+          key: turnStepsKey ?? `steps:pending:${sessionId.value || 'session'}`,
+          items: [],
+          gaps: [
+            {
+              id: `gap:live:pending:${turnTriggerItem?.id ?? 'turn'}`,
+              kind: 'live-wait',
+              afterIndex: -1,
+              durationMs: 0,
+              live: true,
+              startedAt
+            }
+          ],
+          thoughtCount: 0,
+          toolCount: 0,
+          planCount: 0,
+          durationMs: 0,
+          startedAt,
+          active: true
+        })
+      }
+      for (const item of nonEmptyItems) {
+        result.push({ kind: 'item', key: item.id, item })
       }
       return
     }
@@ -675,16 +712,6 @@ const displayBlocks = computed<DisplayBlock[]>(() => {
       }
     }
     const turnActive = isLatestTurn && isTurnInFlight && trailingReplyAt === undefined
-
-    const triggerAt =
-      turnTriggerItem?.turnStartedAt ||
-      (turnTriggerItem && turnTriggerItem.at > 0 ? turnTriggerItem.at : undefined)
-    const turnStartTime =
-      isLatestTurn && activeTurnStart && activeTurnStart > 0
-        ? triggerAt && triggerAt > 0
-          ? Math.min(triggerAt, activeTurnStart)
-          : activeTurnStart
-        : triggerAt
 
     // 终点优先级：
     // 1. 紧随步骤组之后的最终回复起点 `trailingReplyAt`
@@ -708,7 +735,14 @@ const displayBlocks = computed<DisplayBlock[]>(() => {
 
     if (groupItems.length > 0) {
       result.push(
-        buildStepsBlock(groupItems, turnStartTime, turnEndedAt, turnActive, trailingReplyAt !== undefined)
+        buildStepsBlock(
+          groupItems,
+          turnStartTime,
+          turnEndedAt,
+          turnActive,
+          trailingReplyAt !== undefined,
+          turnStepsKey
+        )
       )
     }
     for (let i = lastStepIdx + 1; i < slice.length; i += 1) {
@@ -877,6 +911,9 @@ function stepsSummary(block: Extract<DisplayBlock, { kind: 'steps' }>): string {
   }
   if (block.planCount > 0) {
     parts.push(t('acp.chat.stepsPlans', { count: block.planCount }, `计划 ${block.planCount} 项`))
+  }
+  if (parts.length === 0 && block.active) {
+    return t('acp.chat.stepsThinking', '思考中')
   }
   return parts.join(' · ') || t('acp.chat.stepsDefault', '执行过程')
 }
