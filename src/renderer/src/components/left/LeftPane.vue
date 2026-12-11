@@ -268,7 +268,7 @@
 <script setup lang="ts">
 import { ref, computed, nextTick, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useProjectStore, type Project } from '../../stores/projects'
+import { useProjectStore, type Project, MIR_WORKSPACE_PROJECT_ID } from '../../stores/projects'
 import { useWebPageStore, type WebPage } from '../../stores/webPages'
 import { useBrowserStore, type BrowserProject, PINNED_BROWSER_PROJECT_ID } from '../../stores/browser'
 import { useRemoteStore } from '../../stores/remote'
@@ -614,8 +614,16 @@ function isItemActive(item: OrderedItem): boolean {
   return (item.data as WebPage).id === webPageStore.selectedWebPageId
 }
 
+function isVirtualProject(item: OrderedItem): boolean {
+  return item.type === 'project' && Boolean((item.data as Project).virtual)
+}
+
 function itemTitle(item: OrderedItem): string {
-  if (item.type === 'project') return (item.data as Project).name
+  if (item.type === 'project') {
+    // 虚拟项目（Mir 工作区）的显示名随语言切换，不读持久化的 name
+    if ((item.data as Project).virtual === 'mir-workspace') return t('leftPane.mirWorkspace')
+    return (item.data as Project).name
+  }
   if (item.type === 'browser') {
     // The built-in panel's stored name is not localized, so keep showing the
     // localized label it had as the old fixed entry.
@@ -628,13 +636,21 @@ function itemTitle(item: OrderedItem): string {
 }
 
 function itemIcon(item: OrderedItem): string {
-  if (item.type === 'project') return 'folder'
+  if (item.type === 'project') {
+    // 虚拟项目不是目录，用 layers（工作区/堆叠）图标，避免误导成真实文件夹
+    return (item.data as Project).virtual ? 'layers' : 'folder'
+  }
   return 'globe'
 }
 
 function itemSubtitle(item: OrderedItem): string {
   if (item.type === 'project') {
     const p = item.data as Project
+    // 虚拟项目没有真实目录：展示标签数，而不是无意义的 home 路径
+    if (p.virtual) {
+      const count = tabStore.getProjectTabs(p.id).length
+      return t('leftPane.openTabsCount', { count })
+    }
     const parts = p.path.split('/')
     if (parts.length <= 3) return p.path
     return '…/' + parts.slice(-2).join('/')
@@ -948,8 +964,10 @@ function pinLabel(item: OrderedItem): string {
 
 async function startAgentForProject(project: Project) {
   activateView({ kind: 'project', id: project.id }, { userInitiated: true })
+  // 虚拟项目没有工作目录：Agent 会话退回 home（拿不到就交给默认逻辑）
+  const cwd = project.path || undefined
   try {
-    const detail = await acpStore.startQuickSession(project.path, undefined, project.id)
+    const detail = await acpStore.startQuickSession(cwd, undefined, project.id)
     if (!detail) {
       openSettings()
       // The ui store registers the `mir-settings-section` listener at app boot,
@@ -970,6 +988,16 @@ function showItemMenu(e: MouseEvent, row: DisplayItem) {
   const item = row.item
   onItemClick(item)
   const groupSize = groupList(row.group).length
+  if (isVirtualProject(item)) {
+    // Mir 工作区：可固定/排序，但不可重命名、不可移除（照抄内置浏览器面板的分支）
+    showMenu(e, [
+      { label: t('leftPane.newAgentSession'), icon: 'robot', action: () => { void startAgentForProject(item.data as Project) } },
+      { label: pinLabel(item), icon: 'pin', action: () => projectStore.togglePin(item.orderKey) },
+      { label: t('common.moveUp'), icon: 'arrow-up', disabled: row.idx === 0, action: () => moveWithinGroup(row, -1) },
+      { label: t('common.moveDown'), icon: 'arrow-down', disabled: row.idx === groupSize - 1, action: () => moveWithinGroup(row, 1) }
+    ])
+    return
+  }
   if (item.type === 'project') {
     const project = item.data as Project
     showMenu(e, [
@@ -1035,6 +1063,11 @@ async function markAsRead(wp: WebPage) {
 async function confirmRemove() {
   if (!removingItem.value) return
   if (removingItem.value.type === 'project') {
+    // 守卫：虚拟项目永不删除（左栏已不提供入口，这里是最后一道防线）
+    if (removingItem.value.id === MIR_WORKSPACE_PROJECT_ID) {
+      removingItem.value = null
+      return
+    }
     await projectStore.removeProject(removingItem.value.id)
   } else if (removingItem.value.type === 'webpage') {
     await webPageStore.removeWebPage(removingItem.value.id)
@@ -1054,6 +1087,8 @@ const editInput = ref<HTMLInputElement | null>(null)
 function startEdit(item: OrderedItem) {
   // The built-in browser panel keeps its localized label and is not renameable.
   if (item.type === 'browser' && (item.data as BrowserProject).id === PINNED_BROWSER_PROJECT_ID) return
+  // Mir 工作区（虚拟项目）同理：名称由 i18n 决定，不提供重命名
+  if (isVirtualProject(item)) return
   editing.value = true
   editingId.value = item.orderKey
   editValue.value = itemTitle(item)

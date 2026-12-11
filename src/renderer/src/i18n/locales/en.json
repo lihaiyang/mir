@@ -63,7 +63,8 @@
     "pinToTop": "Pin to Top",
     "unpin": "Unpin",
     "unreadNotifications": "{count} unread notifications",
-    "homeProject": "Home"
+    "homeProject": "Home",
+    "mirWorkspace": "Mir Workspace"
   },
   "workspace": {
     "title": "Workspaces",

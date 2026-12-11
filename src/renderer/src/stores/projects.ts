@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { v4 as uuidv4 } from 'uuid'
 import { toPlainObject } from '../utils'
+import i18n from '../i18n'
 import { useTabStore } from './tabs'
 import { BROWSER_PANEL_ORDER_KEY } from './browser'
 
@@ -10,7 +11,17 @@ export interface Project {
   name: string
   path: string
   agentCommands?: AgentCommand[]
+  /**
+   * 内置「虚拟项目」标记。带此字段的条目不是真实目录项目：不可重命名/移除，
+   * 图标与副标题也不同。之所以做成 projects 里的登记项（而不是新的 view kind），
+   * 是为了让它天然获得 PaneGroup 常驻 DOM + Teleport 目标 + webview 保活
+   * （新 view kind 会卸载 PaneGroup → 杀 PTY / webview 全量重载）。
+   */
+  virtual?: 'mir-workspace'
 }
+
+/** Mir 工作区（常驻虚拟项目）的固定 id，跨会话稳定，便于工具与自测引用。 */
+export const MIR_WORKSPACE_PROJECT_ID = 'mir-workspace'
 
 export interface AgentCommand {
   id: string
@@ -137,6 +148,8 @@ export const useProjectStore = defineStore('projects', () => {
   async function removeProject(id: string) {
     const idx = projects.value.findIndex(p => p.id === id)
     if (idx === -1) return
+    // 虚拟项目不可移除（左栏 UI 已禁用入口，这里是最后一道守卫）
+    if (projects.value[idx].virtual) return
     projects.value.splice(idx, 1)
     if (activeProjectId.value === id) {
       activeProjectId.value = projects.value[0]?.id ?? null
@@ -155,7 +168,57 @@ export const useProjectStore = defineStore('projects', () => {
 
   async function renameProject(id: string, newName: string) {
     const p = projects.value.find(p => p.id === id)
-    if (p) { p.name = newName; await persist() }
+    // 虚拟项目的显示名由 i18n 决定，不参与重命名
+    if (p && !p.virtual) { p.name = newName; await persist() }
+  }
+
+  /**
+   * 幂等创建左栏常驻的「Mir 工作区」虚拟项目。
+   *
+   * 刻意不复用 addProject：addProject 会抢焦点（设 activeProjectId）、按目录名
+   * 生成 name、并要求真实目录。这里只登记一个空工作区，让 PaneGroup 有一个稳定
+   * 的宿主项目 id（标签栏/分屏/webview 保活全部复用现有项目级机制）。
+   */
+  async function ensureMirWorkspace(): Promise<Project> {
+    const existing = projects.value.find(
+      p => p.virtual === 'mir-workspace' || p.id === MIR_WORKSPACE_PROJECT_ID
+    )
+    if (existing) {
+      // 老数据可能只有 id 没有 virtual 标记，补上，否则左栏会当成真实目录项目
+      if (!existing.virtual) {
+        existing.virtual = 'mir-workspace'
+        await persist()
+      }
+      useTabStore().ensureProject(existing.id)
+      if (!itemOrder.value.includes('project:' + existing.id)) {
+        itemOrder.value.push('project:' + existing.id)
+        await persistOrder()
+      }
+      return existing
+    }
+
+    let home = ''
+    try {
+      home = (await window.electronAPI.getPath('home')) || ''
+    } catch {
+      /* ignore：虚拟项目不需要真实目录，拿不到 home 也不影响 */
+    }
+
+    const project: Project = {
+      id: MIR_WORKSPACE_PROJECT_ID,
+      name: i18n.global.t('leftPane.mirWorkspace'),
+      path: home,
+      virtual: 'mir-workspace'
+    }
+    projects.value.push(project)
+    useTabStore().ensureProject(project.id)
+    // 追加到列表末尾：常驻但不抢首屏，也不打乱用户已有排序
+    if (!itemOrder.value.includes('project:' + project.id)) {
+      itemOrder.value.push('project:' + project.id)
+    }
+    await persist()
+    await persistOrder()
+    return project
   }
 
   async function reorderItems(from: number, to: number) {
@@ -218,7 +281,7 @@ export const useProjectStore = defineStore('projects', () => {
   return {
     projects, activeProjectId, activeProject, itemOrder, pinnedOrder,
     load, persist, persistOrder, persistPinned, addProject, removeProject,
-    renameProject, reorderItems, reorderItemsByKey, moveItem, addToOrder, removeFromOrder,
+    renameProject, ensureMirWorkspace, reorderItems, reorderItemsByKey, moveItem, addToOrder, removeFromOrder,
     isPinned, pinItem, unpinItem, togglePin, reorderPinnedByKey,
     setActiveProject, updateProjectAgentCommands
   }

@@ -270,6 +270,8 @@ interface ElectronAPI {
   assistantBrowserTargets: () => Promise<
     Array<{
       targetId: number
+      no: number | null
+      tabId?: string
       kind: 'background' | 'webview'
       attached: boolean
       active: boolean
@@ -281,6 +283,13 @@ interface ElectronAPI {
   >
   assistantBrowserShow: (targetId: number, visible: boolean) => Promise<{ targetId: number; visible: boolean }>
   assistantBrowserClose: (targetId: number) => Promise<{ closed: number }>
+  assistantTabRegister: (target: {
+    no?: number | null
+    webContentsId: number
+    tabId?: string
+    projectId?: string
+  }) => Promise<{ no: number | null; ok: boolean }>
+  assistantTabUnregister: (no: number) => Promise<{ ok: boolean }>
   assistantMemoryGet: () => Promise<{ path: string; content: string; count: number }>
   assistantMemorySave: (content: string) => Promise<{ path: string; content: string; count: number }>
   assistantMemoryOpenFile: () => Promise<string>

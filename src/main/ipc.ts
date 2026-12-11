@@ -24,6 +24,7 @@ import {
   updateSchedule
 } from './assistant'
 import { registerRemoteIpc } from './remote'
+import { registerTabTarget, unregisterTabTarget, type TabTargetInput } from './assistant/tabTargets'
 import { registerUserscriptIpc } from './userscripts-ipc'
 import {
   listPluginsForRenderer,
@@ -401,6 +402,10 @@ export function setupIpcHandlers(): void {
 
   // --- Mir Assistant Bridge ---
   registerAssistantIpc()
+
+  // --- Mir 工作区：标签编号 #N → webContents 映射登记（渲染侧 dom-ready 时上报） ---
+  ipcMain.handle('assistant:tab-register', (_e, target: TabTargetInput) => registerTabTarget(target))
+  ipcMain.handle('assistant:tab-unregister', (_e, no: number) => unregisterTabTarget(no))
 
   // --- Assistant Schedules & Webhooks ---
   ipcMain.handle('schedules:list', () => listSchedules())

@@ -296,15 +296,21 @@ function syncBrowserProjectsToOrder() {
   }
 }
 
-// First-run defaults: a home-directory project + a default browser tab.
+// First-run defaults: a home-directory project + a default browser tab,
+// plus the always-present "Mir workspace" virtual project.
 async function seedDefaults() {
-  if (projectStore.projects.length === 0) {
+  // 只统计真实目录项目：左栏常驻的虚拟项目（Mir 工作区）不算「首启已 seed」，
+  // 否则老用户升级后的首次启动（虚拟项目先被建出来）会丢掉主目录项目。
+  const realProjects = projectStore.projects.filter((p) => !p.virtual)
+  if (realProjects.length === 0) {
     const home = await window.electronAPI.getPath('home')
     if (home) {
       const p = await projectStore.addProject(home)
       await projectStore.renameProject(p.id, t('leftPane.homeProject'))
     }
   }
+  // 必须在 seed 之后调用：虚拟项目幂等创建，且不能抢走首启主目录项目的槽位。
+  await projectStore.ensureMirWorkspace()
   if (browserStore.getTabs(PINNED_BROWSER_PROJECT_ID).length === 0) {
     browserStore.openTab(undefined, PINNED_BROWSER_PROJECT_ID)
   }

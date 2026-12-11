@@ -18,6 +18,7 @@
       :aria-selected="tab.id === activeTabId"
       :tabindex="tab.id === activeTabId ? 0 : -1"
       :class="{ active: tab.id === activeTabId, modified: tab.modified }"
+      :title="tabTooltip(tab)"
       :style="tabDragStyle(idx)"
       @mousedown.left="onTabMouseDown($event, idx, tab)"
       @click="onTabClick(tab.id)"
@@ -26,6 +27,8 @@
       @contextmenu.prevent="showTabMenu($event, tab, idx)"
     >
       <span class="tab-icon"><Icon :name="tabIcon(tab.type)" :size="16" /></span>
+      <!-- 全局编号：AI 工具按 #N 引用标签（只增不复用，见 stores/tabNumbers.ts） -->
+      <span v-if="typeof tab.tabNo === 'number'" class="tab-no">#{{ tab.tabNo }}</span>
       <span
         v-if="!editingTabId || editingTabId !== tab.id"
         class="tab-title"
@@ -432,6 +435,28 @@ function tabIcon(type: TabType): string {
   return resolveTabIcon(type)
 }
 
+/** 标签类型的中文/英文名（hover 提示用） */
+function tabTypeLabel(type: TabType): string {
+  switch (type) {
+    case 'terminal':
+      return t('tab.terminal')
+    case 'editor':
+      return t('tab.fileEditor')
+    case 'browser':
+      return t('tab.browser')
+    case 'file':
+      return t('tab.file')
+    default:
+      return resolveTabTitle(type)
+  }
+}
+
+/** hover 文案：`#3 · 浏览器`；没有编号（理论上不会发生）时退回标题 */
+function tabTooltip(tab: Tab): string {
+  if (typeof tab.tabNo !== 'number') return tab.title
+  return `#${tab.tabNo} · ${tabTypeLabel(tab.type)}`
+}
+
 async function createTab(type: TabType) {
   const extra: Partial<Tab> = {}
   if (type === 'terminal') extra.terminalCwd = projectStore.activeProject?.path
@@ -646,6 +671,25 @@ onUnmounted(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* 全局编号徽标：不折行、不被长标题挤压（flex-shrink:0 + 紧凑最小宽度） */
+.tab-no {
+  flex: 0 0 auto;
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-size: var(--text-xs, 11px);
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--text-faint);
+  padding: 1px 3px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-tertiary);
+  pointer-events: none;
+}
+.tab.active .tab-no {
+  color: var(--text-accent, var(--accent-strong));
+  background: var(--accent-soft);
 }
 .tab-title-input {
   flex: 1;

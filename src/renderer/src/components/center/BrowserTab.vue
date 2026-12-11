@@ -189,6 +189,8 @@ onUnmounted(() => {
   window.removeEventListener('online', handleWindowOnline)
   clearCrashReloadTimer()
   clearNetworkRetryTimer()
+  // 标签消失 → 回收主进程的 `#N → webContents` 映射（编号本身不回收）
+  unregisterTabNo()
   if (isStandalone.value && isActiveBrowserTab()) {
     standaloneNavBus.url = ''
     standaloneNavBus.canGoBack = false
@@ -480,6 +482,31 @@ function onStopLoading() {
   if (isStandalone.value && isActiveBrowserTab()) standaloneNavBus.isLoading = false
 }
 
+/** 标签编号注册：`#N` → webContentsId，供 AI 工具按编号解析（见 main/assistant/tabTargets.ts） */
+function registerTabNo() {
+  const no = props.tab.tabNo
+  if (typeof no !== 'number') return
+  try {
+    const wcId = wv.value?.getWebContentsId?.()
+    if (typeof wcId !== 'number') return
+    void window.electronAPI
+      .assistantTabRegister({ no, webContentsId: wcId, tabId: props.tab.id, projectId: props.tab.projectId })
+      .catch(() => {})
+  } catch {
+    // guest 未 attach / 已销毁：忽略，下一次 dom-ready 会重新登记
+  }
+}
+
+function unregisterTabNo() {
+  const no = props.tab.tabNo
+  if (typeof no !== 'number') return
+  try {
+    void window.electronAPI.assistantTabUnregister(no).catch(() => {})
+  } catch {
+    /* ignore */
+  }
+}
+
 function onDomReady() {
   domReadyOnce.value = true
   crashed.value = false
@@ -487,6 +514,9 @@ function onDomReady() {
   networkRetryCount.value = 0
   clearCrashReloadTimer()
   clearNetworkRetryTimer()
+  // 只有在 dom-ready 之后 guest 才真的存在，编号与 webContentsId 在此绑定。
+  // fire-and-forget：失败不影响页面。
+  registerTabNo()
   // Service worker registration is patched via the webview preload
   // (src/preload/webview.ts) which runs before any page script.
   injectSlimScrollbar(wv.value)
