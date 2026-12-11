@@ -1,7 +1,11 @@
 <template>
   <div class="terminal-wrap" @contextmenu.prevent="showTerminalMenu">
     <div ref="terminalEl" class="terminal-container" />
-    <div v-if="exited" class="terminal-exited">
+    <div v-if="createError" class="terminal-exited terminal-failed">
+      <span class="terminal-failed-text">{{ $t('terminal.createFailed', { message: createError }) }}</span>
+      <button class="btn-primary" style="margin-left:12px;flex:none" @click="restartTerminal">{{ $t('terminal.restart') }}</button>
+    </div>
+    <div v-else-if="exited" class="terminal-exited">
       <span>{{ $t('terminal.processExited') }}</span>
       <button class="btn-primary" style="margin-left:12px" @click="restartTerminal">{{ $t('terminal.restart') }}</button>
     </div>
@@ -37,6 +41,9 @@ const { show: showMenu } = useContextMenu()
 
 const terminalEl = ref<HTMLDivElement | null>(null)
 const exited = ref(false)
+// PTY spawn failure (e.g. node-pty spawn-helper missing). Must never be silent:
+// without this the tab shows a blinking cursor and swallows every keystroke.
+const createError = ref('')
 let term: Terminal | null = null
 let fitAddon: FitAddon | null = null
 let searchAddon: SearchAddon | null = null
@@ -77,6 +84,7 @@ onActivated(() => {
 async function initTerminal() {
   if (!terminalEl.value) return
   exited.value = false
+  createError.value = ''
   isUnmounting = false
 
   term = new Terminal({
@@ -146,17 +154,32 @@ async function initTerminal() {
     }, 50)
   })
 
-  await window.electronAPI.ptyCreate(props.tab.id, cwd, settingsStore.settings.terminalShell || undefined)
+  let ptyReady = false
+  try {
+    await window.electronAPI.ptyCreate(props.tab.id, cwd, settingsStore.settings.terminalShell || undefined)
+    ptyReady = true
+  } catch (err) {
+    // The main process now reports shell / node-pty / spawn-helper / errno in the
+    // message; surface it so the user sees why instead of an unresponsive cursor.
+    const raw = err instanceof Error ? err.message : String(err)
+    console.error('[TerminalTab] pty:create failed:', raw, err)
+    createError.value = raw.length > 400 ? `${raw.slice(0, 400)}…` : raw
+    window.dispatchEvent(new CustomEvent('mir-notification', {
+      detail: { type: 'error', text: t('terminal.createFailed', { message: createError.value }) }
+    }))
+  }
 
-  // Fit after PTY created + layout settled
-  await nextTick()
-  await new Promise(r => requestAnimationFrame(r))
-  fitAddon.fit()
+  if (ptyReady) {
+    // Fit after PTY created + layout settled
+    await nextTick()
+    await new Promise(r => requestAnimationFrame(r))
+    fitAddon.fit()
+  }
 
-  // Handle agent launch events
+  // Handle agent launch events (only meaningful once a PTY actually exists)
   const agentHandler = (e: Event) => {
     const ev = e as CustomEvent<{ tabId: string; command: string; cwd: string }>
-    if (ev.detail.tabId === props.tab.id) {
+    if (ptyReady && ev.detail.tabId === props.tab.id) {
       setTimeout(() => {
         window.electronAPI.ptyWrite(props.tab.id, ev.detail.command + '\n')
       }, 500)
@@ -300,5 +323,19 @@ onBeforeUnmount(() => {
   color: var(--text-secondary);
   display: flex;
   align-items: center;
+}
+.terminal-failed {
+  background: var(--danger-bg, var(--bg-tertiary));
+  color: var(--danger, var(--text-primary));
+  align-items: flex-start;
+  gap: 8px;
+}
+.terminal-failed-text {
+  flex: 1;
+  min-width: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: Menlo, Monaco, "Courier New", monospace;
+  line-height: 1.4;
 }
 </style>
