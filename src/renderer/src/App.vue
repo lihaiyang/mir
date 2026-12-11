@@ -467,15 +467,16 @@ function dispatchBrowserAction(action: string, index?: number) {
   browserActionBus.nonce++
 }
 
-// Cmd/Ctrl+R is forwarded by the main process on two channels
-// (`shortcut:browser-action` for the browser shortcut bus and
-// `shortcut:reload-browser` for the reload bus) so that both host-focused and
-// webview-focused presses were covered. Current main processes send only the
-// browser-action one, but main and renderer bundles can be updated
-// independently (hot update), so an older main may still send both: merging the
-// two within a short window keeps one key press from asking for the same reload
-// twice (measured: a duplicate arriving ~100ms later restarts the navigation).
-const RELOAD_INTENT_DEDUPE_MS = 300
+// Cmd/Ctrl+R used to be forwarded on two channels (`shortcut:browser-action` for
+// the browser shortcut bus and `shortcut:reload-browser` for the reload bus).
+// Current main processes send only the browser-action one, but main and renderer
+// bundles can be updated independently (hot update), so an older main may still
+// send both for a single key press. The two IPCs are emitted back to back from
+// the same handler and arrive <5ms apart (measured), so a 50ms window merges
+// exactly that pair. The window must stay far below the ~150ms a fast double tap
+// takes: a global 300ms window used to swallow the second press of a 150ms
+// double tap (measured: 2 reload requests on the old build, 1 with 300ms).
+const RELOAD_INTENT_DEDUPE_MS = 50
 let lastReloadIntentAt = 0
 function claimReloadIntent(): boolean {
   const now = Date.now()

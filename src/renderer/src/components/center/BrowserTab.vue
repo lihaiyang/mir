@@ -362,13 +362,6 @@ function navigate(url: string) {
   })
 }
 
-// Trailing-slash-insensitive comparison so "https://x.com/" and "https://x.com"
-// are recognized as the same document (a plain refresh, not a new target).
-function sameDocumentUrl(a: string, b: string): boolean {
-  const norm = (u: string) => u.trim().replace(/\/+$/, '')
-  return norm(a) === norm(b)
-}
-
 function retryLoad() {
   clearCrashReloadTimer()
   clearNetworkRetryTimer()
@@ -378,18 +371,14 @@ function retryLoad() {
   const targetUrl = (!currentUrl || currentUrl === 'about:blank')
     ? (props.tab.browserUrl || urlBar.value || initialUrl.value)
     : currentUrl
-  // Plain refresh of the document already loaded: use reload() instead of
-  // loadURL(). A refresh is a reload, not a new navigation to the same address,
-  // so it must not go back through the address-bar path (normalizeUrl + urlBar
-  // rewrite) nor restart the navigation from scratch — the old document then
-  // stays on screen until the new one commits instead of being replaced by an
-  // empty guest surface for an extra round trip. Anything else (no URL yet,
-  // about:blank, guest not dom-ready) keeps the loadURL fallback so the
-  // recovery paths still work.
-  if (domReadyOnce.value && targetUrl && sameDocumentUrl(currentUrl, targetUrl)) {
-    wv.value?.reload()
-    return
-  }
+  // Deliberately a full navigation (loadURL), not reload(), even when the target
+  // equals the loaded document. Using reload() here was tried and measured to
+  // gain nothing: the visible refresh gap is the *new* document's transparent
+  // first frame (890ms with loadURL vs 907ms with reload()), not the old document
+  // being torn down early; the opaque backstop in .browser-tab is what hides it.
+  // reload() is also reused by the render-process-gone / did-fail-load recovery
+  // paths below, where rebuilding a dead guest via reload() is unproven, so the
+  // navigation path stays the single implementation for refresh and recovery.
   if (targetUrl) {
     navigate(targetUrl)
   } else {

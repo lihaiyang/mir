@@ -50,11 +50,15 @@
 
     <!-- Browser projects (pinned panel + user-created browser projects).
          Each panel is mounted lazily on first activation and then kept alive
-         (hidden via visibility) so its webviews survive switching away and back. -->
+         (hidden via visibility) so its webviews survive switching away and back.
+         A standalone web page also hides the panel, but only while the panel is
+         not itself the active surface (`!browserStore.active`): hiding it in
+         that state too would leave the center pane with no visible surface at
+         all (empty background). -->
     <template v-for="bp in mountedBrowserProjects" :key="bp.id">
       <div
         class="browser-panel-host"
-        :class="{ 'browser-panel-hidden': browserStore.activeProjectId !== bp.id || !!selectedWebPage || !!activeGlobalViewId || remoteStore.active }"
+        :class="{ 'browser-panel-hidden': browserStore.activeProjectId !== bp.id || (!!selectedWebPage && !browserStore.active) || !!activeGlobalViewId || remoteStore.active }"
       >
         <BrowserPanel :project-id="bp.id" />
       </div>
