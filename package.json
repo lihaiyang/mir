@@ -1,6 +1,6 @@
 {
   "name": "mir",
-  "version": "0.3.72",
+  "version": "0.3.73",
   "description": "Multi-pane IDE for AI agent management",
   "main": "out/main/bootstrap.js",
   "scripts": {
