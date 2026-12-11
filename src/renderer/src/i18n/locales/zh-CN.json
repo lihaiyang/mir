@@ -1236,7 +1236,7 @@
         "defaultModel": "默认模型",
         "defaultModelHint": "新会话默认使用这一条；下拉选项来自左侧模型列表。",
         "listSection": "模型列表",
-        "listHint": "左侧选中一条，右侧编辑它的参数。",
+        "listHint": "点开一条条目就地编辑它的参数；同一时刻只展开一条。",
         "fetch": "从接口拉取",
         "fetching": "拉取中…",
         "fetchHint": "按当前接口地址与密钥请求模型列表",
@@ -1303,7 +1303,7 @@
         }
       },
       "mcp": {
-        "subtitle": "左侧选中服务，右侧配置启动命令、参数与环境变量，随时探测可用性与工具数。",
+        "subtitle": "点开服务就地配置启动命令、参数与环境变量，随时探测可用性与工具数。",
         "savedHint": "已保存。新开的会话会注入启用中的 stdio 服务。",
         "listSection": "MCP 服务",
         "listHint": "开关即时生效；字段改动需要保存。",
@@ -1354,7 +1354,8 @@
         "importSkipped": "已跳过 {names}：暂不支持 url / sse 形态，仅导入 stdio",
         "importInvalidJson": "JSON 解析失败：{error}",
         "importInvalidShape": "没有找到 mcpServers 字段，或格式不是对象",
-        "unsaved": "MCP 配置有未保存的改动"
+        "unsaved": "MCP 配置有未保存的改动",
+        "summaryDisabled": "已停用"
       },
       "agents": {
         "generalSection": "全局权限与行为",
@@ -1380,7 +1381,7 @@
         "refresh": "刷新状态",
         "addAgent": "新增智能体",
         "listSection": "智能体",
-        "listHint": "左侧选中一个，右侧编辑它的启动参数。",
+        "listHint": "点开条目就地编辑启动命令、参数与环境变量；同一时刻只展开一个。",
         "empty": "还没有配置智能体。",
         "registryShow": "浏览注册表",
         "registryHide": "收起注册表",
@@ -1419,7 +1420,8 @@
           "error": "异常",
           "closed": "已关闭"
         },
-        "unsaved": "智能体配置有未保存的改动"
+        "unsaved": "智能体配置有未保存的改动",
+        "summaryDisabled": "已停用"
       }
     },
       "groups": {

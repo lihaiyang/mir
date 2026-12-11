@@ -60,6 +60,13 @@ function select(val: T) {
   background: var(--bg-tertiary);
   border: 1px solid var(--border-color);
   border-radius: var(--radius-sm);
+  /*
+   * 透视实时预览（440px 浮窗）里，3 个长文案选项（例如「智能分级（只读与安全命令自动放行）」）
+   * 的 min-content 之和会超过可用宽度，items 又是 nowrap，会整条溢出卡片被裁掉。
+   * 允许换行后最坏情况变成两行，绝不会溢出。
+   */
+  flex-wrap: wrap;
+  max-width: 100%;
 }
 
 .seg-item {

@@ -3,7 +3,7 @@
     :title="t('settingsV2.nav.aiMcp')"
     :subtitle="t('settingsV2.ai.mcp.subtitle')"
     :breadcrumbs="breadcrumbs"
-    width="wide"
+    width="standard"
     :compact="compact"
     setting-id="ai.mcp"
   >
@@ -29,34 +29,50 @@
       {{ importNotice }}
     </div>
 
-    <div class="ai-md">
-      <!-- 左：服务列表 -------------------------------------------------------- -->
-      <SettingSection
-        setting-id="ai.mcp.list"
-        :title="t('settingsV2.ai.mcp.listSection')"
-        :subtitle="t('settingsV2.ai.mcp.listHint')"
-      >
-        <template #actions>
-          <span class="ai-meta-text">
-            {{ t('settingsV2.ai.mcp.countLabel', { count: draft.mcpServers.length }) }}
-          </span>
-        </template>
+    <!-- MCP 服务（点条目就地展开编辑） ------------------------------------------ -->
+    <SettingSection
+      setting-id="ai.mcp.list"
+      :title="t('settingsV2.ai.mcp.listSection')"
+      :subtitle="t('settingsV2.ai.mcp.listHint')"
+    >
+      <template #actions>
+        <span class="ai-meta-text">
+          {{ t('settingsV2.ai.mcp.countLabel', { count: draft.mcpServers.length }) }}
+        </span>
+      </template>
 
-        <div class="ai-list">
-          <div
-            v-for="server in draft.mcpServers"
-            :key="server.id"
-            class="ai-list-item"
-            :class="{ 'is-active': server.id === activeServer?.id, 'is-disabled': server.enabled === false }"
-            role="button"
-            tabindex="0"
-            @click="activeId = server.id"
-            @keydown.enter="activeId = server.id"
-            @keydown.space.prevent="activeId = server.id"
-          >
+      <!-- 空列表态：给明确的新建 / 粘贴导入 CTA -->
+      <div v-if="draft.mcpServers.length === 0" class="ai-empty-block">
+        <p class="ai-empty-text">{{ t('settingsV2.ai.mcp.empty') }}</p>
+        <div class="ai-empty-actions">
+          <button class="ai-btn" type="button" @click="addServer">
+            {{ t('settingsV2.ai.mcp.add') }}
+          </button>
+          <button class="ai-btn" type="button" @click="openImport">
+            {{ t('settingsV2.ai.mcp.importOpen') }}
+          </button>
+        </div>
+      </div>
+
+      <div v-else class="ai-list">
+        <SettingAccordionItem
+          v-for="server in draft.mcpServers"
+          :key="server.id"
+          :expanded="expandedId === server.id"
+          :active="expandedId === server.id"
+          :muted="server.enabled === false"
+          @toggle="toggleServerRow(server)"
+        >
+          <template #summary>
             <span class="ai-list-main">
               <span class="ai-list-title">{{ server.name.trim() || server.id }}</span>
-              <span class="ai-list-sub">{{ server.command.trim() || t('settingsV2.ai.mcp.commandEmpty') }}</span>
+              <span class="ai-list-sub">
+                {{ transportLabel(server) }} ·
+                {{ server.command.trim() || t('settingsV2.ai.mcp.commandEmpty') }}
+              </span>
+            </span>
+            <span v-if="server.enabled === false" class="ai-badge-muted">
+              {{ t('settingsV2.ai.mcp.summaryDisabled') }}
             </span>
             <SettingStatusPill
               v-if="probeOf(server.id).status === 'probing'"
@@ -82,38 +98,18 @@
               @click.stop
               @update:model-value="(value) => toggleServer(server, value)"
             />
-          </div>
-          <p v-if="draft.mcpServers.length === 0" class="ai-empty">
-            {{ t('settingsV2.ai.mcp.empty') }}
-          </p>
-        </div>
+          </template>
 
-        <SettingRow
-          setting-id="ai.mcp.import"
-          :label="t('settingsV2.ai.mcp.import')"
-          :description="t('settingsV2.ai.mcp.importHint')"
-        >
-          <button class="ai-btn ai-btn-sm" type="button" @click="openImport">
-            {{ t('settingsV2.ai.mcp.importOpen') }}
-          </button>
-        </SettingRow>
-      </SettingSection>
-
-      <!-- 右：单服务详情 ------------------------------------------------------ -->
-      <SettingSection
-        :title="t('settingsV2.ai.mcp.detailSection')"
-        :subtitle="t('settingsV2.ai.mcp.detailHint')"
-      >
-        <div v-if="!activeServer" class="ai-empty">{{ t('settingsV2.ai.mcp.detailEmpty') }}</div>
-        <template v-else>
+          <!-- 就地展开：原右列全部字段，一个不少 -->
           <SettingRow
             setting-id="ai.mcp.name"
             :label="t('settingsV2.ai.mcp.name')"
             :description="t('settingsV2.ai.mcp.nameHint')"
             vertical
+            :max-control-width="420"
           >
             <input
-              v-model="activeServer.name"
+              v-model="server.name"
               class="ai-input"
               type="text"
               :placeholder="t('settingsV2.ai.mcp.namePlaceholder')"
@@ -124,11 +120,12 @@
             setting-id="ai.mcp.enabled"
             :label="t('settingsV2.ai.mcp.enabled')"
             :description="t('settingsV2.ai.mcp.enabledHint')"
+            hug
           >
             <SettingSwitch
-              :model-value="activeServer.enabled !== false"
+              :model-value="server.enabled !== false"
               :aria-label="t('settingsV2.ai.mcp.enabled')"
-              @update:model-value="(value) => toggleServer(activeServer, value)"
+              @update:model-value="(value) => toggleServer(server, value)"
             />
           </SettingRow>
 
@@ -139,7 +136,7 @@
             vertical
           >
             <input
-              v-model="activeServer.command"
+              v-model="server.command"
               class="ai-input ai-mono"
               type="text"
               spellcheck="false"
@@ -154,7 +151,7 @@
             vertical
           >
             <textarea
-              v-model="activeServer.argsText"
+              v-model="server.argsText"
               class="ai-input ai-textarea ai-textarea-sm"
               rows="3"
               spellcheck="false"
@@ -169,7 +166,7 @@
             vertical
           >
             <textarea
-              v-model="activeServer.envText"
+              v-model="server.envText"
               class="ai-input ai-textarea ai-textarea-sm"
               rows="3"
               spellcheck="false"
@@ -181,6 +178,7 @@
             setting-id="ai.mcp.cwd"
             :label="t('settingsV2.ai.mcp.cwd')"
             :description="t('settingsV2.ai.mcp.cwdHint')"
+            hug
           >
             <code class="ai-path">{{ t('settingsV2.ai.mcp.cwdValue') }}</code>
           </SettingRow>
@@ -194,19 +192,19 @@
             <div class="ai-probe">
               <div class="ai-probe-head">
                 <SettingStatusPill
-                  v-if="activeProbe.status === 'probing'"
+                  v-if="probeOf(server.id).status === 'probing'"
                   status="connecting"
                   :label="t('settingsV2.ai.mcp.statusRunning')"
                   size="sm"
                 />
                 <SettingStatusPill
-                  v-else-if="activeProbe.status === 'ok'"
+                  v-else-if="probeOf(server.id).status === 'ok'"
                   status="online"
-                  :label="t('settingsV2.ai.mcp.probeOk', { count: activeProbe.result?.toolCount ?? 0 })"
+                  :label="t('settingsV2.ai.mcp.probeOk', { count: probeOf(server.id).result?.toolCount ?? 0 })"
                   size="sm"
                 />
                 <SettingStatusPill
-                  v-else-if="activeProbe.status === 'error'"
+                  v-else-if="probeOf(server.id).status === 'error'"
                   status="error"
                   :label="t('settingsV2.ai.mcp.statusError')"
                   size="sm"
@@ -217,32 +215,32 @@
                   :label="t('settingsV2.ai.mcp.statusUnknown')"
                   size="sm"
                 />
-                <span v-if="activeProbe.result?.durationMs !== undefined" class="ai-meta-text">
-                  {{ t('settingsV2.ai.mcp.probeDuration', { ms: activeProbe.result.durationMs }) }}
+                <span v-if="probeDurationOf(server.id) !== undefined" class="ai-meta-text">
+                  {{ t('settingsV2.ai.mcp.probeDuration', { ms: probeDurationOf(server.id) }) }}
                 </span>
                 <button
                   class="ai-btn ai-btn-sm"
                   type="button"
-                  :disabled="activeProbe.status === 'probing' || !activeServer.command.trim()"
-                  @click="probe(activeServer)"
+                  :disabled="probeOf(server.id).status === 'probing' || !server.command.trim()"
+                  @click="probe(server)"
                 >
-                  {{ activeProbe.status === 'probing' ? t('settingsV2.ai.mcp.probing') : t('settingsV2.ai.mcp.probeRun') }}
+                  {{ probeOf(server.id).status === 'probing' ? t('settingsV2.ai.mcp.probing') : t('settingsV2.ai.mcp.probeRun') }}
                 </button>
               </div>
 
-              <div v-if="activeProbe.result?.error" class="ai-error">
-                {{ t('settingsV2.ai.mcp.probeFailed', { error: activeProbe.result.error }) }}
+              <div v-if="probeErrorOf(server.id)" class="ai-error">
+                {{ t('settingsV2.ai.mcp.probeFailed', { error: probeErrorOf(server.id) }) }}
               </div>
 
-              <div v-if="activeTools.length > 0" class="ai-tools">
+              <div v-if="toolsOf(server.id).length > 0" class="ai-tools">
                 <span class="ai-hint">
-                  {{ t('settingsV2.ai.mcp.probeTools', { count: activeTools.length }) }}
+                  {{ t('settingsV2.ai.mcp.probeTools', { count: toolsOf(server.id).length }) }}
                 </span>
                 <div class="ai-chips">
-                  <code v-for="name in activeTools" :key="name" class="ai-tag">{{ name }}</code>
+                  <code v-for="name in toolsOf(server.id)" :key="name" class="ai-tag">{{ name }}</code>
                 </div>
-                <span v-if="activeToolTotal > activeTools.length" class="ai-hint">
-                  {{ t('settingsV2.ai.mcp.probeToolsTruncated', { count: activeTools.length }) }}
+                <span v-if="toolTotalOf(server.id) > toolsOf(server.id).length" class="ai-hint">
+                  {{ t('settingsV2.ai.mcp.probeToolsTruncated', { count: toolsOf(server.id).length }) }}
                 </span>
               </div>
             </div>
@@ -252,19 +250,31 @@
             setting-id="ai.mcp.removeServer"
             :label="t('settingsV2.ai.mcp.removeServer')"
             :description="t('settingsV2.ai.mcp.removeHint')"
+            hug
           >
             <button
               class="ai-btn ai-btn-sm"
-              :class="pendingRemoveId === activeServer.id ? 'ai-btn-danger-solid' : 'ai-btn-danger'"
+              :class="pendingRemoveId === server.id ? 'ai-btn-danger-solid' : 'ai-btn-danger'"
               type="button"
-              @click="removeServer(activeServer)"
+              @click="removeServer(server)"
             >
-              {{ pendingRemoveId === activeServer.id ? t('settingsV2.ai.mcp.removeConfirm') : t('common.remove') }}
+              {{ pendingRemoveId === server.id ? t('settingsV2.ai.mcp.removeConfirm') : t('common.remove') }}
             </button>
           </SettingRow>
-        </template>
-      </SettingSection>
-    </div>
+        </SettingAccordionItem>
+      </div>
+
+      <SettingRow
+        setting-id="ai.mcp.import"
+        :label="t('settingsV2.ai.mcp.import')"
+        :description="t('settingsV2.ai.mcp.importHint')"
+        hug
+      >
+        <button class="ai-btn ai-btn-sm" type="button" @click="openImport">
+          {{ t('settingsV2.ai.mcp.importOpen') }}
+        </button>
+      </SettingRow>
+    </SettingSection>
 
     <SettingDirtyBar
       :visible="dirty"
@@ -323,6 +333,7 @@ import SettingRow from '../ui/SettingRow.vue'
 import SettingSwitch from '../ui/SettingSwitch.vue'
 import SettingStatusPill from '../ui/SettingStatusPill.vue'
 import SettingDirtyBar from '../ui/SettingDirtyBar.vue'
+import SettingAccordionItem from '../ui/SettingAccordionItem.vue'
 import Icon from '../../ui/Icon.vue'
 
 /** 草稿行：持久化配置 + textarea 友好的文本形态。 */
@@ -350,6 +361,13 @@ const saving = ref(false)
 const saved = ref(false)
 const errorMsg = ref('')
 const activeId = ref('')
+/**
+ * 就地展开的服务 id：`null` = 还没初始化，`''` = 用户主动全部收起。
+ *
+ * 单列 + accordion 后右侧详情面板不存在了，点哪一条就在它正下方展开编辑区，
+ * 同一时刻只展开一个；`activeId` 仍是当前条目的真源（探测 / 导入后自动跟随）。
+ */
+const expandedId = ref<string | null>(null)
 const pendingRemoveId = ref<string | null>(null)
 const probes = ref<Record<string, ProbeState>>({})
 
@@ -436,14 +454,46 @@ const dirty = computed(
   () => signatureOf(toConfig(draft.value.mcpServers)) !== savedSignature.value
 )
 
-const activeServer = computed<McpServerDraft | undefined>(() => {
+/** 当前条目 id（摘要 / 探测都按 id 取，避免依赖「右侧详情」的选中态）。 */
+const activeServerId = computed(() => {
   const servers = draft.value.mcpServers
-  return servers.find((server) => server.id === activeId.value) ?? servers[0]
+  return servers.some((server) => server.id === activeId.value)
+    ? activeId.value
+    : (servers[0]?.id ?? '')
 })
 
-const activeProbe = computed<ProbeState>(() => probeOf(activeServer.value?.id ?? ''))
-const activeTools = computed(() => activeProbe.value.result?.tools ?? [])
-const activeToolTotal = computed(() => activeProbe.value.result?.toolCount ?? 0)
+/** 展开区里按 id 取探测结果（同时展开多条时互不干扰）。 */
+function toolsOf(id: string): string[] {
+  return probeOf(id).result?.tools ?? []
+}
+
+function toolTotalOf(id: string): number {
+  return probeOf(id).result?.toolCount ?? 0
+}
+
+function probeDurationOf(id: string): number | undefined {
+  return probeOf(id).result?.durationMs
+}
+
+function probeErrorOf(id: string): string | undefined {
+  return probeOf(id).result?.error
+}
+
+/** 摘要行的传输类型：当前配置模型只支持 stdio（远程 url / sse 在导入时被跳过）。 */
+function transportLabel(server: McpServerDraft): string {
+  return server.command.trim() ? 'stdio' : t('settingsV2.ai.mcp.commandEmpty')
+}
+
+/** 点条目：展开并设为当前项；再点一次收起（同一时刻只展开一个）。 */
+function toggleServerRow(server: McpServerDraft): void {
+  if (expandedId.value === server.id) {
+    expandedId.value = ''
+    return
+  }
+  expandedId.value = server.id
+  activeId.value = server.id
+  pendingRemoveId.value = null
+}
 
 const importPlaceholder = computed(() =>
   [
@@ -496,6 +546,14 @@ function seedFromConfig(): void {
   savedSignature.value = signatureOf(toConfig(draft.value.mcpServers))
   if (!draft.value.mcpServers.some((server) => server.id === activeId.value)) {
     activeId.value = draft.value.mcpServers[0]?.id ?? ''
+  }
+  // 首次初始化时默认展开当前项；展开项被删掉时回落到当前项；用户主动收起（''）不覆盖。
+  const expanded = expandedId.value
+  if (
+    expanded === null ||
+    (expanded !== '' && !draft.value.mcpServers.some((server) => server.id === expanded))
+  ) {
+    expandedId.value = activeId.value
   }
 }
 
@@ -559,6 +617,8 @@ function addServer(): void {
     envText: ''
   })
   activeId.value = id
+  // 新建后自动展开（旧布局靠右侧详情面板展示新条目）。
+  expandedId.value = id
 }
 
 function toggleServer(server: McpServerDraft | undefined, value: boolean): void {
@@ -586,6 +646,7 @@ function removeServer(server: McpServerDraft): void {
   draft.value.mcpServers = draft.value.mcpServers.filter((item) => item.id !== server.id)
   const next = draft.value.mcpServers[Math.min(Math.max(index, 0), Math.max(0, draft.value.mcpServers.length - 1))]
   activeId.value = next?.id ?? ''
+  expandedId.value = activeId.value
   void persist(true)
 }
 
@@ -724,6 +785,7 @@ function runImport(): void {
         .join('\n')
     })
     activeId.value = id
+    expandedId.value = id
   }
 
   const imported = t('settingsV2.ai.mcp.importSuccess', { count: parsed.servers.length })
@@ -753,6 +815,30 @@ watch(
   { deep: true }
 )
 
+/* ------------------------- 深链高亮（搜索面板跳转） ---------------------- */
+
+/** 只存在于展开区里的锚点：命中时先展开当前条目。 */
+const BODY_ANCHORS = new Set([
+  'ai.mcp.name',
+  'ai.mcp.enabled',
+  'ai.mcp.command',
+  'ai.mcp.args',
+  'ai.mcp.env',
+  'ai.mcp.cwd',
+  'ai.mcp.probe',
+  'ai.mcp.removeServer'
+])
+
+// `flush: 'sync'` + `immediate`：必须早于 `useSettingHighlight` 的 scrollIntoView。
+watch(
+  () => uiStore.settingsHighlightId,
+  (id) => {
+    if (!id || !BODY_ANCHORS.has(id)) return
+    if (!expandedId.value) expandedId.value = activeServerId.value
+  },
+  { flush: 'sync', immediate: true }
+)
+
 onBeforeUnmount(() => {
   if (savedTimer) {
     clearTimeout(savedTimer)
@@ -770,19 +856,6 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.ai-md {
-  display: grid;
-  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
-  gap: 20px;
-  align-items: start;
-}
-
-@media (max-width: 980px) {
-  .ai-md {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
 .ai-input {
   width: 100%;
   min-width: 0;
@@ -886,40 +959,6 @@ onBeforeUnmount(() => {
   flex-direction: column;
 }
 
-.ai-list-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-  padding: 9px 14px;
-  border-bottom: 1px solid var(--border-subtle);
-  text-align: left;
-  cursor: pointer;
-  transition: background var(--transition-fast) ease;
-}
-
-.ai-list-item:last-child {
-  border-bottom: none;
-}
-
-.ai-list-item:hover {
-  background: var(--bg-hover);
-}
-
-.ai-list-item.is-active {
-  background: var(--accent-soft);
-  box-shadow: inset 2px 0 0 var(--accent);
-}
-
-.ai-list-item.is-disabled .ai-list-main {
-  opacity: 0.55;
-}
-
-.ai-list-item:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
-
 .ai-list-main {
   display: flex;
   flex-direction: column;
@@ -997,11 +1036,40 @@ onBeforeUnmount(() => {
   color: var(--text-faint);
 }
 
-.ai-empty {
-  padding: 18px 14px;
-  font-size: var(--text-xs);
-  color: var(--text-faint);
+/* 空列表态：给明确的新建 / 粘贴导入 CTA */
+.ai-empty-block {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 26px 16px;
   text-align: center;
+}
+
+.ai-empty-text {
+  max-width: 380px;
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  color: var(--text-faint);
+}
+
+.ai-empty-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+/* 摘要行的「已停用」轻量标签 */
+.ai-badge-muted {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-tertiary);
+  color: var(--text-faint);
+  font-size: var(--text-3xs);
+  font-weight: 600;
 }
 
 .ai-error {

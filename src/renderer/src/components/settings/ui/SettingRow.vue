@@ -4,6 +4,7 @@
     class="sr-row"
     :class="{
       'sr-vertical': vertical,
+      'sr-hug': hug && !vertical,
       'sr-highlight': isHighlighted,
       'sr-modified': modified,
       'sr-disabled': disabled
@@ -31,7 +32,7 @@
       </div>
     </div>
 
-    <div class="sr-control">
+    <div class="sr-control" :class="{ 'sr-control-capped': capped }" :style="controlStyle">
       <slot />
     </div>
   </div>
@@ -54,13 +55,30 @@ const props = withDefaults(
     modified?: boolean
     resettable?: boolean
     disabled?: boolean
+    /**
+     * 短控件行用：控件紧跟文案（`justify-content: flex-start`），不再被
+     * `space-between` 甩到行尾，避免在宽行里留出几百 px 的纯背景空档。
+     * 长内容控件（textarea / 密钥输入）不要开。
+     */
+    hug?: boolean
+    /**
+     * 控件区最大宽度（px 数字或任意 CSS 长度），收敛行内死空档。
+     *
+     * 除了把 `.sr-control` 的 `max-width` 收住，还会取消竖向行交叉轴的
+     * `stretch`：否则 `inline-flex` 的分段控件（如「授权方式」）会被拉到整个
+     * 限制宽度，行尾依旧留一截纯背景。`width: 100%` 的输入框不受影响，
+     * 只是上限变成这个值。
+     */
+    maxControlWidth?: number | string
   }>(),
   {
     vertical: false,
     highlight: false,
     modified: false,
     resettable: false,
-    disabled: false
+    disabled: false,
+    hug: false,
+    maxControlWidth: undefined
   }
 )
 
@@ -71,6 +89,17 @@ const { t } = useI18n()
 const { el: rowEl, isHighlighted: storeHighlight } = useSettingHighlight(() => props.settingId)
 
 const isHighlighted = computed(() => props.highlight || storeHighlight.value)
+
+const capped = computed(() => {
+  const width = props.maxControlWidth
+  return width !== undefined && width !== null && width !== ''
+})
+
+const controlStyle = computed(() => {
+  const width = props.maxControlWidth
+  if (!capped.value) return undefined
+  return { maxWidth: typeof width === 'number' ? `${width}px` : width }
+})
 </script>
 
 <style scoped>
@@ -93,6 +122,15 @@ const isHighlighted = computed(() => props.highlight || storeHighlight.value)
   flex-direction: column;
   align-items: stretch;
   gap: 12px;
+}
+
+/* 短控件行：控件紧跟文案，行尾不再被 space-between 撑出大片空档 */
+.sr-hug {
+  justify-content: flex-start;
+}
+
+.sr-hug .sr-info {
+  flex: 0 1 auto;
 }
 
 .sr-disabled {
@@ -182,6 +220,16 @@ const isHighlighted = computed(() => props.highlight || storeHighlight.value)
   width: 100%;
   flex-direction: column;
   align-items: stretch;
+}
+
+/*
+ * 设了 maxControlWidth 的行：竖向控件的交叉轴不再 stretch。
+ * 否则 `inline-flex` 的分段控件 / 按钮会被拉伸到整个 max-width，
+ * 行内依旧留一截纯背景空档（例如「授权方式」三个选项被拉到 678px）。
+ * 而 `width: 100%` 的输入框仍然是 100%，只是上限收到 maxControlWidth。
+ */
+.sr-vertical .sr-control.sr-control-capped {
+  align-items: flex-start;
 }
 
 .sr-highlight {
