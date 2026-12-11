@@ -1,0 +1,529 @@
+#!/usr/bin/env node
+/**
+ * Mir 工作区「标签编号 #N → webContents」自测（防回归闸）。
+ *
+ * 锁死四个已经出现过（或差点发布出去）的严重缺陷：
+ *
+ *   B1  编号语义不得回退裸 wcId
+ *       旧实现 `fromNumber()` 在「编号查不到 / 曾登记但 wc 已销毁」时会
+ *       `webContents.fromId(n)` 回退，于是 `#1` 能静默命中任意存活 webContents
+ *       （实测：wc#1 = MIR 主窗口 renderer）。后果是模型传入一个数字就能在主 UI
+ *       上下文里 eval JS，而那里 `electronAPI.ptyCreate/ptyWrite` 是暴露的
+ *       —— 一条无提示 RCE 链。本闸要求：编号查不到必须抛错，且**不命中任何 wcId**。
+ *
+ *   H1  旧 `targetId: N` 与 `#N` 必须各走各的语义
+ *       旧实现把 `targetId` 也交给「编号优先」的解析器，于是旧脚本传 `targetId: 3`
+ *       实际打到 `#3` 标签（外测已实测）。本闸要求 bridge 层就区分
+ *       `{kind:'no'}` / `{kind:'id'}`，并验证两者在编号冲突时不串。
+ *
+ *   H2  按需 attach 范围过宽
+ *       自动造 state 时不校验 `wc.getType()`、`kind` 硬编码 `'webview'`，导致主窗口 /
+ *       插件授权窗 / 未登记的裸 wcId 都能被 attach。本闸要求只允许「已受控目标」或
+ *       「已登记的 <webview>」，其余必须报错且**一次 attach / eval 都不许发生**。
+ *
+ *   M2  登记通道加固
+ *       同一编号被顶替 / 同一 wc 换编号时旧映射必须清干净（陈旧的 tabId / 编号）；
+ *       webContents 销毁时映射要自动回收（`unregisterByWebContentsId` 真被调到）。
+ *
+ *   M1  编号补齐必须幂等
+ *       `backfillTabNumbers()` 原先被一次性 flag（`tabNoBackfilled`）挡住，工作区存档
+ *       恢复（tabGroups 整体替换）后老标签永远没有编号。本闸要求「每次启动/每次恢复
+ *       都扫一遍、按已有序号取最大值推导」，并且 flag 存在与否都不影响补齐。
+ *
+ * 做法：esbuild 把 `src/main/assistant/tabTargets.ts + browserInspector.ts`（core）
+ * 和 `bridge.ts`（仅取参数解析与 schema）分别打包成 CJS，`electron` 用本脚本内联的
+ * 假实现替换（假 webContents 带 id/类型/DOM 与 attach、eval 调用计数），
+ * 然后直接用真实模块跑断言。不起 Electron、不碰任何 userData / 真实窗口。
+ *
+ * 运行：npm run tab-targets:selftest（已接入 npm run selftest）
+ * 退出码：全部通过 0，否则 1。
+ */
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const work = mkdtempSync(join(tmpdir(), 'mir-tab-targets-selftest-'))
+const require = createRequire(import.meta.url)
+
+/* ------------------------------ electron stub ------------------------------ */
+/**
+ * 状态挂在 globalThis 上：esbuild 会把 stub 内联进每个 bundle，若用模块级变量，
+ * 测试脚本与 bundle 各自持有一份副本。globalThis 是两边唯一的共享点。
+ */
+const stubPath = join(work, 'stub-electron.cjs')
+writeFileSync(
+  stubPath,
+  `const { mkdtempSync } = require('node:fs')
+const { tmpdir } = require('node:os')
+const { join } = require('node:path')
+
+const G = (globalThis.__MIR_EL_STUB = globalThis.__MIR_EL_STUB || {
+  contents: new Map(),
+  stats: { fromIdArgs: [], evaluateCalls: 0, attachCalls: 0 },
+  nextId: 5000
+})
+
+function listenersOf(wc, event) {
+  let arr = wc.__listeners.get(event)
+  if (!arr) { arr = []; wc.__listeners.set(event, arr) }
+  return arr
+}
+
+function makeWc(opts) {
+  opts = opts || {}
+  const id = typeof opts.id === 'number' ? opts.id : G.nextId++
+  const wc = {
+    id,
+    __type: opts.type || 'webview',
+    __dom: opts.dom || '',
+    __destroyed: false,
+    __attached: false,
+    __attachCalls: 0,
+    __commands: [],
+    __listeners: new Map(),
+    isDestroyed() { return this.__destroyed },
+    getType() { return this.__type },
+    getURL() { return opts.url || 'about:blank' },
+    getTitle() { return opts.title || 'stub' },
+    isLoading() { return false },
+    setUserAgent() {},
+    invalidate() {},
+    on(event, fn) { listenersOf(this, event).push(fn); return this },
+    once(event, fn) { listenersOf(this, event).push(fn); return this },
+    removeListener(event, fn) {
+      const arr = this.__listeners.get(event)
+      if (arr) {
+        const i = arr.indexOf(fn)
+        if (i >= 0) arr.splice(i, 1)
+      }
+      return this
+    },
+    emit(event) {
+      const arr = this.__listeners.get(event) || []
+      for (const fn of [...arr]) fn()
+      return this
+    },
+    destroy() {
+      this.__destroyed = true
+      this.emit('destroyed')
+    },
+    capturePage: async () => ({ toPNG: () => Buffer.from('png'), getSize: () => ({ width: 1, height: 1 }) }),
+    debugger: {
+      isAttached() { return wc.__attached },
+      attach() { wc.__attached = true; wc.__attachCalls++; G.stats.attachCalls++ },
+      detach() { wc.__attached = false },
+      on(event, fn) { listenersOf(wc, 'debugger:' + event).push(fn) },
+      once(event, fn) { listenersOf(wc, 'debugger:' + event).push(fn) },
+      async sendCommand(method, params) {
+        wc.__commands.push({ method, params })
+        if (method === 'Runtime.evaluate') {
+          G.stats.evaluateCalls++
+          return { result: { value: { wcId: wc.id, dom: wc.__dom } } }
+        }
+        if (method === 'Network.getCookies') return { cookies: [] }
+        return {}
+      }
+    }
+  }
+  G.contents.set(id, wc)
+  return wc
+}
+
+function resetStub() {
+  G.contents.clear()
+  G.stats.fromIdArgs.length = 0
+  G.stats.evaluateCalls = 0
+  G.stats.attachCalls = 0
+}
+
+const webContents = {
+  fromId: (id) => { G.stats.fromIdArgs.push(id); return G.contents.get(id) },
+  getAllWebContents: () => [...G.contents.values()].filter((w) => !w.__destroyed)
+}
+
+const { mkdtempSync: _mk } = require('node:fs')
+const userData = _mk(join(tmpdir(), 'mir-tab-selftest-stub-'))
+const noop = () => {}
+const app = {
+  getName: () => 'mir-selftest',
+  getVersion: () => '0.0.0-selftest',
+  getAppPath: () => process.cwd(),
+  getPath: (n) => (n === 'userData' ? userData : join(userData, n)),
+  isDefaultProtocolClient: () => false,
+  setAsDefaultProtocolClient: () => true,
+  on: noop,
+  whenReady: () => Promise.resolve()
+}
+
+class BrowserWindow {
+  static getFocusedWindow() { return null }
+  static getAllWindows() { return [] }
+  constructor() { throw new Error('selftest stub: 本自测不创建真实 BrowserWindow') }
+}
+
+module.exports = {
+  app,
+  BrowserWindow,
+  webContents,
+  clipboard: { readText: () => '', writeText: noop },
+  ipcMain: { handle: noop, on: noop, removeHandler: noop },
+  ipcRenderer: { on: noop, sendSync: () => ({}), invoke: async () => ({}) },
+  shell: { openPath: async () => '', showItemInFolder: noop },
+  protocol: { handle: noop, registerSchemesAsPrivileged: noop },
+  dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) },
+  screen: { getPrimaryDisplay: () => ({ workAreaSize: { width: 1, height: 1 } }) },
+  net: { fetch: async () => ({ ok: false, status: 0, json: async () => ({}) }) },
+  Notification: class { constructor() {} show() {} on() {} static isSupported() { return false } },
+  session: {
+    defaultSession: { webRequest: { onBeforeRequest: noop } },
+    fromPartition: () => ({ webRequest: { onBeforeRequest: noop }, cookies: { get: async () => [] } })
+  },
+  Menu: { setApplicationMenu: noop, buildFromTemplate: () => ({ popup: noop }) },
+  nativeImage: { createFromPath: () => ({ isEmpty: () => true }) },
+  powerMonitor: { on: noop },
+  globalShortcut: { register: () => true, unregisterAll: noop },
+  __stub: { G, makeWc, resetStub }
+}
+`
+)
+
+/* ------------------------------ 打包 --------------------------------------- */
+const coreEntry = join(work, 'core-entry.ts')
+writeFileSync(
+  coreEntry,
+  `export * from ${JSON.stringify(join(root, 'src/main/assistant/tabTargets.ts'))}
+export * from ${JSON.stringify(join(root, 'src/main/assistant/browserInspector.ts'))}
+`
+)
+const bridgeEntry = join(work, 'bridge-entry.ts')
+writeFileSync(
+  bridgeEntry,
+  `export { targetRefFromArgs, TAB_TARGET_SCHEMA } from ${JSON.stringify(join(root, 'src/main/assistant/bridge.ts'))}
+`
+)
+
+function bundle(entry, outfile, extraArgs = []) {
+  execFileSync(
+    join(root, 'node_modules/.bin/esbuild'),
+    [
+      entry,
+      '--bundle',
+      '--format=cjs',
+      '--platform=node',
+      '--target=node20',
+      `--alias:electron=${stubPath}`,
+      ...extraArgs,
+      `--outfile=${outfile}`,
+      '--log-level=warning'
+    ],
+    { stdio: 'inherit' }
+  )
+}
+// M1 需要一个真实的 pinia store 才能验证 backfill：把渲染层 store 直接打包进来。
+// 'pinia' 由入口再导出（绝对路径），保证测试与 bundle 用的是同一个 pinia 实例。
+const repoRequire = createRequire(join(root, 'package.json'))
+const piniaPath = repoRequire.resolve('pinia')
+const storeEntry = join(work, 'store-entry.ts')
+writeFileSync(
+  storeEntry,
+  `export * from ${JSON.stringify(join(root, 'src/renderer/src/stores/tabs.ts'))}
+export { setActivePinia, createPinia } from ${JSON.stringify(piniaPath)}
+`
+)
+const corePath = join(work, 'core.cjs')
+const bridgePath = join(work, 'bridge.cjs')
+const storePath = join(work, 'store.cjs')
+bundle(coreEntry, corePath)
+bundle(bridgeEntry, bridgePath)
+// --alias:pinia 强制把「入口再导出的 pinia」和 tabs.ts 里 import 的 'pinia' 指向同一个
+// 文件：否则 esbuild 会按各自目录解析出两份 pinia，setActivePinia 对 bundle 内的副本无效。
+bundle(storeEntry, storePath, [`--alias:pinia=${piniaPath}`])
+
+const core = require(corePath)
+const bridgeMod = require(bridgePath)
+const stub = require(stubPath).__stub
+const G = stub.G
+
+/* ------------------------------ 断言框架 ----------------------------------- */
+let pass = 0
+let fail = 0
+const failures = []
+function check(name, cond, detail) {
+  if (cond) {
+    pass++
+    console.log(`PASS  ${name}`)
+  } else {
+    fail++
+    failures.push(name)
+    console.log(`FAIL  ${name}${detail !== undefined ? `\n      ${detail}` : ''}`)
+  }
+}
+async function throwsWith(fn) {
+  try {
+    await fn()
+    return { threw: false, message: '' }
+  } catch (err) {
+    return { threw: true, message: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+/* ------------------------------ 固定 id 的假目标 --------------------------- */
+const MAIN = 1 // MIR 主窗口 renderer（type='window'）
+const BANK = 902 // 用户真实打开的银行页（webview）
+const OTHER = 903 // 另一个未登记的 webview
+const SHADOW = 904 // 与某编号冲突的另一个 webview
+
+function setupTargets() {
+  stub.resetStub()
+  core.__clearTabTargetsForTest()
+  return {
+    main: stub.makeWc({ id: MAIN, type: 'window', dom: 'MIR 主窗口 renderer（electronAPI.ptyWrite 可用）', title: 'MIR' }),
+    bank: stub.makeWc({ id: BANK, type: 'webview', dom: '银行页 DOM', title: '银行' }),
+    other: stub.makeWc({ id: OTHER, type: 'webview', dom: '另一个标签 DOM', title: '其它' }),
+    shadow: stub.makeWc({ id: SHADOW, type: 'webview', dom: '影子标签 DOM', title: '影子' })
+  }
+}
+
+console.log('================ B1. 编号语义不得回退裸 wcId ================')
+{
+  const t = setupTargets()
+  check('B1-0 登记 #1 → 银行页 webview', core.registerTabTarget({ no: 1, webContentsId: BANK, tabId: 'tab-bank' }).ok === true)
+  check('B1-1 `#1` 命中银行页', core.resolveTabTargetSpec({ kind: 'no', no: 1 }) === BANK)
+
+  // 标签关闭 → 只注销映射，编号不回收
+  core.unregisterTabTarget(1)
+  G.stats.evaluateCalls = 0
+  G.stats.fromIdArgs.length = 0
+  const r1 = await throwsWith(() => core.evalTargetJs('document.body.innerText', undefined, { kind: 'no', no: 1 }))
+  check('B1-2 关闭后引用 `#1` 必须报错', r1.threw && /未找到编号 #1/.test(r1.message), r1.message)
+  check('B1-3 关闭后引用 `#1` 不得命中任何 webContents（尤其主窗口）', G.stats.evaluateCalls === 0 && t.main.__attachCalls === 0 && !G.stats.fromIdArgs.includes(MAIN), `evaluateCalls=${G.stats.evaluateCalls} attachCalls(main)=${t.main.__attachCalls} fromId=${JSON.stringify(G.stats.fromIdArgs)}`)
+  check('B1-4 错误信息不含内部 webContentsId', !r1.message.includes(String(BANK)) && !r1.message.includes('webContents'), r1.message)
+
+  // 未登记但存在同号 wc（#7 从未登记，wc#7 存活）
+  const ghost = stub.makeWc({ id: 7, type: 'webview', dom: '裸 wcId 7 的 DOM', title: 'ghost' })
+  G.stats.evaluateCalls = 0
+  const r2 = await throwsWith(() => core.evalTargetJs('1', undefined, { kind: 'no', no: 7 }))
+  check('B1-5 未登记编号 `#7`（wc#7 存活）必须报错', r2.threw && /未找到编号 #7/.test(r2.message), r2.message)
+  check('B1-6 未登记编号不得静默命中裸 wcId 7', G.stats.evaluateCalls === 0 && ghost.__attachCalls === 0 && ghost.__commands.length === 0, `evaluateCalls=${G.stats.evaluateCalls} cmds=${ghost.__commands.length}`)
+
+  // 曾登记但 webContents 已被销毁
+  core.registerTabTarget({ no: 2, webContentsId: OTHER, tabId: 'tab-other' })
+  stub.G.contents.get(OTHER).destroy()
+  G.stats.evaluateCalls = 0
+  const r3 = await throwsWith(() => core.resolveTabTargetSpec({ kind: 'no', no: 2 }))
+  check('B1-7 曾登记但 wc 已销毁 → 报错（不 fallback 到 fromId(2)）', r3.threw && /未找到编号 #2/.test(r3.message), r3.message)
+  check('B1-8 销毁后登记表已清理', core.listTabTargets().every((rec) => rec.no !== 2))
+
+  // 反例：旧实现（HEAD 版 fromNumber）在同样输入下会打到主窗口
+  const legacyFromNumber = (n, table) => {
+    const mapped = table.get(n)
+    if (mapped !== undefined) {
+      const wc = stub.G.contents.get(mapped)
+      if (wc && !wc.isDestroyed()) return mapped
+    }
+    const direct = stub.G.contents.get(n)
+    if (direct && !direct.isDestroyed()) return n
+    throw new Error(`未找到编号 #${n}`)
+  }
+  check('B1-9 反例：旧实现会把 `#1` 解析成主窗口 wcId（说明本组用例确实能捕获该缺陷）', legacyFromNumber(1, new Map()) === MAIN)
+}
+
+console.log('\n================ H1. 旧 targetId 与 #N 各走各的语义 ================')
+{
+  const t = setupTargets()
+  check('H1-0 bridge: target="#2" → {kind:no,no:2}', JSON.stringify(bridgeMod.targetRefFromArgs({ target: '#2' })) === JSON.stringify({ kind: 'no', no: 2 }))
+  check('H1-1 bridge: target="2" → {kind:no,no:2}', JSON.stringify(bridgeMod.targetRefFromArgs({ target: '2' })) === JSON.stringify({ kind: 'no', no: 2 }))
+  check('H1-2 bridge: target=2（数字）仍按编号', JSON.stringify(bridgeMod.targetRefFromArgs({ target: 2 })) === JSON.stringify({ kind: 'no', no: 2 }))
+  check('H1-3 bridge: targetId=2 → {kind:id,id:2}', JSON.stringify(bridgeMod.targetRefFromArgs({ targetId: 2 })) === JSON.stringify({ kind: 'id', id: 2 }))
+  check('H1-4 bridge: 无参数 → undefined', bridgeMod.targetRefFromArgs({}) === undefined)
+  const bad = await throwsWith(() => bridgeMod.targetRefFromArgs({ target: 'abc' }))
+  check('H1-5 bridge: 非法写法报错', bad.threw, bad.message)
+  check('H1-6 工具 schema 的 target 是单一 string 类型（不再用联合 type）', bridgeMod.TAB_TARGET_SCHEMA.type === 'string', String(bridgeMod.TAB_TARGET_SCHEMA.type))
+
+  // 冲突场景：#2 → SHADOW(904)，而裸 wcId 2 是另一个 webview；两种写法不得串
+  core.registerTabTarget({ no: 2, webContentsId: SHADOW, tabId: 'tab-shadow' })
+  const legacyTargetId = 2
+  const legacyWc = stub.makeWc({ id: legacyTargetId, type: 'webview', dom: '旧 targetId=2 指向的页', title: 'legacy' })
+
+  const byNo = await core.evalTargetJs('1', undefined, { kind: 'no', no: 2 })
+  check('H1-7 target="#2" 命中 #2 登记的目标', byNo.targetId === SHADOW, JSON.stringify(byNo))
+
+  // 旧 targetId：目标是裸 wcId，未附着时只允许「报错要求先 attach」，绝不被改道去 #2 标签
+  const rLegacy = await throwsWith(() => core.evalTargetJs('1', undefined, { kind: 'id', id: legacyTargetId }))
+  check('H1-8 旧 targetId=2 未附着时报错（不静默改道命中 #2 标签）', rLegacy.threw && /未附着|attach/i.test(rLegacy.message), rLegacy.message)
+  check('H1-9 旧 targetId=2 未附着时未命中 wc2，也未命中 #2 标签', legacyWc.__commands.length === 0 && byNo.targetId === SHADOW, `legacyCmds=${legacyWc.__commands.length}`)
+
+  // 显式 attach 后旧 targetId 正常命中裸 wcId 2
+  core.attachExistingTarget(undefined, { kind: 'id', id: legacyTargetId })
+  const byId = await core.evalTargetJs('1', undefined, { kind: 'id', id: legacyTargetId })
+  check('H1-10 attach 后旧 targetId=2 命中裸 wcId 2', byId.targetId === legacyTargetId && byId.targetId !== byNo.targetId, JSON.stringify(byId))
+}
+
+console.log('\n================ H2. 按需 attach 范围收敛 ================')
+{
+  const t = setupTargets()
+  // 主窗口 renderer：任何写法都不许附着 / eval
+  G.stats.evaluateCalls = 0
+  const r1 = await throwsWith(() => core.readTargetPage(undefined, { kind: 'id', id: MAIN }))
+  check('H2-1 主窗口 renderer（type=window）按 id 引用必须报错', r1.threw, r1.message)
+  check('H2-2 主窗口未被 attach、未被 eval', t.main.__attachCalls === 0 && t.main.__commands.length === 0 && G.stats.evaluateCalls === 0, `attach=${t.main.__attachCalls} cmds=${t.main.__commands.length}`)
+  const r2 = await throwsWith(() => core.attachExistingTarget(undefined, { kind: 'id', id: MAIN }))
+  check('H2-3 显式 mir_browser_attach 也不许把主窗口拖进来', r2.threw && t.main.__attachCalls === 0, r2.message)
+  check('H2-4 主窗口不出现在 listBrowserTargets', core.listBrowserTargets().every((it) => it.targetId !== MAIN))
+
+  // 未登记的 webview（wcId 存活、type=webview，但渲染侧没登记）
+  const r3 = await throwsWith(() => core.evalTargetJs('1', undefined, { kind: 'id', id: OTHER }))
+  check('H2-5 未登记的 webview 不许静默附着（要求先 attach）', r3.threw && /未附着|attach/i.test(r3.message), r3.message)
+  check('H2-6 未登记 webview 未被 attach', t.other.__attachCalls === 0)
+
+  // 已登记的 webview：允许按需补建，kind 由 wc 类型推导
+  core.registerTabTarget({ no: 1, webContentsId: BANK, tabId: 'tab-bank' })
+  const res = await core.evalTargetJs('1+1', undefined, { kind: 'no', no: 1 })
+  check('H2-7 已登记 webview 可按编号按需附着', res.targetId === BANK && t.bank.__attachCalls === 1, JSON.stringify(res))
+  const listed = core.listBrowserTargets().find((it) => it.targetId === BANK)
+  check('H2-8 listBrowserTargets 的 kind 不是硬编码、attached 正确', listed && listed.kind === 'webview' && listed.attached === true && listed.no === 1, JSON.stringify(listed))
+}
+
+console.log('\n================ M2. 登记通道加固 ================')
+{
+  const t = setupTargets()
+  // 同一编号被顶替（webview 重载 / 标签重建）：旧 wc 的反向映射必须清掉
+  core.registerTabTarget({ no: 5, webContentsId: BANK, tabId: 'tab-A' })
+  core.registerTabTarget({ no: 5, webContentsId: OTHER, tabId: 'tab-B' })
+  check('M2-1 编号被顶替后旧 wc 不再报出旧编号', core.tabNoOfWebContents(BANK) === null, String(core.tabNoOfWebContents(BANK)))
+  check('M2-2 编号被顶替后新 wc 报出新 tabId', core.tabNoOfWebContents(OTHER) === 5 && core.tabIdOfWebContents(OTHER) === 'tab-B', `${core.tabNoOfWebContents(OTHER)}/${core.tabIdOfWebContents(OTHER)}`)
+  check('M2-3 登记表里 #5 只有一个目标', core.listTabTargets().filter((r) => r.no === 5).length === 1 && core.resolveTabTargetSpec({ kind: 'no', no: 5 }) === OTHER)
+
+  // 同一 wc 换编号：旧编号的正向映射与元数据必须清掉
+  core.registerTabTarget({ no: 9, webContentsId: SHADOW, tabId: 'tab-C' })
+  core.registerTabTarget({ no: 10, webContentsId: SHADOW, tabId: 'tab-D' })
+  check('M2-4 同一 wc 换号后旧编号不再可解析', (await throwsWith(() => core.resolveTabTargetSpec({ kind: 'no', no: 9 }))).threw)
+  check('M2-5 同一 wc 换号后新编号可解析且 tabId 更新', core.resolveTabTargetSpec({ kind: 'no', no: 10 }) === SHADOW && core.tabIdOfWebContents(SHADOW) === 'tab-D')
+
+  // webContents 销毁 → 自动注销（unregisterByWebContentsId 真被调到）
+  const doomed = stub.makeWc({ id: 777, type: 'webview', dom: '即将销毁', title: 'doomed' })
+  core.registerTabTarget({ no: 11, webContentsId: 777, tabId: 'tab-doomed' })
+  check('M2-6 登记后 #11 可解析', core.resolveTabTargetSpec({ kind: 'no', no: 11 }) === 777)
+  doomed.destroy()
+  check('M2-7 wc 销毁后映射被自动回收', core.tabNoOfWebContents(777) === null && (await throwsWith(() => core.resolveTabTargetSpec({ kind: 'no', no: 11 }))).threw)
+
+  // 参数校验
+  check('M2-8 缺编号登记不上（面板标签 no=null）', core.registerTabTarget({ no: null, webContentsId: BANK }).ok === false)
+  check('M2-9 非法 wcId 登记不上', core.registerTabTarget({ no: 3, webContentsId: 0 }).ok === false)
+  check('M2-10 非法编号写法报错', (await throwsWith(() => core.parseTabNo('#x'))).threw)
+
+  // sender 校验：只有主窗口 renderer（顶层 window）能登记
+  const mainWc = stub.makeWc({ id: 4242, type: 'window', dom: '主窗口', title: 'MIR' })
+  const guestWc = stub.makeWc({ id: 4243, type: 'webview', dom: '网页', title: 'guest' })
+  check('M2-11 未登记主窗口时一律拒绝（默认拒绝）', core.isTrustedTabRegisterSender(mainWc) === false)
+  core.setMainWindowWebContentsId(mainWc.id)
+  check('M2-12 主窗口 renderer 通过校验', core.isTrustedTabRegisterSender(mainWc) === true)
+  check('M2-13 webview / 其他 renderer 被拒绝', core.isTrustedTabRegisterSender(guestWc) === false && core.isTrustedTabRegisterSender(null) === false && core.isTrustedTabRegisterSender({}) === false)
+  check('M2-14 伪造 id 但类型不是 window 也被拒绝', core.isTrustedTabRegisterSender({ id: mainWc.id, getType: () => 'webview' }) === false)
+  core.setMainWindowWebContentsId(null)
+  check('M2-15 主窗口关闭（id=null）后恢复默认拒绝', core.isTrustedTabRegisterSender(mainWc) === false)
+}
+
+console.log('\n================ M1. 编号补齐幂等（不再依赖一次性 flag） ================')
+{
+  // 极简 electron store 替身 + 空 window（渲染层 store 只在调用时摸 window.electronAPI）
+  const kv = new Map()
+  globalThis.window = {
+    electronAPI: {
+      storeGet: async (key) => (kv.has(key) ? kv.get(key) : null),
+      storeSet: async (key, value) => {
+        kv.set(key, value)
+      }
+    }
+  }
+  const storeMod = require(storePath)
+  storeMod.setActivePinia(storeMod.createPinia())
+  const tabStore = storeMod.useTabStore()
+
+  kv.set('projects', [{ id: 'p1' }])
+  tabStore.paneTrees = { p1: { id: 'leaf-1', type: 'leaf', groupId: 'g1' } }
+  tabStore.tabGroups = {
+    p1: {
+      g1: {
+        id: 'g1',
+        tabs: [
+          { id: 't1', projectId: 'p1', type: 'terminal', title: 'A' },
+          { id: 't2', projectId: 'p1', type: 'browser', title: 'B' }
+        ],
+        activeTabId: 't1'
+      }
+    }
+  }
+  await tabStore.backfillTabNumbers()
+  const first = tabStore.tabGroups.p1.g1.tabs.map((t) => t.tabNo)
+  check('M1-1 无编号的存量标签全部补齐', first.every((n) => typeof n === 'number' && n > 0) && new Set(first).size === 2, JSON.stringify(first))
+  const seqAfterFirst = kv.get('tabNumberSeq')
+
+  await tabStore.backfillTabNumbers()
+  const second = tabStore.tabGroups.p1.g1.tabs.map((t) => t.tabNo)
+  check('M1-2 幂等：二次运行不重发号', JSON.stringify(first) === JSON.stringify(second) && kv.get('tabNumberSeq') === seqAfterFirst, `${JSON.stringify(second)} seq=${kv.get('tabNumberSeq')}`)
+
+  // 工作区存档恢复：tabGroups 整体替换，里面既有没有编号的老标签，也已有较大编号
+  tabStore.tabGroups = {
+    p1: {
+      g1: {
+        id: 'g1',
+        tabs: [
+          { id: 'x1', projectId: 'p1', type: 'terminal', title: 'X1' },
+          { id: 'x2', projectId: 'p1', type: 'terminal', title: 'X2', tabNo: 50 }
+        ],
+        activeTabId: 'x1'
+      }
+    }
+  }
+  await tabStore.backfillTabNumbers()
+  const restored = tabStore.tabGroups.p1.g1.tabs.map((t) => t.tabNo)
+  check('M1-3 存档恢复后缺失编号被补上，已有序号不动且不撞号', restored[1] === 50 && typeof restored[0] === 'number' && restored[0] > 50 && new Set(restored).size === 2, JSON.stringify(restored))
+
+  // flag 存在与否都不影响补齐（旧实现是 `if (done === true) return`）
+  check('M1-4 store 不再写 tabNoBackfilled 标记', !kv.has('tabNoBackfilled'), String(kv.get('tabNoBackfilled')))
+  kv.set('tabNoBackfilled', true)
+  tabStore.tabGroups = {
+    p1: { g1: { id: 'g1', tabs: [{ id: 'y1', projectId: 'p1', type: 'terminal', title: 'Y1' }], activeTabId: 'y1' } }
+  }
+  await tabStore.backfillTabNumbers()
+  const withFlag = tabStore.tabGroups.p1.g1.tabs[0].tabNo
+  check('M1-5 即使 tabNoBackfilled=true 也照常补齐（不再依赖一次性 flag）', typeof withFlag === 'number' && withFlag > 50, String(withFlag))
+}
+
+console.log('\n================ M3. 静态断言：不再有「必然失败」的登记调用 ================')
+{
+  function walk(dir, out = []) {
+    for (const name of readdirSync(dir)) {
+      const full = join(dir, name)
+      if (statSync(full).isDirectory()) walk(full, out)
+      else if (/\.(ts|vue)$/.test(name)) out.push(full)
+    }
+    return out
+  }
+  const rendererFiles = walk(join(root, 'src/renderer/src'))
+  const read = (p) => readFileSync(p, 'utf8')
+  const callSites = rendererFiles.filter((f) => read(f).includes('assistantTabRegister('))
+
+  check(
+    'M3-1 BrowserPanel.vue 里已无 registerPanelTabTarget（no 恒为 null 的死调用已删）',
+    !read(join(root, 'src/renderer/src/components/center/BrowserPanel.vue')).includes('registerPanelTabTarget')
+  )
+  check('M3-2 只剩 BrowserTab.vue 一个登记调用点', callSites.length === 1 && callSites[0].endsWith('BrowserTab.vue'), JSON.stringify(callSites.map((f) => f.replace(root, ''))))
+  check(
+    'M3-3 登记调用点带的是真实 tabNo（不是 no: null）',
+    callSites.every((f) => /assistantTabRegister\(\{\s*no,/.test(read(f))) && callSites.every((f) => !/no:\s*null/.test(read(f)))
+  )
+}
+
+console.log('\n================ 汇总 ================')
+console.log(`用例数：${pass + fail}，通过：${pass}，失败：${fail}`)
+if (fail > 0) {
+  console.log(`失败用例：\n  - ${failures.join('\n  - ')}`)
+}
+rmSync(work, { recursive: true, force: true })
+process.exit(fail === 0 ? 0 : 1)

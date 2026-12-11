@@ -115,6 +115,9 @@ export const useWorkspaceStore = defineStore('workspaces', () => {
     tabStore.tabGroups = s.tabGroups
     tabStore.focusedGroupId = s.focusedGroupId
     await tabStore.doPersist()
+    // 老存档里的标签可能根本没有 tabNo（或 flag 已失效）：每次恢复都跑一遍
+    // 幂等 backfill，保证恢复出来的标签一定拿到编号（M1）。
+    await tabStore.backfillTabNumbers()
 
     webPageStore.webPages = s.webPages
     webPageStore.selectedWebPageId = s.selectedWebPageId

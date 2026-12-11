@@ -11,10 +11,14 @@ import { BrowserWindow, webContents, type WebContents } from 'electron'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { resolveTargetRef, tabIdOfWebContents, tabNoOfWebContents } from './tabTargets'
+import { isRegisteredWebContents, resolveTabTargetSpec, tabIdOfWebContents, tabNoOfWebContents, type TabTargetSpec } from './tabTargets'
 
-/** 标签引用：`"#3"` / `"3"` / `3`（编号），也接受裸 webContentsId（老参数 targetId）。 */
-export type TargetRef = number | string | null | undefined
+/**
+ * 标签引用：`{ kind: 'no', no }`（按编号，`target: "#3"`）或 `{ kind: 'id', id }`
+ * （裸 webContentsId，旧参数 `targetId`）。来源区分在 bridge 层完成，见
+ * tabTargets.ts 的 TabTargetSpec 注释 —— 两种写法绝不互相回退。
+ */
+export type TargetRef = TabTargetSpec | null | undefined
 
 const MAX_NETWORK_ENTRIES = 500
 const MAX_WS_FRAMES = 200
@@ -147,37 +151,61 @@ function ensureAttached(wc: WebContents, state: TargetState): void {
   void wc.debugger.sendCommand('Runtime.enable').catch(() => {})
 }
 
+/**
+ * 把目标归一成 `{ wc, state }`。
+ *
+ * 安全边界（H2）：只有以下两种目标可以被**附着**（= 允许 `debugger` 注入与 eval）：
+ * 1. 已经在 `targets` 里受控的目标（后台 BrowserWindow 标签 / 之前显式 attach 过的 webview）；
+ * 2. 渲染侧**登记过的 `<webview>`**（`wc.getType() === 'webview'` 且出现在
+ *    tabTargets 登记表里）——这就是「按 `#N` 引用工作区标签」需要的那一类。
+ *
+ * 其余一律报错并提示先 attach：主窗口 renderer（`getType() === 'window'`）、插件授权窗、
+ * 独立网页、以及任何未登记的裸 wcId 都不能被静默附着 —— 否则模型只需传一个数字就能在
+ * 主 UI 上下文里跑 JS。`kind` 由 wc 类型推导，不再硬编码 `'webview'`。
+ */
 function resolveTarget(targetId?: number, ref?: TargetRef): { wc: WebContents; state: TargetState } {
-  // `ref` 优先：`#N` 编号由 tabTargets 解析；解析不到会在那里抛「未找到编号」。
+  // `ref` 优先，且语义由 spec.kind 决定：编号查不到会在这里抛「未找到编号 #N」，不回退裸 wcId。
   let id: number | undefined
-  if (ref !== undefined && ref !== null && ref !== '') id = resolveTargetRef(ref)
+  if (ref) id = resolveTabTargetSpec(ref)
   if (id === undefined) id = targetId ?? defaultTargetId ?? undefined
-  if (!id) throw new Error('尚未打开或附着任何受控浏览器标签页，请先调用 mir_browser_open 或 mir_browser_attach')
+  if (!id) {
+    throw new Error(
+      '尚未打开或附着任何受控浏览器标签页：请先调用 mir_browser_open，或用 target="#N" 引用工作区里已登记的标签'
+    )
+  }
   const wc = webContents.fromId(id)
   if (!wc || wc.isDestroyed()) {
     targets.delete(id)
     if (defaultTargetId === id) defaultTargetId = null
-    throw new Error(`目标浏览器标签页 (${id}) 已关闭或不存在`)
+    throw new Error('目标浏览器标签页已关闭或不存在（可用 mir_browser_targets 查看当前可用编号）')
   }
-  // 已打开但尚未附着过的 <webview> 标签（典型场景：用户自己开的标签，AI 按 `#N`
-  // 直接操作）：按需补建状态并附着，不再要求先手动 mir_browser_attach，
-  // 否则「按编号引用标签」这个用法根本走不通。
-  let state = targets.get(id)
-  if (!state) {
-    state = {
-      id,
-      kind: 'webview',
-      attached: false,
-      requests: [],
-      requestMap: new Map(),
-      wsFrames: []
-    }
-    targets.set(id, state)
-    wc.once('destroyed', () => {
-      targets.delete(id)
-      if (defaultTargetId === id) defaultTargetId = null
-    })
+
+  const existing = targets.get(id)
+  if (existing) {
+    ensureAttached(wc, existing)
+    return { wc, state: existing }
   }
+
+  const type = wc.getType()
+  if (type !== 'webview' || !isRegisteredWebContents(id)) {
+    throw new Error(
+      '该目标未附着且不允许按需附着：只能按编号引用工作区里已登记过的标签，或先调用 mir_browser_attach 显式附着'
+    )
+  }
+
+  const state: TargetState = {
+    id,
+    kind: type === 'webview' ? 'webview' : 'background',
+    attached: false,
+    requests: [],
+    requestMap: new Map(),
+    wsFrames: []
+  }
+  targets.set(id, state)
+  wc.once('destroyed', () => {
+    targets.delete(id)
+    if (defaultTargetId === id) defaultTargetId = null
+  })
   ensureAttached(wc, state)
   return { wc, state }
 }
@@ -211,7 +239,7 @@ export function listBrowserTargets(): BrowserTargetInfo[] {
       targetId: wc.id,
       no,
       ...(tabId ? { tabId } : {}),
-      kind: tracked?.kind ?? 'webview',
+      kind: tracked?.kind ?? (isWebview ? 'webview' : 'background'),
       attached: Boolean(tracked?.attached),
       active: wc.id === defaultTargetId,
       visible: tracked?.kind === 'background' ? Boolean(tracked.win && !tracked.win.isDestroyed() && tracked.win.isVisible()) : true,
@@ -279,7 +307,7 @@ export async function openBackgroundTab(url: string, targetId?: number, ref?: Ta
   title: string
   loading: boolean
 }> {
-  if (targetId !== undefined || (ref !== undefined && ref !== null && ref !== '')) {
+  if (targetId !== undefined || Boolean(ref)) {
     const { wc } = resolveTarget(targetId, ref)
     await navigateWithTimeout(wc, url)
     defaultTargetId = wc.id
@@ -339,22 +367,25 @@ export function attachExistingTarget(targetId?: number, ref?: TargetRef): {
   url: string
   title: string
 } {
-  // 允许只给 `#N`：先按编号解析（解析不到会抛「未找到编号 #N」），再退回裸 targetId
-  const resolved = ref !== undefined && ref !== null && ref !== ''
-    ? resolveTargetRef(ref)
-    : targetId
+  // 允许只给 `#N`：按 spec 语义解析（编号查不到会抛「未找到编号 #N」，绝不回退裸 wcId）
+  const resolved = ref ? resolveTabTargetSpec(ref) : targetId
   if (resolved === undefined) {
     throw new Error('缺少 target（#N 标签编号）或 targetId')
   }
   const wc = webContents.fromId(resolved)
   if (!wc || wc.isDestroyed()) {
-    throw new Error(`未找到 webContents (${resolved})`)
+    throw new Error('未找到目标浏览器标签页（可用 mir_browser_targets 查看当前可用编号）')
+  }
+  // 显式 attach 也只能针对 <webview> 或已受控的后台窗口，不能把主窗口 renderer 拖进来（H2）
+  const type = wc.getType()
+  if (!targets.has(resolved) && type !== 'webview') {
+    throw new Error('只能附着到 <webview> 标签页或已受控的后台浏览器窗口')
   }
   let state = targets.get(resolved)
   if (!state) {
     state = {
       id: resolved,
-      kind: 'webview',
+      kind: type === 'webview' ? 'webview' : 'background',
       attached: false,
       requests: [],
       requestMap: new Map(),

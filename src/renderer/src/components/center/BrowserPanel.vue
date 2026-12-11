@@ -1795,28 +1795,6 @@ function onStartLoading(id: string) {
   userScriptCommandsByTab[id] = []
 }
 function onStopLoading(id: string) { state(id).isLoading = false }
-/**
- * 后台浏览器面板的标签编号登记（P0：面板标签暂未分配编号，no 传 null）。
- * 登记后该 webview 的 webContentsId 仍可被 unregisterByWebContentsId 回收，
- * 也便于 mir_browser_targets 与工作区标签编号交叉核对（P1 会给面板标签发编号）。
- */
-function registerPanelTabTarget(id: string) {
-  try {
-    const wcId = webviews[id]?.getWebContentsId?.()
-    if (typeof wcId !== 'number') return
-    const tab = tabs.value.find(t => t.id === id)
-    void window.electronAPI
-      .assistantTabRegister({
-        no: (tab as { tabNo?: number } | undefined)?.tabNo ?? null,
-        webContentsId: wcId,
-        tabId: id,
-        projectId: props.projectId ?? undefined
-      })
-      .catch(() => {})
-  } catch {
-    /* guest 未 attach：忽略 */
-  }
-}
 
 function onDomReady(id: string) {
   const st = state(id)
@@ -1826,7 +1804,6 @@ function onDomReady(id: string) {
   st.networkRetryCount = 0
   clearAllTabTimers(id)
   injectSlimScrollbar(webviews[id])
-  registerPanelTabTarget(id)
   const tab = tabs.value.find(t => t.id === id)
   if (tab && tab.url && tab.url !== NEWTAB_URL && !st.loadError) {
     try {

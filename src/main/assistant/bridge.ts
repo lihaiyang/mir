@@ -133,6 +133,7 @@ import {
   showBrowserTarget,
   shutdownBrowserInspector
 } from './browserInspector'
+import { parseTabNo, type TabTargetSpec } from './tabTargets'
 
 /**
  * 主会话（assistant-main）工具白名单 —— 默认拒绝（default-deny）。
@@ -459,23 +460,37 @@ function numArg(args: Record<string, unknown>, key: string): number | undefined 
 }
 
 /**
- * 解析标签引用参数。
+ * 解析标签引用参数 —— **参数来源在这里就分开**（H1）。
  *
- * 新写法：`target: "#3"`（或 `3`）——全局标签编号，见 renderer/stores/tabNumbers.ts；
- * 老写法：`targetId: <webContentsId>` 继续支持（向后兼容，无需迁移任何历史会话）。
- * 返回 `number | string`，由 browserInspector 的 resolveTargetRef 统一归一。
+ * - `target`（新写法）：`"#3"` / `"3"` / `3`，**一律按编号**解析 → `{ kind: 'no', no }`；
+ * - `targetId`（旧写法）：裸 webContentsId，**一律按 id** 解析 → `{ kind: 'id', id }`，
+ *   绝不当编号用（否则旧脚本传 `targetId: 3` 会静默打到 `#3` 标签上）。
+ *
+ * 非法写法（如 `target: "abc"`）直接抛错，错误由 callTool 的 try/catch 转成工具错误。
  */
-function targetRefFromArgs(args: Record<string, unknown>): number | string | undefined {
+export function targetRefFromArgs(args: Record<string, unknown>): TabTargetSpec | undefined {
   const v = args.target
-  if (typeof v === 'number' && Number.isFinite(v)) return v
-  if (typeof v === 'string' && v.trim()) return v.trim()
-  return numArg(args, 'targetId')
+  if (typeof v === 'string') {
+    const no = parseTabNo(v)
+    if (no !== undefined) return { kind: 'no', no }
+  } else if (typeof v === 'number') {
+    const no = parseTabNo(v)
+    if (no !== undefined) return { kind: 'no', no }
+  }
+  const id = numArg(args, 'targetId')
+  if (id !== undefined) return { kind: 'id', id }
+  return undefined
 }
 
-/** 所有浏览器工具共享的「按编号指定标签」schema 片段。 */
-const TAB_TARGET_SCHEMA = {
-  type: ['number', 'string'],
-  description: '#N 标签编号（如 "#3" 或 3）；也可直接传 targetId'
+/**
+ * 所有浏览器工具共享的「按编号指定标签」schema 片段。
+ *
+ * 只给单一 `type: 'string'`：联合 type（`['number', 'string']`）在部分 MCP /
+ * OpenAI 兼容网关上会被判非法 schema；`"3"` 与 `"#3"` 两种写法都收。
+ */
+export const TAB_TARGET_SCHEMA = {
+  type: 'string',
+  description: '#N 标签编号，如 "#3"（也接受 "3"）；旧参数请继续用 targetId（裸 webContentsId）'
 } as const
 
 /* -------------------------------------------------------------------------- */
@@ -2109,15 +2124,15 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
       case 'mir_browser_eval':
         return okText(await evalTargetJs(strArg(args, 'code'), undefined, targetRefFromArgs(args)))
       case 'mir_browser_network_list': {
-        const targetId = numArg(args, 'targetId')
+        // 目标来源统一由 targetRefFromArgs 归一（旧 targetId 已包成 { kind: 'id' }），
+        // 不再把裸 targetId 并行传下去 —— 双通道容易再次出现「数字被当编号」的语义漂移。
         const targetRef = targetRefFromArgs(args)
         if (boolArg(args, 'clear')) {
-          clearTargetNetwork(targetId, targetRef)
+          clearTargetNetwork(undefined, targetRef)
           return okText({ cleared: true })
         }
         return okText(
           queryTargetNetwork({
-            targetId,
             ref: targetRef,
             urlFilter: strArg(args, 'urlFilter') || undefined,
             method: strArg(args, 'method') || undefined,
@@ -2133,16 +2148,16 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
         return okText(await getTargetNetworkDetail(requestId, undefined, targetRefFromArgs(args)))
       }
       case 'mir_browser_ws_frames':
-        return okText(queryTargetWsFrames({ targetId: numArg(args, 'targetId'), ref: targetRefFromArgs(args), limit: numArg(args, 'limit') }))
+        return okText(queryTargetWsFrames({ ref: targetRefFromArgs(args), limit: numArg(args, 'limit') }))
       case 'mir_browser_cookies': {
         const urls = Array.isArray(args.urls)
           ? args.urls.filter((u): u is string => typeof u === 'string')
           : undefined
-        return okText(await getTargetCookies(numArg(args, 'targetId'), urls, targetRefFromArgs(args)))
+        return okText(await getTargetCookies(undefined, urls, targetRefFromArgs(args)))
       }
       case 'mir_browser_set_headers': {
         const headers = (args.headers && typeof args.headers === 'object' ? args.headers : {}) as Record<string, string>
-        await setTargetHeaders(headers, numArg(args, 'targetId'), targetRefFromArgs(args))
+        await setTargetHeaders(headers, undefined, targetRefFromArgs(args))
         return okText({ ok: true })
       }
       case 'mir_browser_screenshot':

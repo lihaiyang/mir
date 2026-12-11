@@ -24,7 +24,12 @@ import {
   updateSchedule
 } from './assistant'
 import { registerRemoteIpc } from './remote'
-import { registerTabTarget, unregisterTabTarget, type TabTargetInput } from './assistant/tabTargets'
+import {
+  isTrustedTabRegisterSender,
+  registerTabTarget,
+  unregisterTabTarget,
+  type TabTargetInput
+} from './assistant/tabTargets'
 import { registerUserscriptIpc } from './userscripts-ipc'
 import {
   listPluginsForRenderer,
@@ -89,6 +94,12 @@ function expandHomePath(raw: string): string {
   return raw
 }
 
+/**
+ * 注册全部主进程 IPC handler（app ready 后调用一次）。
+ *
+ * 注：主窗口 renderer 的 webContentsId（标签编号登记通道的唯一可信 sender）由
+ * src/main/index.ts 通过 assistant/tabTargets.ts 的 setMainWindowWebContentsId 写入。
+ */
 export function setupIpcHandlers(): void {
   // --- Store ---
   ipcMain.handle('store:get', (_e, key: string) => getStore().get(key))
@@ -404,8 +415,15 @@ export function setupIpcHandlers(): void {
   registerAssistantIpc()
 
   // --- Mir 工作区：标签编号 #N → webContents 映射登记（渲染侧 dom-ready 时上报） ---
-  ipcMain.handle('assistant:tab-register', (_e, target: TabTargetInput) => registerTabTarget(target))
-  ipcMain.handle('assistant:tab-unregister', (_e, no: number) => unregisterTabTarget(no))
+  // 只信任主窗口 renderer 的 sender（M2）：其他来源一律静默拒绝（返回 ok:false）。
+  ipcMain.handle('assistant:tab-register', (_e, target: TabTargetInput) => {
+    if (!isTrustedTabRegisterSender(_e.sender)) return { no: null, ok: false }
+    return registerTabTarget(target)
+  })
+  ipcMain.handle('assistant:tab-unregister', (_e, no: number) => {
+    if (!isTrustedTabRegisterSender(_e.sender)) return { ok: false }
+    return unregisterTabTarget(no)
+  })
 
   // --- Assistant Schedules & Webhooks ---
   ipcMain.handle('schedules:list', () => listSchedules())

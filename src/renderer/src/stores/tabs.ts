@@ -7,9 +7,7 @@ import { useRecentStore } from './recent'
 import { useTerminalStore } from './terminal'
 import {
   allocateTabNo,
-  hydrateTabNumbers,
-  currentTabNoSeq,
-  TAB_NO_BACKFILLED_KEY
+  hydrateTabNumbers
 } from './tabNumbers'
 
 export type BuiltinTabType =
@@ -267,9 +265,8 @@ export const useTabStore = defineStore('tabs', () => {
       await migrateFromLegacy()
     }
 
-    // 编号签发器：先抬到 max(持久化值, 现有最大 tabNo)，再补齐存量标签的编号。
-    // 顺序不能反：hydrate 在前保证 backfill 分配到的号大于所有已存在编号。
-    await hydrateTabNumbers(maxExistingTabNo())
+    // 编号签发器：backfill 内部会先把计数器抬到 max(持久化 seq, 现有最大 tabNo)，
+    // 再给缺失编号的存量标签逐个发号 —— 幂等，每次启动都跑。
     await backfillTabNumbers()
   }
 
@@ -289,20 +286,21 @@ export const useTabStore = defineStore('tabs', () => {
   }
 
   /**
-   * 一次性补齐存量标签的 `tabNo`（升级到本版本后第一次启动跑一次）。
+   * 补齐存量标签的 `tabNo` —— **幂等**，每次启动、每次工作区恢复都跑一遍（M1）。
+   *
+   * 为什么不再用一次性 flag：存档恢复（workspaces.ts apply）会把 tabGroups 整体
+   * 替换成存档里的内容，那里面可能全是没编号的老标签；flag 早已是 true，于是
+   * 这些标签永远拿不到编号。现在改成「扫一遍，缺就补」，没有 flag 可失效。
    *
    * 分配顺序：项目顺序（与左栏一致）→ paneTree leaf 顺序 → group 内 tabs 数组顺序，
    * 保证编号与用户看到的标签顺序一致且可复现。
    * 项目顺序直接读持久化里的 projects，避免 tabs↔projects 两个 store 互相 import。
+   *
+   * 开头先 hydrate：把签发器抬到 max(持久化 seq, 现有最大 tabNo) 之上，避免存档里
+   * 带来的大编号与新签发的号撞车。
    */
   async function backfillTabNumbers() {
-    let done: unknown = null
-    try {
-      done = await window.electronAPI.storeGet(TAB_NO_BACKFILLED_KEY)
-    } catch {
-      /* 读不到就当没做过 */
-    }
-    if (done === true) return
+    await hydrateTabNumbers(maxExistingTabNo())
 
     const order: string[] = []
     try {
@@ -337,13 +335,6 @@ export const useTabStore = defineStore('tabs', () => {
 
     if (changed) {
       await doPersist()
-      console.info('[tabs] backfilled tab numbers, seq =', currentTabNoSeq())
-    }
-    // 一次性标记：即使本次没有任何标签需要补号也写回，避免每次启动重复扫描
-    try {
-      await window.electronAPI.storeSet(TAB_NO_BACKFILLED_KEY, true)
-    } catch {
-      /* ignore */
     }
   }
 
@@ -742,6 +733,7 @@ export const useTabStore = defineStore('tabs', () => {
     findTabGroup,
     load,
     doPersist,
+    backfillTabNumbers,
     purgeProject,
     splitPane,
     closePane,

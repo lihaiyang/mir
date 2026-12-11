@@ -451,10 +451,10 @@ function tabTypeLabel(type: TabType): string {
   }
 }
 
-/** hover 文案：`#3 · 浏览器`；没有编号（理论上不会发生）时退回标题 */
+/** hover 文案：`#3 · 浏览器 · 完整标题`；没有编号（理论上不会发生）时退回标题 */
 function tabTooltip(tab: Tab): string {
   if (typeof tab.tabNo !== 'number') return tab.title
-  return `#${tab.tabNo} · ${tabTypeLabel(tab.type)}`
+  return `#${tab.tabNo} · ${tabTypeLabel(tab.type)} · ${tab.title}`
 }
 
 async function createTab(type: TabType) {
