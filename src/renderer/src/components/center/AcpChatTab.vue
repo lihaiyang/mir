@@ -1363,7 +1363,13 @@ function openAcpSettings(): void {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: var(--space-5) max(var(--space-6), calc((100% - 920px) / 2)) var(--space-6);
+  padding: 0 max(var(--space-6), calc((100% - 920px) / 2)) var(--space-6);
+}
+
+.chat-list::before {
+  content: '';
+  display: block;
+  height: var(--space-5);
 }
 
 .history-window-bar {
@@ -1404,19 +1410,17 @@ function openAcpSettings(): void {
   align-items: center;
   min-width: 0;
 }
-/* sticky 偏移相对滚动视口（padding box）计算，会忽略 .chat-list 自身的 padding-top，
-   因此必须用 top: 0；若用负值去抵消 padding，浮动行会被推到可视区上方而被裁掉。 */
+/* .chat-list 顶部间距通过 ::before 占位实现而非 padding-top，
+   因此 sticky 头部 top: 0 可真正紧贴滚动视口顶边，不会在上方留出透底缝隙。 */
 .steps-header.is-sticky {
   position: sticky;
   top: 0;
   z-index: 4;
   margin: 0 -10px;
   padding: 6px 10px;
-  background: color-mix(in srgb, var(--bg-primary) 90%, transparent);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  background: var(--bg-primary);
   border-bottom: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  border-radius: 0;
 }
 .steps-toggle {
   /* 折叠行即一行 flex：chevron / 胶囊 / 标题 / 统计 / 耗时全部在同一行。
@@ -1573,7 +1577,11 @@ function openAcpSettings(): void {
   border-radius: var(--radius-sm);
 }
 .steps-group:has(.steps-working-fx) > .steps-header.is-sticky {
-  background: color-mix(in srgb, var(--accent-soft) 40%, var(--bg-secondary) 94%);
+  background: var(--bg-secondary);
+  background-image: linear-gradient(
+    color-mix(in srgb, var(--accent-soft) 40%, transparent),
+    color-mix(in srgb, var(--accent-soft) 40%, transparent)
+  );
 }
 .steps-group:has(.steps-working-fx) .steps-toggle {
   border-left: 2px solid color-mix(in srgb, var(--text-accent) 70%, transparent);
