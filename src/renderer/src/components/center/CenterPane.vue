@@ -90,6 +90,21 @@
         <div class="welcome-logo"><Icon name="layout" :size="44" /></div>
         <h2 class="welcome-title">{{ $t('centerPane.welcome') }}</h2>
         <p class="welcome-hint">{{ $t('centerPane.welcomeHint') }}</p>
+        <!-- 「请先从左栏添加项目」的引导位：直接渲染，不经过 toast 开关。
+             详见 composables/useNoProjectHint.ts。 -->
+        <div
+          v-if="noProjectHintVisible"
+          class="welcome-guidance"
+          role="status"
+          aria-live="polite"
+          data-testid="no-project-hint"
+        >
+          <Icon name="info" :size="14" />
+          <span class="welcome-guidance-text">{{ $t('centerPane.noProjectHint') }}</span>
+          <button class="welcome-guidance-close" type="button" @click="dismissNoProjectHint">
+            <Icon name="x" :size="12" />
+          </button>
+        </div>
         <div class="welcome-shortcuts">
           <div class="welcome-sc-title">{{ $t('centerPane.shortcuts') }}</div>
           <div class="welcome-sc-grid">
@@ -154,6 +169,7 @@ import {
   setActiveGlobalViewId
 } from '../../plugins/registries'
 import { activateView } from '../../utils/viewNavigation'
+import { setNoProjectHintSurface, useNoProjectHint } from '../../composables/useNoProjectHint'
 import PaneGroup from './PaneGroup.vue'
 import EmptyPaneHint from './EmptyPaneHint.vue'
 import BrowserTab from './BrowserTab.vue'
@@ -171,6 +187,9 @@ const tabStore = useTabStore()
 
 const activeGlobalViewId = computed(() => getActiveGlobalViewId())
 const mountedGlobalViews = computed(() => getMountedGlobalViews())
+
+// 「请先从左栏添加一个项目」的引导：CenterPane 只负责渲染，是否显示由 App 决定。
+const { noProjectHintVisible, dismissNoProjectHint } = useNoProjectHint()
 
 function openMirAssistant(): void {
   activateView({ kind: 'mir' }, { userInitiated: true })
@@ -222,6 +241,23 @@ const selectedWebPage = computed(() => {
 })
 const isRemoteVisible = computed(
   () => remoteStore.active && !activeGlobalViewId.value && !browserStore.active && !selectedWebPage.value && !activeProject.value
+)
+
+// 欢迎页是这条引导唯一的内联落点；它是否在场直接决定 App 走内联提示还是兜底 toast。
+// 必须与模板里 welcome-screen 的 v-if / v-else-if 条件保持一致。
+const welcomeScreenVisible = computed(
+  () =>
+    !browserStore.active &&
+    !selectedWebPage.value &&
+    !remoteStore.active &&
+    !activeGlobalViewId.value &&
+    !activeProject.value
+)
+
+watch(
+  welcomeScreenVisible,
+  (visible) => setNoProjectHintSurface(visible),
+  { immediate: true }
 )
 
 function isProjectPaneVisible(projectId: string): boolean {
@@ -442,6 +478,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   resizeObserver?.disconnect()
+  setNoProjectHintSurface(false)
 })
 
 // --- Flat layout computation (all projects) ---
@@ -765,6 +802,38 @@ async function openFolder() {
 .welcome-sc-item .mir-icon { color: var(--text-accent); }
 .welcome-sc-item span:nth-child(2) { flex: 1; }
 .welcome-btn { margin-top: 14px; display: inline-flex; align-items: center; gap: 6px; }
+.welcome-guidance {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 420px;
+  margin-top: 4px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md, 8px);
+  border: 1px solid var(--warning-border, var(--border-color));
+  background: var(--warning-bg, var(--bg-secondary));
+  color: var(--warning-text, var(--text-primary));
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  text-align: left;
+}
+.welcome-guidance-text { flex: 1; min-width: 0; }
+.welcome-guidance-close {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm, 4px);
+  background: transparent;
+  color: inherit;
+  opacity: 0.7;
+  cursor: pointer;
+}
+.welcome-guidance-close:hover { opacity: 1; background: var(--bg-tertiary); }
 
 /* Project PaneGroup stacking: visibility-hidden (not display:none) so project
    <webview> tabs keep compositor frames and non-zero bounds across switches. */

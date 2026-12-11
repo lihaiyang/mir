@@ -1,7 +1,21 @@
 <template>
   <div class="terminal-wrap" @contextmenu.prevent="showTerminalMenu">
     <div ref="terminalEl" class="terminal-container" />
-    <div v-if="exited" class="terminal-exited">
+    <div v-if="createError" class="terminal-exited terminal-failed">
+      <div class="terminal-failed-body">
+        <span class="terminal-failed-summary">{{ $t('terminal.createFailed', { message: '' }) }}</span>
+        <!-- 折叠展示：只能看到前 3 行，而 message= 已被主进程提到最前，
+             所以“posix_spawnp failed”这类根因不展开也一定可见。点一下展开全文。 -->
+        <code
+          class="terminal-failed-text"
+          :class="{ 'is-folded': errorFolded }"
+          :title="createError"
+          @click="errorFolded = !errorFolded"
+        >{{ createError }}</code>
+      </div>
+      <button class="btn-primary" style="margin-left:12px;flex:none" @click="restartTerminal">{{ $t('terminal.restart') }}</button>
+    </div>
+    <div v-else-if="exited" class="terminal-exited">
       <span>{{ $t('terminal.processExited') }}</span>
       <button class="btn-primary" style="margin-left:12px" @click="restartTerminal">{{ $t('terminal.restart') }}</button>
     </div>
@@ -37,6 +51,14 @@ const { show: showMenu } = useContextMenu()
 
 const terminalEl = ref<HTMLDivElement | null>(null)
 const exited = ref(false)
+// PTY spawn failure (e.g. node-pty spawn-helper missing). Must never be silent:
+// without this the tab shows a blinking cursor and swallows every keystroke.
+const createError = ref('')
+// 详情默认折叠到 3 行（点一下展开），但根因字段排在最前，折叠状态下也看得到。
+const errorFolded = ref(true)
+// 主进程已经把 message= 放到最前，这里不再用 400 字截断（会砍掉 errno/路径），
+// 上限提高到 1200 字，配合折叠显示保证关键信息完整。
+const CREATE_ERROR_MAX = 1200
 let term: Terminal | null = null
 let fitAddon: FitAddon | null = null
 let searchAddon: SearchAddon | null = null
@@ -77,6 +99,7 @@ onActivated(() => {
 async function initTerminal() {
   if (!terminalEl.value) return
   exited.value = false
+  createError.value = ''
   isUnmounting = false
 
   term = new Terminal({
@@ -146,17 +169,33 @@ async function initTerminal() {
     }, 50)
   })
 
-  await window.electronAPI.ptyCreate(props.tab.id, cwd, settingsStore.settings.terminalShell || undefined)
+  let ptyReady = false
+  try {
+    await window.electronAPI.ptyCreate(props.tab.id, cwd, settingsStore.settings.terminalShell || undefined)
+    ptyReady = true
+  } catch (err) {
+    // The main process now reports shell / node-pty / spawn-helper / errno in the
+    // message; surface it so the user sees why instead of an unresponsive cursor.
+    const raw = err instanceof Error ? err.message : String(err)
+    console.error('[TerminalTab] pty:create failed:', raw, err)
+    errorFolded.value = true
+    createError.value = raw.length > CREATE_ERROR_MAX ? `${raw.slice(0, CREATE_ERROR_MAX)}…` : raw
+    window.dispatchEvent(new CustomEvent('mir-notification', {
+      detail: { type: 'error', text: t('terminal.createFailed', { message: createError.value }) }
+    }))
+  }
 
-  // Fit after PTY created + layout settled
-  await nextTick()
-  await new Promise(r => requestAnimationFrame(r))
-  fitAddon.fit()
+  if (ptyReady) {
+    // Fit after PTY created + layout settled
+    await nextTick()
+    await new Promise(r => requestAnimationFrame(r))
+    fitAddon.fit()
+  }
 
-  // Handle agent launch events
+  // Handle agent launch events (only meaningful once a PTY actually exists)
   const agentHandler = (e: Event) => {
     const ev = e as CustomEvent<{ tabId: string; command: string; cwd: string }>
-    if (ev.detail.tabId === props.tab.id) {
+    if (ptyReady && ev.detail.tabId === props.tab.id) {
       setTimeout(() => {
         window.electronAPI.ptyWrite(props.tab.id, ev.detail.command + '\n')
       }, 500)
@@ -300,5 +339,43 @@ onBeforeUnmount(() => {
   color: var(--text-secondary);
   display: flex;
   align-items: center;
+}
+.terminal-failed {
+  background: var(--danger-bg, var(--bg-tertiary));
+  color: var(--danger, var(--text-primary));
+  align-items: flex-start;
+  gap: 8px;
+}
+.terminal-failed-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.terminal-failed-summary {
+  font-size: var(--text-xs);
+  opacity: 0.85;
+}
+.terminal-failed-text {
+  min-width: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: Menlo, Monaco, "Courier New", monospace;
+  font-size: var(--text-2xs, var(--text-xs));
+  line-height: 1.4;
+  cursor: pointer;
+  /* 折叠：只露前 3 行（message=/errno= 就在第一行） */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+.terminal-failed-text:not(.is-folded) {
+  -webkit-line-clamp: unset;
+  display: block;
+  max-height: 40vh;
+  overflow: auto;
+  cursor: text;
 }
 </style>
