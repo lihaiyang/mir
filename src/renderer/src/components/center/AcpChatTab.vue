@@ -292,6 +292,7 @@ import type { Tab } from '../../stores/tabs'
 import type { AcpAgentConfig, AcpPermissionRequest, AcpSessionMetrics } from '@shared/acp'
 import { sessionStatusColorVars } from '@shared/statusColors'
 import { isSilentBackgroundOrchestrationTurn } from '../../utils/backgroundTurn'
+import { isExplicitSilentMarkerText, stripExplicitSilentMarkerLines } from '@shared/silentTurn'
 
 const props = defineProps<{ tab: Tab; hideHeaderActions?: boolean }>()
 
@@ -425,7 +426,11 @@ function isStepItem(item: ChatItem): boolean {
 }
 
 function isEmptyAgentItem(item: ChatItem): boolean {
-  return item.kind === 'agent' && !item.text.trim()
+  if (item.kind !== 'agent') return false
+  if (!item.text.trim()) return true
+  if (isExplicitSilentMarkerText(item.text)) return true
+  if (!item.streaming && stripExplicitSilentMarkerLines(item.text) === '') return true
+  return false
 }
 
 function itemEndTimestamp(entry: ChatItem): number {

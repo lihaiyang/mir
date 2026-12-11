@@ -124,6 +124,7 @@ import {
   handleMarkdownLinkContextMenu
 } from '../../../utils/markdownLink'
 import { ACP_VIEW_ENTERED_AT_KEY, useSmoothReveal } from './useSmoothReveal'
+import { stripExplicitSilentMarkerLines } from '@shared/silentTurn'
 
 const props = defineProps<{ item: ChatItem; showAgentDuration?: boolean }>()
 
@@ -256,7 +257,8 @@ if (viewEnteredAt !== null) {
 
 const agentText = computed(() => {
   if (props.item.kind !== 'agent') return ''
-  const text = revealedText.value
+  const raw = revealedText.value
+  const text = props.item.streaming ? raw : stripExplicitSilentMarkerLines(raw)
   if (showFull.value || text.length <= MAX_MESSAGE_CHARS) return text
   return text.slice(0, MAX_MESSAGE_CHARS)
 })
