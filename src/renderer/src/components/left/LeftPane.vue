@@ -48,6 +48,17 @@
         <span class="remote-sub">{{ remoteSubtitle }}</span>
       </div>
       <button
+        class="left-remote-action"
+        :class="{ active: projectStore.activeProjectId === MIR_WORKSPACE_PROJECT_ID }"
+        type="button"
+        :title="mirWorkspaceTooltip"
+        :aria-label="t('leftPane.mirWorkspace')"
+        @click.stop="openMirWorkspace"
+      >
+        <Icon name="layers" :size="12" />
+        <span v-if="mirWorkspaceTabCount > 0" class="left-remote-action-badge">{{ mirWorkspaceBadgeText }}</span>
+      </button>
+      <button
         class="left-remote-gear"
         type="button"
         title="远程控制设置 / 扫码连接"
@@ -351,6 +362,26 @@ function openGlobalView(id: string): void {
   activateView({ kind: 'plugin', id }, { userInitiated: true })
 }
 
+const mirWorkspaceTabCount = computed(() =>
+  tabStore.getProjectTabs(MIR_WORKSPACE_PROJECT_ID).length
+)
+
+const mirWorkspaceBadgeText = computed(() =>
+  mirWorkspaceTabCount.value > 99 ? '99+' : String(mirWorkspaceTabCount.value)
+)
+
+const mirWorkspaceTooltip = computed(() => {
+  const base = t('leftPane.mirWorkspace')
+  return mirWorkspaceTabCount.value > 0
+    ? `${base} · ${t('leftPane.openTabsCount', { count: mirWorkspaceTabCount.value })}`
+    : base
+})
+
+async function openMirWorkspace(): Promise<void> {
+  await projectStore.ensureMirWorkspace()
+  activateView({ kind: 'project', id: MIR_WORKSPACE_PROJECT_ID }, { userInitiated: true })
+}
+
 function openRemoteSession(): void {
   activateView({ kind: 'mir' }, { userInitiated: true })
 }
@@ -550,7 +581,8 @@ const orderedItems = computed<OrderedItem[]>(() => {
     const [type, id] = key.split(':')
     if (type === 'project') {
       const p = projectStore.projects.find(p => p.id === id)
-      return p ? { type: 'project', data: p, orderKey: key } : null
+      if (!p || p.virtual === 'mir-workspace' || p.id === MIR_WORKSPACE_PROJECT_ID) return null
+      return { type: 'project', data: p, orderKey: key }
     } else if (type === 'webpage') {
       const w = webPageStore.webPages.find(w => w.id === id)
       return w ? { type: 'webpage', data: w, orderKey: key } : null
@@ -1549,6 +1581,50 @@ function cancelEdit() { editing.value = false }
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.left-remote-action {
+  position: relative;
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-xs);
+  border: 1px solid transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background var(--transition-fast) ease, color var(--transition-fast) ease, border-color var(--transition-fast) ease;
+}
+.left-remote-action:hover {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+.left-remote-action.active {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  border-color: var(--accent);
+}
+.left-remote-action.active:hover {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  border-color: var(--accent);
+}
+.left-remote-action-badge {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  min-width: 13px;
+  height: 13px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 13px;
+  text-align: center;
+  pointer-events: none;
 }
 .left-remote-gear {
   flex-shrink: 0;

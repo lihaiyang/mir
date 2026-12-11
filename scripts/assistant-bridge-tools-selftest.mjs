@@ -166,7 +166,7 @@ console.log(`主会话被隐藏（共 ${declared.length - mainNames.length} 个�
 console.log('\n================ 3. 主会话：白名单内可见且可调用 ================')
 const mustBeVisible = [
   'mir_app_info', 'mir_architecture', 'mir_docs', 'mir_settings_get', 'mir_get_state',
-  'mir_get_editor_context', 'mir_open_file', 'mir_open_diff', 'mir_terminal_list',
+  'mir_get_editor_context', 'mir_open_file', 'mir_open_diff', 'mir_open_web', 'mir_terminal_list',
   'mir_list_agents', 'mir_acp_history', 'mir_agent_monitor', 'mir_read_agent',
   'mir_task', 'mir_task_dispatch', 'mir_remember', 'mir_recall', 'mir_forget',
   'mir_memory_archive', 'mir_notify', 'mir_browser_targets', 'mir_browser_read',
@@ -321,6 +321,41 @@ check('Worker /call mir_worktree 仍被拒绝（原有编排隔离保持）', ww
 
 console.log('\n================ 7. 无角色（历史宽松行为保持） ================')
 check('无 x-mir-role 时 /tools 返回全量', fullTools.length === declared.length, `实际 ${fullTools.length}`)
+
+console.log('\n================ 8. mir-workspace 角色参数路由覆写（assistant-main / assistant-branch） ================')
+for (const tool of ['mir_open_file', 'mir_open_diff', 'mir_open_web', 'mir_tab_manage', 'mir_terminal_exec']) {
+  const mainOverridden = mod.applyRoleArgOverrides(tool, { projectId: 'other-proj', filePath: '/a.ts' }, 'assistant-main')
+  check(`assistant-main ${tool} projectId 强制覆写为 mir-workspace`, mainOverridden.projectId === 'mir-workspace')
+  const branchOverridden = mod.applyRoleArgOverrides(tool, { projectId: 'other-proj', filePath: '/a.ts' }, 'assistant-branch')
+  check(`assistant-branch ${tool} projectId 强制覆写为 mir-workspace`, branchOverridden.projectId === 'mir-workspace')
+  const branchDefault = mod.applyRoleArgOverrides(tool, { filePath: '/a.ts' }, 'assistant-branch')
+  check(`assistant-branch ${tool} 未传 projectId 时也补全为 mir-workspace`, branchDefault.projectId === 'mir-workspace')
+  const workerPreserved = mod.applyRoleArgOverrides(tool, { projectId: 'user-proj', filePath: '/a.ts' }, 'worker')
+  check(`worker ${tool} 保留原始 projectId`, workerPreserved.projectId === 'user-proj')
+}
+const mainWtOverridden = mod.applyRoleArgOverrides('mir_worktree', { action: 'remove', force: true }, 'assistant-main')
+check('assistant-main mir_worktree 仍强制 force=false', mainWtOverridden.force === false)
+
+console.log('\n================ 9. mir_open_web URL 协议白名单校验 ================')
+for (const [label, badUrl] of [
+  ['空字符串', ''],
+  ['空白字符串', '   '],
+  ['非法格式', 'not-a-valid-url'],
+  ['javascript 协议', 'javascript:alert(1)'],
+  ['file 协议', 'file:///etc/passwd'],
+  ['data 协议', 'data:text/html,<script>alert(1)</script>']
+]) {
+  const r = await callTool('assistant-main', 'mir_open_web', { url: badUrl })
+  check(`mir_open_web 拒绝 ${label}`, r.isError === true, String(r.text))
+}
+for (const goodUrl of ['https://example.com/docs', 'http://127.0.0.1:3000/test']) {
+  const r = await callTool('assistant-main', 'mir_open_web', { url: goodUrl })
+  check(
+    `mir_open_web 放行合法协议 ${goodUrl}（进入渲染进程调用）`,
+    !String(r.text).includes('仅允许 http://') && !String(r.text).includes('非法 URL') && !String(r.text).includes('URL 不能为空'),
+    String(r.text)
+  )
+}
 
 console.log(`\n================ 结果: ${pass} PASS / ${fail} FAIL ================`)
 mod.shutdownAssistantBridge()

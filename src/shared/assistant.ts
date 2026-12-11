@@ -16,6 +16,7 @@ export interface AssistantCommandRequest {
     | 'pin_project'
     | 'open_file'
     | 'open_diff'
+    | 'open_web'
     | 'tab_manage'
     | 'set_layout'
     | 'ui_action'
