@@ -27,6 +27,7 @@
     "markdown-ref:selftest": "node scripts/markdown-file-ref-selftest.mjs",
     "status-badge:selftest": "node scripts/status-badge-contrast-selftest.mjs",
     "pty-spawn:selftest": "node scripts/pty-spawn-selftest.mjs",
+    "pty-spawn:selftest-mutation": "node scripts/pty-spawn-selftest-mutation.mjs",
     "selftest": "npm run --silent pty-spawn:selftest && npm run --silent doc-preview:selftest && npm run --silent markdown-ref:selftest && npm run --silent userscripts:selftest && npm run --silent assistant:selftest && npm run --silent assistant:bridge-tools-selftest && npm run --silent status-badge:selftest",
     "pack": "npm run build && electron-builder --mac --arm64",
     "pack:dmg": "npm run build && electron-builder --mac --arm64 --publish=never",
