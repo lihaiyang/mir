@@ -35,6 +35,22 @@ export interface TabTargetRecord {
   projectId?: string
 }
 
+/** 登记被拒的原因（明确报错，绝不静默 ok）。 */
+export type TabTargetRegisterError =
+  | 'invalid-no'
+  | 'invalid-webcontents-id'
+  | 'webcontents-unavailable'
+  | 'not-webview'
+
+export interface TabTargetRegisterResult {
+  no: number | null
+  ok: boolean
+  /** 失败原因码（ok:true 时不出现） */
+  error?: TabTargetRegisterError
+  /** 给人/日志看的说明（ok:true 时不出现） */
+  message?: string
+}
+
 /**
  * 工具参数解析出来的「标签引用」，**带来源语义**（H1）：
  * - `{ kind: 'no', no: 3 }`：用户/模型写的是编号（`target: "#3"` / `"3"` / `3`），
@@ -63,9 +79,29 @@ const watchedWcIds = new Set<number>()
  */
 let mainWindowWebContentsId: number | null = null
 
-/** 由 src/main/index.ts 在创建/重建主窗口时调用（window 'closed' 时传 null）。 */
+/** 由 src/main/index.ts 在创建/重建主窗口时调用。清空请走 `clearMainWindowWebContentsIdIfCurrent`。 */
 export function setMainWindowWebContentsId(id: number | null): void {
   mainWindowWebContentsId = typeof id === 'number' && id > 0 ? id : null
+}
+
+/** 当前记录的主窗口 renderer webContentsId（自测 / 顺序窗口期用例用）。 */
+export function getMainWindowWebContentsId(): number | null {
+  return mainWindowWebContentsId
+}
+
+/**
+ * 主窗口 `closed` 时清空登记的可信 sender —— **只在「要关的就是当前记录的那个」时清空**。
+ *
+ * 为什么不能无条件置 null（顺序窗口期）：`createWindow()` 新建窗口时会先把新 id 写进来，
+ * 而旧窗口的 `closed` 事件有可能在这之后才派发；无条件 `setMainWindowWebContentsId(null)`
+ * 会把刚写入的新 id 抹成 null，于是新窗口里的编号登记永久静默失败（渲染侧 `.catch()` 吞掉
+ * 错误），直到下次建窗才恢复。这里比对 id，关的不是当前那个就什么都不做。
+ */
+export function clearMainWindowWebContentsIdIfCurrent(id: number | null | undefined): void {
+  if (mainWindowWebContentsId === null) return
+  if (typeof id !== 'number' || !Number.isInteger(id)) return
+  if (id !== mainWindowWebContentsId) return
+  mainWindowWebContentsId = null
 }
 
 /**
@@ -79,8 +115,12 @@ export function isTrustedTabRegisterSender(sender: unknown): boolean {
   return typeof wc.getType === 'function' ? wc.getType() === 'window' : false
 }
 
+/**
+ * 正整数归一：**非整数直接判非法**（不再 `Math.floor` 静默取整）。
+ * `parseTabNo(3.9)` 曾经静默变成 `#3`，等于把「模型随手写的数」改道到另一个标签上。
+ */
 function normalizeNo(raw: unknown): number | undefined {
-  return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : undefined
+  return typeof raw === 'number' && Number.isInteger(raw) && raw > 0 ? raw : undefined
 }
 
 /**
@@ -90,11 +130,48 @@ function normalizeNo(raw: unknown): number | undefined {
  * 同一个 wcId 换编号，两种方向都要清，否则 `tabNoOfWebContents` /
  * `tabIdOfWebContents` 会把陈旧编号与陈旧 tabId 报出去。
  */
-export function registerTabTarget(input: TabTargetInput): { no: number | null; ok: boolean } {
+export function registerTabTarget(input: TabTargetInput): TabTargetRegisterResult {
   const wcId = normalizeNo(input?.webContentsId)
-  if (!wcId) return { no: null, ok: false }
+  if (!wcId) {
+    return {
+      no: null,
+      ok: false,
+      error: 'invalid-webcontents-id',
+      message: '登记失败：webContentsId 必须是正整数（webview.getWebContentsId() 的返回值）'
+    }
+  }
   const no = normalizeNo(input?.no)
-  if (!no) return { no: null, ok: false }
+  if (!no) {
+    return {
+      no: null,
+      ok: false,
+      error: 'invalid-no',
+      message: '登记失败：标签编号必须是正整数（未发号的标签不能登记）'
+    }
+  }
+
+  // 纵深防御（D2）：登记表是「哪些 webContents 允许按 #N 被按需附着」的唯一依据，
+  // 所以入表这一关必须自己验明正身 —— 只有真正的 `<webview>` 能进表。
+  // 否则一旦哪天 browserInspector 的类型闸被放宽/改错（那层闸在 resolveTarget），
+  // 一个被攻陷的渲染进程就能把主窗口 renderer 的 wcId 登记成 `#1`，直接换来主 UI 的 eval。
+  const wc = safeFromId(wcId)
+  if (!wc || wc.isDestroyed()) {
+    return {
+      no: null,
+      ok: false,
+      error: 'webcontents-unavailable',
+      message: '登记失败：目标 webContents 不存在或已销毁（请等 webview dom-ready 后重新登记）'
+    }
+  }
+  const type = typeof wc.getType === 'function' ? wc.getType() : ''
+  if (type !== 'webview') {
+    return {
+      no: null,
+      ok: false,
+      error: 'not-webview',
+      message: `登记失败：编号 #${no} 的目标是 ${type || '未知类型的'} webContents，只有 <webview> 才能登记为标签`
+    }
+  }
 
   // 1) 同一个编号被另一个 webContents 顶替：先把旧 wc 的反向映射清掉，
   //    否则 tabNoOfWebContents(旧 wc) 仍会返回这个编号（陈旧 tabId 的来源）。
@@ -121,14 +198,17 @@ export function registerTabTarget(input: TabTargetInput): { no: number | null; o
  * 给已登记的 webContents 挂一次性 `destroyed` 监听：webview 崩溃/被销毁但渲染侧
  * 还没来得及走 closeTab 时，靠它把映射清掉，避免 `#N` 一直指向死 wcId。
  */
+function safeFromId(wcId: number): WebContents | null {
+  try {
+    return webContents.fromId(wcId) ?? null
+  } catch {
+    return null
+  }
+}
+
 function watchWebContentsDestroyed(wcId: number): void {
   if (watchedWcIds.has(wcId)) return
-  let wc: WebContents | null = null
-  try {
-    wc = webContents.fromId(wcId) ?? null
-  } catch {
-    wc = null
-  }
+  const wc = safeFromId(wcId)
   if (!wc) return
   watchedWcIds.add(wcId)
   wc.once('destroyed', () => {
@@ -182,16 +262,21 @@ export function isRegisteredWebContents(webContentsId: number): boolean {
 export function parseTabNo(raw: unknown): number | undefined {
   if (raw === undefined || raw === null) return undefined
   if (typeof raw === 'number') {
+    // 非整数（3.9 / NaN / Infinity / 0 / 负数）一律拒绝：静默取整等于把请求改道到别的标签
     const n = normalizeNo(raw)
-    if (!n) throw new Error(`无效的标签编号：${String(raw)}（请用正整数，如 "#3"）`)
+    if (!n) {
+      throw new Error(`无效的标签编号：${String(raw)}，期望的写法是 "#3" / "3" / 3（纯整数编号）`)
+    }
     return n
   }
   const text = String(raw).trim()
   if (!text) return undefined
   const m = /^#?\s*(\d+)$/.exec(text)
-  if (!m) throw new Error(`无法识别标签引用「${text}」，请用编号写法，如 "#3"`)
+  if (!m) {
+    throw new Error(`无法识别标签引用「${text}」，期望的写法是 "#3" / "3" / 3（纯整数编号）`)
+  }
   const n = normalizeNo(Number(m[1]))
-  if (!n) throw new Error(`无效的标签编号：「${text}」（请用正整数，如 "#3"）`)
+  if (!n) throw new Error(`无效的标签编号：「${text}」，期望的写法是 "#3" / "3" / 3（纯整数编号）`)
   return n
 }
 

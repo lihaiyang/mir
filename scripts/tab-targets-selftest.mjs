@@ -64,6 +64,9 @@ const { join } = require('node:path')
 const G = (globalThis.__MIR_EL_STUB = globalThis.__MIR_EL_STUB || {
   contents: new Map(),
   stats: { fromIdArgs: [], evaluateCalls: 0, attachCalls: 0 },
+  // 真实 ipcMain.handle 记录表：D1 组用真 ipc.ts 注册的 handler 回调来验「sender 闸」
+  ipcHandlers: new Map(),
+  ipcListeners: new Map(),
   nextId: 5000
 })
 
@@ -170,8 +173,18 @@ module.exports = {
   BrowserWindow,
   webContents,
   clipboard: { readText: () => '', writeText: noop },
-  ipcMain: { handle: noop, on: noop, removeHandler: noop },
-  ipcRenderer: { on: noop, sendSync: () => ({}), invoke: async () => ({}) },
+  ipcMain: {
+    handle(channel, fn) { G.ipcHandlers.set(channel, fn) },
+    handleOnce(channel, fn) { G.ipcHandlers.set(channel, fn) },
+    on(channel, fn) {
+      const arr = G.ipcListeners.get(channel) || []
+      arr.push(fn)
+      G.ipcListeners.set(channel, arr)
+    },
+    once: noop,
+    removeHandler(channel) { G.ipcHandlers.delete(channel) },
+    removeAllListeners: noop
+  },
   shell: { openPath: async () => '', showItemInFolder: noop },
   protocol: { handle: noop, registerSchemesAsPrivileged: noop },
   dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) },
@@ -197,6 +210,10 @@ writeFileSync(
   coreEntry,
   `export * from ${JSON.stringify(join(root, 'src/main/assistant/tabTargets.ts'))}
 export * from ${JSON.stringify(join(root, 'src/main/assistant/browserInspector.ts'))}
+// D1：把真实主进程 IPC 入口（src/main/ipc.ts）一并打进来，用真 setupIpcHandlers() 注册
+// 再到假 ipcMain 上取 assistant:tab-register / assistant:tab-unregister 的回调直接调用
+// —— 测的是 ipc.ts 里的实际调用点，而不是只测 isTrustedTabRegisterSender() 这个 helper。
+export { setupIpcHandlers } from ${JSON.stringify(join(root, 'src/main/ipc.ts'))}
 `
 )
 const bridgeEntry = join(work, 'bridge-entry.ts')
@@ -216,6 +233,9 @@ function bundle(entry, outfile, extraArgs = []) {
       '--platform=node',
       '--target=node20',
       `--alias:electron=${stubPath}`,
+      // 主进程源码用 @shared / @main 路径别名（见 electron.vite.config.ts）
+      `--alias:@shared=${join(root, 'src/shared')}`,
+      `--alias:@main=${join(root, 'src/main')}`,
       ...extraArgs,
       `--outfile=${outfile}`,
       '--log-level=warning'
@@ -518,6 +538,225 @@ console.log('\n================ M3. 静态断言：不再有「必然失败」�
     'M3-3 登记调用点带的是真实 tabNo（不是 no: null）',
     callSites.every((f) => /assistantTabRegister\(\{\s*no,/.test(read(f))) && callSites.every((f) => !/no:\s*null/.test(read(f)))
   )
+}
+
+console.log('\n================ D1. 真闸：直接调用 ipc.ts 注册的 assistant:tab-register 回调 ================')
+/**
+ * 这一组是本文件存在的理由：复验方删掉 ipc.ts:420/424 的 sender 校验后，旧用例仍全绿（假闸）。
+ * 做法：用**真的** setupIpcHandlers() 把 handler 注册到假 ipcMain 上，再取出
+ * `assistant:tab-register` / `assistant:tab-unregister` 的回调直接调用 —— 测的是 ipc.ts 里的
+ * 实际调用点，而不是 isTrustedTabRegisterSender() 这个 helper。
+ */
+const TAB_REGISTER = 'assistant:tab-register'
+const TAB_UNREGISTER = 'assistant:tab-unregister'
+{
+  stub.resetStub()
+  core.__clearTabTargetsForTest()
+  core.setupIpcHandlers()
+  const tabRegister = G.ipcHandlers.get(TAB_REGISTER)
+  const tabUnregister = G.ipcHandlers.get(TAB_UNREGISTER)
+  check(
+    'D1-0 setupIpcHandlers() 真的注册了 assistant:tab-register / tab-unregister',
+    typeof tabRegister === 'function' && typeof tabUnregister === 'function'
+  )
+
+  const main = stub.makeWc({ id: 6001, type: 'window', dom: '主窗口 renderer', title: 'MIR' })
+  const guest = stub.makeWc({ id: 6002, type: 'webview', dom: '银行页', title: 'guest' })
+  const bank = stub.makeWc({ id: 6003, type: 'webview', dom: '银行页 DOM', title: '银行' })
+  const other = stub.makeWc({ id: 6004, type: 'webview', dom: '其它 DOM', title: '其它' })
+  core.setMainWindowWebContentsId(main.id)
+
+  // 主窗口 sender：正常登记
+  const okRes = await tabRegister({ sender: main }, { no: 1, webContentsId: bank.id, tabId: 'tab-bank' })
+  check('D1-1 主窗口 renderer 作 sender → 正常登记', okRes && okRes.ok === true && okRes.no === 1 && core.tabNoOfWebContents(bank.id) === 1, JSON.stringify(okRes))
+
+  // 非主窗口 sender：一律 {ok:false} 且登记表不变
+  const badSenders = [
+    ['webview guest（别人的 renderer）', guest],
+    ['null sender', null],
+    ['undefined sender', undefined],
+    ['伪造 id 但类型是 webview', { id: main.id, getType: () => 'webview' }],
+    ['伪造 id 且 id 不存在', { id: 999999, getType: () => 'window' }],
+    ['空对象', {}],
+    ['字符串 sender', 'main']
+  ]
+  const snapshot = () => JSON.stringify(core.listTabTargets())
+  for (const [label, sender] of badSenders) {
+    const beforeTable = snapshot()
+    const res = await tabRegister({ sender }, { no: 2, webContentsId: other.id, tabId: 'tab-evil' })
+    check(
+      `D1-2 非主窗口 sender（${label}）登记被拒且登记表未变化`,
+      res && res.ok === false && res.no === null && snapshot() === beforeTable && core.tabNoOfWebContents(other.id) === null,
+      JSON.stringify({ res, before: beforeTable, after: snapshot() })
+    )
+  }
+  check('D1-3 被拒后 #2 仍然不存在（没有静默塞进去）', core.listTabTargets().every((rec) => rec.no !== 2))
+
+  // 注销通道同样要挡
+  const unregGuest = await tabUnregister({ sender: guest }, 1)
+  check(
+    'D1-4 非主窗口 sender 注销被拒，且 #1 仍可解析（没被踢掉）',
+    unregGuest && unregGuest.ok === false && core.resolveTabTargetSpec({ kind: 'no', no: 1 }) === bank.id,
+    JSON.stringify(unregGuest)
+  )
+  const unregMain = await tabUnregister({ sender: main }, 1)
+  check('D1-5 主窗口 sender 注销正常生效', unregMain && unregMain.ok === true && core.listTabTargets().every((rec) => rec.no !== 1), JSON.stringify(unregMain))
+
+  // 主窗口关闭后（id=null）回到默认拒绝
+  core.clearMainWindowWebContentsIdIfCurrent(main.id)
+  const afterClosed = await tabRegister({ sender: main }, { no: 3, webContentsId: bank.id, tabId: 'tab-after-close' })
+  check('D1-6 主窗口关闭后（id=null）即使 sender 是它本人也拒绝（默认拒绝）', afterClosed && afterClosed.ok === false)
+
+  // 反例：把闸拿掉的旧实现（直接调 registerTabTarget）确实会被 guest 塞进去
+  const legacy = core.registerTabTarget({ no: 3, webContentsId: bank.id, tabId: 'tab-legacy' })
+  check(
+    'D1-7 反例：无 sender 闸的直接调用确实能把条目塞进去（说明 D1 组真在验闸）',
+    legacy.ok === true && core.tabNoOfWebContents(bank.id) === 3
+  )
+  core.unregisterTabTarget(3)
+  core.setMainWindowWebContentsId(main.id)
+}
+
+console.log('\n================ D2. 登记目标必须真的是 <webview>（纵深防御） ================')
+{
+  const t = setupTargets() // main=MAIN(window) / bank / other / shadow
+  const before = JSON.stringify(core.listTabTargets())
+  const rMain = core.registerTabTarget({ no: 21, webContentsId: MAIN, tabId: 'tab-main' })
+  check(
+    'D2-1 主窗口 renderer（type=window）登记被明确拒绝',
+    rMain.ok === false && rMain.error === 'not-webview' && typeof rMain.message === 'string' && rMain.message.length > 0,
+    JSON.stringify(rMain)
+  )
+  check('D2-2 被拒后登记表完全没变', JSON.stringify(core.listTabTargets()) === before, before)
+  check('D2-3 被拒后 #21 查不到、主窗口也没进登记表', core.isRegisteredWebContents(MAIN) === false && (await throwsWith(() => core.resolveTabTargetSpec({ kind: 'no', no: 21 }))).threw)
+
+  const rMissing = core.registerTabTarget({ no: 22, webContentsId: 998877 })
+  check('D2-4 不存在的 webContentsId 被明确拒绝', rMissing.ok === false && rMissing.error === 'webcontents-unavailable', JSON.stringify(rMissing))
+
+  const dead = stub.makeWc({ id: 998878, type: 'webview', dom: '已销毁', title: 'dead' })
+  dead.destroy()
+  const rDead = core.registerTabTarget({ no: 23, webContentsId: 998878 })
+  check('D2-5 已销毁的 webContents 被明确拒绝', rDead.ok === false && rDead.error === 'webcontents-unavailable', JSON.stringify(rDead))
+
+  const rFrac = core.registerTabTarget({ no: 24, webContentsId: 902.5 })
+  check('D2-6 非整数 webContentsId 被拒绝', rFrac.ok === false && rFrac.error === 'invalid-webcontents-id', JSON.stringify(rFrac))
+  const rFracNo = core.registerTabTarget({ no: 24.5, webContentsId: BANK })
+  check('D2-7 非整数编号被拒绝', rFracNo.ok === false && rFracNo.error === 'invalid-no', JSON.stringify(rFracNo))
+
+  const rOk = core.registerTabTarget({ no: 25, webContentsId: BANK, tabId: 'tab-bank' })
+  check(
+    'D2-8 正常 <webview> 登记照旧 ok（带 tabId）',
+    rOk.ok === true && rOk.no === 25 && rOk.error === undefined && core.tabIdOfWebContents(BANK) === 'tab-bank' && core.isRegisteredWebContents(BANK) === true,
+    JSON.stringify(rOk)
+  )
+}
+
+console.log('\n================ D3. 主窗口 id 只在「关的就是当前那个」时清空（顺序窗口期） ================')
+{
+  core.__clearTabTargetsForTest()
+  const winA = stub.makeWc({ id: 6101, type: 'window', dom: '旧主窗口', title: 'A' })
+  const winB = stub.makeWc({ id: 6102, type: 'window', dom: '新主窗口', title: 'B' })
+  const bank = stub.makeWc({ id: 6103, type: 'webview', dom: '银行页 DOM', title: '银行' })
+  const tabRegister = G.ipcHandlers.get(TAB_REGISTER)
+
+  core.setMainWindowWebContentsId(winA.id)
+  check('D3-1 建窗 A：A 是可信 sender', core.isTrustedTabRegisterSender(winA) === true && core.getMainWindowWebContentsId() === winA.id)
+
+  // 顺序：新窗口先建（写入 B），旧窗口的 closed 后派发（清 A）
+  core.setMainWindowWebContentsId(winB.id)
+  core.clearMainWindowWebContentsIdIfCurrent(winA.id)
+  check(
+    'D3-2 旧窗口后关不得把新窗口的 id 清成 null',
+    core.getMainWindowWebContentsId() === winB.id && core.isTrustedTabRegisterSender(winB) === true && core.isTrustedTabRegisterSender(winA) === false,
+    String(core.getMainWindowWebContentsId())
+  )
+
+  // 端到端：走真 ipc 回调登记，仍然能成
+  const res = await tabRegister({ sender: winB }, { no: 31, webContentsId: bank.id, tabId: 'tab-e2e' })
+  check(
+    'D3-3 顺序窗口期之后，编号登记仍然可用（端到端走真回调）',
+    res && res.ok === true && core.tabNoOfWebContents(bank.id) === 31,
+    JSON.stringify(res)
+  )
+
+  // 正常关闭：关的正是当前记录的窗口 → 清空
+  core.clearMainWindowWebContentsIdIfCurrent(winB.id)
+  check('D3-4 关的正是当前记录的窗口时才清空', core.getMainWindowWebContentsId() === null && core.isTrustedTabRegisterSender(winB) === false)
+  core.clearMainWindowWebContentsIdIfCurrent(winB.id)
+  check('D3-5 重复清空幂等（不抛、不误伤）', core.getMainWindowWebContentsId() === null)
+
+  // 反例：旧实现的「closed 里无条件置 null」在同一序列下会把新窗口的登记永久打死
+  core.__clearTabTargetsForTest()
+  core.setMainWindowWebContentsId(winA.id)
+  core.setMainWindowWebContentsId(winB.id)
+  core.setMainWindowWebContentsId(null) // = 旧代码的 win.on('closed', () => setMainWindowWebContentsId(null))
+  const legacyRes = await tabRegister({ sender: winB }, { no: 32, webContentsId: bank.id, tabId: 'tab-legacy' })
+  check(
+    'D3-6 反例：无条件清空会让新窗口的登记被拒（说明本组用例确实能捕获该缺陷）',
+    legacyRes && legacyRes.ok === false && core.tabNoOfWebContents(bank.id) === null
+  )
+  core.__clearTabTargetsForTest()
+}
+
+console.log('\n================ D4. 显式 target 无法解析必须报错（不静默作用于上一次目标） ================')
+{
+  const badValues = ['', '   ', null, true, false, {}, [], 'abc', '#', '#0', '0', -1, 0, 3.9, NaN, Infinity, '3.9', '٣']
+  const results = []
+  for (const v of badValues) {
+    const r = await throwsWith(() => bridgeMod.targetRefFromArgs({ target: v }))
+    results.push({ value: typeof v === 'string' ? JSON.stringify(v) : String(v), threw: r.threw, message: r.message })
+  }
+  check('D4-1 所有非法 target 都报错（不再静默退化为上一次的目标）', results.every((x) => x.threw), JSON.stringify(results.filter((x) => !x.threw)))
+  check('D4-2 报错信息里说明了期望格式 "#3" / "3" / 3', results.every((x) => /"#3"/.test(x.message) && /"3"/.test(x.message)), JSON.stringify(results.filter((x) => !/"#3"/.test(x.message))))
+
+  check(
+    'D4-3 合法写法照旧：#3 / 3 / 3 数字',
+    JSON.stringify(bridgeMod.targetRefFromArgs({ target: '#3' })) === JSON.stringify({ kind: 'no', no: 3 }) &&
+      JSON.stringify(bridgeMod.targetRefFromArgs({ target: '3' })) === JSON.stringify({ kind: 'no', no: 3 }) &&
+      JSON.stringify(bridgeMod.targetRefFromArgs({ target: 3 })) === JSON.stringify({ kind: 'no', no: 3 })
+  )
+  check(
+    'D4-4 target 缺失（undefined / 无该键）才允许走 targetId / defaultTargetId',
+    bridgeMod.targetRefFromArgs({}) === undefined && bridgeMod.targetRefFromArgs({ target: undefined }) === undefined
+  )
+  check(
+    'D4-5 只传 targetId 的旧路径照旧 → {kind:id}',
+    JSON.stringify(bridgeMod.targetRefFromArgs({ targetId: 5 })) === JSON.stringify({ kind: 'id', id: 5 }) &&
+      JSON.stringify(bridgeMod.targetRefFromArgs({ target: undefined, targetId: 5 })) === JSON.stringify({ kind: 'id', id: 5 })
+  )
+  check(
+    'D4-6 target 与 targetId 同时给时 target 优先（与 H1 语义一致）',
+    JSON.stringify(bridgeMod.targetRefFromArgs({ target: '#7', targetId: 7 })) === JSON.stringify({ kind: 'no', no: 7 })
+  )
+
+  // 既有浏览器工具调用路径：只传 targetId（或都不传，走 defaultTargetId）不受影响
+  const t = setupTargets()
+  core.attachExistingTarget(BANK, undefined)
+  const viaDefault = await core.evalTargetJs('1', undefined, bridgeMod.targetRefFromArgs({}))
+  check('D4-7 只传 targetId 的旧路径不受影响（attach 后无参调用走 defaultTargetId）', viaDefault.targetId === BANK, JSON.stringify(viaDefault))
+  const viaOldId = await core.readTargetPage(undefined, bridgeMod.targetRefFromArgs({ targetId: BANK }))
+  check('D4-8 只传 targetId 的读页路径不受影响', viaOldId && viaOldId.targetId === BANK, JSON.stringify(viaOldId))
+}
+
+console.log('\n================ D5. parseTabNo 拒绝非整数（不再静默取整） ================')
+{
+  const r1 = await throwsWith(() => core.parseTabNo(3.9))
+  check('D5-1 parseTabNo(3.9) 报错而不是取整成 #3', r1.threw && /"#3"/.test(r1.message), r1.message)
+  const r2 = await throwsWith(() => core.parseTabNo('3.9'))
+  check('D5-2 字符串 "3.9" 报错', r2.threw && /"#3"/.test(r2.message), r2.message)
+  const r3 = await throwsWith(() => core.parseTabNo(0))
+  check('D5-3 parseTabNo(0) 报错（0 不是合法编号）', r3.threw, r3.message)
+  const r4 = await throwsWith(() => core.parseTabNo(-2))
+  check('D5-4 parseTabNo(-2) 报错', r4.threw, r4.message)
+  check(
+    'D5-5 合法写法照旧：3 / "3" / "#3" / " #3 "',
+    core.parseTabNo(3) === 3 && core.parseTabNo('3') === 3 && core.parseTabNo('#3') === 3 && core.parseTabNo(' #3 ') === 3
+  )
+  check(
+    'D5-6 未指定（undefined / null / 空串）仍返回 undefined',
+    core.parseTabNo(undefined) === undefined && core.parseTabNo(null) === undefined && core.parseTabNo('') === undefined
+  )
+  check('D5-7 错误信息里给出了期望格式', /"#3" \/ "3" \/ 3/.test(r1.message), r1.message)
 }
 
 console.log('\n================ 汇总 ================')

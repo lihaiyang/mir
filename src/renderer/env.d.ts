@@ -288,7 +288,12 @@ interface ElectronAPI {
     webContentsId: number
     tabId?: string
     projectId?: string
-  }) => Promise<{ no: number | null; ok: boolean }>
+  }) => Promise<{
+    no: number | null
+    ok: boolean
+    error?: 'invalid-no' | 'invalid-webcontents-id' | 'webcontents-unavailable' | 'not-webview'
+    message?: string
+  }>
   assistantTabUnregister: (no: number) => Promise<{ ok: boolean }>
   assistantMemoryGet: () => Promise<{ path: string; content: string; count: number }>
   assistantMemorySave: (content: string) => Promise<{ path: string; content: string; count: number }>

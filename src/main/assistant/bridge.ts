@@ -466,20 +466,39 @@ function numArg(args: Record<string, unknown>, key: string): number | undefined 
  * - `targetId`（旧写法）：裸 webContentsId，**一律按 id** 解析 → `{ kind: 'id', id }`，
  *   绝不当编号用（否则旧脚本传 `targetId: 3` 会静默打到 `#3` 标签上）。
  *
- * 非法写法（如 `target: "abc"`）直接抛错，错误由 callTool 的 try/catch 转成工具错误。
+ * **只要显式给了 `target` 就必须能用**：`""` / `null` / `true` / `{}` / `"abc"` / `3.9`
+ * 一律报错，绝不静默退化成「上一次的目标」（`defaultTargetId`）。那个退化正是
+ * 「模型搞不清自己在操作哪个标签」的根源：报错至少能让它重新问一遍。
+ * 只有 `target` **缺失**（`undefined` / 不存在该键）才允许走 defaultTargetId / targetId。
+ *
+ * 非法写法直接抛错，错误由 callTool 的 try/catch 转成工具错误。
  */
 export function targetRefFromArgs(args: Record<string, unknown>): TabTargetSpec | undefined {
-  const v = args.target
-  if (typeof v === 'string') {
-    const no = parseTabNo(v)
-    if (no !== undefined) return { kind: 'no', no }
-  } else if (typeof v === 'number') {
-    const no = parseTabNo(v)
-    if (no !== undefined) return { kind: 'no', no }
+  const raw = args.target
+  if (raw !== undefined) {
+    // parseTabNo 自身对「无法识别 / 非整数」会报错；空串与 null 它会返回 undefined，
+    // 这里统一转成「显式给了 target 但不合法」的报错。
+    const no = parseTabNo(raw)
+    if (no === undefined) {
+      throw new Error(
+        `无效的 target 参数：${formatTargetArg(raw)}（期望 "#3" / "3" / 3；不指定 target 时才使用上一次的目标）`
+      )
+    }
+    return { kind: 'no', no }
   }
   const id = numArg(args, 'targetId')
   if (id !== undefined) return { kind: 'id', id }
   return undefined
+}
+
+/** 把非法的 `target` 值渲染成能看懂的片段（不铺 JSON.stringify，避免奇怪对象报错）。 */
+function formatTargetArg(raw: unknown): string {
+  if (raw === null) return 'null'
+  if (typeof raw === 'string') return raw.trim() ? `"${raw}"` : '空字符串'
+  if (typeof raw === 'number' || typeof raw === 'boolean') return String(raw)
+  if (Array.isArray(raw)) return '数组'
+  if (typeof raw === 'object') return '对象'
+  return typeof raw
 }
 
 /**

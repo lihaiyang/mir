@@ -491,7 +491,16 @@ function registerTabNo() {
     if (typeof wcId !== 'number') return
     void window.electronAPI
       .assistantTabRegister({ no, webContentsId: wcId, tabId: props.tab.id, projectId: props.tab.projectId })
-      .catch(() => {})
+      .then((res) => {
+        // 登记失败（非 <webview> / 已销毁 / sender 不被信任）绝不能静默：编号登记没了，
+        // AI 那边就只剩「未找到编号 #N」，而用户根本不知道发生过什么。
+        if (res && res.ok === false) {
+          console.warn('[tab-no] 标签编号登记失败', { no, error: res.error, message: res.message })
+        }
+      })
+      .catch((err) => {
+        console.warn('[tab-no] 标签编号登记调用异常', no, err)
+      })
   } catch {
     // guest 未 attach / 已销毁：忽略，下一次 dom-ready 会重新登记
   }

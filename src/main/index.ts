@@ -25,7 +25,7 @@ if (process.env.ELECTRON_RENDERER_URL || app.getVersion().includes('-dev')) {
 }
 
 import { setupIpcHandlers } from './ipc'
-import { setMainWindowWebContentsId } from './assistant/tabTargets'
+import { clearMainWindowWebContentsIdIfCurrent, setMainWindowWebContentsId } from './assistant/tabTargets'
 import { killAllPtyProcesses } from './pty'
 import { shutdownAcp } from './acp'
 import { warmupShellPath } from '../shared/commandPath'
@@ -411,11 +411,15 @@ function createWindow(): void {
   })
   mainWindow = win
   // 标签编号登记表只接受主窗口 renderer（见 assistant/tabTargets.ts isTrustedTabRegisterSender）
-  setMainWindowWebContentsId(win.webContents.id)
+  const winWebContentsId = win.webContents.id
+  setMainWindowWebContentsId(winWebContentsId)
   // Preview-root capability tokens are per-window state: drop them when the
   // window goes away so the map cannot grow without bound across re-creation.
   win.on('closed', () => {
-    setMainWindowWebContentsId(null)
+    // 只在「关的就是当前记录的那个窗口」时清空可信 sender：新窗口可能已经 createWindow()
+    // 写入新 id，而旧窗口的 closed 晚一步派发，无条件置 null 会把新 id 抹掉（顺序窗口期）。
+    // 这里用建窗时抓到的 id（closed 后访问 win.webContents 会抛已销毁）。
+    clearMainWindowWebContentsIdIfCurrent(winWebContentsId)
     clearDocRootTokens()
   })
 
