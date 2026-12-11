@@ -496,9 +496,9 @@ export const useAcpStore = defineStore('acp', () => {
         if (state) {
           state.promptInFlight = true
           const startedAt = now()
-          state.currentTurnStartedAt = startedAt
           state.liveTurnUsage = undefined
           if (event.source === 'assistant-wake' || event.source === 'worker-dispatch') {
+            state.currentTurnStartedAt = startedAt
             const summary = event.wakeLabel || '后台任务通知 · 已唤醒'
             const last = state.items[state.items.length - 1]
             // 若刚刚已经因 steer/notice 插入过同任务/同文本的系统唤醒分隔，避免重复追加
@@ -531,13 +531,19 @@ export const useAcpStore = defineStore('acp', () => {
             }
             scheduleSaveChat(event.sessionId)
           } else {
+            let effectiveStart = startedAt
             for (let i = state.items.length - 1; i >= 0; i -= 1) {
               const item = state.items[i]
               if (item.kind === 'user' || (item.kind === 'notice' && item.wakeMeta)) {
-                if (!item.turnStartedAt) item.turnStartedAt = startedAt
+                if (item.turnStartedAt) {
+                  effectiveStart = item.turnStartedAt
+                } else {
+                  item.turnStartedAt = startedAt
+                }
                 break
               }
             }
+            state.currentTurnStartedAt = effectiveStart
           }
         }
         break
@@ -1719,8 +1725,11 @@ export const useAcpStore = defineStore('acp', () => {
         text: trimmed,
         images: images.length ? images : undefined,
         inputId,
-        delivery: 'pending'
+        delivery: 'pending',
+        turnStartedAt: sentAt
       })
+      state.promptInFlight = true
+      state.currentTurnStartedAt = sentAt
       if (state.items.filter((i) => i.kind === 'user').length === 1) {
         state.session.firstPrompt = trimmed || '[Image]'
       }
@@ -1754,6 +1763,10 @@ export const useAcpStore = defineStore('acp', () => {
           const existing = findUserItemByInput(state, inputId)
           if (existing && existing.delivery !== 'delivered' && result.disposition !== 'preempted') {
             removeUserItemByInput(state, inputId)
+            if (state.currentTurnStartedAt === sentAt) {
+              state.promptInFlight = false
+              state.currentTurnStartedAt = undefined
+            }
             if (!state.queuedItems.some((q) => q.inputId === inputId)) {
               state.queuedItems.push({
                 inputId,
@@ -1805,7 +1818,14 @@ export const useAcpStore = defineStore('acp', () => {
     } catch (e) {
       if (!wasBusy) {
         const item = findUserItemByInput(state, inputId)
-        if (item) item.delivery = 'acked'
+        if (item) {
+          item.delivery = 'acked'
+          if (item.turnStartedAt === sentAt) item.turnStartedAt = undefined
+        }
+        if (state.currentTurnStartedAt === sentAt) {
+          state.promptInFlight = false
+          state.currentTurnStartedAt = undefined
+        }
       } else {
         const qIdx = state.queuedItems.findIndex((q) => q.inputId === inputId)
         if (qIdx >= 0) state.queuedItems.splice(qIdx, 1)
