@@ -182,7 +182,9 @@ async function runAction(req: AssistantCommandRequest): Promise<unknown> {
       const line = typeof p.line === 'number' ? p.line : undefined
       const proj = await resolveTargetProject(p.projectId)
       if (!proj) throw new Error('当前没有可用的项目')
-      activateView({ kind: 'project', id: proj.id })
+      if (p.focus === true) {
+        activateView({ kind: 'project', id: proj.id })
+      }
       const existing = tabStore.getAllTabs(proj.id).find((t) => t.type === 'file' && t.filePath === filePath)
       if (existing) {
         if (line) await tabStore.updateTab(proj.id, existing.id, { fileLine: line })
@@ -203,7 +205,9 @@ async function runAction(req: AssistantCommandRequest): Promise<unknown> {
       const staged = Boolean(p.staged)
       const proj = await resolveTargetProject(p.projectId)
       if (!proj) throw new Error('当前没有可用的项目')
-      activateView({ kind: 'project', id: proj.id })
+      if (p.focus === true) {
+        activateView({ kind: 'project', id: proj.id })
+      }
       const tab = await tabStore.addTab(proj.id, 'diff', {
         diffFilePath: filePath,
         diffStaged: staged
@@ -227,7 +231,9 @@ async function runAction(req: AssistantCommandRequest): Promise<unknown> {
       const title = typeof p.title === 'string' && p.title.trim() ? p.title.trim() : url
       const proj = await resolveTargetProject(p.projectId || MIR_WORKSPACE_PROJECT_ID)
       if (!proj) throw new Error('当前没有可用的项目')
-      activateView({ kind: 'project', id: proj.id })
+      if (p.focus === true) {
+        activateView({ kind: 'project', id: proj.id })
+      }
       const existing = tabStore.getAllTabs(proj.id).find((t) => t.type === 'browser' && t.browserUrl === url)
       if (existing) {
         await tabStore.setActiveTab(proj.id, existing.id)
@@ -255,7 +261,9 @@ async function runAction(req: AssistantCommandRequest): Promise<unknown> {
       const tabId = String(p.tabId || '')
       if (op === 'activate') {
         if (!tabId) throw new Error('缺少 tabId')
-        activateView({ kind: 'project', id: proj.id })
+        if (p.focus === true) {
+          activateView({ kind: 'project', id: proj.id })
+        }
         await tabStore.setActiveTab(proj.id, tabId)
         return { activated: tabId }
       }
@@ -371,7 +379,9 @@ async function runAction(req: AssistantCommandRequest): Promise<unknown> {
       const proj = await resolveTargetProject(p.projectId)
       if (!proj) throw new Error('当前没有可用的项目')
 
-      activateView({ kind: 'project', id: proj.id })
+      if (p.focus === true) {
+        activateView({ kind: 'project', id: proj.id })
+      }
 
       const existing = tabStore.getAllTabs(proj.id).find((t) => t.type === 'terminal')
       const termTab = existing ?? (await tabStore.addTab(proj.id, 'terminal', { terminalCwd: proj.path }))

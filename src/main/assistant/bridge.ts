@@ -698,13 +698,17 @@ const TOOLS: ToolDescriptor[] = [
   {
     name: 'mir_open_file',
     description:
-      '在指定项目（默认当前激活项目；Mir 主会话与分支会话调用时将自动路由到 mir-workspace 工作区）的编辑器中打开文件，并可跳转到指定行。',
+      '在指定项目（默认当前激活项目；Mir 主会话与分支会话调用时将自动路由到 mir-workspace 工作区）的编辑器中后台打开文件，并可跳转到指定行（默认 focus=false 不抢占前台视图）。',
     inputSchema: {
       type: 'object',
       properties: {
         filePath: { type: 'string', description: '文件绝对路径' },
         line: { type: 'number', description: '可选：跳转行号（1-based）' },
-        projectId: { type: 'string', description: '可选：目标项目 ID（Mir 会话默认且强制落在 mir-workspace）' }
+        projectId: { type: 'string', description: '可选：目标项目 ID（Mir 会话默认且强制落在 mir-workspace）' },
+        focus: {
+          type: 'boolean',
+          description: '可选：是否将该视图切换到前台，默认 false（仅在后台 mir-workspace 打开，不打断用户当前视图）'
+        }
       },
       required: ['filePath']
     }
@@ -712,13 +716,17 @@ const TOOLS: ToolDescriptor[] = [
   {
     name: 'mir_open_diff',
     description:
-      '在编辑器中打开指定文件的 Git Diff 对比视图（Mir 主会话与分支会话调用时将自动路由到 mir-workspace 工作区）。',
+      '在编辑器中后台打开指定文件的 Git Diff 对比视图（Mir 主会话与分支会话调用时将自动路由到 mir-workspace 工作区，默认 focus=false 不抢占前台视图）。',
     inputSchema: {
       type: 'object',
       properties: {
         filePath: { type: 'string', description: '文件绝对路径或相对仓库路径' },
         staged: { type: 'boolean', description: '是否查看 staged 差异，默认 false' },
-        projectId: { type: 'string', description: '可选：目标项目 ID（Mir 会话默认且强制落在 mir-workspace）' }
+        projectId: { type: 'string', description: '可选：目标项目 ID（Mir 会话默认且强制落在 mir-workspace）' },
+        focus: {
+          type: 'boolean',
+          description: '可选：是否将该视图切换到前台，默认 false（仅在后台 mir-workspace 打开，不打断用户当前视图）'
+        }
       },
       required: ['filePath']
     }
@@ -726,13 +734,17 @@ const TOOLS: ToolDescriptor[] = [
   {
     name: 'mir_open_web',
     description:
-      '在 Mir 工作区（mir-workspace）的前台标签页中打开网页/内置浏览器预览（Mir 主会话与分支会话调用时将自动路由到 mir-workspace）。如需后台静默抓包请使用 mir_browser_open。',
+      '在 Mir 工作区（mir-workspace）的后台标签页中打开网页/内置浏览器预览（Mir 主会话与分支会话调用时将自动路由到 mir-workspace；仅当传 focus: true 时才切到前台，默认 focus=false 不打断用户当前视图）。如只是后台静默查网页、读正文或抓包，请优先使用 mir_browser_open + mir_browser_read。',
     inputSchema: {
       type: 'object',
       properties: {
         url: { type: 'string', description: '要打开的网页 URL（http:// 或 https://）' },
         title: { type: 'string', description: '可选：标签页标题' },
-        projectId: { type: 'string', description: '可选：目标项目 ID（Mir 会话默认且强制落在 mir-workspace）' }
+        projectId: { type: 'string', description: '可选：目标项目 ID（Mir 会话默认且强制落在 mir-workspace）' },
+        focus: {
+          type: 'boolean',
+          description: '可选：是否将该视图切换到前台，默认 false（仅在后台 mir-workspace 打开，不打断用户当前视图）'
+        }
       },
       required: ['url']
     }
@@ -740,7 +752,7 @@ const TOOLS: ToolDescriptor[] = [
   {
     name: 'mir_tab_manage',
     description:
-      '管理项目中间区域的标签页与分屏：list（列出）、activate（切换）、close（关闭）、rename（重命名）、split（分屏）。Mir 主会话与分支会话调用时将自动路由到 mir-workspace 工作区。',
+      '管理项目中间区域的标签页与分屏：list（列出）、activate（切换）、close（关闭）、rename（重命名）、split（分屏）。Mir 主会话与分支会话调用时将自动路由到 mir-workspace 工作区；activate 默认 focus=false 仅切换工作区内部当前标签而不抢占前台视图。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -748,7 +760,11 @@ const TOOLS: ToolDescriptor[] = [
         projectId: { type: 'string', description: '可选：项目 ID，默认当前激活项目（Mir 会话强制落在 mir-workspace）' },
         tabId: { type: 'string', description: 'activate/close/rename 时必填' },
         title: { type: 'string', description: 'rename 时的新标题' },
-        direction: { type: 'string', enum: ['horizontal', 'vertical'], description: 'split 方向' }
+        direction: { type: 'string', enum: ['horizontal', 'vertical'], description: 'split 方向' },
+        focus: {
+          type: 'boolean',
+          description: '可选：是否将该视图切换到前台，默认 false（仅在后台 mir-workspace 打开，不打断用户当前视图）'
+        }
       },
       required: ['op']
     }
@@ -850,12 +866,16 @@ const TOOLS: ToolDescriptor[] = [
   },
   {
     name: 'mir_terminal_exec',
-    description: '在指定项目下打开（或复用）桌面可见的 xterm 终端标签页，并在其中执行命令，让用户实时看到输出。',
+    description: '在指定项目下打开（或复用）xterm 终端标签页，并在其中执行命令（默认 focus=false 不抢占前台视图）。',
     inputSchema: {
       type: 'object',
       properties: {
         command: { type: 'string', description: '要执行的 shell 命令' },
-        projectId: { type: 'string', description: '可选：目标项目 ID' }
+        projectId: { type: 'string', description: '可选：目标项目 ID' },
+        focus: {
+          type: 'boolean',
+          description: '可选：是否将该视图切换到前台，默认 false（仅在后台 mir-workspace 打开，不打断用户当前视图）'
+        }
       },
       required: ['command']
     }
@@ -1172,7 +1192,8 @@ const TOOLS: ToolDescriptor[] = [
   // 6. 后台静默浏览器、网络抓包逆向、独立网页与截图
   {
     name: 'mir_browser_open',
-    description: '在后台静默新建托管浏览器标签页（或按标签编号 #N / targetId 跳转），与内置浏览器共享登录态，绝不抢占桌面焦点；自动挂载 CDP 网络抓包。',
+    description:
+      '后台静默浏览、读取网页正文与抓包的首选工具（不占用工作区标签页也不抢占前台）：在后台静默新建托管浏览器标签页（或按标签编号 #N / targetId 跳转），与内置浏览器共享登录态，绝不抢占桌面焦点；自动挂载 CDP 网络抓包。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1750,7 +1771,8 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
           await callRenderer('open_file', {
             filePath: strArg(args, 'filePath'),
             line: numArg(args, 'line'),
-            projectId: strArg(args, 'projectId')
+            projectId: strArg(args, 'projectId'),
+            focus: boolArg(args, 'focus') ?? false
           })
         )
       case 'mir_open_diff':
@@ -1758,7 +1780,8 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
           await callRenderer('open_diff', {
             filePath: strArg(args, 'filePath'),
             staged: boolArg(args, 'staged') ?? false,
-            projectId: strArg(args, 'projectId')
+            projectId: strArg(args, 'projectId'),
+            focus: boolArg(args, 'focus') ?? false
           })
         )
       case 'mir_open_web': {
@@ -1768,7 +1791,8 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
           await callRenderer('open_web', {
             url: checked.url,
             title: strArg(args, 'title') || undefined,
-            projectId: strArg(args, 'projectId') || MIR_WORKSPACE_PROJECT_ID
+            projectId: strArg(args, 'projectId') || MIR_WORKSPACE_PROJECT_ID,
+            focus: boolArg(args, 'focus') ?? false
           })
         )
       }
@@ -1779,7 +1803,8 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
             projectId: strArg(args, 'projectId'),
             tabId: strArg(args, 'tabId'),
             title: strArg(args, 'title'),
-            direction: strArg(args, 'direction')
+            direction: strArg(args, 'direction'),
+            focus: boolArg(args, 'focus') ?? false
           })
         )
       case 'mir_set_layout':
@@ -1857,7 +1882,8 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
         return okText(
           await callRenderer('terminal_exec', {
             command: strArg(args, 'command'),
-            projectId: strArg(args, 'projectId')
+            projectId: strArg(args, 'projectId'),
+            focus: boolArg(args, 'focus') ?? false
           })
         )
       case 'mir_terminal_close':
