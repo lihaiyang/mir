@@ -32,7 +32,7 @@ import { initScheduler, shutdownAssistantBridge, stopScheduler } from './assista
 import { shutdownRemote } from './remote'
 import { initUpdater, checkForUpdateNow, setUpdaterStateListener, performPendingUpdate, hasPendingUpdate, openReleasesPage, UpdaterEvent } from './updater'
 import { registerPluginProtocol, initMainPlugins, PLUGIN_SCHEME } from './plugins'
-import { registerDocPreviewProtocol, DOC_PREVIEW_SCHEME } from './docPreview'
+import { registerDocPreviewProtocol, clearDocRootTokens, DOC_PREVIEW_SCHEME } from './docPreview'
 import {
   getRestoredWindowBounds,
   applyWindowState,
@@ -76,6 +76,10 @@ app.commandLine.appendSwitch('disable-background-timer-throttling')
 
 // Register all custom schemes in a single registerSchemesAsPrivileged() call
 // before app ready (Electron replaces rather than merges across multiple calls).
+// DOC_PREVIEW_SCHEME is a dedicated `mir-doc:` scheme WITHOUT `corsEnabled`, so
+// a sandboxed HTML preview frame cannot `fetch()` preview resources from its
+// opaque origin; sub-resource loads (relative css/img) are same-origin and
+// unaffected.
 protocol.registerSchemesAsPrivileged([
   PLUGIN_SCHEME,
   DOC_PREVIEW_SCHEME
@@ -405,6 +409,12 @@ function createWindow(): void {
     }
   })
   mainWindow = win
+
+  // Preview-root capability tokens are per-window state: drop them when the
+  // window goes away so the map cannot grow without bound across re-creation.
+  win.on('closed', () => {
+    clearDocRootTokens()
+  })
 
   // Re-apply maximized / full screen and persist every later geometry change,
   // so the next launch restores exactly the state from the last shutdown.

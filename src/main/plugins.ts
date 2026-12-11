@@ -924,9 +924,13 @@ export const PLUGIN_SCHEME = {
   }
 }
 
-export function registerPluginScheme(): void {
-  protocol.registerSchemesAsPrivileged([PLUGIN_SCHEME])
-}
+// NOTE: privileged schemes are registered exactly ONCE, in `src/main/index.ts`:
+//   protocol.registerSchemesAsPrivileged([PLUGIN_SCHEME, DOC_PREVIEW_SCHEME])
+// Electron *replaces* the whole privileged-scheme list on every call instead of
+// merging, so a second registration anywhere would silently drop the other
+// scheme — a `mir-plugin`-only call here would drop `mir-doc` and break all
+// HTML/PDF previews with no error anywhere. Do not reintroduce a
+// `registerPluginScheme()`-style helper; add new schemes to the index.ts array.
 
 export function getLoadedPlugins(): string[] {
   return Array.from(loadedPlugins.keys())

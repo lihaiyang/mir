@@ -2,18 +2,19 @@
   <div class="editor-tab">
     <DocumentPreview v-if="isDocPreview && currentFilePath" :file-path="currentFilePath" />
     <template v-else>
-      <div class="editor-split" :class="{ 'show-preview': isMarkdown && showPreview }">
+      <div class="editor-split" :class="{ 'show-preview': hasSplitPreview }">
         <div ref="monacoEl" class="monaco-container" />
-        <div v-if="isMarkdown && showPreview" class="md-preview-pane">
-          <MarkdownPreview :content="previewContent" />
+        <div v-if="hasSplitPreview" class="split-preview-pane">
+          <MarkdownPreview v-if="isMarkdown" :content="previewContent" />
+          <DocumentPreview v-else-if="currentFilePath" :file-path="currentFilePath" />
         </div>
       </div>
       <button
-        v-if="isMarkdown"
+        v-if="isMarkdown || isHtml"
         class="preview-toggle-btn"
-        :title="showPreview ? t('editor.hidePreview') : t('editor.showPreview')"
+        :title="togglePreviewTitle"
         @click="togglePreview"
-       :aria-label="showPreview ? t('editor.hidePreview') : t('editor.showPreview')">{{ showPreview ? '📊' : '📖' }}</button>
+       :aria-label="togglePreviewTitle">{{ showPreview ? '📊' : '📖' }}</button>
     </template>
   </div>
 </template>
@@ -34,7 +35,7 @@ import { useFileMetaStore } from '../../stores/fileMeta'
 import type { Tab } from '../../stores/tabs'
 import { acquireModel, releaseModel } from '../../utils/monacoModels'
 import { ensureMirMonacoThemes, getMonacoThemeName } from '../../utils/monacoTheme'
-import { isPreviewableDocument } from '../../utils/docPreview'
+import { isHtmlDocument, isPreviewableDocument } from '../../utils/docPreview'
 import MarkdownPreview from './MarkdownPreview.vue'
 import DocumentPreview from './DocumentPreview.vue'
 
@@ -53,10 +54,18 @@ const modified = ref(false)
 const previewContent = ref('')
 const showPreview = ref(true)
 
-const isDocPreview = computed(() => isPreviewableDocument(currentFilePath.value || ''))
+const isDocPreview = computed(() => isPreviewableDocument(currentFilePath.value || '') && !isHtml.value)
+const isHtml = computed(() => isHtmlDocument(currentFilePath.value || ''))
 const isMarkdown = computed(() => {
   const fp = currentFilePath.value || ''
   return fp.endsWith('.md') || fp.endsWith('.markdown') || fp.endsWith('.mdx')
+})
+const hasSplitPreview = computed(() => (isMarkdown.value || isHtml.value) && showPreview.value)
+const togglePreviewTitle = computed(() => {
+  if (isHtml.value) {
+    return showPreview.value ? t('docPreview.source') : t('docPreview.preview')
+  }
+  return showPreview.value ? t('editor.hidePreview') : t('editor.showPreview')
 })
 
 let editor: monaco.editor.IStandaloneCodeEditor | null = null
@@ -89,7 +98,7 @@ onMounted(async () => {
   const active = props.tab.editorActiveFile || null
   if (saved.length > 0) {
     const fp = active || saved[0]
-    if (isPreviewableDocument(fp)) {
+    if (isPreviewableDocument(fp) && !isHtmlDocument(fp)) {
       currentFilePath.value = fp
       initialized = true
     } else {
@@ -152,7 +161,10 @@ function initMonaco(fp: string, content: string) {
   cleanContent = model.getValue()
 
   // Initialize preview content for markdown files
-  showPreview.value = settingsStore.settings.markdownPreview !== false
+  // NOTE: decide from `fp` (the argument) — `currentFilePath` is assigned only
+  // after this call in onMounted()/openFile(), so reading the ref here made HTML
+  // fall back to settings.markdownPreview and lose its default-on preview.
+  showPreview.value = isHtmlDocument(fp) ? true : settingsStore.settings.markdownPreview !== false
   if (isMarkdown.value && showPreview.value) {
     previewContent.value = cleanContent
   }
@@ -293,7 +305,7 @@ function detectLanguage(fp: string): string {
 
 async function openFile(fp: string) {
   if (!initialized) return
-  if (isPreviewableDocument(fp)) {
+  if (isPreviewableDocument(fp) && !isHtmlDocument(fp)) {
     if (editor) {
       resizeObs?.disconnect()
       resizeObs = null
@@ -498,7 +510,7 @@ defineExpose({ openFile })
   min-height: 0;
   overflow: hidden;
 }
-.md-preview-pane {
+.split-preview-pane {
   flex: 1;
   min-width: 0;
   border-left: 1px solid var(--border-color);

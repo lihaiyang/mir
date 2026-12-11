@@ -381,7 +381,11 @@
     "legacyDocUnsupported": "Built-in preview for legacy .doc files is only supported on macOS via textutil. Please open with the system default application.",
     "missingPath": "No valid file path provided",
     "openExternal": "Open with Default App",
-    "reload": "Reload Preview"
+    "preview": "Preview",
+    "reload": "Reload Preview",
+    "revealInFinder": "Reveal in Finder",
+    "source": "Source",
+    "unsupported": "Preview not available for this file type"
   },
   "editor": {
     "unsavedCloseConfirm": "\"{name}\" has unsaved changes. Close anyway?",

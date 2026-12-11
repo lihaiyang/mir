@@ -4,9 +4,17 @@
       <div class="doc-meta">
         <span class="doc-icon"><Icon name="file-text" :size="15" /></span>
         <span class="doc-filename" :title="filePath">{{ fileName }}</span>
-        <span class="doc-badge" :class="`badge-${kind}`">{{ badgeLabel }}</span>
+        <span class="doc-badge" :class="`badge-${kind ?? 'unknown'}`">{{ badgeLabel }}</span>
       </div>
       <div class="doc-actions">
+        <button
+          class="doc-action-btn"
+          :title="t('docPreview.revealInFinder')"
+          :aria-label="t('docPreview.revealInFinder')"
+          @click="revealInFinder"
+        >
+          <Icon name="folder-open" :size="14" />
+        </button>
         <button
           class="doc-action-btn"
           :title="t('docPreview.reload')"
@@ -40,11 +48,35 @@
       </button>
     </div>
 
+    <div v-else-if="!kind" class="doc-state doc-error">
+      <div class="doc-state-icon"><Icon name="alert-triangle" :size="28" /></div>
+      <div class="doc-state-title">{{ t('docPreview.unsupported') }}</div>
+      <div class="doc-state-desc">{{ fileName }}</div>
+    </div>
+
     <div v-else-if="kind === 'pdf' && pdfUrl" class="doc-pdf-container">
       <iframe
         class="doc-pdf-frame"
         :src="pdfUrl"
         :title="fileName"
+      />
+    </div>
+
+    <!--
+      Live HTML is served over mir-doc:// in a sandboxed iframe — never via
+      v-html (sanitizeTextutilHtml only strips <script>/<iframe>, so inline
+      onclick handlers would survive). `allow-scripts` is the ONLY capability
+      granted: pairing it with `allow-same-origin` would let the document keep
+      its real origin and reach into the app window, which defeats the sandbox
+      entirely.
+    -->
+    <div v-else-if="kind === 'html' && previewUrl" class="doc-frame-container">
+      <iframe
+        class="doc-html-frame"
+        :src="previewUrl"
+        :title="fileName"
+        sandbox="allow-scripts"
+        referrerpolicy="no-referrer"
       />
     </div>
 
@@ -60,7 +92,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { getPreviewDocKind } from '../../utils/docPreview'
+import { getDocumentPreviewKind } from '@shared/docPreview'
 import Icon from '../ui/Icon.vue'
 
 const props = defineProps<{
@@ -72,11 +104,12 @@ const { t } = useI18n()
 const loading = ref(true)
 const errorMessage = ref('')
 const pdfUrl = ref('')
+const previewUrl = ref('')
 const htmlContent = ref('')
 
-const kind = computed(() => getPreviewDocKind(props.filePath) ?? 'pdf')
+const kind = computed(() => getDocumentPreviewKind(props.filePath))
 const fileName = computed(() => props.filePath.split(/[/\\]/).pop() || props.filePath)
-const badgeLabel = computed(() => kind.value.toUpperCase())
+const badgeLabel = computed(() => (kind.value ? kind.value.toUpperCase() : '—'))
 
 let loadSeq = 0
 
@@ -89,9 +122,18 @@ async function loadPreview() {
     return
   }
 
+  // Unsupported format: nothing to fetch — the template renders the explicit
+  // "preview not available" placeholder (no more silent `?? 'pdf'` fallback).
+  if (!kind.value) {
+    loading.value = false
+    errorMessage.value = ''
+    return
+  }
+
   loading.value = true
   errorMessage.value = ''
   pdfUrl.value = ''
+  previewUrl.value = ''
   htmlContent.value = ''
 
   try {
@@ -108,8 +150,11 @@ async function loadPreview() {
       return
     }
 
-    if (res.kind === 'pdf' && res.pdfUrl) {
-      pdfUrl.value = res.pdfUrl
+    if (res.kind === 'pdf') {
+      pdfUrl.value = res.pdfUrl ?? res.previewUrl ?? ''
+    } else if (res.kind === 'html') {
+      // Served over mir-doc:// and rendered in a sandboxed iframe.
+      previewUrl.value = res.previewUrl ?? ''
     } else {
       htmlContent.value = res.html ?? ''
     }
@@ -127,6 +172,20 @@ async function openWithDefaultApp() {
   if (!props.filePath) return
   try {
     await window.electronAPI.openPath(props.filePath)
+  } catch (err) {
+    window.dispatchEvent(new CustomEvent('mir-notification', {
+      detail: {
+        type: 'error',
+        text: err instanceof Error ? err.message : String(err)
+      }
+    }))
+  }
+}
+
+async function revealInFinder() {
+  if (!props.filePath) return
+  try {
+    await window.electronAPI.showItemInFolder(props.filePath)
   } catch (err) {
     window.dispatchEvent(new CustomEvent('mir-notification', {
       detail: {
@@ -230,6 +289,16 @@ onBeforeUnmount(() => {
   color: var(--text-warning);
 }
 
+.badge-html {
+  background: var(--success-soft, var(--accent-soft));
+  color: var(--text-success, var(--accent-strong));
+}
+
+.badge-unknown {
+  background: var(--bg-tertiary);
+  color: var(--text-faint);
+}
+
 .doc-actions {
   display: flex;
   align-items: center;
@@ -284,6 +353,23 @@ onBeforeUnmount(() => {
   width: 100%;
   height: 100%;
   border: none;
+}
+
+.doc-frame-container {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  background: var(--bg-sunken);
+}
+
+.doc-html-frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: none;
+  /* Live HTML documents assume a page background of their own; keep it white
+     instead of inheriting the app's dark surface so unstyled pages stay legible. */
+  background: #fff;
 }
 
 .doc-state {

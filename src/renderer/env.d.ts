@@ -42,7 +42,7 @@ interface ElectronAPI {
     limit?: number
   }) => Promise<PathMentionEntry[]>
   previewDocument: (filePath: string) => Promise<DocumentPreviewResult>
-  showItemInFolder: (p: string) => void
+  showItemInFolder: (p: string) => Promise<void>
   openPath: (p: string) => Promise<void>
   openExternal: (url: string) => Promise<void>
   ptyCreate: (id: string, cwd: string, shell?: string) => Promise<void>
@@ -328,14 +328,8 @@ interface PathMentionEntry {
   kind: 'directory' | 'file'
 }
 
-interface DocumentPreviewResult {
-  kind: 'pdf' | 'docx' | 'doc'
-  filePath: string
-  pdfUrl?: string
-  html?: string
-  warnings?: string[]
-  error?: string
-}
+// Single declaration lives in @shared/docPreview (main + preload + renderer).
+type DocumentPreviewResult = import('@shared/docPreview').DocumentPreviewResult
 
 interface PluginManifest {
   id: string

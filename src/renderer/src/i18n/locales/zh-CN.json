@@ -381,7 +381,11 @@
     "legacyDocUnsupported": "当前平台不支持内置预览旧版 .doc 格式（仅 macOS 可通过系统 textutil 转换），请使用系统默认应用打开。",
     "missingPath": "未提供有效的文件路径",
     "openExternal": "用系统默认应用打开",
-    "reload": "重新加载预览"
+    "preview": "预览",
+    "reload": "重新加载预览",
+    "revealInFinder": "在访达中显示",
+    "source": "源码",
+    "unsupported": "该文件类型暂不支持预览"
   },
   "editor": {
     "unsavedCloseConfirm": "「{name}」有未保存的修改，确定关闭吗？",

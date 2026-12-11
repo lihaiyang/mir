@@ -1,97 +1,92 @@
 import * as fs from 'fs'
 import { execFile } from 'child_process'
-import { basename, extname } from 'path'
+import { dirname, extname } from 'path'
 import { promisify } from 'util'
 import { protocol, net } from 'electron'
 import { pathToFileURL } from 'url'
 import mammoth from 'mammoth'
+import {
+  getDocumentPreviewKind,
+  getPreviewMimeType,
+  isFramePreviewKind,
+  shouldServeInline
+} from '@shared/docPreview'
+import type { DocumentPreviewResult, PreviewDocumentKind } from '@shared/docPreview'
+import {
+  DOC_PREVIEW_SCHEME,
+  buildFilePreviewUrl,
+  resolveVirtualDocTarget
+} from './docPreviewUrl'
+import { issueDocRootToken, lookupDocRootToken } from './docPreviewTokens'
 
 const execFileAsync = promisify(execFile)
 
-export type PreviewDocumentKind = 'pdf' | 'docx' | 'doc'
+export type { DocumentPreviewResult, PreviewDocumentKind }
+export { getDocumentPreviewKind, isPreviewableDocument } from '@shared/docPreview'
+export { DOC_PREVIEW_SCHEME, buildFilePreviewUrl } from './docPreviewUrl'
+export { clearDocRootTokens } from './docPreviewTokens'
 
-export interface DocumentPreviewResult {
-  kind: PreviewDocumentKind
-  filePath: string
-  /** For pdf: safe custom protocol URL (mir-file://local/...) */
-  pdfUrl?: string
-  /** For docx / doc: converted HTML string */
-  html?: string
-  /** Non-fatal conversion messages (e.g. mammoth warnings) */
-  warnings?: string[]
-  /** When preview generation fails or platform is unsupported */
-  error?: string
-}
-
-export const DOC_PREVIEW_SCHEME = {
-  scheme: 'mir-file',
-  privileges: {
-    standard: true,
-    secure: true,
-    supportFetchAPI: true,
-    corsEnabled: true,
-    stream: true
-  }
-}
-
-let schemeRegistered = false
 let protocolRegistered = false
 
-export function registerDocPreviewScheme(): void {
-  if (schemeRegistered) return
-  schemeRegistered = true
-  protocol.registerSchemesAsPrivileged([DOC_PREVIEW_SCHEME])
+/**
+ * Electron-free helper used by the selftest: turn a previewable file into the
+ * frame URL that `DocumentPreview.vue` will load, minting a root token for its
+ * directory (the only place a token is ever issued).
+ */
+export function previewUrlForFile(filePath: string): string {
+  return buildFilePreviewUrl(issueDocRootToken(dirname(filePath)), filePath)
 }
 
 export function registerDocPreviewProtocol(): void {
   if (protocolRegistered) return
   protocolRegistered = true
+  // The scheme itself is registered (once, app-wide) by
+  // `protocol.registerSchemesAsPrivileged([PLUGIN_SCHEME, DOC_PREVIEW_SCHEME])`
+  // in index.ts — calling registerSchemesAsPrivileged again here would replace
+  // that array and silently drop the plugin scheme.
   protocol.handle(DOC_PREVIEW_SCHEME.scheme, async (request) => {
     try {
       const url = new URL(request.url)
-      const rawPath = url.searchParams.get('path')
-      const filePath = rawPath ?? decodeURIComponent(url.pathname)
-      if (!filePath || !fs.existsSync(filePath)) {
-        return new Response('File not found', { status: 404 })
+      // Only `__vdoc/<token>/<relative>` is served. There is deliberately no
+      // `?path=<absolute>` form: accepting a caller-supplied absolute path let
+      // any document on this origin read the whole filesystem.
+      const resolved = await resolveVirtualDocTarget(url.pathname, lookupDocRootToken)
+      if (!resolved.ok) {
+        return new Response(resolved.message, { status: resolved.status })
       }
+      const filePath = resolved.filePath
       const stat = await fs.promises.stat(filePath)
       if (!stat.isFile()) {
         return new Response('Not a file', { status: 400 })
       }
+
+      const ext = extname(filePath).toLowerCase()
       const fileUrl = pathToFileURL(filePath).href
       const rangeHeader = request.headers.get('range')
       const upstream = await net.fetch(
         fileUrl,
         rangeHeader ? { headers: { range: rangeHeader } } : undefined
       )
-      if (extname(filePath).toLowerCase() === '.pdf') {
-        const headers = new Headers(upstream.headers)
-        headers.set('content-type', 'application/pdf')
-        headers.set('content-disposition', 'inline')
-        return new Response(upstream.body, {
-          status: upstream.status,
-          statusText: upstream.statusText,
-          headers
-        })
+
+      const contentType = getPreviewMimeType(filePath)
+      if (!contentType) {
+        // Unknown extension: pass the upstream response through untouched.
+        return upstream
       }
-      return upstream
+      const headers = new Headers(upstream.headers)
+      headers.set('content-type', contentType)
+      if (shouldServeInline(filePath)) {
+        headers.set('content-disposition', 'inline')
+      }
+      return new Response(upstream.body, {
+        status: upstream.status,
+        statusText: upstream.statusText,
+        headers
+      })
     } catch (err) {
       return new Response(err instanceof Error ? err.message : String(err), { status: 500 })
     }
   })
-}
-
-export function buildPdfPreviewUrl(filePath: string): string {
-  const fileName = encodeURIComponent(basename(filePath) || 'document.pdf')
-  return `${DOC_PREVIEW_SCHEME.scheme}://local/${fileName}?path=${encodeURIComponent(filePath)}`
-}
-
-export function getDocumentPreviewKind(filePath: string): PreviewDocumentKind | null {
-  const ext = extname(filePath).toLowerCase()
-  if (ext === '.pdf') return 'pdf'
-  if (ext === '.docx') return 'docx'
-  if (ext === '.doc') return 'doc'
-  return null
 }
 
 /**
@@ -118,8 +113,9 @@ function sanitizeTextutilHtml(rawHtml: string): string {
 export async function loadDocumentPreview(filePath: string): Promise<DocumentPreviewResult> {
   const kind = getDocumentPreviewKind(filePath)
   if (!kind) {
+    // Unreachable from the renderer (it gates on the same shared whitelist),
+    // kept for defensive parity with older IPC callers.
     return {
-      kind: 'pdf',
       filePath,
       error: 'Unsupported document format'
     }
@@ -133,12 +129,13 @@ export async function loadDocumentPreview(filePath: string): Promise<DocumentPre
     }
   }
 
-  if (kind === 'pdf') {
-    return {
-      kind: 'pdf',
-      filePath,
-      pdfUrl: buildPdfPreviewUrl(filePath)
-    }
+  if (isFramePreviewKind(kind)) {
+    // pdf + html are served as live documents; a root token is minted only here,
+    // after the file was confirmed to exist and to be previewable.
+    const previewUrl = previewUrlForFile(filePath)
+    return kind === 'pdf'
+      ? { kind, filePath, pdfUrl: previewUrl, previewUrl }
+      : { kind, filePath, previewUrl }
   }
 
   if (kind === 'docx') {
