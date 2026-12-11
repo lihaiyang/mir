@@ -1225,6 +1225,10 @@
     "taskTreeRelatedTasks": "Related",
     "taskTreeDependsOn": "Depends on",
     "taskTreeNoSession": "No session assigned",
+    "taskDetailWaitingWorkerBranches": "Workers running ({count} branches)",
+    "taskDetailWaitingAssistantClose": "Mir main session (ready for review & close)",
+    "taskDetailOrchestratorMode": "Orchestrator",
+    "taskDetailOrchestratorSummary": "Multi-stage orchestration · {running} running / {total} steps",
     "statusStyleSwitch": "List status style: {name} (click to switch)",
     "status": {
       "taskOpen": "Queued",

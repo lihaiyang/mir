@@ -1160,21 +1160,35 @@ function taskRollupSummary(task: AssistantTaskView): TaskRollupSummary | null {
   const backendRollup = (task as unknown as {
     rollup?: {
       total?: number
+      totalSteps?: number
       done?: number
+      doneCount?: number
       blocked?: number
+      blockedCount?: number
       running?: number
       working?: number
+      workingCount?: number
       activeStage?: AssistantTaskStage
     }
   }).rollup
 
-  const total = backendRollup?.total ?? (children.length > 0 ? children.length : (task.refs?.childTaskIds?.length ?? 0))
+  const total =
+    backendRollup?.totalSteps ??
+    backendRollup?.total ??
+    (children.length > 0 ? children.length : (task.refs?.childTaskIds?.length ?? 0))
   if (total <= 0) return null
 
-  const done = backendRollup?.done ?? children.filter((c) => c.status === 'done').length
+  const done =
+    backendRollup?.doneCount ??
+    backendRollup?.done ??
+    children.filter((c) => c.status === 'done').length
   const blockedChildren = children.filter((c) => c.status === 'blocked')
-  const blocked = backendRollup?.blocked ?? blockedChildren.length
+  const blocked =
+    backendRollup?.blockedCount ??
+    backendRollup?.blocked ??
+    blockedChildren.length
   const running =
+    backendRollup?.workingCount ??
     backendRollup?.running ??
     backendRollup?.working ??
     children.filter((c) => c.status === 'working').length

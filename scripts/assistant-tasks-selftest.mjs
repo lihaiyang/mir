@@ -1745,6 +1745,100 @@ async function run() {
     'reloaded store should preserve relatedTaskIds'
   )
 
+  // 12. 顶层需求 Task（kind: 'requirement'）状态父子联动 & 重启恢复豁免
+  const syncDir = join(workDir, 'req-sync-state')
+  const syncStore = new TaskStore(syncDir)
+  const topReq = syncStore.createTask({
+    goal: '顶层需求：状态父子联动',
+    kind: 'requirement',
+    stage: 'research',
+    acceptance: '所有子步骤完成后人工验收关单'
+  })
+  assert(topReq.status === 'open' && topReq.waitingOn === 'assistant', 'topReq should start open/assistant')
+
+  const child1 = syncStore.createTask({
+    goal: '子步骤 1：调研',
+    kind: 'step',
+    stage: 'research',
+    parentTaskId: topReq.taskId
+  })
+  const child2 = syncStore.createTask({
+    goal: '子步骤 2：实现',
+    kind: 'step',
+    stage: 'implement',
+    parentTaskId: topReq.taskId
+  })
+  assert(syncStore.getTask(topReq.taskId).status === 'open', 'topReq should stay open before children start working')
+
+  // 12.1 派发子步骤 working -> 父需求自动联动为 working
+  syncStore.transitionTask(child1.taskId, 'working', {
+    executorSessionId: 'worker-c1',
+    waitingOn: 'worker',
+    attempt: { count: 1, lastRequestId: 'req_c1', startedAt: Date.now() }
+  })
+  const parentWorking = syncStore.getTask(topReq.taskId)
+  assert(
+    parentWorking.status === 'working' && parentWorking.waitingOn === 'worker',
+    `topReq should auto-transition to working/worker, got ${parentWorking.status}/${parentWorking.waitingOn}`
+  )
+  const revAfterFirstWorking = parentWorking.revision
+  const historyLenAfterFirstWorking = parentWorking.history.length
+
+  // 12.2 另一个子步骤也进入 working -> 幂等防刷屏，不重复写 history
+  syncStore.transitionTask(child2.taskId, 'working', {
+    executorSessionId: 'worker-c2',
+    waitingOn: 'worker',
+    attempt: { count: 1, lastRequestId: 'req_c2', startedAt: Date.now() }
+  })
+  const parentStillWorking = syncStore.getTask(topReq.taskId)
+  assert(
+    parentStillWorking.revision === revAfterFirstWorking &&
+      parentStillWorking.history.length === historyLenAfterFirstWorking,
+    'reconcileParentRequirement should be idempotent when status/waitingOn unchanged'
+  )
+
+  // 12.3 重启恢复豁免：子步骤因进程退出回退 open（或模拟重启恢复后重新汇总），编排型父需求不计入 recoveryCount 且可正确回到 open
+  // 模拟重启：child1 / child2 先回到 open，再重新 reconcileParentRequirement
+  syncStore.bumpRecovery(child1.taskId)
+  syncStore.transitionTask(child1.taskId, 'open', { actor: 'system', reason: '模拟重启恢复' })
+  syncStore.bumpRecovery(child2.taskId)
+  syncStore.transitionTask(child2.taskId, 'open', { actor: 'system', reason: '模拟重启恢复' })
+  syncStore.reconcileParentRequirement(topReq.taskId)
+  const parentAfterRestart = syncStore.getTask(topReq.taskId)
+  assert(
+    parentAfterRestart.recoveryCount === 0,
+    `orchestrator requirement should not increment recoveryCount on restart, got ${parentAfterRestart.recoveryCount}`
+  )
+  // 子步骤处于 open（非 working、非 blocked、非全部终态），父需求保持当前状态或继续推进；再次派发后仍可正常联动
+  syncStore.transitionTask(child1.taskId, 'working', { executorSessionId: 'worker-c1', waitingOn: 'worker' })
+  assert(syncStore.getTask(topReq.taskId).status === 'working', 'topReq should be working when child1 resumes')
+
+  // 12.4 子步骤阻塞（且无其他 working 子步骤）-> 父需求联动 blocked；子步骤恢复 working -> 父需求自动恢复 working
+  syncStore.transitionTask(child1.taskId, 'blocked', { waitingOn: 'user', blockedReason: '等待用户确认' })
+  const parentBlocked = syncStore.getTask(topReq.taskId)
+  assert(
+    parentBlocked.status === 'blocked' && parentBlocked.waitingOn === 'user',
+    `topReq should become blocked/user, got ${parentBlocked.status}/${parentBlocked.waitingOn}`
+  )
+  syncStore.transitionTask(child1.taskId, 'open', { actor: 'user', reason: '用户已确认' })
+  syncStore.transitionTask(child1.taskId, 'working', { executorSessionId: 'worker-c1', waitingOn: 'worker' })
+  const parentResumed = syncStore.getTask(topReq.taskId)
+  assert(
+    parentResumed.status === 'working' && parentResumed.waitingOn === 'worker',
+    `topReq should recover from blocked to working/worker, got ${parentResumed.status}/${parentResumed.waitingOn}`
+  )
+
+  // 12.5 所有子步骤全部 done -> 父需求不自动关单，而是回到 open（waitingOn='assistant'）等待验收关单
+  syncStore.transitionTask(child1.taskId, 'done', { summary: '调研完成' })
+  assert(syncStore.getTask(topReq.taskId).status === 'working', 'topReq should stay working while child2 is open')
+  syncStore.transitionTask(child2.taskId, 'working', { executorSessionId: 'worker-c2', waitingOn: 'worker' })
+  syncStore.transitionTask(child2.taskId, 'done', { summary: '实现完成' })
+  const parentReadyToClose = syncStore.getTask(topReq.taskId)
+  assert(
+    parentReadyToClose.status === 'open' && parentReadyToClose.waitingOn === 'assistant',
+    `topReq should return to open/assistant when all children are terminal, got ${parentReadyToClose.status}/${parentReadyToClose.waitingOn}`
+  )
+
   console.log('✓ assistant-tasks-selftest passed all assertions!')
 }
 

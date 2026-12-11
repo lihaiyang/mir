@@ -468,8 +468,13 @@ function startupReconcile(): void {
     .filter((t) => t.status === 'working' || (t.status === 'open' && t.waitingOn !== 'dependency'))
 
   const recoverLines: string[] = []
+  const orchestratorParentIds: string[] = []
   for (const task of workingOrOpen) {
     if (task.status === 'working') {
+      if (task.kind === 'requirement' && !task.executorSessionId) {
+        orchestratorParentIds.push(task.taskId)
+        continue
+      }
       if (task.recoveryCount >= MAX_RECOVERY_ATTEMPTS) {
         try {
           s.transitionTask(task.taskId, 'blocked', {
@@ -493,6 +498,14 @@ function startupReconcile(): void {
         // ignore
       }
       recoverLines.push(`- ${task.taskId} | 原状态=working | 目标=${task.goal} | 原会话=${task.executorSessionId ?? '无'}`)
+    }
+  }
+
+  for (const parentId of orchestratorParentIds) {
+    try {
+      s.reconcileParentRequirement(parentId)
+    } catch {
+      // ignore
     }
   }
 
@@ -775,6 +788,7 @@ function reconcileDispatchConfirmations(): void {
   const now = Date.now()
   for (const task of s.allTasks()) {
     if (task.status !== 'working') continue
+    if (task.kind === 'requirement' || !task.executorSessionId) continue
     if (!task.attempt.lastRequestId || task.attempt.confirmedAt) continue
     const startedAt = task.attempt.startedAt ?? task.updatedAt
     if (now - startedAt < DISPATCH_CONFIRM_TIMEOUT_MS) continue

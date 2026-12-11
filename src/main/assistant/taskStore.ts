@@ -60,7 +60,7 @@ const TASK_ARCHIVE_KEEP = 50
 
 export const TASK_TRANSITIONS: Record<AssistantTaskStatus, readonly AssistantTaskStatus[]> = {
   open: ['open', 'working', 'blocked', 'cancelled', 'done', 'failed'],
-  working: ['working', 'done', 'failed', 'blocked', 'cancelled'],
+  working: ['open', 'working', 'done', 'failed', 'blocked', 'cancelled'],
   blocked: ['open', 'cancelled', 'done', 'failed'],
   done: ['open'],
   failed: ['open'],
@@ -687,6 +687,109 @@ export class TaskStore {
     }
   }
 
+  reconcileParentRequirement(parentTaskId: string | null | undefined, at = Date.now()): void {
+    if (!parentTaskId) return
+    const parent = this.getTask(parentTaskId)
+    if (!parent || isTerminalStatus(parent.status)) return
+
+    // 统计所有 parentTaskId === parent.taskId 的子任务（优先热存，若热存无则检查全部已知含冷存）
+    const activeChildren = this.tasks.filter((t) => t.parentTaskId === parent.taskId)
+    const children =
+      activeChildren.length > 0
+        ? activeChildren
+        : this.allKnownTasksIndex().filter((t) => t.parentTaskId === parent.taskId)
+
+    const isOrchestratorParent =
+      parent.kind === 'requirement' || (!parent.executorSessionId && children.length > 0)
+    if (!isOrchestratorParent || children.length === 0) return
+
+    const workingChildren = children.filter((c) => c.status === 'working')
+    const blockedChildren = children.filter((c) => c.status === 'blocked')
+    const allTerminal = children.every((c) => isTerminalStatus(c.status))
+
+    let targetStatus: AssistantTaskStatus | null = null
+    let targetWaitingOn: AssistantWaitingOn | null = null
+    let targetReason = ''
+    let targetBlockedReason = ''
+
+    if (workingChildren.length > 0) {
+      targetStatus = 'working'
+      targetWaitingOn = 'worker'
+      targetReason = '子步骤已派发执行'
+    } else if (blockedChildren.length > 0) {
+      targetStatus = 'blocked'
+      targetWaitingOn = blockedChildren[0].waitingOn || 'user'
+      targetBlockedReason = '存在阻塞中的子步骤'
+      targetReason = targetBlockedReason
+    } else if (allTerminal) {
+      targetStatus = 'open'
+      targetWaitingOn = 'assistant'
+      targetReason = '子步骤已收口，等待验收与汇总'
+    }
+
+    if (!targetStatus || !targetWaitingOn) return
+    // 幂等防刷屏：仅当目标 status 或 waitingOn 与当前值不同时才流转
+    if (parent.status === targetStatus && parent.waitingOn === targetWaitingOn) return
+
+    if (targetStatus === 'working') {
+      if (parent.status === 'blocked') {
+        this.transitionTask(parent.taskId, 'open', {
+          actor: 'system',
+          waitingOn: 'assistant',
+          reason: '子步骤阻塞已解除，恢复推进'
+        })
+      }
+      if (this.getTask(parent.taskId)?.status === 'open') {
+        this.transitionTask(parent.taskId, 'working', {
+          actor: 'system',
+          waitingOn: 'worker',
+          reason: targetReason
+        })
+      } else {
+        const cur = this.getTask(parent.taskId)
+        if (cur && cur.status === 'working' && cur.waitingOn !== 'worker') {
+          cur.waitingOn = 'worker'
+          cur.revision += 1
+          cur.updatedAt = at
+          this.save()
+        }
+      }
+      return
+    }
+
+    if (targetStatus === 'blocked') {
+      if (parent.status === 'blocked') {
+        parent.waitingOn = targetWaitingOn
+        parent.blockedReason = targetBlockedReason
+        parent.revision += 1
+        parent.updatedAt = at
+        this.save()
+      } else {
+        this.transitionTask(parent.taskId, 'blocked', {
+          actor: 'system',
+          waitingOn: targetWaitingOn,
+          blockedReason: targetBlockedReason,
+          reason: targetReason
+        })
+      }
+      return
+    }
+
+    // targetStatus === 'open' (allTerminal)
+    if (parent.status === 'working' || parent.status === 'blocked') {
+      this.transitionTask(parent.taskId, 'open', {
+        actor: 'system',
+        waitingOn: 'assistant',
+        reason: targetReason
+      })
+    } else if (parent.status === 'open' && parent.waitingOn !== 'assistant') {
+      parent.waitingOn = 'assistant'
+      parent.revision += 1
+      parent.updatedAt = at
+      this.save()
+    }
+  }
+
   buildRefs(task: AssistantTask, knownTasks?: readonly AssistantTask[]): AssistantTaskRefs {
     const pool = knownTasks ?? this.tasks
     const childTaskIds: string[] = []
@@ -866,6 +969,9 @@ export class TaskStore {
     this.tasks.push(task)
     this.touchParentUpdatedAt(parentTaskId, at)
     this.save()
+    if (parentTaskId) {
+      this.reconcileParentRequirement(parentTaskId, at)
+    }
     return { ...task }
   }
 
@@ -926,6 +1032,7 @@ export class TaskStore {
       if (normalizedKind) task.kind = normalizedKind
     }
     if (patch.stage !== undefined) task.stage = normalizeStage(patch.stage)
+    const prevParentTaskId = task.parentTaskId ?? null
     if (patch.parentTaskId !== undefined) {
       const nextParent = patch.parentTaskId ? asString(patch.parentTaskId) : null
       if (nextParent === taskId) {
@@ -961,6 +1068,14 @@ export class TaskStore {
     task.updatedAt = at
     this.touchParentUpdatedAt(task.parentTaskId, at)
     this.save()
+    if (patch.parentTaskId !== undefined) {
+      if (prevParentTaskId && prevParentTaskId !== task.parentTaskId) {
+        this.reconcileParentRequirement(prevParentTaskId, at)
+      }
+      if (task.parentTaskId) {
+        this.reconcileParentRequirement(task.parentTaskId, at)
+      }
+    }
     return { ...task }
   }
 
@@ -1068,6 +1183,9 @@ export class TaskStore {
     this.touchParentUpdatedAt(task.parentTaskId, at)
     this.save()
 
+    if (task.parentTaskId) {
+      this.reconcileParentRequirement(task.parentTaskId, at)
+    }
     if (to !== 'open' && prevReadyAt !== null) {
       this.onQueueEvent?.({ kind: 'invalidate', taskId: task.taskId, readyAt: prevReadyAt })
     }

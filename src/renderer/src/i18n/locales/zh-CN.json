@@ -1225,6 +1225,10 @@
     "taskTreeRelatedTasks": "关联需求",
     "taskTreeDependsOn": "前置依赖",
     "taskTreeNoSession": "尚未分配会话",
+    "taskDetailWaitingWorkerBranches": "Worker 执行中（{count} 个分支）",
+    "taskDetailWaitingAssistantClose": "Mir 主会话（待验收收口）",
+    "taskDetailOrchestratorMode": "编排模式",
+    "taskDetailOrchestratorSummary": "多阶段编排 · {running} 个运行中 / 共 {total} 个子步骤",
     "statusStyleSwitch": "列表状态样式：{name}（点击切换）",
     "status": {
       "taskOpen": "待派发",
