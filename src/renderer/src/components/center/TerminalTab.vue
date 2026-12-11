@@ -146,6 +146,7 @@ async function initTerminal() {
     terminalStore.saveSession(props.tab.id, scrollback, trackedCwd)
   })
   unsubExit = window.electronAPI.onPtyExit(props.tab.id, () => {
+    tabStore.markTerminalInactive(props.tab.id)
     terminalStore.saveSession(props.tab.id, scrollback, trackedCwd)
     terminalStore.persistNow()
     if (!isUnmounting) {
@@ -173,6 +174,7 @@ async function initTerminal() {
   try {
     await window.electronAPI.ptyCreate(props.tab.id, cwd, settingsStore.settings.terminalShell || undefined)
     ptyReady = true
+    tabStore.markTerminalActive(props.tab.id)
   } catch (err) {
     // The main process now reports shell / node-pty / spawn-helper / errno in the
     // message; surface it so the user sees why instead of an unresponsive cursor.
@@ -306,6 +308,7 @@ watch(() => settingsStore.settings.terminalFontSize, (size) => {
 
 onBeforeUnmount(() => {
   console.log('[TerminalTab] onBeforeUnmount: tabId=' + props.tab.id.slice(0,8))
+  tabStore.markTerminalInactive(props.tab.id)
   cleanupRef.current?.()
 })
 </script>

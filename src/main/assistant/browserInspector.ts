@@ -12,6 +12,13 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { isRegisteredWebContents, resolveTabTargetSpec, tabIdOfWebContents, tabNoOfWebContents, type TabTargetSpec } from './tabTargets'
+import { getStore } from '../store'
+import {
+  selectBgBrowserWindowsToEvictForLimit,
+  selectIdleBgBrowserWindows,
+  type BgBrowserEvictCandidate,
+  type BgBrowserLimitConfig
+} from './browserPool'
 
 /**
  * 标签引用：`{ kind: 'no', no }`（按编号，`target: "#3"`）或 `{ kind: 'id', id }`
@@ -23,6 +30,9 @@ export type TargetRef = TabTargetSpec | null | undefined
 const MAX_NETWORK_ENTRIES = 500
 const MAX_WS_FRAMES = 200
 const SCREENSHOT_DIR = join(homedir(), '.mir', 'screenshots')
+const DEFAULT_BG_BROWSER_MAX_WINDOWS = 5
+const DEFAULT_BG_BROWSER_IDLE_MINUTES = 30
+const IDLE_SWEEP_INTERVAL_MS = 60_000
 
 export interface NetworkEntry {
   requestId: string
@@ -55,6 +65,9 @@ interface TargetState {
   kind: 'background' | 'webview'
   win?: BrowserWindow
   destroying?: boolean
+  creating?: boolean
+  createdAt: number
+  lastActiveAt: number
   attached: boolean
   requests: NetworkEntry[]
   requestMap: Map<string, NetworkEntry>
@@ -63,6 +76,114 @@ interface TargetState {
 
 const targets = new Map<number, TargetState>()
 let defaultTargetId: number | null = null
+let idleSweepTimer: ReturnType<typeof setInterval> | null = null
+
+function clampPoolNumber(raw: unknown, max: number, fallback: number): number {
+  const n = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : NaN
+  if (!Number.isFinite(n)) return fallback
+  const rounded = Math.round(n)
+  if (rounded <= 0) return 0
+  if (rounded > max) return max
+  return rounded
+}
+
+function readBgBrowserLimits(): BgBrowserLimitConfig {
+  try {
+    const rawSettings = getStore().get('settings') as Record<string, unknown> | undefined
+    return {
+      maxWindows: clampPoolNumber(
+        rawSettings?.mirBgBrowserMaxWindows,
+        20,
+        DEFAULT_BG_BROWSER_MAX_WINDOWS
+      ),
+      idleMinutes: clampPoolNumber(
+        rawSettings?.mirBgBrowserIdleMinutes,
+        240,
+        DEFAULT_BG_BROWSER_IDLE_MINUTES
+      )
+    }
+  } catch {
+    return {
+      maxWindows: DEFAULT_BG_BROWSER_MAX_WINDOWS,
+      idleMinutes: DEFAULT_BG_BROWSER_IDLE_MINUTES
+    }
+  }
+}
+
+function toEvictCandidates(): BgBrowserEvictCandidate[] {
+  const result: BgBrowserEvictCandidate[] = []
+  for (const state of targets.values()) {
+    if (state.destroying) continue
+    const visible =
+      state.kind === 'background'
+        ? Boolean(state.win && !state.win.isDestroyed() && state.win.isVisible())
+        : true
+    result.push({
+      id: state.id,
+      kind: state.kind,
+      lastActiveAt: state.lastActiveAt,
+      visible,
+      creating: state.creating
+    })
+  }
+  return result
+}
+
+function destroyBackgroundTargetById(id: number): void {
+  const state = targets.get(id)
+  if (!state || state.kind !== 'background') return
+  const wc = webContents.fromId(id)
+  if (wc && !wc.isDestroyed()) {
+    try {
+      if (wc.debugger.isAttached()) wc.debugger.detach()
+    } catch {
+      // ignore
+    }
+  }
+  targets.delete(id)
+  if (defaultTargetId === id) defaultTargetId = null
+  if (state.win && !state.win.isDestroyed()) {
+    try {
+      state.destroying = true
+      state.win.destroy()
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function enforceBgBrowserLimit(reserveSlots = 0): void {
+  const { maxWindows } = readBgBrowserLimits()
+  if (maxWindows <= 0) return
+  const toClose = selectBgBrowserWindowsToEvictForLimit(toEvictCandidates(), maxWindows, reserveSlots)
+  for (const id of toClose) {
+    destroyBackgroundTargetById(id)
+  }
+}
+
+function sweepIdleBgBrowsers(): void {
+  const { idleMinutes } = readBgBrowserLimits()
+  if (idleMinutes <= 0) return
+  const toClose = selectIdleBgBrowserWindows(toEvictCandidates(), idleMinutes, Date.now())
+  for (const id of toClose) {
+    destroyBackgroundTargetById(id)
+  }
+}
+
+function ensureIdleSweepTimer(): void {
+  if (idleSweepTimer) return
+  idleSweepTimer = setInterval(() => {
+    sweepIdleBgBrowsers()
+  }, IDLE_SWEEP_INTERVAL_MS)
+  if (typeof (idleSweepTimer as { unref?: () => void }).unref === 'function') {
+    ;(idleSweepTimer as { unref: () => void }).unref()
+  }
+}
+
+export function onBrowserInspectorSettingsUpdated(): void {
+  enforceBgBrowserLimit(0)
+  sweepIdleBgBrowsers()
+}
 
 function ensureAttached(wc: WebContents, state: TargetState): void {
   if (state.attached) return
@@ -182,6 +303,7 @@ function resolveTarget(targetId?: number, ref?: TargetRef): { wc: WebContents; s
 
   const existing = targets.get(id)
   if (existing) {
+    existing.lastActiveAt = Date.now()
     ensureAttached(wc, existing)
     return { wc, state: existing }
   }
@@ -193,9 +315,12 @@ function resolveTarget(targetId?: number, ref?: TargetRef): { wc: WebContents; s
     )
   }
 
+  const now = Date.now()
   const state: TargetState = {
     id,
     kind: type === 'webview' ? 'webview' : 'background',
+    createdAt: now,
+    lastActiveAt: now,
     attached: false,
     requests: [],
     requestMap: new Map(),
@@ -308,11 +433,16 @@ export async function openBackgroundTab(url: string, targetId?: number, ref?: Ta
   loading: boolean
 }> {
   if (targetId !== undefined || Boolean(ref)) {
-    const { wc } = resolveTarget(targetId, ref)
+    const { wc, state } = resolveTarget(targetId, ref)
+    state.lastActiveAt = Date.now()
     await navigateWithTimeout(wc, url)
     defaultTargetId = wc.id
     return { targetId: wc.id, url: wc.getURL(), title: wc.getTitle(), loading: wc.isLoading() }
   }
+
+  // 新建前按上限预留 1 个槽位，淘汰最久未用的隐藏后台窗口
+  enforceBgBrowserLimit(1)
+  ensureIdleSweepTimer()
 
   const win = new BrowserWindow({
     show: false,
@@ -333,10 +463,14 @@ export async function openBackgroundTab(url: string, targetId?: number, ref?: Ta
     'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
   )
 
+  const now = Date.now()
   const state: TargetState = {
     id: wc.id,
     kind: 'background',
     win,
+    creating: true,
+    createdAt: now,
+    lastActiveAt: now,
     attached: false,
     requests: [],
     requestMap: new Map(),
@@ -357,9 +491,14 @@ export async function openBackgroundTab(url: string, targetId?: number, ref?: Ta
     if (defaultTargetId === wc.id) defaultTargetId = null
   })
 
-  ensureAttached(wc, state)
-  await navigateWithTimeout(wc, url)
-  return { targetId: wc.id, url: wc.getURL(), title: wc.getTitle(), loading: wc.isLoading() }
+  try {
+    ensureAttached(wc, state)
+    await navigateWithTimeout(wc, url)
+    state.lastActiveAt = Date.now()
+    return { targetId: wc.id, url: wc.getURL(), title: wc.getTitle(), loading: wc.isLoading() }
+  } finally {
+    state.creating = false
+  }
 }
 
 export function attachExistingTarget(targetId?: number, ref?: TargetRef): {
@@ -382,10 +521,13 @@ export function attachExistingTarget(targetId?: number, ref?: TargetRef): {
     throw new Error('只能附着到 <webview> 标签页或已受控的后台浏览器窗口')
   }
   let state = targets.get(resolved)
+  const now = Date.now()
   if (!state) {
     state = {
       id: resolved,
       kind: type === 'webview' ? 'webview' : 'background',
+      createdAt: now,
+      lastActiveAt: now,
       attached: false,
       requests: [],
       requestMap: new Map(),
@@ -396,6 +538,8 @@ export function attachExistingTarget(targetId?: number, ref?: TargetRef): {
       targets.delete(resolved)
       if (defaultTargetId === resolved) defaultTargetId = null
     })
+  } else {
+    state.lastActiveAt = now
   }
   ensureAttached(wc, state)
   defaultTargetId = resolved
@@ -579,6 +723,10 @@ export function closeBrowserTarget(targetId?: number, ref?: TargetRef): { closed
 }
 
 export function shutdownBrowserInspector(): void {
+  if (idleSweepTimer) {
+    clearInterval(idleSweepTimer)
+    idleSweepTimer = null
+  }
   for (const [, state] of targets) {
     if (state.kind === 'background' && state.win && !state.win.isDestroyed()) {
       try {

@@ -32,6 +32,7 @@ export interface SettingRegistryItem {
   /** Number bounds for number control */
   min?: number
   max?: number
+  step?: number
   /** Placeholder for text control */
   placeholder?: string
   /** Search keywords: Chinese, English, pinyin initials & synonyms */
@@ -510,6 +511,48 @@ export const SETTINGS_REGISTRY: SettingRegistryItem[] = [
     settingKey: 'browserVerticalTabs',
     control: 'switch',
     keywords: ['vertical', 'tabs', 'chuizhi', 'czbq', '垂直标签', '标签页', '侧边标签']
+  },
+  {
+    id: 'browser.mirWorkspaceMaxTabs',
+    route: 'browser',
+    groupKey: 'settingsV2.groups.workspaceTools',
+    routeTitleKey: 'settingsV2.nav.browser',
+    titleKey: 'settingsV2.browser.mirWorkspaceMaxTabs',
+    descKey: 'settingsV2.browser.mirWorkspaceMaxTabsDesc',
+    settingKey: 'mirWorkspaceMaxTabs',
+    control: 'number',
+    min: 0,
+    max: 50,
+    step: 1,
+    keywords: ['mir', 'workspace', 'tab', 'limit', 'max', 'lru', 'gongzuoqu', 'biaoqian', 'shangxian', '工作区', '标签上限', '淘汰']
+  },
+  {
+    id: 'browser.mirBgBrowserMaxWindows',
+    route: 'browser',
+    groupKey: 'settingsV2.groups.workspaceTools',
+    routeTitleKey: 'settingsV2.nav.browser',
+    titleKey: 'settingsV2.browser.mirBgBrowserMaxWindows',
+    descKey: 'settingsV2.browser.mirBgBrowserMaxWindowsDesc',
+    settingKey: 'mirBgBrowserMaxWindows',
+    control: 'number',
+    min: 0,
+    max: 20,
+    step: 1,
+    keywords: ['mir', 'background', 'browser', 'window', 'limit', 'max', 'pool', 'houtai', 'liulanqi', 'chuangkou', '后台浏览器', '窗口上限']
+  },
+  {
+    id: 'browser.mirBgBrowserIdleMinutes',
+    route: 'browser',
+    groupKey: 'settingsV2.groups.workspaceTools',
+    routeTitleKey: 'settingsV2.nav.browser',
+    titleKey: 'settingsV2.browser.mirBgBrowserIdleMinutes',
+    descKey: 'settingsV2.browser.mirBgBrowserIdleMinutesDesc',
+    settingKey: 'mirBgBrowserIdleMinutes',
+    control: 'number',
+    min: 0,
+    max: 240,
+    step: 1,
+    keywords: ['mir', 'background', 'browser', 'idle', 'timeout', 'reclaim', 'kongxian', 'huishou', 'chaoshi', '后台浏览器', '空闲回收', '超时关闭']
   },
 
   // ── AI & Engine (heavy modules) ──

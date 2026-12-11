@@ -43,6 +43,7 @@
         @keydown.esc="cancelTabRename"
         @click.stop
       />
+      <span v-if="tab.pinned" class="tab-pin-icon" :title="t('tab.pinned')"><Icon name="pin" :size="12" /></span>
       <span v-if="tab.modified" class="tab-modified-dot"></span>
       <button
         class="tab-close"
@@ -516,6 +517,7 @@ function showTabMenu(e: MouseEvent, tab: Tab, _idx: number) {
     { label: t('tab.splitDown'), icon: 'rows', action: () => tabStore.splitPane(props.projectId, 'vertical', tab) },
     { separator: true },
     { label: t('tab.rename'), icon: 'file-text', action: () => startTabRename(tab) },
+    { label: tab.pinned ? t('tab.unpin') : t('tab.pin'), icon: 'pin', action: () => tabStore.togglePinTab(props.projectId, tab.id) },
     { label: t('tab.duplicate'), icon: 'copy', action: () => tabStore.duplicateTab(props.projectId, tab.id) },
     ...revealItems,
     { separator: true },
@@ -699,6 +701,12 @@ onUnmounted(() => {
   border: 1px solid var(--accent);
   color: var(--text-primary);
   border-radius: var(--radius-xs);
+}
+.tab-pin-icon {
+  color: var(--text-accent, var(--accent-strong));
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
 }
 .tab-modified-dot {
   width: 6px;

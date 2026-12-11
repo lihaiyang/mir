@@ -13,6 +13,7 @@ import { checkForUpdateNow, applyUpdate, setAutoUpdate, getUpdaterInfo } from '.
 import { getMirVersion, getHotRuntimeInfo } from './hotRuntime'
 import { getStore } from './store'
 import { registerAcpIpc } from './acp'
+import { onBrowserInspectorSettingsUpdated } from './assistant/browserInspector'
 import type { ScheduleCreateInput, ScheduleUpdateInput } from '../shared/schedules'
 import {
   createSchedule,
@@ -105,6 +106,9 @@ export function setupIpcHandlers(): void {
   ipcMain.handle('store:get', (_e, key: string) => getStore().get(key))
   ipcMain.handle('store:set', (_e, key: string, value: unknown) => {
     getStore().set(key, value)
+    if (key === 'settings') {
+      onBrowserInspectorSettingsUpdated()
+    }
   })
   ipcMain.handle('store:delete', (_e, key: string) => getStore().delete(key))
 

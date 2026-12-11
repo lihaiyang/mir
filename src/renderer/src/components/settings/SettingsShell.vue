@@ -183,6 +183,7 @@
                     :value="Number(settings[item.settingKey] ?? 0)"
                     :min="item.min"
                     :max="item.max"
+                    :step="item.step"
                     @change="onNumberChange(item, $event)"
                   />
                   <!-- text -->
