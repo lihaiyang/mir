@@ -10,8 +10,7 @@
       tabindex="0"
       :aria-expanded="expanded"
       @click="emit('toggle')"
-      @keydown.enter.prevent="emit('toggle')"
-      @keydown.space.prevent="emit('toggle')"
+      @keydown="onSummaryKeydown"
     >
       <Icon
         :name="expanded ? 'chevron-down' : 'chevron-right'"
@@ -45,6 +44,23 @@ withDefaults(
 )
 
 const emit = defineEmits<{ toggle: [] }>()
+
+/**
+ * 摘要行的键盘开合。
+ *
+ * 1) 焦点在摘要行**内部的控件**（如开关 <button role="switch">）上时直接放行：
+ *    否则事件冒泡到这里会被 preventDefault 吃掉，表现为「按 Space 开关不动、
+ *    折叠区反而开合」。目标元素等于当前元素才算点在摘要行本身。
+ * 2) 长按产生的重复事件不重复开合（与原生 button 一致，只在首次按下时切一次）。
+ */
+function onSummaryKeydown(e: KeyboardEvent): void {
+  if (e.target !== e.currentTarget) return
+  if (e.repeat) return
+  if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
+    e.preventDefault()
+    emit('toggle')
+  }
+}
 </script>
 
 <style scoped>
