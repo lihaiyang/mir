@@ -357,6 +357,148 @@ for (const goodUrl of ['https://example.com/docs', 'http://127.0.0.1:3000/test']
   )
 }
 
+console.log('\n================ 10. 工作区默认后台打开（focus 默认 false 不抢占前台，显式 focus=true 才切前台） ================')
+/* 10a. 主进程 bridge schema 检查：mir_open_file / mir_open_diff / mir_open_web / mir_tab_manage / mir_terminal_exec 均暴露 focus:boolean */
+for (const toolName of ['mir_open_file', 'mir_open_diff', 'mir_open_web', 'mir_tab_manage', 'mir_terminal_exec']) {
+  const toolDef = fullTools.find((t) => t.name === toolName)
+  check(`${toolName} schema 包含 focus: boolean`, toolDef?.inputSchema?.properties?.focus?.type === 'boolean')
+}
+
+/* 10b. 打包真实渲染进程 src/renderer/src/utils/assistantBridge.ts（stub stores 与 viewNavigation），验证 activateView 调用 */
+const rendererStubDir = join(work, 'renderer-stubs')
+execFileSync('mkdir', ['-p', rendererStubDir])
+const rendererStateFile = join(work, 'renderer-state.json')
+writeFileSync(
+  join(rendererStubDir, 'shared.cjs'),
+  `let listener = null
+const results = []
+globalThis.__MIR_RENDERER_TEST__ = {
+  activateViewCalls: [],
+  addTabCalls: [],
+  setActiveTabCalls: [],
+  ptyWriteCalls: [],
+  tabs: [{ id: 'tab-existing', type: 'file', filePath: '/existing.ts' }],
+  dispatch(req) {
+    if (!listener) throw new Error('listener not registered')
+    listener(req)
+    return results.shift()
+  },
+  reset() {
+    this.activateViewCalls.length = 0
+    this.addTabCalls.length = 0
+    this.setActiveTabCalls.length = 0
+    this.ptyWriteCalls.length = 0
+  }
+}
+globalThis.window = {
+  electronAPI: {
+    onAssistantCommand(fn) { listener = fn; return () => { listener = null } },
+    sendAssistantResult(res) { results.push(res) },
+    onAssistantToast() {},
+    ptyWrite(id, data) { globalThis.__MIR_RENDERER_TEST__.ptyWriteCalls.push({ id, data }) }
+  },
+  dispatchEvent() {},
+  getComputedStyle() { return { display: 'none', visibility: 'hidden' } }
+}
+globalThis.document = { querySelectorAll: () => [] }
+globalThis.CustomEvent = class { constructor(type, init) { this.type = type; this.detail = init?.detail } }
+module.exports = {}
+`
+)
+
+const rendererEntry = join(work, 'renderer-entry.ts')
+writeFileSync(
+  rendererEntry,
+  `import '${join(rendererStubDir, 'shared.cjs').replace(/\\/g, '\\\\')}'
+import { initAssistantBridge, disposeAssistantBridge } from '${join(root, 'src/renderer/src/utils/assistantBridge.ts').replace(/\\/g, '\\\\')}'
+export { initAssistantBridge, disposeAssistantBridge }
+`
+)
+
+const rendererBundlePath = join(work, 'renderer-bridge.cjs')
+const rendererBuildRunner = join(work, 'build-renderer-bundle.mjs')
+writeFileSync(
+  rendererBuildRunner,
+  `import { build } from '${join(root, 'node_modules/esbuild/lib/main.js').replace(/\\/g, '\\\\')}'
+const stubNs = 'mir-test-stub'
+const stubs = {
+  'monaco-editor': 'export const editor = { getEditors: () => [] };',
+  '../composables/useCommandPalette': 'export const getRegistry = () => ({});',
+  '../composables/useGlobalActions': 'export const openPluginManager = () => {}; export const openSettings = () => {};',
+  '../stores/browser': 'export const PINNED_BROWSER_PROJECT_ID = "__browser__"; export const useBrowserStore = () => ({ activeProjectId: "__browser__", openTab: (u) => ({ id: "b1", url: u }) });',
+  '../stores/layout': 'export const useLayoutStore = () => ({ leftCollapsed: false, rightCollapsed: false, rightActivePanel: "files" });',
+  '../stores/projects': 'export const MIR_WORKSPACE_PROJECT_ID = "mir-workspace"; export const useProjectStore = () => ({ activeProject: { id: "user-proj", name: "User", path: "/user" }, projects: [{ id: "user-proj", name: "User", path: "/user" }, { id: "mir-workspace", name: "Mir", path: "/mir" }], ensureMirWorkspace: async () => ({ id: "mir-workspace", name: "Mir", path: "/mir" }), isPinned: () => false });',
+  '../stores/remote': 'export const useRemoteStore = () => ({ active: false });',
+  '../stores/settings': 'export const useSettingsStore = () => ({ settings: {} });',
+  '../stores/tabs': \`export const useTabStore = () => ({
+    getAllTabs: () => globalThis.__MIR_RENDERER_TEST__.tabs,
+    getActiveTabId: () => "tab-existing",
+    updateTab: async () => {},
+    setActiveTab: async (pid, tid) => { globalThis.__MIR_RENDERER_TEST__.setActiveTabCalls.push({ pid, tid }) },
+    addTab: async (pid, type, opts) => {
+      const id = "tab-" + (globalThis.__MIR_RENDERER_TEST__.addTabCalls.length + 1);
+      globalThis.__MIR_RENDERER_TEST__.addTabCalls.push({ pid, type, opts, id });
+      return { id };
+    },
+    closeTab: async () => {},
+    renameTab: async () => {},
+    splitPane: async () => "g2"
+  });\`,
+  '../stores/ui': 'export const useUIStore = () => ({});',
+  '../stores/webPages': 'export const useWebPageStore = () => ({ selectedWebPageId: null });',
+  './viewNavigation': 'export const activateView = (target) => { globalThis.__MIR_RENDERER_TEST__.activateViewCalls.push(target) };'
+}
+await build({
+  entryPoints: [${JSON.stringify(rendererEntry)}],
+  bundle: true,
+  format: 'cjs',
+  platform: 'node',
+  target: 'node20',
+  outfile: ${JSON.stringify(rendererBundlePath)},
+  logLevel: 'warning',
+  plugins: [{
+    name: 'stub-renderer-deps',
+    setup(build) {
+      build.onResolve({ filter: /.*/ }, (args) => {
+        if (args.path in stubs) return { path: args.path, namespace: stubNs }
+      })
+      build.onLoad({ filter: /.*/, namespace: stubNs }, (args) => ({
+        contents: stubs[args.path],
+        loader: 'js'
+      }))
+    }
+  }]
+})
+`
+)
+execFileSync('node', [rendererBuildRunner], { stdio: 'inherit' })
+const rendererMod = require(rendererBundlePath)
+rendererMod.initAssistantBridge()
+const rt = globalThis.__MIR_RENDERER_TEST__
+async function runRendererAction(action, params) {
+  rt.reset()
+  rt.dispatch({ requestId: `r-${Math.random()}`, action, params })
+  await new Promise((r) => setTimeout(r, 10))
+}
+
+for (const [label, action, defaultParams, focusParams] of [
+  ['mir_open_file', 'open_file', { filePath: '/tmp/a.ts', projectId: 'mir-workspace' }, { filePath: '/tmp/a.ts', projectId: 'mir-workspace', focus: true }],
+  ['mir_open_diff', 'open_diff', { filePath: '/tmp/a.ts', projectId: 'mir-workspace' }, { filePath: '/tmp/a.ts', projectId: 'mir-workspace', focus: true }],
+  ['mir_open_web', 'open_web', { url: 'https://example.com', projectId: 'mir-workspace' }, { url: 'https://example.com', projectId: 'mir-workspace', focus: true }],
+  ['mir_tab_manage(activate)', 'tab_manage', { op: 'activate', tabId: 'tab-existing', projectId: 'mir-workspace' }, { op: 'activate', tabId: 'tab-existing', projectId: 'mir-workspace', focus: true }]
+]) {
+  await runRendererAction(action, defaultParams)
+  check(`${label} 默认（未传 focus）不触发 activateView`, rt.activateViewCalls.length === 0, JSON.stringify(rt.activateViewCalls))
+  check(`${label} 默认仍完成后台标签页就绪（addTab/setActiveTab）`, rt.addTabCalls.length > 0 || rt.setActiveTabCalls.length > 0)
+
+  await runRendererAction(action, { ...defaultParams, focus: false })
+  check(`${label} focus=false 不触发 activateView`, rt.activateViewCalls.length === 0, JSON.stringify(rt.activateViewCalls))
+
+  await runRendererAction(action, focusParams)
+  check(`${label} focus=true 触发 activateView({ kind: 'project', id: 'mir-workspace' })`, rt.activateViewCalls.length === 1 && rt.activateViewCalls[0]?.id === 'mir-workspace', JSON.stringify(rt.activateViewCalls))
+}
+rendererMod.disposeAssistantBridge()
+
 console.log(`\n================ 结果: ${pass} PASS / ${fail} FAIL ================`)
 mod.shutdownAssistantBridge()
 /* 自清理：worktree 落在 /tmp/mir-wt-*，不属于 mkdtemp 目录，需单独移除 */

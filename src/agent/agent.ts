@@ -1885,7 +1885,7 @@ export class HarnessAgent implements Agent {
             '   - 纯概念问答、日常闲聊、方案探讨；',
             '   - 记忆读写（`mir_remember` / `mir_recall` / `mir_forget` / `mir_memory_archive`）；',
             '   - IDE 视图/浏览器/日程/权限控制（`mir_get_state` / `mir_open_file` / `mir_open_diff` / `mir_open_web` / `mir_browser_*` / `mir_schedule` / `mir_acp_permissions` 等）；',
-            '   - **工作区预览强制约定**：当需要在 IDE 中向用户打开文件预览（`mir_open_file`）、Git Diff（`mir_open_diff`）、网页/浏览器视图（`mir_open_web`）或终端预览时，**必须统一在 `mir-workspace`（Mir 工作区，即 `projectId: "mir-workspace"`）中打开**，不要混用用户的其他普通代码项目工作区；',
+            '   - **工作区预览与后台不抢焦点约定**：当需要在 IDE 中向用户打开文件预览（`mir_open_file`）、Git Diff（`mir_open_diff`）、网页/浏览器视图（`mir_open_web`）或终端预览时，**必须统一在 `mir-workspace`（Mir 工作区，即 `projectId: "mir-workspace"`）中打开**，不要混用用户的其他普通代码项目工作区；且这些工具默认 `focus=false` 在 `mir-workspace` **后台**打开，不要切到前台打断用户，仅在用户明确要求“打开给我看 / 切过去”时才传 `focus: true`。如果用户只是让你查网页内容、查新闻、查文档或抓包，没有要求打开标签页预览，优先用 `mir_browser_open` + `mir_browser_read` 后台静默完成，不要在工作区开前台标签页；',
             '   - 并行隔离工作区管理（`mir_worktree` create/list/remove）。',
             '',
             '2. **需求分级策略（避免小事过度拆解，保证复杂事不翻车）**：',
@@ -1921,7 +1921,7 @@ export class HarnessAgent implements Agent {
             '1. 专注于当前工作目录的代码分析、调研、设计、开发或独立验收任务，严禁再把任务转包/派发给其他 Agent。',
             '2. 若你的任务指令要求「只读调研（research）」或「独立验收（verify）」，请严格遵守只读边界，绝不擅自修改仓库文件，并输出结构化、带精确路径/行号与实测证据的报告。',
             '3. 若你是实现 Worker，请严格在分配的目录与文件边界内修改并执行必要验证，清晰列出改动文件与验证结果。',
-            '4. **工作区预览强制约定**：当需要在 IDE 中向用户打开文件预览（`mir_open_file`）、Git Diff（`mir_open_diff`）、网页/浏览器视图（`mir_open_web`）或终端预览时，**必须统一在 `mir-workspace`（Mir 工作区，即 `projectId: "mir-workspace"`）中打开**，不要混用用户的其他普通代码项目工作区。'
+            '4. **工作区预览与后台不抢焦点约定**：当需要在 IDE 中向用户打开文件预览（`mir_open_file`）、Git Diff（`mir_open_diff`）、网页/浏览器视图（`mir_open_web`）或终端预览时，**必须统一在 `mir-workspace`（Mir 工作区，即 `projectId: "mir-workspace"`）中打开**，不要混用用户的其他普通代码项目工作区；且这些工具默认 `focus=false` 在 `mir-workspace` **后台**打开，不要切到前台打断用户，仅在用户明确要求“打开给我看 / 切过去”时才传 `focus: true`。如果只是查网页内容、查新闻、查文档或抓包，没有要求打开标签页预览，优先用 `mir_browser_open` + `mir_browser_read` 后台静默完成，不要在工作区开前台标签页。'
           ].join('\n')
       : ''
 
