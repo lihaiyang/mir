@@ -59,7 +59,8 @@ export const STATUS_TONE_SOFT_VAR: Record<StatusTone, string> = {
  *   - 「空闲」竖条退成中性发丝线 `--border-strong`：一整列空闲行不再排一列彩色条，
  *     与进行中的条形成「有状态 / 无状态」的二元差，而不是只差一个色相。
  *
- * 实测（20 变体）：两种竖条的 ΔE 从改前的 17.47–26.02 提到 33.87–48.52，
+ * 实测（20 变体）：两种竖条的 ΔE 从改前的 17.47–26.02 提到 33.03–48.52
+ * （最小值在 mist/dark；33.87 是 verdigris/dark 那一行，此前误引为最小值），
  * ΔL* 32.69–45.04（灰度/色盲下同样可辨）。
  */
 export const STATUS_TONE_BAR_VAR: Record<StatusTone, string> = {

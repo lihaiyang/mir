@@ -436,6 +436,29 @@ const tooltip = computed(() => props.title?.trim() || label.value || undefined)
   gap: 4px;
 }
 
+/*
+ * P3：光环不被 `.sb` 的 `overflow: hidden` 剪成半环。
+ *
+ * dotText / bar 档的圆点**贴徽章左缘**（这两档没有内边距），而 `.sb` 必须保留
+ * `overflow: hidden`（收缩时图标/文字不能溢到标题上）。于是 `.sb-dot::after`
+ * 那个外扩光环（`inset: -1px` + `scale()`）左半边会撞上裁剪盒，渲染成不对称的半环。
+ * capsule 档不受影响 —— 它本来就有 5px 内边距。
+ *
+ * 修法：给徽章左侧留出光环的最大外扩量，再用等量负 margin 抵消回去
+ * （`padding-left: 5px` + `margin-left: -5px`）：
+ *   - 圆点 / 图标的**视觉位置**不变（负 margin 把边框盒整体左移同样距离）；
+ *   - 徽章占的**总宽度**不变（左移的距离正好被新增的内边距吃掉）；
+ *   - 只是边框盒向左多占了 5px 空 padding（落在 `.session-item` 的 8px 行内边距里，
+ *     那里本来就空着），供光环伸展。
+ * 数值由 scripts/status-badge-contrast-selftest.mjs 按圆点尺寸 × 光环最大缩放
+ * 反解后断言（`padding-left ≥ (光环外径 − 圆点) / 2`），删掉这条余量断言立刻红。
+ */
+.sb--dotText,
+.sb--bar {
+  padding-left: 5px;
+  margin-left: -5px;
+}
+
 .sb--dotText .sb-txt {
   font-weight: 500;
 }
@@ -586,6 +609,13 @@ const tooltip = computed(() => props.title?.trim() || label.value || undefined)
  *   - 需你处理的脉冲只缩放、不再改 opacity，任意时刻墨量对比恒定。
  * 两条动画都只是「第二重提示」：静态色块 / 描边 / 圆点形状 / 字重已足够区分，
  * reduced-motion 下关掉动画不会丢任何一条静态线索。
+ *
+ * 光环最大缩放取 1.4 而不是 1.5：外径 = (圆点 + 2 × 1px) × 1.4，在 sm/md/xs
+ * 三档都要**装得进徽章固定高度**（15/16/18px），否则上下会被 `overflow: hidden`
+ * 剪平。9px（dotText/sm）×1.4 = 15.4 ≤ 16、10px（dotText/md）×1.4 = 16.8 ≤ 18；
+ * 1.5 则会到 16.5 / 18.0 顶格
+ * （横向也要多留 1px）。两侧余量见 `.sb--dotText / .sb--bar` 的 padding-left。
+ * 数值由 scripts/status-badge-contrast-selftest.mjs 逐档反解后断言。
  */
 @keyframes sb-halo {
   0% {
@@ -594,7 +624,7 @@ const tooltip = computed(() => props.title?.trim() || label.value || undefined)
   }
   70%,
   100% {
-    transform: scale(1.5);
+    transform: scale(1.4);
     opacity: 0;
   }
 }
@@ -692,10 +722,19 @@ const tooltip = computed(() => props.title?.trim() || label.value || undefined)
   /* 同一档连形状图标也去掉：这一档下行内只剩约 150px 给标题，连「圆点 + 图标」的 */
   /* 18–23px 都会把长标题从 1 行顶成 2 行（实测）。此时语义靠圆点形状（实心圆 /   */
   /* 空心环 / 圆角方块 / 三角 / 菱形 / 短横）+ 原生 title 传达，三种「待你处理」仍  */
-  /* 可区分；胶囊档没有圆点元素，图标就是它的下限，所以保留。                     */
+  /* 可区分。                                                                   */
+  /* 只有 dotText / bar 两档需要这条：capsule 档现在是「无图标 + 有圆点」，本来就   */
+  /* 没有图标可隐，圆点（8px）就是它的宽度下限。                                 */
   .sb.sb--dotText .sb-ico,
   .sb.sb--bar .sb-ico {
     display: none;
+  }
+
+  /* 光环在这一档已关闭（见本块末尾），左侧为光环预留的 5px 余量还回去给标题 */
+  .sb.sb--dotText,
+  .sb.sb--bar {
+    padding-left: 0;
+    margin-left: 0;
   }
 
   /* 胶囊档此时只有圆点：宽度 8px，比原来的 10px 图标更省 */
@@ -705,9 +744,10 @@ const tooltip = computed(() => props.title?.trim() || label.value || undefined)
   }
 
   /*
-   * 这一档徽章宽度就只剩圆点本身（无内边距），继续外扩的光环会被 `.sb` 的
-   * `overflow: hidden` 裁成方块（实测 scrollWidth 超过 clientWidth）。这里
-   * 直接关掉动效：静态的「实心圆 vs 空心环」差异仍在，徽章也不会被裁。
+   * 这一档徽章宽度就只剩圆点本身（无内边距），继续外扩的光环连预留余量也放不下
+   * （上一条已把它清零），会被 `.sb` 的 `overflow: hidden` 裁成方块（实测
+   * scrollWidth 超过 clientWidth）。这里直接关掉动效：静态的「实心圆 vs 空心环」
+   * 差异仍在，徽章也不会被裁。
    */
   .sb.sb--tone-active .sb-dot::after {
     display: none;
