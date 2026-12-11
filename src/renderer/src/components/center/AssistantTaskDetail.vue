@@ -77,7 +77,7 @@
         <div class="td-meta-grid">
           <div class="td-meta-item">
             <span class="td-meta-label">等待方</span>
-            <span class="td-meta-val">{{ waitingOnLabel(task.waitingOn) }}</span>
+            <span class="td-meta-val">{{ orchestratorWaitingOnText }}</span>
           </div>
           <div v-if="task.parentTaskId" class="td-meta-item">
             <span class="td-meta-label">父任务</span>
@@ -89,24 +89,39 @@
               {{ task.parentTaskId }}
             </button>
           </div>
-          <div class="td-meta-item">
-            <span class="td-meta-label">执行 Agent</span>
-            <span class="td-meta-val td-mono">{{ task.executorAgentId || '—' }}</span>
-          </div>
-          <div class="td-meta-item">
-            <span class="td-meta-label">Worker 会话</span>
-            <button
-              v-if="task.executorSessionId"
-              type="button"
-              class="td-link-btn td-mono"
-              :title="task.executorSessionId"
-              @click="$emit('open-session', task.executorSessionId)"
-            >
-              {{ task.executorSessionId }}
-              <Icon name="external-link" :size="11" />
-            </button>
-            <span v-else class="td-meta-val td-muted">尚未分配</span>
-          </div>
+          <template v-if="isOrchestratorRequirement && !task.executorSessionId">
+            <div class="td-meta-item td-meta-item--wide">
+              <span class="td-meta-label">{{ t('remote.taskDetailOrchestratorMode') }}</span>
+              <span class="td-meta-val">
+                {{
+                  t('remote.taskDetailOrchestratorSummary', {
+                    running: childRunningCount,
+                    total: childTasks.length
+                  })
+                }}
+              </span>
+            </div>
+          </template>
+          <template v-else>
+            <div class="td-meta-item">
+              <span class="td-meta-label">执行 Agent</span>
+              <span class="td-meta-val td-mono">{{ task.executorAgentId || '—' }}</span>
+            </div>
+            <div class="td-meta-item">
+              <span class="td-meta-label">Worker 会话</span>
+              <button
+                v-if="task.executorSessionId"
+                type="button"
+                class="td-link-btn td-mono"
+                :title="task.executorSessionId"
+                @click="$emit('open-session', task.executorSessionId)"
+              >
+                {{ task.executorSessionId }}
+                <Icon name="external-link" :size="11" />
+              </button>
+              <span v-else class="td-meta-val td-muted">尚未分配</span>
+            </div>
+          </template>
           <div v-if="task.executorCwd" class="td-meta-item td-meta-item--wide">
             <span class="td-meta-label">工作目录</span>
             <span class="td-meta-val td-mono" :title="task.executorCwd">{{ task.executorCwd }}</span>
@@ -270,9 +285,9 @@
                 <div class="td-branch-meta">
                   <span v-if="worktreeShortName(child)" class="td-branch-wt td-mono" :title="child.refs?.worktreePath || child.executorCwd || ''">
                     <Icon name="diff" :size="11" />
-                    {{ worktreeShortName(child) }}
+                    <span class="td-branch-wt-text">{{ worktreeShortName(child) }}</span>
                   </span>
-                  <span v-if="childSessionRunState(child)" class="td-branch-run">
+                  <span v-if="shouldShowChildSessionBadge(child)" class="td-branch-run">
                     <StatusBadge
                       kind="session"
                       size="xs"
@@ -315,10 +330,10 @@
       </section>
 
       <!-- 关联需求与前置依赖（relatedTaskIds / dependsOn） -->
-      <section v-if="relatedTaskIds.length > 0 || task.dependsOn.length > 0 || task.dependencyAlerts.length > 0 || task.queueText" class="td-section">
+      <section v-if="showRelatedSection" class="td-section">
         <div class="td-section-title">{{ t('remote.taskTreeRelatedTitle') }}</div>
         <div class="td-box">
-          <div v-if="task.queueText" class="td-kv-line">
+          <div v-if="showQueueStateLine" class="td-kv-line">
             <span class="td-muted">队列状态：</span>
             <span class="td-queue-state" :style="queueStateColorVars(task.queueState)">{{ task.queueText }}</span>
           </div>
@@ -465,6 +480,47 @@ const childDoneCount = computed(() => childTasks.value.filter((c) => c.status ==
 const childRunningCount = computed(() => childTasks.value.filter((c) => c.status === 'working').length)
 const childBlockedCount = computed(() => childTasks.value.filter((c) => c.status === 'blocked').length)
 
+const isOrchestratorRequirement = computed(
+  () => props.task.kind === 'requirement' || (childTasks.value.length > 0 && !props.task.executorSessionId)
+)
+
+const orchestratorWaitingOnText = computed(() => {
+  if (!isOrchestratorRequirement.value || props.task.executorSessionId) {
+    return waitingOnLabel(props.task.waitingOn)
+  }
+  if (childRunningCount.value > 0) {
+    return t('remote.taskDetailWaitingWorkerBranches', { count: childRunningCount.value })
+  }
+  const allChildrenTerminal =
+    childTasks.value.length > 0 &&
+    childTasks.value.every((c) => c.status === 'done' || c.status === 'cancelled' || c.status === 'failed')
+  if (allChildrenTerminal && props.task.status === 'open') {
+    return t('remote.taskDetailWaitingAssistantClose')
+  }
+  return waitingOnLabel(props.task.waitingOn)
+})
+
+const hasUnreadyDependsOn = computed(() => {
+  if (props.task.dependsOn.length === 0) return false
+  return (props.task.refs?.blockedBy?.length ?? 0) > 0 || props.task.queueState === 'waiting_dependency'
+})
+
+const showQueueStateLine = computed(() => {
+  if (!props.task.queueText) return false
+  if (isOrchestratorRequirement.value && childTasks.value.length > 0 && !hasUnreadyDependsOn.value) {
+    return false
+  }
+  return true
+})
+
+const showRelatedSection = computed(
+  () =>
+    relatedTaskIds.value.length > 0 ||
+    props.task.dependsOn.length > 0 ||
+    props.task.dependencyAlerts.length > 0 ||
+    showQueueStateLine.value
+)
+
 const groupedChildStages = computed(() => {
   const buckets = new Map<AssistantTaskStage, AssistantTaskView[]>()
   for (const st of STAGE_ORDER) buckets.set(st, [])
@@ -511,6 +567,24 @@ function childSessionRunState(child: AssistantTaskView): AgentRunState | null {
   }
   if (candidates.length === 0) return 'idle'
   return candidates.reduce((acc, cur) => (RUN_STATE_PRIORITY[cur] < RUN_STATE_PRIORITY[acc] ? cur : acc))
+}
+
+function shouldShowChildSessionBadge(child: AssistantTaskView): boolean {
+  const runState = childSessionRunState(child)
+  if (!runState) return false
+  // 异常/需干预态始终展示
+  if (runState === 'waiting_permission' || runState === 'retrying' || runState === 'error') {
+    return true
+  }
+  // 卡片顶部已展示“进行中”，会话也是 running 时不重复渲染同义胶囊
+  if (child.status === 'working' && runState === 'running') {
+    return false
+  }
+  // 已完成/已取消/失败的终态子步骤不再展示 idle 会话胶囊
+  if ((child.status === 'done' || child.status === 'cancelled' || child.status === 'failed') && runState === 'idle') {
+    return false
+  }
+  return true
 }
 
 function childSessionRetryText(child: AssistantTaskView): string | undefined {
@@ -1317,7 +1391,12 @@ function formatFullTime(ts: number): string {
   background: var(--bg-tertiary);
   color: var(--text-secondary);
   font-size: 10px;
+  min-width: 0;
   max-width: 100%;
+  flex: 0 1 auto;
+}
+
+.td-branch-wt-text {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1326,6 +1405,13 @@ function formatFullTime(ts: number): string {
 .td-branch-run {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
+}
+
+.td-branch-run :deep(.sb),
+.td-branch-card-top :deep(.sb) {
+  flex-shrink: 0;
+  max-width: none;
 }
 
 .td-branch-nosess {
