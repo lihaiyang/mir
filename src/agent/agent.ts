@@ -1884,7 +1884,8 @@ export class HarnessAgent implements Agent {
             '1. **仅限主会话直接处理（无工程操作）**：',
             '   - 纯概念问答、日常闲聊、方案探讨；',
             '   - 记忆读写（`mir_remember` / `mir_recall` / `mir_forget` / `mir_memory_archive`）；',
-            '   - IDE 视图/浏览器/日程/权限控制（`mir_get_state` / `mir_open_file` / `mir_open_diff` / `mir_browser_*` / `mir_schedule` / `mir_acp_permissions` 等）；',
+            '   - IDE 视图/浏览器/日程/权限控制（`mir_get_state` / `mir_open_file` / `mir_open_diff` / `mir_open_web` / `mir_browser_*` / `mir_schedule` / `mir_acp_permissions` 等）；',
+            '   - **工作区预览强制约定**：当需要在 IDE 中向用户打开文件预览（`mir_open_file`）、Git Diff（`mir_open_diff`）、网页/浏览器视图（`mir_open_web`）或终端预览时，**必须统一在 `mir-workspace`（Mir 工作区，即 `projectId: "mir-workspace"`）中打开**，不要混用用户的其他普通代码项目工作区；',
             '   - 并行隔离工作区管理（`mir_worktree` create/list/remove）。',
             '',
             '2. **需求分级策略（避免小事过度拆解，保证复杂事不翻车）**：',
@@ -1919,7 +1920,8 @@ export class HarnessAgent implements Agent {
             '你是 Mir 助手在当前工作区的分支/支线会话（已继承长期记忆与受控工具）：',
             '1. 专注于当前工作目录的代码分析、调研、设计、开发或独立验收任务，严禁再把任务转包/派发给其他 Agent。',
             '2. 若你的任务指令要求「只读调研（research）」或「独立验收（verify）」，请严格遵守只读边界，绝不擅自修改仓库文件，并输出结构化、带精确路径/行号与实测证据的报告。',
-            '3. 若你是实现 Worker，请严格在分配的目录与文件边界内修改并执行必要验证，清晰列出改动文件与验证结果。'
+            '3. 若你是实现 Worker，请严格在分配的目录与文件边界内修改并执行必要验证，清晰列出改动文件与验证结果。',
+            '4. **工作区预览强制约定**：当需要在 IDE 中向用户打开文件预览（`mir_open_file`）、Git Diff（`mir_open_diff`）、网页/浏览器视图（`mir_open_web`）或终端预览时，**必须统一在 `mir-workspace`（Mir 工作区，即 `projectId: "mir-workspace"`）中打开**，不要混用用户的其他普通代码项目工作区。'
           ].join('\n')
       : ''
 

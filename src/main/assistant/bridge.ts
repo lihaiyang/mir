@@ -156,6 +156,7 @@ const MAIN_ALLOWED_TOOLS = new Set([
   'mir_get_editor_context',
   'mir_open_file',
   'mir_open_diff',
+  'mir_open_web',
   'mir_terminal_list',
   // ACP 只读查询 + Worker 编排（调研 / 设计 / 派发 / 验收）
   'mir_list_agents',
@@ -300,6 +301,35 @@ function mainToolDenialReason(toolName: string, args: Record<string, unknown>): 
   return null
 }
 
+const MIR_WORKSPACE_PROJECT_ID = 'mir-workspace'
+
+/**
+ * Mir 主会话与分支会话调用时强制将前端标签/预览类工具路由到 mir-workspace，
+ * 避免将预览文件、Diff、网页标签或终端开到用户的其他代码项目里。
+ */
+const MIR_WORKSPACE_ROUTED_TOOLS = new Set([
+  'mir_open_file',
+  'mir_open_diff',
+  'mir_open_web',
+  'mir_tab_manage',
+  'mir_terminal_exec'
+])
+
+export function applyRoleArgOverrides(
+  toolName: string,
+  args: Record<string, unknown>,
+  callerRole: string
+): Record<string, unknown> {
+  let next = callerRole === 'assistant-main' ? applyMainArgOverrides(toolName, args) : args
+  if (
+    (callerRole === 'assistant-main' || callerRole === 'assistant-branch') &&
+    MIR_WORKSPACE_ROUTED_TOOLS.has(toolName)
+  ) {
+    next = { ...next, projectId: MIR_WORKSPACE_PROJECT_ID }
+  }
+  return next
+}
+
 /** 主会话调用时把高风险参数强制收口（见 MAIN_ARG_OVERRIDES） */
 function applyMainArgOverrides(toolName: string, args: Record<string, unknown>): Record<string, unknown> {
   const overrides = MAIN_ARG_OVERRIDES.get(toolName)
@@ -438,6 +468,23 @@ function callRenderer(action: AssistantCommandRequest['action'], params: Record<
 function okText(data: unknown): { text: string; isError?: boolean } {
   const text = typeof data === 'string' ? data : JSON.stringify(data, null, 2)
   return { text }
+}
+
+function validateHttpWebUrl(rawUrl: string): { ok: true; url: string } | { ok: false; error: string } {
+  const trimmed = rawUrl.trim()
+  if (!trimmed) {
+    return { ok: false, error: 'URL 不能为空' }
+  }
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    return { ok: false, error: `非法 URL：${trimmed}` }
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return { ok: false, error: `仅允许 http:// 或 https:// 协议，已拒绝：${parsed.protocol}` }
+  }
+  return { ok: true, url: parsed.toString() }
 }
 
 function errText(message: string): { text: string; isError: true } {
@@ -650,38 +697,55 @@ const TOOLS: ToolDescriptor[] = [
   },
   {
     name: 'mir_open_file',
-    description: '在指定项目（默认当前激活项目）的编辑器中打开文件，并可跳转到指定行。',
+    description:
+      '在指定项目（默认当前激活项目；Mir 主会话与分支会话调用时将自动路由到 mir-workspace 工作区）的编辑器中打开文件，并可跳转到指定行。',
     inputSchema: {
       type: 'object',
       properties: {
         filePath: { type: 'string', description: '文件绝对路径' },
         line: { type: 'number', description: '可选：跳转行号（1-based）' },
-        projectId: { type: 'string', description: '可选：目标项目 ID' }
+        projectId: { type: 'string', description: '可选：目标项目 ID（Mir 会话默认且强制落在 mir-workspace）' }
       },
       required: ['filePath']
     }
   },
   {
     name: 'mir_open_diff',
-    description: '在编辑器中打开指定文件的 Git Diff 对比视图。',
+    description:
+      '在编辑器中打开指定文件的 Git Diff 对比视图（Mir 主会话与分支会话调用时将自动路由到 mir-workspace 工作区）。',
     inputSchema: {
       type: 'object',
       properties: {
         filePath: { type: 'string', description: '文件绝对路径或相对仓库路径' },
         staged: { type: 'boolean', description: '是否查看 staged 差异，默认 false' },
-        projectId: { type: 'string', description: '可选：目标项目 ID' }
+        projectId: { type: 'string', description: '可选：目标项目 ID（Mir 会话默认且强制落在 mir-workspace）' }
       },
       required: ['filePath']
     }
   },
   {
+    name: 'mir_open_web',
+    description:
+      '在 Mir 工作区（mir-workspace）的前台标签页中打开网页/内置浏览器预览（Mir 主会话与分支会话调用时将自动路由到 mir-workspace）。如需后台静默抓包请使用 mir_browser_open。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: '要打开的网页 URL（http:// 或 https://）' },
+        title: { type: 'string', description: '可选：标签页标题' },
+        projectId: { type: 'string', description: '可选：目标项目 ID（Mir 会话默认且强制落在 mir-workspace）' }
+      },
+      required: ['url']
+    }
+  },
+  {
     name: 'mir_tab_manage',
-    description: '管理项目中间区域的标签页与分屏：list（列出）、activate（切换）、close（关闭）、rename（重命名）、split（分屏）。',
+    description:
+      '管理项目中间区域的标签页与分屏：list（列出）、activate（切换）、close（关闭）、rename（重命名）、split（分屏）。Mir 主会话与分支会话调用时将自动路由到 mir-workspace 工作区。',
     inputSchema: {
       type: 'object',
       properties: {
         op: { type: 'string', enum: ['list', 'activate', 'close', 'rename', 'split'] },
-        projectId: { type: 'string', description: '可选：项目 ID，默认当前激活项目' },
+        projectId: { type: 'string', description: '可选：项目 ID，默认当前激活项目（Mir 会话强制落在 mir-workspace）' },
         tabId: { type: 'string', description: 'activate/close/rename 时必填' },
         title: { type: 'string', description: 'rename 时的新标题' },
         direction: { type: 'string', enum: ['horizontal', 'vertical'], description: 'split 方向' }
@@ -1697,6 +1761,17 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
             projectId: strArg(args, 'projectId')
           })
         )
+      case 'mir_open_web': {
+        const checked = validateHttpWebUrl(strArg(args, 'url'))
+        if (!checked.ok) return errText(checked.error)
+        return okText(
+          await callRenderer('open_web', {
+            url: checked.url,
+            title: strArg(args, 'title') || undefined,
+            projectId: strArg(args, 'projectId') || MIR_WORKSPACE_PROJECT_ID
+          })
+        )
+      }
       case 'mir_tab_manage':
         return okText(
           await callRenderer('tab_manage', {
@@ -2584,10 +2659,8 @@ export async function ensureAssistantBridge(): Promise<void> {
               return
             }
           }
-          const result = await executeTool(
-            toolName,
-            callerRole === 'assistant-main' ? applyMainArgOverrides(toolName, callArgs) : callArgs
-          )
+          const effectiveArgs = applyRoleArgOverrides(toolName, callArgs, callerRole)
+          const result = await executeTool(toolName, effectiveArgs)
           res.writeHead(200, { 'content-type': 'application/json' })
           res.end(JSON.stringify({ ok: true, data: result }))
         } catch (err) {

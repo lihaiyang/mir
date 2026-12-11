@@ -10,7 +10,7 @@ import { getRegistry } from '../composables/useCommandPalette'
 import { openPluginManager, openSettings } from '../composables/useGlobalActions'
 import { useBrowserStore, PINNED_BROWSER_PROJECT_ID } from '../stores/browser'
 import { useLayoutStore } from '../stores/layout'
-import { useProjectStore } from '../stores/projects'
+import { useProjectStore, MIR_WORKSPACE_PROJECT_ID } from '../stores/projects'
 import { useRemoteStore } from '../stores/remote'
 import { useSettingsStore, type Settings } from '../stores/settings'
 import { useTabStore } from '../stores/tabs'
@@ -40,6 +40,18 @@ function findProject(target: string) {
     projectStore.projects.find((p) => p.path.toLowerCase() === q) ??
     null
   )
+}
+
+async function resolveTargetProject(projectIdParam: unknown) {
+  const projectStore = useProjectStore()
+  const rawId = typeof projectIdParam === 'string' ? projectIdParam.trim() : ''
+  if (rawId === MIR_WORKSPACE_PROJECT_ID) {
+    return await projectStore.ensureMirWorkspace()
+  }
+  if (rawId) {
+    return findProject(rawId) ?? activeProjectOrFirst()
+  }
+  return activeProjectOrFirst()
 }
 
 function findActiveWebview(): WebviewEl | null {
@@ -168,7 +180,7 @@ async function runAction(req: AssistantCommandRequest): Promise<unknown> {
     case 'open_file': {
       const filePath = String(p.filePath || '')
       const line = typeof p.line === 'number' ? p.line : undefined
-      const proj = (p.projectId ? findProject(String(p.projectId)) : null) ?? activeProjectOrFirst()
+      const proj = await resolveTargetProject(p.projectId)
       if (!proj) throw new Error('当前没有可用的项目')
       activateView({ kind: 'project', id: proj.id })
       const existing = tabStore.getAllTabs(proj.id).find((t) => t.type === 'file' && t.filePath === filePath)
@@ -189,7 +201,7 @@ async function runAction(req: AssistantCommandRequest): Promise<unknown> {
     case 'open_diff': {
       const filePath = String(p.filePath || '')
       const staged = Boolean(p.staged)
-      const proj = (p.projectId ? findProject(String(p.projectId)) : null) ?? activeProjectOrFirst()
+      const proj = await resolveTargetProject(p.projectId)
       if (!proj) throw new Error('当前没有可用的项目')
       activateView({ kind: 'project', id: proj.id })
       const tab = await tabStore.addTab(proj.id, 'diff', {
@@ -199,9 +211,38 @@ async function runAction(req: AssistantCommandRequest): Promise<unknown> {
       return { tabId: tab.id, projectId: proj.id, filePath, staged }
     }
 
+    case 'open_web': {
+      const rawUrl = String(p.url || '').trim()
+      if (!rawUrl) throw new Error('URL 不能为空')
+      let parsed: URL
+      try {
+        parsed = new URL(rawUrl)
+      } catch {
+        throw new Error(`非法 URL：${rawUrl}`)
+      }
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new Error(`仅允许 http:// 或 https:// 协议，已拒绝：${parsed.protocol}`)
+      }
+      const url = parsed.toString()
+      const title = typeof p.title === 'string' && p.title.trim() ? p.title.trim() : url
+      const proj = await resolveTargetProject(p.projectId || MIR_WORKSPACE_PROJECT_ID)
+      if (!proj) throw new Error('当前没有可用的项目')
+      activateView({ kind: 'project', id: proj.id })
+      const existing = tabStore.getAllTabs(proj.id).find((t) => t.type === 'browser' && t.browserUrl === url)
+      if (existing) {
+        await tabStore.setActiveTab(proj.id, existing.id)
+        return { tabId: existing.id, projectId: proj.id, url }
+      }
+      const tab = await tabStore.addTab(proj.id, 'browser', {
+        title,
+        browserUrl: url
+      })
+      return { tabId: tab.id, projectId: proj.id, url }
+    }
+
     case 'tab_manage': {
       const op = String(p.op || 'list')
-      const proj = (p.projectId ? findProject(String(p.projectId)) : null) ?? activeProjectOrFirst()
+      const proj = await resolveTargetProject(p.projectId)
       if (!proj) throw new Error('当前没有可用的项目')
 
       if (op === 'list') {
@@ -327,7 +368,7 @@ async function runAction(req: AssistantCommandRequest): Promise<unknown> {
     case 'terminal_exec': {
       const command = String(p.command || '').trim()
       if (!command) throw new Error('命令不能为空')
-      const proj = (p.projectId ? findProject(String(p.projectId)) : null) ?? activeProjectOrFirst()
+      const proj = await resolveTargetProject(p.projectId)
       if (!proj) throw new Error('当前没有可用的项目')
 
       activateView({ kind: 'project', id: proj.id })
@@ -359,6 +400,18 @@ async function runAction(req: AssistantCommandRequest): Promise<unknown> {
     case 'browser_open': {
       const url = String(p.url || '').trim()
       if (!url) throw new Error('URL 不能为空')
+      if (typeof p.projectId === 'string' && p.projectId.trim()) {
+        const proj = await resolveTargetProject(p.projectId)
+        if (!proj) throw new Error('当前没有可用的项目')
+        activateView({ kind: 'project', id: proj.id })
+        const existing = tabStore.getAllTabs(proj.id).find((t) => t.type === 'browser' && t.browserUrl === url)
+        if (existing) {
+          await tabStore.setActiveTab(proj.id, existing.id)
+          return { tabId: existing.id, projectId: proj.id, url }
+        }
+        const tab = await tabStore.addTab(proj.id, 'browser', { title: url, browserUrl: url })
+        return { tabId: tab.id, projectId: proj.id, url }
+      }
       const bpId = browserStore.activeProjectId ?? PINNED_BROWSER_PROJECT_ID
       activateView({ kind: 'browser', id: bpId })
       const tab = browserStore.openTab(url)
