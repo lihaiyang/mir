@@ -6,20 +6,30 @@
         <button
           type="button"
           class="td-back-btn"
-          title="返回当前会话"
+          :title="t('remote.taskDetailBackTitle')"
           @click="$emit('close')"
         >
           <Icon name="arrow-left" :size="13" />
-          <span>返回对话</span>
+          <span>{{ t('remote.taskDetailBack') }}</span>
         </button>
         <span class="td-divider" />
         <span class="td-status-pill" :style="taskStatusColorVars(task.status)">
           <span class="td-status-dot" />
           {{ statusLabel(task.status) }}
         </span>
-        <span v-if="task.stage" class="td-tag">{{ stageLabel(task.stage) }}</span>
-        <span class="td-id" :title="task.taskId">{{ task.taskId }}</span>
-        <span v-if="task.archived" class="td-tag">已归档</span>
+        <span v-if="task.stage && task.kind !== 'requirement'" class="td-tag">{{ stageLabel(task.stage) }}</span>
+        <span class="td-id-wrap">
+          <span class="td-id" :title="task.taskId">{{ task.taskId }}</span>
+          <button
+            type="button"
+            class="td-copy-btn"
+            :title="copiedKey === 'taskId' ? t('remote.taskDetailCopied') : t('remote.taskDetailCopy')"
+            @click="copyText('taskId', task.taskId)"
+          >
+            <Icon :name="copiedKey === 'taskId' ? 'check' : 'copy'" :size="11" />
+          </button>
+        </span>
+        <span v-if="task.archived" class="td-tag">{{ t('remote.taskDetailArchived') }}</span>
         <span v-if="task.revision" class="td-tag td-tag--muted">v{{ task.revision }}</span>
       </div>
 
@@ -28,59 +38,147 @@
           v-if="task.executorSessionId"
           type="button"
           class="td-btn td-btn--accent"
-          title="跳转到该任务关联的 Worker 会话"
+          :title="t('remote.taskDetailOpenWorkerTitle')"
           @click="$emit('open-session', task.executorSessionId)"
         >
           <Icon name="robot" :size="12" />
-          <span>跳转 Worker 会话</span>
+          <span>{{ t('remote.taskDetailOpenWorker') }}</span>
         </button>
         <button
           v-if="task.status === 'working' && task.executorSessionId"
           type="button"
           class="td-btn td-btn--warn"
-          @click="$emit('action', task.taskId, 'stop_worker')"
+          :disabled="actionLoading"
+          @click="requestActionConfirm('stop_worker')"
         >
-          中止 Worker
+          {{ t('remote.taskDetailStopWorker') }}
         </button>
         <button
           v-if="task.status === 'open' || task.status === 'working' || task.status === 'blocked'"
           type="button"
           class="td-btn"
-          @click="$emit('action', task.taskId, 'done')"
+          :disabled="actionLoading"
+          @click="onMarkDoneClick"
         >
-          标记完成
+          {{ t('remote.taskDetailMarkDone') }}
         </button>
         <button
           v-if="task.status === 'open' || task.status === 'working' || task.status === 'blocked'"
           type="button"
           class="td-btn td-btn--danger"
-          @click="$emit('action', task.taskId, 'cancel')"
+          :disabled="actionLoading"
+          @click="requestActionConfirm('cancel')"
         >
-          取消任务
+          {{ t('remote.taskDetailCancelTask') }}
+        </button>
+        <button
+          v-if="task.status === 'failed'"
+          type="button"
+          class="td-btn td-btn--accent"
+          :disabled="actionLoading"
+          @click="$emit('action', task.taskId, 'retry')"
+        >
+          <Icon name="rotate" :size="12" />
+          <span>{{ t('remote.taskDetailRetryTask') }}</span>
         </button>
         <button
           v-if="task.status === 'done' || task.status === 'failed' || task.status === 'cancelled'"
           type="button"
           class="td-btn"
+          :disabled="actionLoading"
           @click="$emit('action', task.taskId, 'reopen')"
         >
-          重开任务
+          {{ t('remote.taskDetailReopenTask') }}
         </button>
       </div>
     </header>
 
+    <!-- 内联高影响/豁免确认条 -->
+    <div v-if="pendingConfirmAction" class="td-confirm-bar">
+      <div class="td-confirm-title">
+        <template v-if="pendingConfirmAction === 'done'">
+          {{ t('remote.taskDetailWaiverTitleDone', { count: pendingChecklistCount }) }}
+        </template>
+        <template v-else-if="pendingConfirmAction === 'cancel'">
+          {{ t('remote.taskDetailWaiverTitleCancel') }}
+        </template>
+        <template v-else>
+          {{ t('remote.taskDetailWaiverTitleStop') }}
+        </template>
+      </div>
+      <div class="td-confirm-controls">
+        <input
+          v-if="pendingConfirmAction !== 'stop_worker'"
+          v-model="waiverDraft"
+          type="text"
+          class="td-confirm-input"
+          :placeholder="t('remote.taskDetailWaiverPlaceholder')"
+          @keydown.enter.prevent="submitConfirmAction"
+          @keydown.escape.prevent="cancelConfirmAction"
+        />
+        <button
+          type="button"
+          class="td-btn td-btn--accent"
+          :disabled="actionLoading"
+          @click="submitConfirmAction"
+        >
+          {{ t('remote.taskDetailWaiverConfirm') }}
+        </button>
+        <button
+          type="button"
+          class="td-btn"
+          :disabled="actionLoading"
+          @click="cancelConfirmAction"
+        >
+          {{ t('remote.taskDetailWaiverCancel') }}
+        </button>
+      </div>
+    </div>
+
     <!-- 主体滚动区域 -->
     <div class="td-body">
+      <!-- 父任务面包屑 -->
+      <nav v-if="task.parentTaskId" class="td-breadcrumb" aria-label="Breadcrumb">
+        <span class="td-breadcrumb-label">{{ t('remote.taskDetailParentBreadcrumb') }}</span>
+        <button
+          type="button"
+          class="td-breadcrumb-link"
+          @click="$emit('select-task', task.parentTaskId)"
+        >
+          <span class="td-mono">{{ task.parentTaskId }}</span>
+          <span v-if="parentTaskGoal" class="td-breadcrumb-goal">· {{ parentTaskGoal }}</span>
+        </button>
+        <Icon name="chevron-right" :size="12" class="td-breadcrumb-sep" />
+        <span class="td-breadcrumb-current">{{ task.goal }}</span>
+      </nav>
+
       <!-- 目标标题与基础元信息 -->
       <section class="td-hero">
         <h2 class="td-goal">{{ task.goal }}</h2>
+
+        <!-- 5 阶段水平流水线（requirement 或存在子任务时展示） -->
+        <div v-if="showStagePipeline" class="td-h-pipeline">
+          <div class="td-h-pipeline-title">{{ t('remote.taskDetailStagePipeline') }}</div>
+          <div class="td-h-pipeline-track">
+            <template v-for="(st, idx) in horizontalStageSteps" :key="st.stage">
+              <div class="td-h-stage" :class="`is-${st.state}`">
+                <span class="td-h-stage-dot" />
+                <span class="td-h-stage-name">{{ shortStageLabel(st.stage) }}</span>
+                <span v-if="st.total > 0" class="td-h-stage-count td-mono">{{ st.done }}/{{ st.total }}</span>
+                <span v-else class="td-h-stage-pending">{{ t('remote.taskDetailStagePending') }}</span>
+              </div>
+              <span v-if="idx < horizontalStageSteps.length - 1" class="td-h-stage-arrow" aria-hidden="true">→</span>
+            </template>
+          </div>
+        </div>
+
         <div class="td-meta-grid">
           <div class="td-meta-item">
-            <span class="td-meta-label">等待方</span>
+            <span class="td-meta-label">{{ t('remote.taskDetailWaitingOn') }}</span>
             <span class="td-meta-val">{{ orchestratorWaitingOnText }}</span>
           </div>
           <div v-if="task.parentTaskId" class="td-meta-item">
-            <span class="td-meta-label">父任务</span>
+            <span class="td-meta-label">{{ t('remote.taskDetailParentTask') }}</span>
             <button
               type="button"
               class="td-link-btn td-mono"
@@ -104,45 +202,68 @@
           </template>
           <template v-else>
             <div class="td-meta-item">
-              <span class="td-meta-label">执行 Agent</span>
+              <span class="td-meta-label">{{ t('remote.taskDetailExecutorAgent') }}</span>
               <span class="td-meta-val td-mono">{{ task.executorAgentId || '—' }}</span>
             </div>
             <div class="td-meta-item">
-              <span class="td-meta-label">Worker 会话</span>
-              <button
-                v-if="task.executorSessionId"
-                type="button"
-                class="td-link-btn td-mono"
-                :title="task.executorSessionId"
-                @click="$emit('open-session', task.executorSessionId)"
-              >
-                {{ task.executorSessionId }}
-                <Icon name="external-link" :size="11" />
-              </button>
-              <span v-else class="td-meta-val td-muted">尚未分配</span>
+              <span class="td-meta-label">{{ t('remote.taskDetailWorkerSession') }}</span>
+              <div v-if="task.executorSessionId" class="td-copy-row">
+                <button
+                  type="button"
+                  class="td-link-btn td-mono"
+                  :title="task.executorSessionId"
+                  @click="$emit('open-session', task.executorSessionId)"
+                >
+                  {{ task.executorSessionId }}
+                  <Icon name="external-link" :size="11" />
+                </button>
+                <button
+                  type="button"
+                  class="td-copy-btn"
+                  :title="copiedKey === 'sessionId' ? t('remote.taskDetailCopied') : t('remote.taskDetailCopy')"
+                  @click="copyText('sessionId', task.executorSessionId)"
+                >
+                  <Icon :name="copiedKey === 'sessionId' ? 'check' : 'copy'" :size="11" />
+                </button>
+              </div>
+              <span v-else class="td-meta-val td-muted">{{ t('remote.taskDetailUnassigned') }}</span>
             </div>
           </template>
           <div v-if="task.executorCwd" class="td-meta-item td-meta-item--wide">
-            <span class="td-meta-label">工作目录</span>
-            <span class="td-meta-val td-mono" :title="task.executorCwd">{{ task.executorCwd }}</span>
+            <span class="td-meta-label">{{ t('remote.taskDetailWorkingDir') }}</span>
+            <div class="td-copy-row">
+              <span class="td-meta-val td-mono" :title="task.executorCwd">{{ task.executorCwd }}</span>
+              <button
+                type="button"
+                class="td-copy-btn"
+                :title="copiedKey === 'cwd' ? t('remote.taskDetailCopied') : t('remote.taskDetailCopy')"
+                @click="copyText('cwd', task.executorCwd)"
+              >
+                <Icon :name="copiedKey === 'cwd' ? 'check' : 'copy'" :size="11" />
+              </button>
+            </div>
           </div>
           <div class="td-meta-item">
-            <span class="td-meta-label">创建时间</span>
+            <span class="td-meta-label">{{ t('remote.taskDetailCreatedAt') }}</span>
             <span class="td-meta-val td-mono">{{ formatFullTime(task.createdAt) }}</span>
           </div>
           <div class="td-meta-item">
-            <span class="td-meta-label">更新时间</span>
+            <span class="td-meta-label">{{ t('remote.taskDetailUpdatedAt') }}</span>
             <span class="td-meta-val td-mono">{{ formatFullTime(task.updatedAt) }}</span>
           </div>
           <div v-if="task.closedAt" class="td-meta-item">
-            <span class="td-meta-label">结束时间</span>
+            <span class="td-meta-label">{{ t('remote.taskDetailClosedAt') }}</span>
             <span class="td-meta-val td-mono">{{ formatFullTime(task.closedAt) }}</span>
           </div>
+          <div class="td-meta-item">
+            <span class="td-meta-label">{{ t('remote.taskDetailDuration') }}</span>
+            <span class="td-meta-val td-mono">{{ durationText }}</span>
+          </div>
           <div v-if="task.attempt.count > 0" class="td-meta-item">
-            <span class="td-meta-label">派发次数</span>
+            <span class="td-meta-label">{{ t('remote.taskDetailDispatchCount') }}</span>
             <span class="td-meta-val td-mono">
-              {{ task.attempt.count }} 次
-              <template v-if="task.attempt.confirmedAt"> · 已确认启动</template>
+              {{ t('remote.taskDetailDispatchTimes', { count: task.attempt.count }) }}
+              <template v-if="task.attempt.confirmedAt">{{ t('remote.taskDetailDispatchConfirmed') }}</template>
             </span>
           </div>
         </div>
@@ -152,21 +273,47 @@
       <section v-if="task.status === 'blocked' || task.blockedReason || task.attention" class="td-card td-card--warn">
         <div class="td-card-head">
           <Icon name="alert-triangle" :size="13" />
-          <span>阻塞与卡点</span>
+          <span>{{ t('remote.taskDetailBlockedSection') }}</span>
           <span class="td-chip td-chip--warn">{{ waitingOnLabel(task.waitingOn) }}</span>
         </div>
         <div v-if="task.blockedReason" class="td-card-text">{{ task.blockedReason }}</div>
         <div v-if="task.attention" class="td-attention-box">
           <div class="td-attention-head">
             <span class="td-tag">{{ attentionKindLabel(task.attention.kind) }}</span>
-            <span v-if="task.attention.askedBy" class="td-muted">来源：{{ task.attention.askedBy }}</span>
+            <span v-if="task.attention.askedBy" class="td-muted">{{ t('remote.taskDetailAttentionSource', { source: task.attention.askedBy }) }}</span>
             <span class="td-muted">{{ formatFullTime(task.attention.askedAt) }}</span>
           </div>
           <div class="td-attention-q">{{ task.attention.question }}</div>
           <div v-if="task.attention.options?.length" class="td-attention-opts">
-            <span v-for="(opt, idx) in task.attention.options" :key="idx" class="td-opt-chip">
+            <button
+              v-for="(opt, idx) in task.attention.options"
+              :key="idx"
+              type="button"
+              class="td-opt-chip"
+              :disabled="actionLoading"
+              @click="submitAttentionOption(opt)"
+            >
               {{ opt }}
-            </span>
+            </button>
+          </div>
+          <div class="td-attention-reply">
+            <input
+              v-model="attentionReply"
+              type="text"
+              class="td-attention-input"
+              :disabled="actionLoading"
+              :placeholder="t('remote.taskDetailAttentionPlaceholder')"
+              @keydown.enter.prevent="submitAttentionReply"
+            />
+            <button
+              type="button"
+              class="td-btn td-btn--accent"
+              :disabled="actionLoading || !attentionReply.trim()"
+              @click="submitAttentionReply"
+            >
+              <Icon name="send" :size="12" />
+              <span>{{ t('remote.taskDetailAttentionSubmit') }}</span>
+            </button>
           </div>
         </div>
       </section>
@@ -175,43 +322,48 @@
       <section v-if="task.failure" class="td-card td-card--danger">
         <div class="td-card-head">
           <Icon name="x-circle" :size="13" />
-          <span>失败详情</span>
+          <span>{{ t('remote.taskDetailFailureTitle') }}</span>
           <span class="td-mono td-muted">{{ task.failure.code }}</span>
         </div>
         <div class="td-card-text">{{ task.failure.message }}</div>
-        <div class="td-muted td-mono td-subtime">发生于 {{ formatFullTime(task.failure.at) }}</div>
+        <div class="td-muted td-mono td-subtime">{{ t('remote.taskDetailFailureAt', { time: formatFullTime(task.failure.at) }) }}</div>
       </section>
 
       <!-- 结单摘要 -->
       <section v-if="task.resolution" class="td-card td-card--done">
         <div class="td-card-head">
           <Icon name="check-circle" :size="13" />
-          <span>结单摘要</span>
+          <span>{{ t('remote.taskDetailResolutionTitle') }}</span>
           <span class="td-tag">{{ resolutionKindLabel(task.resolution.kind) }}</span>
         </div>
         <div v-if="task.resolution.summary" class="td-card-text">{{ task.resolution.summary }}</div>
-        <div v-if="task.resolution.reason" class="td-card-sub">原因：{{ task.resolution.reason }}</div>
+        <div v-if="task.resolution.reason" class="td-card-sub">{{ t('remote.taskDetailResolutionReason', { reason: task.resolution.reason }) }}</div>
         <div v-if="task.resolution.waiver" class="td-waiver-box">
-          <div><strong>Checklist 豁免说明：</strong>{{ task.resolution.waiver }}</div>
+          <div><strong>{{ t('remote.taskDetailWaiverLabel') }}</strong>{{ task.resolution.waiver }}</div>
           <div v-if="task.resolution.checklistPending" class="td-muted">
-            未完成 {{ task.resolution.checklistPending.total - task.resolution.checklistPending.done }}/{{ task.resolution.checklistPending.total }} 项：
-            {{ task.resolution.checklistPending.pending.join('、') }}
+            {{
+              t('remote.taskDetailWaiverPending', {
+                pending: task.resolution.checklistPending.total - task.resolution.checklistPending.done,
+                total: task.resolution.checklistPending.total,
+                items: task.resolution.checklistPending.pending.join('、')
+              })
+            }}
           </div>
         </div>
       </section>
 
       <!-- 验收标准与文件边界 -->
       <section v-if="task.acceptance || task.targetFiles?.length" class="td-section">
-        <div v-if="task.acceptance" class="td-section-title">验收标准</div>
+        <div v-if="task.acceptance" class="td-section-title">{{ t('remote.taskDetailAcceptance') }}</div>
         <div v-if="task.acceptance" class="td-box td-pre">{{ task.acceptance }}</div>
-        <div v-if="task.targetFiles?.length" class="td-section-title" style="margin-top: 8px">文件边界</div>
+        <div v-if="task.targetFiles?.length" class="td-section-title" style="margin-top: 8px">{{ t('remote.taskDetailTargetFiles') }}</div>
         <div v-if="task.targetFiles?.length" class="td-box td-pre">{{ task.targetFiles.join('\n') }}</div>
       </section>
 
       <!-- Checklist 进度与明细 -->
       <section class="td-section">
         <div class="td-section-head">
-          <span class="td-section-title">Checklist 执行清单</span>
+          <span class="td-section-title">{{ t('remote.taskDetailChecklistTitle') }}</span>
           <span v-if="task.checklist.length > 0" class="td-progress-text">
             {{ checklistDoneCount }} / {{ task.checklist.length }}（{{ checklistPercent }}%）
           </span>
@@ -219,7 +371,7 @@
         <div v-if="task.checklist.length > 0" class="td-progress-bar">
           <div class="td-progress-fill" :style="{ width: `${checklistPercent}%` }" />
         </div>
-        <div v-if="task.checklist.length === 0" class="td-empty-muted">未配置 Checklist 步骤</div>
+        <div v-if="task.checklist.length === 0" class="td-empty-muted">{{ t('remote.taskDetailChecklistEmpty') }}</div>
         <ul v-else class="td-checklist">
           <li
             v-for="(item, idx) in task.checklist"
@@ -334,7 +486,7 @@
         <div class="td-section-title">{{ t('remote.taskTreeRelatedTitle') }}</div>
         <div class="td-box">
           <div v-if="showQueueStateLine" class="td-kv-line">
-            <span class="td-muted">队列状态：</span>
+            <span class="td-muted">{{ t('remote.taskDetailQueueState') }}</span>
             <span class="td-queue-state" :style="queueStateColorVars(task.queueState)">{{ task.queueText }}</span>
           </div>
           <div v-if="relatedTaskIds.length > 0" class="td-dep-row">
@@ -367,7 +519,7 @@
           </div>
           <div v-if="task.dependencyAlerts.length > 0" class="td-alert-list">
             <div v-for="(al, idx) in task.dependencyAlerts" :key="idx" class="td-alert-row">
-              依赖 {{ al.ticketId }} 状态异常（{{ al.status }} · {{ al.code }}）
+              {{ t('remote.taskDetailDepAlert', { ticketId: al.ticketId, status: al.status, code: al.code }) }}
             </div>
           </div>
         </div>
@@ -376,16 +528,16 @@
       <!-- 最近一轮 Worker 回复摘要 -->
       <section v-if="task.lastTurn" class="td-section">
         <div class="td-section-head">
-          <span class="td-section-title">最近 Worker 轮次记录</span>
+          <span class="td-section-title">{{ t('remote.taskDetailLastTurnTitle') }}</span>
           <span class="td-muted td-mono">{{ formatFullTime(task.lastTurn.at) }}</span>
         </div>
         <div class="td-box">
           <div v-if="task.lastTurn.stopReason" class="td-kv-line">
-            <span class="td-muted">停止原因：</span>
+            <span class="td-muted">{{ t('remote.taskDetailStopReason') }}</span>
             <span class="td-mono">{{ task.lastTurn.stopReason }}</span>
           </div>
           <div v-if="task.lastTurn.error" class="td-kv-line td-text-danger">
-            <span>错误：{{ task.lastTurn.error }}</span>
+            <span>{{ t('remote.taskDetailErrorPrefix', { error: task.lastTurn.error }) }}</span>
           </div>
           <div v-if="task.lastTurn.summary" class="td-pre td-turn-summary">{{ task.lastTurn.summary }}</div>
         </div>
@@ -394,10 +546,10 @@
       <!-- 状态流转历史 -->
       <section class="td-section">
         <div class="td-section-head">
-          <span class="td-section-title">状态流转历史</span>
-          <span class="td-muted">{{ task.history.length }} 条</span>
+          <span class="td-section-title">{{ t('remote.taskDetailHistoryTitle') }}</span>
+          <span class="td-muted">{{ t('remote.taskDetailHistoryCount', { count: task.history.length }) }}</span>
         </div>
-        <div v-if="task.history.length === 0" class="td-empty-muted">暂无状态流转记录</div>
+        <div v-if="task.history.length === 0" class="td-empty-muted">{{ t('remote.taskDetailHistoryEmpty') }}</div>
         <ol v-else class="td-history">
           <li v-for="(entry, idx) in reversedHistory" :key="idx" class="td-history-row">
             <span class="td-history-dot" :style="taskStatusColorVars(entry.to)" />
@@ -424,7 +576,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { AgentMonitorEntry, AgentRunState } from '@shared/acp'
 import type {
@@ -432,6 +584,8 @@ import type {
   AssistantTaskResolution,
   AssistantTaskStage,
   AssistantTaskStatus,
+  AssistantTaskUiAction,
+  AssistantTaskUiActionOptions,
   AssistantTaskView,
   AssistantWaitingOn
 } from '@shared/assistantTasks'
@@ -443,13 +597,14 @@ import { useAcpStore } from '../../stores/acp'
 
 const props = defineProps<{
   task: AssistantTaskView
+  actionLoading?: boolean
 }>()
 
-defineEmits<{
+const emit = defineEmits<{
   (e: 'close'): void
   (e: 'open-session', sessionId: string): void
   (e: 'select-task', taskId: string): void
-  (e: 'action', taskId: string, action: 'cancel' | 'reopen' | 'done' | 'stop_worker'): void
+  (e: 'action', taskId: string, action: AssistantTaskUiAction, opts?: AssistantTaskUiActionOptions): void
 }>()
 
 const { t } = useI18n()
@@ -457,6 +612,113 @@ const remoteStore = useRemoteStore()
 const acpStore = useAcpStore()
 
 const STAGE_ORDER: AssistantTaskStage[] = ['research', 'design', 'implement', 'verify', 'release']
+
+const attentionReply = ref('')
+const pendingConfirmAction = ref<'done' | 'cancel' | 'stop_worker' | null>(null)
+const waiverDraft = ref('')
+const copiedKey = ref<string | null>(null)
+const nowTick = ref(Date.now())
+let copiedTimer: ReturnType<typeof setTimeout> | null = null
+let durationTimer: ReturnType<typeof setInterval> | null = null
+
+watch(
+  () => props.task.taskId,
+  () => {
+    attentionReply.value = ''
+    pendingConfirmAction.value = null
+    waiverDraft.value = ''
+  }
+)
+
+function clearDurationTimer(): void {
+  if (durationTimer) {
+    clearInterval(durationTimer)
+    durationTimer = null
+  }
+}
+
+watch(
+  () => props.task.status,
+  (status) => {
+    clearDurationTimer()
+    if (status === 'working') {
+      nowTick.value = Date.now()
+      durationTimer = setInterval(() => {
+        nowTick.value = Date.now()
+      }, 1000)
+    }
+  },
+  { immediate: true }
+)
+
+onUnmounted(() => {
+  if (copiedTimer) clearTimeout(copiedTimer)
+  clearDurationTimer()
+})
+
+async function copyText(key: string, text: string): Promise<void> {
+  if (!text) return
+  try {
+    await navigator.clipboard.writeText(text)
+    copiedKey.value = key
+    if (copiedTimer) clearTimeout(copiedTimer)
+    copiedTimer = setTimeout(() => {
+      copiedKey.value = null
+    }, 1500)
+  } catch {
+    // ignore clipboard failures
+  }
+}
+
+const pendingChecklistCount = computed(() => props.task.checklist.filter((c) => !c.done).length)
+
+function onMarkDoneClick(): void {
+  if (pendingChecklistCount.value > 0) {
+    pendingConfirmAction.value = 'done'
+    waiverDraft.value = ''
+  } else {
+    emit('action', props.task.taskId, 'done')
+  }
+}
+
+function requestActionConfirm(action: 'cancel' | 'stop_worker'): void {
+  pendingConfirmAction.value = action
+  waiverDraft.value = ''
+}
+
+function cancelConfirmAction(): void {
+  pendingConfirmAction.value = null
+  waiverDraft.value = ''
+}
+
+function submitConfirmAction(): void {
+  const act = pendingConfirmAction.value
+  if (!act) return
+  const waiver = waiverDraft.value.trim() || undefined
+  pendingConfirmAction.value = null
+  waiverDraft.value = ''
+  if (act === 'done') {
+    emit('action', props.task.taskId, 'done', waiver ? { waiver } : undefined)
+  } else if (act === 'cancel') {
+    emit('action', props.task.taskId, 'cancel', waiver ? { waiver, reason: waiver } : undefined)
+  } else {
+    emit('action', props.task.taskId, 'stop_worker')
+  }
+}
+
+function submitAttentionOption(opt: string): void {
+  const trimmed = opt.trim()
+  if (!trimmed) return
+  emit('action', props.task.taskId, 'answer_attention', { answer: trimmed })
+  attentionReply.value = ''
+}
+
+function submitAttentionReply(): void {
+  const trimmed = attentionReply.value.trim()
+  if (!trimmed) return
+  emit('action', props.task.taskId, 'answer_attention', { answer: trimmed })
+  attentionReply.value = ''
+}
 
 const childTasks = computed<AssistantTaskView[]>(() => {
   const pid = props.task.taskId
@@ -646,66 +908,96 @@ const checklistPercent = computed(() => {
 
 const reversedHistory = computed(() => [...props.task.history].reverse())
 
-function stageLabel(stage: AssistantTaskStage | undefined): string {
-  const map: Record<AssistantTaskStage, string> = {
-    research: '调研阶段',
-    design: '设计阶段',
-    implement: '实现阶段',
-    verify: '独立验收',
-    release: '合流发布'
+const parentTaskGoal = computed(() => {
+  const pid = props.task.parentTaskId
+  if (!pid) return ''
+  return remoteStore.allMergedTasks.find((item) => item.taskId === pid)?.goal ?? ''
+})
+
+const showStagePipeline = computed(
+  () => props.task.kind === 'requirement' || childTasks.value.length > 0
+)
+
+const horizontalStageSteps = computed(() => {
+  const buckets = new Map<AssistantTaskStage, AssistantTaskView[]>()
+  for (const st of STAGE_ORDER) buckets.set(st, [])
+  for (const child of childTasks.value) {
+    const st: AssistantTaskStage = child.stage ?? 'implement'
+    const arr = buckets.get(st)
+    if (arr) arr.push(child)
+    else buckets.set(st, [child])
   }
-  return stage ? map[stage] ?? stage : ''
+  return STAGE_ORDER.map((st) => {
+    const list = buckets.get(st) ?? []
+    const total = list.length
+    const done = list.filter((c) => c.status === 'done').length
+    const blocked = list.some((c) => c.status === 'blocked' || c.status === 'failed')
+    const working = list.some((c) => c.status === 'working')
+    let state: 'done' | 'running' | 'blocked' | 'pending' = 'pending'
+    if (total > 0) {
+      if (blocked) state = 'blocked'
+      else if (working) state = 'running'
+      else if (done === total) state = 'done'
+      else if (done > 0) state = 'running'
+      else state = 'pending'
+    }
+    return { stage: st, total, done, state }
+  })
+})
+
+function formatDurationMs(ms: number): string {
+  const safe = Math.max(0, Math.floor(ms / 1000))
+  const hours = Math.floor(safe / 3600)
+  const mins = Math.floor((safe % 3600) / 60)
+  const secs = safe % 60
+  if (hours > 0) return `${hours}h ${mins}m ${secs}s`
+  if (mins > 0) return `${mins}m ${secs}s`
+  return `${secs}s`
+}
+
+const durationText = computed(() => {
+  const start = props.task.createdAt
+  if (!start) return '—'
+  if (props.task.closedAt) {
+    return formatDurationMs(props.task.closedAt - start)
+  }
+  return t('remote.taskDetailDurationRunning', { duration: formatDurationMs(nowTick.value - start) })
+})
+
+function shortStageLabel(stage: AssistantTaskStage): string {
+  return t(`remote.taskStages.${stage}`)
+}
+
+function stageLabel(stage: AssistantTaskStage | undefined): string {
+  return stage ? t(`remote.taskStageTitles.${stage}`) : ''
 }
 
 function statusLabel(status: AssistantTaskStatus): string {
-  const map: Record<AssistantTaskStatus, string> = {
-    open: '待派发',
-    working: '进行中',
-    blocked: '阻塞中',
-    done: '已完成',
-    failed: '失败',
-    cancelled: '已取消'
+  const keyMap: Record<AssistantTaskStatus, string> = {
+    open: 'remote.status.taskOpen',
+    working: 'remote.status.taskWorking',
+    blocked: 'remote.status.taskBlocked',
+    done: 'remote.status.taskDone',
+    failed: 'remote.status.taskFailed',
+    cancelled: 'remote.status.taskCancelled'
   }
-  return map[status] ?? status
+  return keyMap[status] ? t(keyMap[status]) : status
 }
 
 function waitingOnLabel(w: AssistantWaitingOn): string {
-  const map: Record<AssistantWaitingOn, string> = {
-    assistant: 'Mir 主会话',
-    worker: 'Worker 执行中',
-    user: '等待用户确认',
-    approval: '等待权限审批',
-    environment: '环境/会话异常',
-    dependency: '前置依赖任务',
-    none: '无'
-  }
-  return map[w] ?? w
+  return t(`remote.taskWaitingOn.${w}`)
 }
 
 function attentionKindLabel(kind: AssistantAttentionKind): string {
-  const map: Record<AssistantAttentionKind, string> = {
-    question: '提问',
-    approval: '权限审批',
-    decision: '待决策'
-  }
-  return map[kind] ?? kind
+  return t(`remote.taskAttentionKinds.${kind}`)
 }
 
 function resolutionKindLabel(kind: AssistantTaskResolution['kind']): string {
-  const map: Record<AssistantTaskResolution['kind'], string> = {
-    done: '正常完成',
-    cancelled: '已取消',
-    merged: '已合并',
-    control: '人工操作',
-    cascade_cancel: '级联取消'
-  }
-  return map[kind] ?? kind
+  return t(`remote.taskResolutionKinds.${kind}`)
 }
 
 function actorLabel(actor: 'assistant' | 'system' | 'user'): string {
-  if (actor === 'assistant') return 'Mir 助手'
-  if (actor === 'user') return '用户'
-  return '系统'
+  return t(`remote.taskActors.${actor}`)
 }
 
 function formatFullTime(ts: number): string {
@@ -894,7 +1186,7 @@ function formatFullTime(ts: number): string {
 }
 
 .td-meta-item--wide {
-  grid-column: span 2;
+  grid-column: 1 / -1;
 }
 
 .td-meta-label {
@@ -1033,10 +1325,245 @@ function formatFullTime(ts: number): string {
 
 .td-opt-chip {
   font-size: 11px;
-  padding: 2px 8px;
+  padding: 3px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: background var(--transition-fast) ease, border-color var(--transition-fast) ease, color var(--transition-fast) ease;
+}
+
+.td-opt-chip:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.td-opt-chip:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.td-attention-reply {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.td-attention-input,
+.td-confirm-input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 9px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-size: 12px;
+  outline: none;
+}
+
+.td-attention-input:focus,
+.td-confirm-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.td-confirm-bar {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid color-mix(in srgb, var(--text-warning) 30%, transparent);
+  background: color-mix(in srgb, var(--warning-soft) 55%, var(--bg-secondary));
+}
+
+.td-confirm-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.td-confirm-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.td-id-wrap,
+.td-copy-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.td-copy-btn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
+  transition: background var(--transition-fast) ease, color var(--transition-fast) ease;
+}
+
+.td-copy-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.td-breadcrumb {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11px;
   color: var(--text-secondary);
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-subtle);
+}
+
+.td-breadcrumb-label {
+  color: var(--text-faint);
+  flex-shrink: 0;
+}
+
+.td-breadcrumb-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--accent-strong);
+  font-size: 11px;
+  cursor: pointer;
+  max-width: 360px;
+}
+
+.td-breadcrumb-link:hover {
+  text-decoration: underline;
+}
+
+.td-breadcrumb-goal {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.td-breadcrumb-sep {
+  color: var(--text-faint);
+  flex-shrink: 0;
+}
+
+.td-breadcrumb-current {
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 320px;
+}
+
+.td-h-pipeline {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 11px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-secondary);
+}
+
+.td-h-pipeline-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-faint);
+}
+
+.td-h-pipeline-track {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.td-h-stage {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-primary);
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.td-h-stage-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-faint);
+}
+
+.td-h-stage.is-done {
+  border-color: color-mix(in srgb, var(--text-success) 38%, transparent);
+  color: var(--text-primary);
+}
+
+.td-h-stage.is-done .td-h-stage-dot {
+  background: var(--text-success);
+}
+
+.td-h-stage.is-running {
+  border-color: color-mix(in srgb, var(--accent-strong) 45%, transparent);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+
+.td-h-stage.is-running .td-h-stage-dot {
+  background: var(--accent-strong);
+}
+
+.td-h-stage.is-blocked {
+  border-color: color-mix(in srgb, var(--text-warning) 45%, transparent);
+  background: var(--warning-soft);
+  color: var(--text-warning);
+  font-weight: 600;
+}
+
+.td-h-stage.is-blocked .td-h-stage-dot {
+  background: var(--text-warning);
+}
+
+.td-h-stage.is-pending {
+  opacity: 0.7;
+}
+
+.td-h-stage-count,
+.td-h-stage-pending {
+  font-size: 10px;
+  color: var(--text-faint);
+}
+
+.td-h-stage-arrow {
+  font-size: 11px;
+  color: var(--text-faint);
 }
 
 .td-waiver-box {
