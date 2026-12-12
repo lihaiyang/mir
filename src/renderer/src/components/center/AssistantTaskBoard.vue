@@ -194,27 +194,28 @@ function formatTime(ts: number): string {
 }
 
 .summary-chip {
-  font-size: 11px;
+  font-size: var(--text-2xs);
   padding: 2px 7px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   /* 颜色来自 :style="taskStatusColorVars(...)" 的统一映射 */
   color: var(--status-color, var(--text-secondary));
   background: var(--status-soft, var(--bg-tertiary));
 }
 
 .summary-muted {
-  font-size: 11px;
+  font-size: var(--text-2xs);
   color: var(--text-faint);
 }
 
 .filter-btn {
-  font-size: 11px;
+  font-size: var(--text-2xs);
   padding: 3px 8px;
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   border: 1px solid var(--border-subtle);
   background: transparent;
   color: var(--text-secondary);
   cursor: pointer;
+  transition: background var(--transition-fast) ease, border-color var(--transition-fast) ease, color var(--transition-fast) ease;
 }
 
 .filter-btn.active {
@@ -240,12 +241,18 @@ function formatTime(ts: number): string {
 
 .task-card {
   padding: 9px 11px;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   border: 1px solid var(--border-subtle);
   background: var(--bg-primary);
   display: flex;
   flex-direction: column;
   gap: 5px;
+  transition: border-color var(--transition-fast) ease, box-shadow var(--transition-fast) ease;
+}
+
+.task-card:hover {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-1);
 }
 
 .task-card--blocked {
@@ -268,12 +275,13 @@ function formatTime(ts: number): string {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 11px;
+  font-size: var(--text-2xs);
 }
 
 .status-badge {
   padding: 1px 6px;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
+  font-size: var(--text-2xs);
   font-weight: 600;
   color: var(--status-color, var(--text-secondary));
   background: var(--status-soft, var(--bg-tertiary));
@@ -283,13 +291,15 @@ function formatTime(ts: number): string {
 .time-tag,
 .session-tag {
   color: var(--text-faint);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .executor-tag,
 .progress-badge {
   padding: 1px 5px;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
+  font-size: var(--text-2xs);
   background: var(--bg-tertiary);
   border: 1px solid var(--border-subtle);
 }

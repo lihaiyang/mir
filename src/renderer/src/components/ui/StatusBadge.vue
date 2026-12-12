@@ -554,6 +554,7 @@ const tooltip = computed(() => props.title?.trim() || label.value || undefined)
      避免固定 88px 上限把标题挤到换行 */
   max-width: min(88px, 18cqw);
   font-size: var(--text-2xs);
+  font-variant-numeric: tabular-nums;
   letter-spacing: 0.01em;
   /*
    * 语义色只留给圆点 / 图标 / 左侧色条；文字默认用中性色。

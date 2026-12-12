@@ -1855,12 +1855,13 @@ onUnmounted(() => {
   align-items: center;
   gap: 5px;
   padding: 4px 10px;
-  font-size: 12px;
-  border-radius: 6px;
+  font-size: var(--text-xs);
+  border-radius: var(--radius-xs);
   border: 1px solid var(--border-subtle);
   background: transparent;
   color: var(--text-primary);
   cursor: pointer;
+  transition: background var(--transition-fast) ease, border-color var(--transition-fast) ease, color var(--transition-fast) ease;
 }
 
 .mir-tool-btn:hover {
@@ -1868,7 +1869,7 @@ onUnmounted(() => {
 }
 
 .mir-tool-btn--primary {
-  border-color: var(--accent, rgba(11, 109, 169, 0.5));
+  border-color: var(--accent);
   color: var(--accent-strong);
 }
 
@@ -1927,7 +1928,7 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  min-height: 39px;
+  min-height: var(--pane-header-height);
   padding: 6px 10px;
   border-bottom: 1px solid var(--border-subtle);
 }
@@ -1995,10 +1996,10 @@ onUnmounted(() => {
   border: none;
   background: transparent;
   color: var(--text-faint, var(--text-secondary));
-  font-size: 11px;
+  font-size: var(--text-2xs);
   font-weight: 500;
   cursor: pointer;
-  transition: color 0.12s ease;
+  transition: color var(--transition-fast) ease;
 }
 
 .subtab-btn:hover {
@@ -2022,7 +2023,7 @@ onUnmounted(() => {
 }
 
 .subtab-count {
-  font-size: 10px;
+  font-size: var(--text-3xs);
   color: var(--text-faint);
   font-variant-numeric: tabular-nums;
 }
@@ -2040,16 +2041,16 @@ onUnmounted(() => {
 }
 
 .sidebar-section-title {
-  font-size: 11px;
+  font-size: var(--text-2xs);
   font-weight: 600;
   color: var(--text-secondary);
 }
 
 .sidebar-section-badge {
-  font-size: 10px;
+  font-size: var(--text-3xs);
   padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--accent-soft, rgba(11, 109, 169, 0.16));
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
   color: var(--accent-strong);
 }
 
@@ -2057,10 +2058,11 @@ onUnmounted(() => {
   border: none;
   background: transparent;
   color: var(--accent-strong);
-  font-size: 11px;
+  font-size: var(--text-2xs);
   padding: 2px 5px;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   cursor: pointer;
+  transition: background var(--transition-fast) ease, border-color var(--transition-fast) ease, color var(--transition-fast) ease;
 }
 
 .sidebar-new-btn:hover {
@@ -2081,7 +2083,7 @@ onUnmounted(() => {
   width: 100%;
   text-align: left;
   padding: 5px 8px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-primary);
@@ -2090,6 +2092,7 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
+  transition: background var(--transition-fast) ease, border-color var(--transition-fast) ease;
 }
 
 .session-item--main {
@@ -2111,8 +2114,8 @@ onUnmounted(() => {
 }
 
 .session-item.active {
-  background: var(--accent-soft, rgba(11, 109, 169, 0.16));
-  border-color: var(--accent, rgba(11, 109, 169, 0.45));
+  background: var(--accent-soft);
+  border-color: var(--accent);
 }
 
 .session-item-main {
@@ -2141,7 +2144,7 @@ onUnmounted(() => {
   top: 0;
   bottom: 0;
   width: 3px;
-  border-radius: 6px 0 0 6px;
+  border-radius: var(--radius-sm) 0 0 var(--radius-sm);
   background: var(--status-bar, var(--status-color, transparent));
   pointer-events: none;
 }
@@ -2172,12 +2175,12 @@ onUnmounted(() => {
   border: 1px solid var(--border-subtle);
   background: transparent;
   color: var(--text-secondary);
-  font-size: 10px;
+  font-size: var(--text-3xs);
   padding: 1px 6px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   cursor: pointer;
   white-space: nowrap;
-  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+  transition: background var(--transition-fast) ease, border-color var(--transition-fast) ease, color var(--transition-fast) ease;
 }
 
 .sidebar-filter-toggle:hover {
@@ -2186,7 +2189,7 @@ onUnmounted(() => {
 }
 
 .sidebar-filter-toggle.active {
-  background: var(--accent-soft, rgba(11, 109, 169, 0.16));
+  background: var(--accent-soft);
   border-color: color-mix(in srgb, var(--accent-strong) 45%, transparent);
   color: var(--accent-strong);
 }
@@ -2202,17 +2205,17 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 10px;
+  font-size: var(--text-3xs);
   line-height: 1.35;
   padding: 1px 6px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--bg-tertiary);
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
 }
 
 .task-rollup-pill.is-running {
-  background: var(--accent-soft, rgba(11, 109, 169, 0.16));
+  background: var(--accent-soft);
   color: var(--text-accent, var(--accent-strong));
 }
 
@@ -2223,16 +2226,16 @@ onUnmounted(() => {
 
 .task-stage-tag {
   flex-shrink: 0;
-  font-size: 10px;
+  font-size: var(--text-3xs);
   padding: 1px 5px;
-  border-radius: 4px;
-  background: var(--accent-soft, rgba(11, 109, 169, 0.16));
+  border-radius: var(--radius-xs);
+  background: var(--accent-soft);
   color: var(--accent-strong);
 }
 
 .task-progress-tag {
   flex-shrink: 0;
-  font-size: 10px;
+  font-size: var(--text-3xs);
   font-family: var(--font-mono);
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
@@ -2244,9 +2247,9 @@ onUnmounted(() => {
 
 .schedule-kind-tag {
   flex-shrink: 0;
-  font-size: 10px;
+  font-size: var(--text-3xs);
   padding: 1px 5px;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   background: var(--bg-hover);
   color: var(--text-secondary);
 }
@@ -2285,7 +2288,7 @@ onUnmounted(() => {
 .session-title {
   flex: 1;
   min-width: 0;
-  font-size: 12px;
+  font-size: var(--text-xs);
   font-weight: 500;
   line-height: 1.35;
   display: -webkit-box;
@@ -2298,20 +2301,20 @@ onUnmounted(() => {
 
 .session-origin-badge {
   flex-shrink: 0;
-  font-size: 10px;
+  font-size: var(--text-3xs);
   line-height: 1.4;
   padding: 0 5px;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   border: 1px solid color-mix(in srgb, var(--accent-strong) 28%, transparent);
-  background: var(--accent-soft, rgba(11, 109, 169, 0.14));
+  background: var(--accent-soft);
   color: var(--accent-strong);
 }
 
 .session-agent-badge {
   flex-shrink: 0;
-  font-size: 10px;
+  font-size: var(--text-3xs);
   padding: 1px 5px;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   background: var(--bg-hover);
   color: var(--text-secondary);
 }
@@ -2323,7 +2326,7 @@ onUnmounted(() => {
   justify-content: space-between;
   gap: 8px;
   padding: 6px 12px;
-  font-size: 12px;
+  font-size: var(--text-xs);
   color: var(--text-danger);
   background: var(--danger-soft);
   border-bottom: 1px solid color-mix(in srgb, var(--text-danger) 25%, transparent);
@@ -2335,7 +2338,7 @@ onUnmounted(() => {
   justify-content: space-between;
   gap: 8px;
   padding-left: 13px;
-  font-size: 11px;
+  font-size: var(--text-2xs);
   color: var(--text-secondary);
 }
 
@@ -2357,13 +2360,14 @@ onUnmounted(() => {
   border: none;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: var(--text-2xs);
   font-weight: 500;
   padding: 3px 7px;
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   cursor: pointer;
   white-space: nowrap;
   flex-shrink: 0;
+  transition: background var(--transition-fast) ease, border-color var(--transition-fast) ease, color var(--transition-fast) ease;
 }
 
 .history-tab:hover {
@@ -2372,7 +2376,7 @@ onUnmounted(() => {
 }
 
 .history-tab.active {
-  background: var(--accent-soft, rgba(11, 109, 169, 0.16));
+  background: var(--accent-soft);
   color: var(--text-primary);
 }
 
@@ -2380,12 +2384,13 @@ onUnmounted(() => {
   border: none;
   background: transparent;
   color: var(--accent-strong);
-  font-size: 11px;
+  font-size: var(--text-2xs);
   padding: 3px 4px;
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   cursor: pointer;
   white-space: nowrap;
   flex-shrink: 0;
+  transition: background var(--transition-fast) ease, border-color var(--transition-fast) ease, color var(--transition-fast) ease;
 }
 
 .pop-refresh:hover {
@@ -2400,12 +2405,12 @@ onUnmounted(() => {
   width: 22px;
   height: 22px;
   border: none;
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   background: transparent;
   color: var(--text-secondary);
   cursor: pointer;
   flex-shrink: 0;
-  transition: background 0.12s ease, color 0.12s ease;
+  transition: background var(--transition-fast) ease, border-color var(--transition-fast) ease, color var(--transition-fast) ease;
 }
 
 .sidebar-search-trigger:hover {
@@ -2414,7 +2419,7 @@ onUnmounted(() => {
 }
 
 .sidebar-search-trigger.active {
-  background: var(--accent-soft, rgba(11, 109, 169, 0.16));
+  background: var(--accent-soft);
   color: var(--accent-strong);
 }
 
@@ -2440,7 +2445,7 @@ onUnmounted(() => {
 .history-empty {
   padding: 16px 8px;
   text-align: center;
-  font-size: 12px;
+  font-size: var(--text-xs);
   color: var(--text-secondary);
 }
 
@@ -2459,15 +2464,15 @@ onUnmounted(() => {
   min-width: 0;
   padding: 0 6px;
   height: 26px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
   background: var(--bg-input, var(--bg-primary));
-  transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+  transition: border-color var(--transition-fast) ease, background var(--transition-fast) ease, box-shadow var(--transition-fast) ease;
 }
 
 .sidebar-search-inline:focus-within {
-  border-color: var(--accent, var(--accent-strong));
-  box-shadow: 0 0 0 2px var(--accent-soft, rgba(11, 109, 169, 0.14));
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
 .sidebar-search-icon {
@@ -2500,13 +2505,13 @@ onUnmounted(() => {
   width: 16px;
   height: 16px;
   border: none;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   background: transparent;
   color: var(--text-faint, var(--text-secondary));
-  font-size: 10px;
+  font-size: var(--text-3xs);
   line-height: 1;
   cursor: pointer;
-  transition: background 0.12s ease, color 0.12s ease;
+  transition: background var(--transition-fast) ease, border-color var(--transition-fast) ease, color var(--transition-fast) ease;
 }
 
 .sidebar-search-clear:hover,
@@ -2534,24 +2539,19 @@ onUnmounted(() => {
   width: 100%;
   padding: 4px 6px;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: var(--text-2xs);
   font-weight: 600;
   cursor: pointer;
   text-align: left;
-  transition: background 0.12s ease, color 0.12s ease;
+  transition: background var(--transition-fast) ease, color var(--transition-fast) ease;
 }
 
 .history-group-head:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
-}
-
-.history-group-head:focus-visible {
-  outline: 1.5px solid var(--accent, var(--accent-strong));
-  outline-offset: -1px;
 }
 
 .history-group-chevron {
@@ -2575,10 +2575,10 @@ onUnmounted(() => {
 .history-group-count {
   flex-shrink: 0;
   padding: 1px 6px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--bg-hover);
   color: var(--text-faint, var(--text-secondary));
-  font-size: 10px;
+  font-size: var(--text-3xs);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
@@ -2592,12 +2592,12 @@ onUnmounted(() => {
   margin-top: 2px;
   padding: 5px 8px;
   border: 1px dashed var(--border-subtle);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: var(--text-2xs);
   cursor: pointer;
-  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  transition: background var(--transition-fast) ease, border-color var(--transition-fast) ease, color var(--transition-fast) ease;
 }
 
 .history-group-more:hover:not(:disabled),
@@ -2605,12 +2605,6 @@ onUnmounted(() => {
   background: var(--bg-hover);
   border-color: var(--accent, var(--accent-strong));
   color: var(--text-primary);
-}
-
-.history-group-more:focus-visible,
-.cold-tasks-load-btn:focus-visible {
-  outline: 1.5px solid var(--accent, var(--accent-strong));
-  outline-offset: -1px;
 }
 
 .cold-tasks-load-btn {
@@ -2632,13 +2626,13 @@ onUnmounted(() => {
   align-items: center;
   gap: 2px;
   padding: 2px 3px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--bg-elevated, var(--bg-secondary));
   border: 1px solid var(--border-subtle);
   box-shadow: var(--shadow-1);
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.12s ease;
+  transition: opacity var(--transition-fast) ease;
 }
 
 .session-item:hover .history-actions,
@@ -2654,10 +2648,11 @@ onUnmounted(() => {
   width: 22px;
   height: 22px;
   border: none;
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   background: transparent;
   color: var(--text-secondary);
   cursor: pointer;
+  transition: background var(--transition-fast) ease, border-color var(--transition-fast) ease, color var(--transition-fast) ease;
 }
 
 .history-icon-btn:hover {
@@ -2682,17 +2677,17 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 11px;
+  font-size: var(--text-2xs);
   color: var(--text-secondary);
 }
 
 .policy-select {
   padding: 3px 6px;
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   border: 1px solid var(--border-subtle);
   background: var(--bg-input, transparent);
   color: var(--text-primary);
-  font-size: 11px;
+  font-size: var(--text-2xs);
 }
 
 .bg-browser-bar {
@@ -2730,7 +2725,7 @@ onUnmounted(() => {
 }
 
 .bg-count {
-  font-size: 11px;
+  font-size: var(--text-2xs);
   color: var(--text-secondary);
   flex-shrink: 0;
 }
@@ -2739,11 +2734,12 @@ onUnmounted(() => {
   border: 1px solid var(--border-subtle);
   background: transparent;
   color: var(--text-primary);
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   padding: 2px 8px;
-  font-size: 11px;
+  font-size: var(--text-2xs);
   cursor: pointer;
   flex-shrink: 0;
+  transition: background var(--transition-fast) ease, border-color var(--transition-fast) ease, color var(--transition-fast) ease;
 }
 
 .bg-btn:hover {
