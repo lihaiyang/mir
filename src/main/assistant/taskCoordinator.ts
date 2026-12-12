@@ -21,6 +21,8 @@ import type {
   AssistantTasksSnapshot,
   AssistantTaskStage,
   AssistantTaskStatus,
+  AssistantTaskUiAction,
+  AssistantTaskUiActionOptions,
   AssistantTaskView
 } from '../../shared/assistantTasks'
 import { addAcpEventListener } from '../acp/events'
@@ -98,7 +100,7 @@ export function ensureTaskCoordinator(): { store: TaskStore; outbox: AssistantOu
 export function getTasksSnapshot(): AssistantTasksSnapshot {
   const { store: s, outbox: o } = ensureTaskCoordinator()
   const all = s.allTasks()
-  const archived = s.archivedTasks(200)
+  const archived = s.archivedTasks()
   const knownTasksMap = new Map<string, AssistantTask>()
   for (const t of all) knownTasksMap.set(t.taskId, t)
   for (const t of archived) {
@@ -1163,32 +1165,81 @@ export function readAgentConversation(sessionId: string, limit = 20, maxChars = 
 
 export async function performUiTaskAction(
   taskId: string,
-  action: 'cancel' | 'reopen' | 'done' | 'stop_worker'
+  action: AssistantTaskUiAction,
+  opts?: AssistantTaskUiActionOptions
 ): Promise<AssistantTasksSnapshot> {
-  const { store: s } = ensureTaskCoordinator()
+  const { store: s, outbox: o } = ensureTaskCoordinator()
   const task = s.getTask(taskId)
-  if (!task && action !== 'reopen') {
+  if (!task && action !== 'reopen' && action !== 'retry') {
     throw new TaskStoreError('task_missing', `任务不存在：${taskId}`)
   }
   if (action === 'stop_worker' && task?.executorSessionId) {
     await cancelPrompt(task.executorSessionId)
   } else if (action === 'cancel' && task) {
+    const waiver = opts?.waiver?.trim() || '用户在看板手动取消任务'
     s.transitionTask(taskId, 'cancelled', {
       actor: 'user',
-      reason: '用户在看板手动取消',
-      waiver: '用户在看板手动取消任务'
+      reason: opts?.reason?.trim() || '用户在看板手动取消',
+      waiver
     })
   } else if (action === 'done' && task) {
+    const hasPendingChecklist = task.checklist.some((c) => !c.done)
+    const explicitWaiver = opts?.waiver?.trim()
+    const waiver = explicitWaiver || (hasPendingChecklist ? '用户在看板手动确认完成（豁免未完成项）' : undefined)
     s.transitionTask(taskId, 'done', {
       actor: 'user',
-      reason: '用户在看板手动标记完成',
-      waiver: '用户在看板手动确认完成'
+      reason: opts?.reason?.trim() || '用户在看板手动标记完成',
+      ...(waiver ? { waiver } : {})
     })
   } else if (action === 'reopen') {
     s.transitionTask(taskId, 'open', {
       actor: 'user',
-      reason: '用户在看板重开任务'
+      reason: opts?.reason?.trim() || '用户在看板重开任务'
     })
+  } else if (action === 'retry') {
+    const known = task ?? s.findKnownTask(taskId)
+    if (!known) {
+      throw new TaskStoreError('task_missing', `任务不存在：${taskId}`)
+    }
+    const reopened = s.transitionTask(taskId, 'open', {
+      actor: 'user',
+      waitingOn: 'assistant',
+      reason: opts?.reason?.trim() || '用户在看板手动重试任务'
+    })
+    o.enqueue({
+      kind: 'assistant_wake',
+      dedupeKey: `ui_retry:${taskId}:${reopened.revision}`,
+      payload: {
+        kind: 'ui_retry',
+        taskId,
+        text: `[用户手动重试任务] taskId=${taskId}（目标=${reopened.goal}）已由用户在看板重新打开为 open（原状态=${known.status}）。请检查上下文与失败原因后继续推进或重新派发。`
+      }
+    })
+    void pumpOutbox('ui-retry')
+  } else if (action === 'answer_attention' && task) {
+    const answer = opts?.answer?.trim()
+    if (!answer) {
+      throw new TaskStoreError('invalid_answer', '回复内容不能为空')
+    }
+    const prevQuestion = task.attention?.question || task.blockedReason || ''
+    const nextStatus = task.executorSessionId ? 'working' : 'open'
+    const nextWaitingOn = task.executorSessionId ? 'worker' : 'assistant'
+    const updated = s.transitionTask(taskId, nextStatus, {
+      actor: 'user',
+      waitingOn: nextWaitingOn,
+      reason: `用户回复卡点：${answer}`
+    })
+    o.enqueue({
+      kind: 'assistant_wake',
+      dedupeKey: `ui_attention_answer:${taskId}:${updated.revision}`,
+      payload: {
+        kind: 'ui_attention_answer',
+        taskId,
+        answer,
+        text: `[用户已回复任务卡点] taskId=${taskId}（目标=${updated.goal}）\n- 原卡点问题：${prevQuestion || '（无）'}\n- 用户回复：${answer}\n请根据用户指示继续推进该任务（如需转告 Worker 请使用 mir_task_dispatch 继续派发）。`
+      }
+    })
+    void pumpOutbox('ui-answer-attention')
   }
   return getTasksSnapshot()
 }
@@ -1222,7 +1273,7 @@ export function listTasksForMcp(
     const q = typeof opts?.query === 'string' ? opts.query.trim().toLowerCase() : ''
     const limit = Math.min(100, Math.max(1, Math.floor(typeof opts?.limit === 'number' && Number.isFinite(opts.limit) ? opts.limit : 30)))
     const offset = Math.max(0, Math.floor(typeof opts?.offset === 'number' && Number.isFinite(opts.offset) ? opts.offset : 0))
-    const allArchived = s.archivedTasks(500)
+    const allArchived = s.archivedTasks()
     const filtered = q
       ? allArchived.filter((t) => {
           const summary =

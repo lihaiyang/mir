@@ -101,6 +101,15 @@ export const useRemoteStore = defineStore('remote', () => {
   let disposeTasksListener: (() => void) | null = null
   let disposeAcpListener: (() => void) | null = null
   let initialStatePromise: Promise<void> | null = null
+  let refreshHistoryDebounceTimer: ReturnType<typeof setTimeout> | null = null
+
+  function scheduleRefreshHistory(delayMs = 350): void {
+    if (refreshHistoryDebounceTimer) clearTimeout(refreshHistoryDebounceTimer)
+    refreshHistoryDebounceTimer = setTimeout(() => {
+      refreshHistoryDebounceTimer = null
+      void refreshHistory()
+    }, delayMs)
+  }
 
   const taskSessionIds = computed(() => {
     const ids = new Set<string>()
@@ -348,7 +357,7 @@ export const useRemoteStore = defineStore('remote', () => {
     })
     disposeTasksListener = window.electronAPI.onAssistantTasksUpdated((snap) => {
       tasksSnapshot.value = snap
-      void refreshHistory()
+      scheduleRefreshHistory(350)
     })
     disposeAcpListener = window.electronAPI.onAcpEvent((event) => {
       if (
@@ -363,6 +372,10 @@ export const useRemoteStore = defineStore('remote', () => {
   }
 
   function dispose(): void {
+    if (refreshHistoryDebounceTimer) {
+      clearTimeout(refreshHistoryDebounceTimer)
+      refreshHistoryDebounceTimer = null
+    }
     disposeListener?.()
     disposeListener = null
     disposeTasksListener?.()

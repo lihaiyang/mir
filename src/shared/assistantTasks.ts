@@ -191,6 +191,20 @@ export interface AssistantOutboxSummary {
   total: number
 }
 
+export type AssistantTaskUiAction =
+  | 'cancel'
+  | 'reopen'
+  | 'done'
+  | 'stop_worker'
+  | 'answer_attention'
+  | 'retry'
+
+export interface AssistantTaskUiActionOptions {
+  answer?: string
+  waiver?: string
+  reason?: string
+}
+
 export interface AssistantTasksSnapshot {
   tasks: AssistantTaskView[]
   archivedCount: number

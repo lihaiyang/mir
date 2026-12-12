@@ -16,7 +16,12 @@ import { dirname, join } from 'node:path'
 import type { McpServer } from '@agentclientprotocol/sdk'
 import type { AcpEvent, AcpSessionRole } from '../../shared/acp'
 import type { AssistantCommandRequest, AssistantCommandResult } from '../../shared/assistant'
-import type { AssistantTaskKind, AssistantTaskStage } from '../../shared/assistantTasks'
+import type {
+  AssistantTaskKind,
+  AssistantTaskStage,
+  AssistantTaskUiAction,
+  AssistantTaskUiActionOptions
+} from '../../shared/assistantTasks'
 import type { ScheduleCreateInput, ScheduleKind, ScheduleUpdateInput } from '../../shared/schedules'
 import { parseNaturalSchedule } from '../../shared/scheduleNaturalLanguage'
 import { getAcpConfig } from '../acp/config'
@@ -2632,7 +2637,7 @@ export function registerAssistantIpc(): void {
       const q = typeof opts?.query === 'string' ? opts.query.trim().toLowerCase() : ''
       const limit = Math.min(200, Math.max(1, Math.floor(typeof opts?.limit === 'number' && Number.isFinite(opts.limit) ? opts.limit : 50)))
       const offset = Math.max(0, Math.floor(typeof opts?.offset === 'number' && Number.isFinite(opts.offset) ? opts.offset : 0))
-      const allArchived = store.archivedTasks(500)
+      const allArchived = store.archivedTasks()
       const filtered = q
         ? allArchived.filter((t) => {
             const summary =
@@ -2658,8 +2663,12 @@ export function registerAssistantIpc(): void {
   )
   ipcMain.handle(
     'assistant:task-action',
-    (_e, taskId: string, action: 'cancel' | 'reopen' | 'done' | 'stop_worker') =>
-      performUiTaskAction(taskId, action)
+    (
+      _e,
+      taskId: string,
+      action: AssistantTaskUiAction,
+      opts?: AssistantTaskUiActionOptions
+    ) => performUiTaskAction(taskId, action, opts)
   )
 }
 

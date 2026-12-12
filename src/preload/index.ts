@@ -69,7 +69,12 @@ import type {
   WechatClawStatusView
 } from '@shared/remote'
 import type { AssistantCommandRequest, AssistantCommandResult } from '@shared/assistant'
-import type { AssistantTasksSnapshot, AssistantTaskView } from '@shared/assistantTasks'
+import type {
+  AssistantTasksSnapshot,
+  AssistantTaskUiAction,
+  AssistantTaskUiActionOptions,
+  AssistantTaskView
+} from '@shared/assistantTasks'
 import type {
   ScheduleCreateInput,
   ScheduleJob,
@@ -509,8 +514,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('assistant:tasks-history', opts),
   assistantTaskAction: (
     taskId: string,
-    action: 'cancel' | 'reopen' | 'done' | 'stop_worker'
-  ): Promise<AssistantTasksSnapshot> => ipcRenderer.invoke('assistant:task-action', taskId, action),
+    action: AssistantTaskUiAction,
+    opts?: AssistantTaskUiActionOptions
+  ): Promise<AssistantTasksSnapshot> =>
+    ipcRenderer.invoke('assistant:task-action', taskId, action, opts),
   onAssistantTasksUpdated: (cb: (snap: AssistantTasksSnapshot) => void) => {
     const listener = (_e: Electron.IpcRendererEvent, snap: AssistantTasksSnapshot) => cb(snap)
     ipcRenderer.on('assistant:tasks-updated', listener)

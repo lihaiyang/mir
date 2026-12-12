@@ -504,7 +504,7 @@ export class TaskStore {
     return archived ? { ...archived, archived: true } : undefined
   }
 
-  archivedTasks(limit = 100): AssistantTask[] {
+  archivedTasks(limit?: number): AssistantTask[] {
     if (!this.archivedCache) {
       if (!existsSync(this.logFile)) {
         this.archivedCache = []
@@ -531,7 +531,15 @@ export class TaskStore {
         this.archivedCache = list.sort((a, b) => (b.closedAt ?? 0) - (a.closedAt ?? 0))
       }
     }
-    return this.archivedCache.slice(0, limit)
+    const hotIds = new Set(this.tasks.map((t) => t.taskId))
+    const filtered = this.archivedCache.filter((t) => !hotIds.has(t.taskId))
+    return typeof limit === 'number' && Number.isFinite(limit) && limit >= 0
+      ? filtered.slice(0, limit)
+      : filtered
+  }
+
+  archivedCount(): number {
+    return this.archivedTasks().length
   }
 
   /* ---------------------------------------------------------------------- */
@@ -672,7 +680,7 @@ export class TaskStore {
   private allKnownTasksIndex(): AssistantTask[] {
     const map = new Map<string, AssistantTask>()
     for (const t of this.tasks) map.set(t.taskId, t)
-    for (const t of this.archivedTasks(500)) {
+    for (const t of this.archivedTasks()) {
       if (!map.has(t.taskId)) map.set(t.taskId, t)
     }
     return [...map.values()]
@@ -1080,11 +1088,12 @@ export class TaskStore {
   }
 
   transitionTask(taskId: string, to: AssistantTaskStatus, options: TransitionTaskOptions = {}): AssistantTask {
-    // 允许重开已归档的任务
+    // 允许重开已归档的任务（全量查找，避免仅扫前 200 条）
     if (to === 'open' && !this.getTask(taskId)) {
-      const archived = this.archivedTasks(200).find((t) => t.taskId === taskId)
+      const archived = this.findKnownTask(taskId)
       if (archived) {
-        this.tasks.push(archived)
+        const { archived: _ignored, ...rest } = archived
+        this.tasks.push(rest)
         this.archivedCache = null
       }
     }

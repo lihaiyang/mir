@@ -318,7 +318,8 @@ interface ElectronAPI {
   }>
   assistantTaskAction: (
     taskId: string,
-    action: 'cancel' | 'reopen' | 'done' | 'stop_worker'
+    action: import('@shared/assistantTasks').AssistantTaskUiAction,
+    opts?: import('@shared/assistantTasks').AssistantTaskUiActionOptions
   ) => Promise<import('@shared/assistantTasks').AssistantTasksSnapshot>
   onAssistantTasksUpdated: (
     cb: (snap: import('@shared/assistantTasks').AssistantTasksSnapshot) => void

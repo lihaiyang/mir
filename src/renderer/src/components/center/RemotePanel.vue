@@ -616,6 +616,7 @@
                       :style="taskRowStyle(task)"
                       @click="openTaskDetail(task.taskId)"
                       @keydown.enter="openTaskDetail(task.taskId)"
+                      @keydown.space.prevent="openTaskDetail(task.taskId)"
                     >
                       <div class="session-item-main">
                         <div class="session-item-top">
@@ -626,7 +627,7 @@
                             :title="taskBadgeTitle(task)"
                           />
                           <span class="session-title" :title="task.goal">{{ task.goal }}</span>
-                          <span v-if="task.stage" class="task-stage-tag">{{ taskStageLabel(task.stage) }}</span>
+                          <span v-if="task.stage && task.kind !== 'requirement'" class="task-stage-tag">{{ taskStageLabel(task.stage) }}</span>
                           <span v-if="task.checklistProgress" class="task-progress-tag">{{ task.checklistProgress }}</span>
                         </div>
                         <div v-if="taskRollupSummary(task)" class="task-rollup-row">
@@ -640,17 +641,19 @@
                             {{ taskRollupSummary(task)!.pillText }}
                           </span>
                         </div>
-                        <div class="session-meta">
+                        <div class="session-meta session-meta--task">
                           <span class="history-cwd" :title="`${task.executorAgentId}${task.executorSessionId ? ' · ' + task.executorSessionId : ''}`">
                             {{ taskMetaText(task) }}
                           </span>
-                          <span
-                            v-if="task.queueText"
-                            class="task-queue-text"
-                            :style="queueStateColorVars(task.queueState)"
-                            :title="task.queueText"
-                          >{{ task.queueText }}</span>
                           <span>{{ formatTime(task.closedAt ?? task.updatedAt) }}</span>
+                        </div>
+                        <div
+                          v-if="task.queueText"
+                          class="task-queue-row"
+                          :style="queueStateColorVars(task.queueState)"
+                          :title="task.queueText"
+                        >
+                          {{ task.queueText }}
                         </div>
                       </div>
                     </div>
@@ -676,6 +679,7 @@
                   :style="taskRowStyle(task)"
                   @click="openTaskDetail(task.taskId)"
                   @keydown.enter="openTaskDetail(task.taskId)"
+                  @keydown.space.prevent="openTaskDetail(task.taskId)"
                 >
                   <div class="session-item-main">
                     <div class="session-item-top">
@@ -686,7 +690,7 @@
                         :title="taskBadgeTitle(task)"
                       />
                       <span class="session-title" :title="task.goal">{{ task.goal }}</span>
-                      <span v-if="task.stage" class="task-stage-tag">{{ taskStageLabel(task.stage) }}</span>
+                      <span v-if="task.stage && task.kind !== 'requirement'" class="task-stage-tag">{{ taskStageLabel(task.stage) }}</span>
                       <span v-if="task.checklistProgress" class="task-progress-tag">{{ task.checklistProgress }}</span>
                     </div>
                     <div v-if="taskRollupSummary(task)" class="task-rollup-row">
@@ -700,17 +704,19 @@
                         {{ taskRollupSummary(task)!.pillText }}
                       </span>
                     </div>
-                    <div class="session-meta">
+                    <div class="session-meta session-meta--task">
                       <span class="history-cwd" :title="`${task.executorAgentId}${task.executorSessionId ? ' · ' + task.executorSessionId : ''}`">
                         {{ taskMetaText(task) }}
                       </span>
-                      <span
-                        v-if="task.queueText"
-                        class="task-queue-text"
-                        :style="queueStateColorVars(task.queueState)"
-                        :title="task.queueText"
-                      >{{ task.queueText }}</span>
                       <span>{{ formatTime(task.updatedAt) }}</span>
+                    </div>
+                    <div
+                      v-if="task.queueText"
+                      class="task-queue-row"
+                      :style="queueStateColorVars(task.queueState)"
+                      :title="task.queueText"
+                    >
+                      {{ task.queueText }}
                     </div>
                   </div>
                   <div v-if="isTerminalTask(task)" class="history-actions">
@@ -798,6 +804,7 @@
         <AssistantTaskDetail
           v-else-if="remoteStore.selectedTask"
           :task="remoteStore.selectedTask"
+          :action-loading="taskActionLoading"
           @close="remoteStore.selectTask(null)"
           @open-session="openWorkerSession"
           @select-task="openTaskDetail"
@@ -892,7 +899,13 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { describeScheduleJob, type ScheduleLocale } from '@shared/scheduleNaturalLanguage'
 import type { AcpHistoryEntry, AgentMonitorEntry, AgentRunState } from '@shared/acp'
-import type { AssistantTaskStage, AssistantTaskStatus, AssistantTaskView } from '@shared/assistantTasks'
+import type {
+  AssistantTaskStage,
+  AssistantTaskStatus,
+  AssistantTaskUiAction,
+  AssistantTaskUiActionOptions,
+  AssistantTaskView
+} from '@shared/assistantTasks'
 import {
   agentRunStateColorVars,
   queueStateColorVars,
@@ -976,6 +989,7 @@ const quickMemoryNote = ref('')
 const memorySaving = ref(false)
 const memoryStatusMsg = ref('')
 const switchError = ref('')
+const taskActionLoading = ref(false)
 const tasksSnapshot = computed(() => remoteStore.tasksSnapshot)
 const nowTick = ref(Date.now())
 const manuallyArchivedTaskIds = ref<string[]>(loadManuallyArchivedTaskIds())
@@ -1022,7 +1036,7 @@ function saveManuallyArchivedTaskIds(ids: string[]): void {
 }
 
 function isTerminalTask(task: AssistantTaskView): boolean {
-  return task.status === 'done' || task.status === 'cancelled'
+  return task.status === 'done' || task.status === 'cancelled' || task.status === 'failed'
 }
 
 function isTaskManuallyArchived(taskId: string): boolean {
@@ -1185,12 +1199,25 @@ interface TaskRollupSummary {
   blockedHint?: string
 }
 
+const tasksByIdMap = computed<Map<string, AssistantTaskView>>(() => {
+  const map = new Map<string, AssistantTaskView>()
+  for (const task of remoteStore.allMergedTasks) {
+    map.set(task.taskId, task)
+  }
+  return map
+})
+
 function getChildTasksFor(task: AssistantTaskView): AssistantTaskView[] {
   const fromMap = childrenByParentId.value.get(task.taskId) ?? []
   const childIds = task.refs?.childTaskIds ?? []
   if (fromMap.length >= childIds.length) return fromMap
   const seen = new Set(fromMap.map((c) => c.taskId))
-  const extra = remoteStore.allMergedTasks.filter((t) => childIds.includes(t.taskId) && !seen.has(t.taskId))
+  const extra: AssistantTaskView[] = []
+  for (const id of childIds) {
+    if (seen.has(id)) continue
+    const found = tasksByIdMap.value.get(id)
+    if (found) extra.push(found)
+  }
   return [...fromMap, ...extra]
 }
 
@@ -1286,6 +1313,22 @@ const TASK_STATUS_PRIORITY: Record<AssistantTaskStatus, number> = {
   cancelled: 5
 }
 
+function matchesTaskSearch(t: AssistantTaskView, q: string): boolean {
+  const summary =
+    t.resolution && typeof t.resolution === 'object' && 'summary' in t.resolution
+      ? String((t.resolution as { summary?: string }).summary || '')
+      : ''
+  return (
+    t.goal.toLowerCase().includes(q) ||
+    t.taskId.toLowerCase().includes(q) ||
+    (t.executorAgentId || '').toLowerCase().includes(q) ||
+    (t.executorSessionId || '').toLowerCase().includes(q) ||
+    (t.executorCwd || '').toLowerCase().includes(q) ||
+    (t.blockedReason || '').toLowerCase().includes(q) ||
+    summary.toLowerCase().includes(q)
+  )
+}
+
 const displayedTasks = computed<AssistantTaskView[]>(() => {
   const q = searchQuery.value.trim().toLowerCase()
   const now = nowTick.value
@@ -1301,18 +1344,18 @@ const displayedTasks = computed<AssistantTaskView[]>(() => {
 
   const matched = q
     ? filtered.filter((t) => {
-        const summary =
-          t.resolution && typeof t.resolution === 'object' && 'summary' in t.resolution
-            ? String((t.resolution as { summary?: string }).summary || '')
-            : ''
-        return (
-          t.goal.toLowerCase().includes(q) ||
-          t.taskId.toLowerCase().includes(q) ||
-          (t.executorAgentId || '').toLowerCase().includes(q) ||
-          summary.toLowerCase().includes(q)
-        )
+        if (matchesTaskSearch(t, q)) return true
+        // 若不显示子任务，顶层需求在关键词命中其任意子任务时也一并匹配展示
+        if (!showSubtasks.value) {
+          const children = getChildTasksFor(t)
+          return children.some((c) => matchesTaskSearch(c, q))
+        }
+        return false
       })
     : filtered
+
+  const indexMap = new Map<string, number>()
+  matched.forEach((t, idx) => indexMap.set(t.taskId, idx))
 
   return [...matched].sort((a, b) => {
     if (historyTab.value === 'archived') {
@@ -1324,7 +1367,9 @@ const displayedTasks = computed<AssistantTaskView[]>(() => {
     const pa = TASK_STATUS_PRIORITY[taskDisplayStatus(a)] ?? 9
     const pb = TASK_STATUS_PRIORITY[taskDisplayStatus(b)] ?? 9
     if (pa !== pb) return pa - pb
-    return b.updatedAt - a.updatedAt
+    // 同优先级桶内按 createdAt 降序 + 原索引保稳，避免并发更新时列表行在鼠标下频繁跳动
+    if (b.createdAt !== a.createdAt) return b.createdAt - a.createdAt
+    return (indexMap.get(a.taskId) ?? 0) - (indexMap.get(b.taskId) ?? 0)
   })
 })
 
@@ -1334,8 +1379,7 @@ const groupedArchivedTasks = computed(() =>
 
 const canLoadMoreColdTasks = computed(() => {
   if (historyTab.value !== 'archived' || sectionTab.value !== 'tasks') return false
-  if (remoteStore.coldTasksHasMore) return true
-  return tasksSnapshot.value.archivedCount > remoteStore.coldTasks.length
+  return remoteStore.coldTasksHasMore
 })
 
 const bgTargets = computed(() => targets.value.filter((t) => t.kind === 'background'))
@@ -1720,7 +1764,7 @@ function setHistoryTab(tab: 'active' | 'archived'): void {
   if (tab === 'archived' && sectionTab.value === 'schedules') {
     setSectionTab('branches')
   }
-  if (tab === 'archived' && sectionTab.value === 'tasks' && remoteStore.coldTasks.length === 0) {
+  if (tab === 'archived' && sectionTab.value === 'tasks') {
     void remoteStore.loadColdTasks({ query: searchQuery.value.trim() || undefined })
   }
 }
@@ -1730,7 +1774,7 @@ function setSectionTab(tab: 'branches' | 'tasks' | 'schedules'): void {
   localStorage.setItem(SECTION_TAB_STORAGE_KEY, tab)
   if (tab === 'tasks') {
     void refreshTasks()
-    if (historyTab.value === 'archived' && remoteStore.coldTasks.length === 0) {
+    if (historyTab.value === 'archived') {
       void remoteStore.loadColdTasks({ query: searchQuery.value.trim() || undefined })
     }
   } else if (tab === 'schedules') {
@@ -1824,10 +1868,25 @@ function taskStageLabel(stage: AssistantTaskStage | undefined): string {
 
 async function onTaskAction(
   taskId: string,
-  action: 'cancel' | 'reopen' | 'done' | 'stop_worker'
+  action: AssistantTaskUiAction,
+  opts?: AssistantTaskUiActionOptions
 ): Promise<void> {
-  const snap = await window.electronAPI.assistantTaskAction(taskId, action)
-  remoteStore.applyTasksSnapshot(snap)
+  if (taskActionLoading.value) return
+  taskActionLoading.value = true
+  switchError.value = ''
+  try {
+    const snap = await window.electronAPI.assistantTaskAction(taskId, action, opts)
+    remoteStore.applyTasksSnapshot(snap)
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    switchError.value = t('remote.taskActionFailed', { error: msg })
+    if (switchErrorTimer) clearTimeout(switchErrorTimer)
+    switchErrorTimer = setTimeout(() => {
+      switchError.value = ''
+    }, 5000)
+  } finally {
+    taskActionLoading.value = false
+  }
 }
 
 onMounted(() => {
@@ -2011,11 +2070,14 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 6px;
   padding: 0 4px 2px;
 }
 
 .sidebar-section-head--tabs {
-  padding-bottom: 3px;
+  flex-wrap: wrap;
+  row-gap: 4px;
+  padding-bottom: 4px;
   border-bottom: 1px solid var(--border-subtle);
   margin-bottom: 2px;
 }
@@ -2023,7 +2085,17 @@ onUnmounted(() => {
 .sidebar-subtabs {
   display: inline-flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.sidebar-task-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  flex-shrink: 0;
 }
 
 .subtab-btn {
@@ -2379,6 +2451,15 @@ onUnmounted(() => {
   padding-left: 13px;
   font-size: var(--text-2xs);
   color: var(--text-secondary);
+}
+
+.task-queue-row {
+  padding-left: 13px;
+  font-size: var(--text-2xs);
+  color: var(--status-color, var(--text-secondary));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .session-meta > span:last-child {
