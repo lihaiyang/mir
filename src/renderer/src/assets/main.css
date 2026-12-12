@@ -136,6 +136,20 @@
     sans-serif;
   --font-mono: 'SF Mono', 'JetBrains Mono', 'Fira Code', Menlo, Consolas,
     'Liberation Mono', 'Courier New', monospace;
+
+  /* Backward-compatible semantic aliases referenced by existing components */
+  --bg-surface: var(--bg-secondary);
+  --bg-input: var(--bg-tertiary);
+  --bg-canvas: var(--bg-primary);
+  --bg-sidebar: var(--bg-secondary);
+  --border: var(--border-color);
+  --text-muted: var(--text-secondary);
+  --danger: var(--text-danger);
+  --danger-bg: var(--danger-soft);
+  --warning-bg: var(--warning-soft);
+  --warning-border: color-mix(in srgb, var(--text-warning) 35%, transparent);
+  --warning-text: var(--text-warning);
+  --font-sans: var(--font-ui);
 }
 
 [data-theme='light'] {

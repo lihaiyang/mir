@@ -1383,7 +1383,7 @@ function cancelEdit() { editing.value = false }
   padding: 0 5px;
   border-radius: var(--radius-pill);
   background: var(--text-danger, #f53f3f);
-  color: #ffffff;
+  color: var(--text-on-accent);
   font-size: var(--text-3xs);
   font-weight: 700;
   line-height: 1;
@@ -1426,7 +1426,7 @@ function cancelEdit() { editing.value = false }
   border: 1px solid var(--bg-secondary);
   border-radius: var(--radius-pill);
   background: var(--text-danger, #f53f3f);
-  color: #ffffff;
+  color: var(--text-on-accent);
   font-size: var(--text-4xs);
   font-weight: 700;
   line-height: 1;
@@ -1494,8 +1494,8 @@ function cancelEdit() { editing.value = false }
   padding: 5px 10px;
   min-height: 32px;
   border-radius: var(--radius-sm);
-  background: var(--bg-surface, rgba(255, 255, 255, 0.02));
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.07));
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
   color: var(--text-primary);
   cursor: pointer;
   transition: background var(--transition-fast) ease, border-color var(--transition-fast) ease;
@@ -1576,7 +1576,7 @@ function cancelEdit() { editing.value = false }
   padding: 0 3px;
   border-radius: 999px;
   background: var(--accent);
-  color: #fff;
+  color: var(--text-on-accent);
   font-size: var(--text-3xs);
   font-weight: 600;
   line-height: 13px;
@@ -1613,8 +1613,8 @@ function cancelEdit() { editing.value = false }
   padding: 5px 10px;
   min-height: 32px;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.07));
-  background: var(--bg-surface, rgba(255, 255, 255, 0.02));
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
   color: var(--text-primary);
   cursor: pointer;
   overflow: hidden;
@@ -1677,7 +1677,7 @@ function cancelEdit() { editing.value = false }
 }
 .left-global-badge.is-danger {
   background: var(--text-danger, #f53f3f);
-  color: #ffffff;
+  color: var(--text-on-accent);
   font-weight: 700;
   min-width: 16px;
   height: 16px;

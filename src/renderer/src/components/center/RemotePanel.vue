@@ -1839,8 +1839,8 @@ onUnmounted(() => {
   justify-content: space-between;
   gap: 8px;
   padding: 6px 12px;
-  border-bottom: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
-  background: var(--bg-secondary, rgba(255, 255, 255, 0.02));
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-secondary);
 }
 
 .mir-toolbar-left,
@@ -1857,14 +1857,14 @@ onUnmounted(() => {
   padding: 4px 10px;
   font-size: 12px;
   border-radius: 6px;
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.14));
+  border: 1px solid var(--border-subtle);
   background: transparent;
   color: var(--text-primary);
   cursor: pointer;
 }
 
 .mir-tool-btn:hover {
-  background: var(--bg-hover, rgba(255, 255, 255, 0.06));
+  background: var(--bg-hover);
 }
 
 .mir-tool-btn--primary {
@@ -1888,8 +1888,8 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  border-right: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
-  background: var(--bg-secondary, rgba(255, 255, 255, 0.02));
+  border-right: 1px solid var(--border-subtle);
+  background: var(--bg-secondary);
 }
 
 .sidebar-splitter {
@@ -1929,7 +1929,7 @@ onUnmounted(() => {
   gap: 6px;
   min-height: 39px;
   padding: 6px 10px;
-  border-bottom: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .sidebar-head--searching {
@@ -1976,7 +1976,7 @@ onUnmounted(() => {
 
 .sidebar-section-head--tabs {
   padding-bottom: 3px;
-  border-bottom: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.06));
+  border-bottom: 1px solid var(--border-subtle);
   margin-bottom: 2px;
 }
 
@@ -2064,7 +2064,7 @@ onUnmounted(() => {
 }
 
 .sidebar-new-btn:hover {
-  background: var(--bg-hover, rgba(255, 255, 255, 0.06));
+  background: var(--bg-hover);
 }
 
 .sidebar-new-btn:disabled {
@@ -2097,8 +2097,8 @@ onUnmounted(() => {
   align-items: stretch;
   gap: 3px;
   padding: 7px 8px;
-  border-color: var(--border-subtle, rgba(255, 255, 255, 0.08));
-  background: rgba(255, 255, 255, 0.02);
+  border-color: var(--border-subtle);
+  background: var(--bg-elevated);
 }
 
 .session-item-top--main .sidebar-section-badge {
@@ -2107,7 +2107,7 @@ onUnmounted(() => {
 }
 
 .session-item:hover {
-  background: var(--bg-hover, rgba(255, 255, 255, 0.06));
+  background: var(--bg-hover);
 }
 
 .session-item.active {
@@ -2169,7 +2169,7 @@ onUnmounted(() => {
 }
 
 .sidebar-filter-toggle {
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.14));
+  border: 1px solid var(--border-subtle);
   background: transparent;
   color: var(--text-secondary);
   font-size: 10px;
@@ -2181,7 +2181,7 @@ onUnmounted(() => {
 }
 
 .sidebar-filter-toggle:hover {
-  background: var(--bg-hover, rgba(255, 255, 255, 0.06));
+  background: var(--bg-hover);
   color: var(--text-primary);
 }
 
@@ -2206,7 +2206,7 @@ onUnmounted(() => {
   line-height: 1.35;
   padding: 1px 6px;
   border-radius: 999px;
-  background: var(--bg-tertiary, rgba(255, 255, 255, 0.06));
+  background: var(--bg-tertiary);
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
 }
@@ -2247,7 +2247,7 @@ onUnmounted(() => {
   font-size: 10px;
   padding: 1px 5px;
   border-radius: 4px;
-  background: var(--bg-hover, rgba(255, 255, 255, 0.08));
+  background: var(--bg-hover);
   color: var(--text-secondary);
 }
 
@@ -2312,7 +2312,7 @@ onUnmounted(() => {
   font-size: 10px;
   padding: 1px 5px;
   border-radius: 4px;
-  background: var(--bg-hover, rgba(255, 255, 255, 0.08));
+  background: var(--bg-hover);
   color: var(--text-secondary);
 }
 
@@ -2367,7 +2367,7 @@ onUnmounted(() => {
 }
 
 .history-tab:hover {
-  background: var(--bg-hover, rgba(255, 255, 255, 0.06));
+  background: var(--bg-hover);
   color: var(--text-primary);
 }
 
@@ -2389,7 +2389,7 @@ onUnmounted(() => {
 }
 
 .pop-refresh:hover {
-  background: var(--bg-hover, rgba(255, 255, 255, 0.06));
+  background: var(--bg-hover);
 }
 
 .sidebar-search-trigger {
@@ -2409,7 +2409,7 @@ onUnmounted(() => {
 }
 
 .sidebar-search-trigger:hover {
-  background: var(--bg-hover, rgba(255, 255, 255, 0.06));
+  background: var(--bg-hover);
   color: var(--text-primary);
 }
 
@@ -2460,7 +2460,7 @@ onUnmounted(() => {
   padding: 0 6px;
   height: 26px;
   border-radius: 6px;
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.12));
+  border: 1px solid var(--border-subtle);
   background: var(--bg-input, var(--bg-primary));
   transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
 }
@@ -2511,7 +2511,7 @@ onUnmounted(() => {
 
 .sidebar-search-clear:hover,
 .sidebar-search-collapse:hover {
-  background: var(--bg-hover, rgba(255, 255, 255, 0.08));
+  background: var(--bg-hover);
   color: var(--text-primary);
 }
 
@@ -2545,7 +2545,7 @@ onUnmounted(() => {
 }
 
 .history-group-head:hover {
-  background: var(--bg-hover, rgba(255, 255, 255, 0.06));
+  background: var(--bg-hover);
   color: var(--text-primary);
 }
 
@@ -2576,7 +2576,7 @@ onUnmounted(() => {
   flex-shrink: 0;
   padding: 1px 6px;
   border-radius: 999px;
-  background: var(--bg-hover, rgba(255, 255, 255, 0.07));
+  background: var(--bg-hover);
   color: var(--text-faint, var(--text-secondary));
   font-size: 10px;
   font-weight: 500;
@@ -2591,7 +2591,7 @@ onUnmounted(() => {
   width: 100%;
   margin-top: 2px;
   padding: 5px 8px;
-  border: 1px dashed var(--border-subtle, rgba(255, 255, 255, 0.12));
+  border: 1px dashed var(--border-subtle);
   border-radius: 6px;
   background: transparent;
   color: var(--text-secondary);
@@ -2602,7 +2602,7 @@ onUnmounted(() => {
 
 .history-group-more:hover:not(:disabled),
 .cold-tasks-load-btn:hover:not(:disabled) {
-  background: var(--bg-hover, rgba(255, 255, 255, 0.06));
+  background: var(--bg-hover);
   border-color: var(--accent, var(--accent-strong));
   color: var(--text-primary);
 }
@@ -2634,8 +2634,8 @@ onUnmounted(() => {
   padding: 2px 3px;
   border-radius: 6px;
   background: var(--bg-elevated, var(--bg-secondary));
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.1));
-  box-shadow: var(--shadow-1, 0 2px 8px rgba(0, 0, 0, 0.28));
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-1);
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.12s ease;
@@ -2661,7 +2661,7 @@ onUnmounted(() => {
 }
 
 .history-icon-btn:hover {
-  background: var(--bg-hover, rgba(255, 255, 255, 0.1));
+  background: var(--bg-hover);
   color: var(--text-primary);
 }
 
@@ -2689,7 +2689,7 @@ onUnmounted(() => {
 .policy-select {
   padding: 3px 6px;
   border-radius: 5px;
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.14));
+  border: 1px solid var(--border-subtle);
   background: var(--bg-input, transparent);
   color: var(--text-primary);
   font-size: 11px;
@@ -2701,8 +2701,8 @@ onUnmounted(() => {
   flex-direction: column;
   gap: 4px;
   padding: 6px 12px;
-  border-bottom: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
-  background: var(--bg-surface, rgba(255, 255, 255, 0.03));
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
 }
 
 .bg-browser-item {
@@ -2736,7 +2736,7 @@ onUnmounted(() => {
 }
 
 .bg-btn {
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.16));
+  border: 1px solid var(--border-subtle);
   background: transparent;
   color: var(--text-primary);
   border-radius: 5px;
@@ -2747,7 +2747,7 @@ onUnmounted(() => {
 }
 
 .bg-btn:hover {
-  background: var(--bg-hover, rgba(255, 255, 255, 0.08));
+  background: var(--bg-hover);
 }
 
 .bg-btn--close {
@@ -2767,8 +2767,8 @@ onUnmounted(() => {
   max-width: 420px;
   padding: 24px;
   border-radius: 12px;
-  background: var(--bg-surface, rgba(255, 255, 255, 0.03));
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -2793,7 +2793,7 @@ onUnmounted(() => {
   position: fixed;
   inset: 0;
   z-index: 80;
-  background: rgba(0, 0, 0, 0.55);
+  background: var(--overlay);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2805,9 +2805,9 @@ onUnmounted(() => {
   max-width: 680px;
   height: min(560px, 82vh);
   background: var(--bg-elevated, var(--bg-primary));
-  border: 1px solid var(--border-color, rgba(255, 255, 255, 0.14));
+  border: 1px solid var(--border-color);
   border-radius: 12px;
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+  box-shadow: var(--shadow-3);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -2819,7 +2819,7 @@ onUnmounted(() => {
   justify-content: space-between;
   gap: 12px;
   padding: 12px 16px;
-  border-bottom: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .memory-modal-title {
@@ -2853,8 +2853,8 @@ onUnmounted(() => {
   padding: 6px 10px;
   font-size: 12px;
   border-radius: 6px;
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.14));
-  background: var(--bg-input, rgba(255, 255, 255, 0.03));
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
   color: var(--text-primary);
   outline: none;
 }
@@ -2869,8 +2869,8 @@ onUnmounted(() => {
   margin: 10px 16px;
   padding: 10px 12px;
   border-radius: 8px;
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.12));
-  background: var(--bg-secondary, rgba(255, 255, 255, 0.02));
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-secondary);
   color: var(--text-primary);
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 12px;
@@ -2889,7 +2889,7 @@ onUnmounted(() => {
   justify-content: space-between;
   gap: 12px;
   padding: 10px 16px 12px;
-  border-top: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+  border-top: 1px solid var(--border-subtle);
 }
 
 .memory-foot-hint {

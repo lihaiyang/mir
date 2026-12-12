@@ -611,7 +611,7 @@ const noticeIcon = computed(() => {
   margin: var(--space-1) 0;
   padding: var(--space-2) var(--space-3);
   background: var(--bg-secondary);
-  border: 1px solid var(--border, var(--border-subtle));
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   font-family: var(--font-mono);
   font-size: var(--text-xs);

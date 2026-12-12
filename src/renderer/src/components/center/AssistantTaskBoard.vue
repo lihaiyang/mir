@@ -171,8 +171,8 @@ function formatTime(ts: number): string {
   max-height: 44vh;
   display: flex;
   flex-direction: column;
-  border-bottom: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.1));
-  background: var(--bg-secondary, rgba(255, 255, 255, 0.02));
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-secondary);
 }
 
 .task-board-head {
@@ -181,7 +181,7 @@ function formatTime(ts: number): string {
   justify-content: space-between;
   gap: 8px;
   padding: 8px 12px;
-  border-bottom: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.06));
+  border-bottom: 1px solid var(--border-subtle);
   flex-wrap: wrap;
 }
 
@@ -199,7 +199,7 @@ function formatTime(ts: number): string {
   border-radius: 999px;
   /* 颜色来自 :style="taskStatusColorVars(...)" 的统一映射 */
   color: var(--status-color, var(--text-secondary));
-  background: var(--status-soft, rgba(255, 255, 255, 0.06));
+  background: var(--status-soft, var(--bg-tertiary));
 }
 
 .summary-muted {
@@ -211,7 +211,7 @@ function formatTime(ts: number): string {
   font-size: 11px;
   padding: 3px 8px;
   border-radius: 5px;
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.12));
+  border: 1px solid var(--border-subtle);
   background: transparent;
   color: var(--text-secondary);
   cursor: pointer;
@@ -241,7 +241,7 @@ function formatTime(ts: number): string {
 .task-card {
   padding: 9px 11px;
   border-radius: 8px;
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.1));
+  border: 1px solid var(--border-subtle);
   background: var(--bg-primary);
   display: flex;
   flex-direction: column;
@@ -290,7 +290,8 @@ function formatTime(ts: number): string {
 .progress-badge {
   padding: 1px 5px;
   border-radius: 4px;
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-subtle);
 }
 
 .task-goal {
@@ -325,7 +326,8 @@ function formatTime(ts: number): string {
   font-size: 11px;
   padding: 5px 8px;
   border-radius: 5px;
-  background: var(--warning-soft);
+  background: color-mix(in srgb, var(--warning-soft) 65%, var(--bg-primary));
+  border: 1px solid color-mix(in srgb, var(--text-warning) 28%, transparent);
   color: var(--text-warning);
 }
 
@@ -358,14 +360,14 @@ function formatTime(ts: number): string {
   font-size: 11px;
   padding: 2px 8px;
   border-radius: 4px;
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.15));
+  border: 1px solid var(--border-subtle);
   background: transparent;
   color: var(--text-primary);
   cursor: pointer;
 }
 
 .task-btn:hover {
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--bg-hover);
 }
 
 .task-btn--warn {
