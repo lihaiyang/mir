@@ -155,8 +155,10 @@
             @change="saveAgents"
           />
           <span class="acp-agent-name" :title="agent.name || agent.id">{{ agent.name || agent.id }}</span>
-          <span class="acp-agent-cmd" :title="agent.command">{{ agent.command }}</span>
+          <span v-if="isBuiltinAgent(agent)" class="acp-badge-builtin">{{ t('settingsV2.ai.agents.builtinBadge') }}</span>
+          <span class="acp-agent-cmd" :title="agent.command">{{ isBuiltinAgent(agent) ? 'built-in' : agent.command }}</span>
           <button
+            v-if="!isBuiltinAgent(agent)"
             class="acp-btn acp-btn-sm acp-btn-danger"
             type="button"
             @click="removeAgent(agent.id)"
@@ -168,18 +170,20 @@
             <span class="settings-label">{{ t('acp.settings.agentName') }}</span>
             <input v-model="agent.name" class="settings-input" />
           </label>
-          <label class="acp-field">
-            <span class="settings-label">{{ t('acp.settings.command') }}</span>
-            <input v-model="agent.command" class="settings-input" placeholder="npx" />
-          </label>
-          <label class="acp-field">
-            <span class="settings-label">{{ t('acp.settings.args') }}</span>
-            <textarea v-model="agent.argsText" class="settings-input acp-textarea" rows="3" />
-          </label>
-          <label class="acp-field">
-            <span class="settings-label">{{ t('acp.settings.env') }}</span>
-            <textarea v-model="agent.envText" class="settings-input acp-textarea" rows="3" placeholder="KEY=VALUE" />
-          </label>
+          <template v-if="!isBuiltinAgent(agent)">
+            <label class="acp-field">
+              <span class="settings-label">{{ t('acp.settings.command') }}</span>
+              <input v-model="agent.command" class="settings-input" placeholder="npx" />
+            </label>
+            <label class="acp-field">
+              <span class="settings-label">{{ t('acp.settings.args') }}</span>
+              <textarea v-model="agent.argsText" class="settings-input acp-textarea" rows="3" />
+            </label>
+            <label class="acp-field">
+              <span class="settings-label">{{ t('acp.settings.env') }}</span>
+              <textarea v-model="agent.envText" class="settings-input acp-textarea" rows="3" placeholder="KEY=VALUE" />
+            </label>
+          </template>
           <label class="acp-field">
             <span class="settings-label">{{ t('acp.settings.descriptionLabel') }}</span>
             <input v-model="agent.description" class="settings-input" />
@@ -656,7 +660,14 @@ function addAgent(): void {
   pendingRemoveId.value = null
 }
 
+function isBuiltinAgent(agent: { id: string; builtin?: boolean }): boolean {
+  return agent.builtin === true || agent.id === 'mir-harness'
+}
+
 function removeAgent(agentId: string): void {
+  if (agentId === 'mir-harness') return
+  const target = draft.value.agents.find((a) => a.id === agentId)
+  if (target && isBuiltinAgent(target)) return
   if (pendingRemoveId.value !== agentId) {
     pendingRemoveId.value = agentId
     if (removeTimer) clearTimeout(removeTimer)
@@ -1268,4 +1279,14 @@ onBeforeUnmount(() => {
   0%, 100% { opacity: 0.3; transform: scale(0.85); }
   50% { opacity: 1; transform: scale(1); }
 }
+.acp-badge-builtin {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: var(--text-3xs);
+  font-weight: 600;
+}
+
 </style>

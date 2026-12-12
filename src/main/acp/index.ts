@@ -32,6 +32,8 @@ import type {
   AcpUsageMeta,
   AcpUsageState,
   AgentMonitorEntry,
+  AgentProbePayload,
+  AgentProbeResult,
   AgentRetryNowResult,
   SessionConfigOption
 } from '../../shared/acp'
@@ -46,9 +48,10 @@ import type {
 } from '../../shared/mcpProbe'
 import { testHarnessEndpoint } from './harnessProbe'
 import { probeMcpServer } from './mcpProbe'
+import { probeAgentCommand } from './agentProbe'
 import { deleteChatItems, loadChatItems, saveChatItems, searchChatItems } from './chatStore'
 import { clearTokenStats, getTokenStatsSummary } from './tokenStats'
-import { getAcpConfig, setAcpConfig } from './config'
+import { getAcpConfig, restoreDefaultAgents, setAcpConfig } from './config'
 import { readHarnessConfig, saveHarnessConfig } from './harnessConfig'
 import { getTraffic } from './connection'
 import { setAcpEventSink } from './events'
@@ -132,6 +135,7 @@ export function registerAcpIpc(): void {
   ipcMain.handle('acp:set-config', (_event, patch: Partial<AcpConfig>): AcpConfig =>
     setAcpConfig(patch ?? {})
   )
+  ipcMain.handle('acp:restore-default-agents', (): AcpConfig => restoreDefaultAgents())
   ipcMain.handle('acp:get-state', (): AcpStateSnapshot => getState())
   ipcMain.handle('acp:get-agents', (): AcpAgentRuntimeInfo[] => getAgents())
   ipcMain.handle('acp:get-registry', (): Promise<AcpRegistryAgent[]> => getRegistry())
@@ -180,6 +184,17 @@ export function registerAcpIpc(): void {
         return await probeMcpServer(payload)
       } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : String(error) }
+      }
+    }
+  )
+
+  ipcMain.handle(
+    'acp:probe-agent',
+    (_event, payload: AgentProbePayload | undefined): AgentProbeResult => {
+      try {
+        return probeAgentCommand(payload)
+      } catch (error) {
+        return { ok: false, message: error instanceof Error ? error.message : String(error) }
       }
     }
   )

@@ -134,6 +134,7 @@ interface ElectronAPI {
   // ACP (Agent Client Protocol) — see src/shared/acp.ts
   acpGetConfig: () => Promise<import('@shared/acp').AcpConfig>
   acpSetConfig: (patch: Partial<import('@shared/acp').AcpConfig>) => Promise<import('@shared/acp').AcpConfig>
+  acpRestoreDefaultAgents: () => Promise<import('@shared/acp').AcpConfig>
   acpGetState: () => Promise<import('@shared/acp').AcpStateSnapshot>
   acpGetAgents: () => Promise<import('@shared/acp').AcpAgentRuntimeInfo[]>
   acpGetRegistry: () => Promise<import('@shared/acp').AcpRegistryAgent[]>
@@ -191,6 +192,9 @@ interface ElectronAPI {
   acpProbeMcpServer: (
     payload: import('@shared/mcpProbe').McpServerProbePayload
   ) => Promise<import('@shared/mcpProbe').McpServerProbeResult>
+  acpProbeAgent: (
+    payload: import('@shared/acp').AgentProbePayload
+  ) => Promise<import('@shared/acp').AgentProbeResult>
   acpGetTraffic: () => Promise<import('@shared/acp').AcpTrafficEntry[]>
   acpGetPermissions: () => Promise<import('@shared/acp').AcpPermissionRequest[]>
   acpSaveChatItems: (params: {

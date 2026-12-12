@@ -48,6 +48,20 @@ export interface AcpAgentConfig {
   description?: string
   /** 默认 true */
   enabled?: boolean
+  /** 系统核心内置智能体标记（如 mir-harness），不可删除、核心启动命令锁定 */
+  builtin?: boolean
+}
+
+export interface AgentProbePayload {
+  command: string
+  args?: string[]
+  env?: Record<string, string>
+}
+
+export interface AgentProbeResult {
+  ok: boolean
+  resolvedPath?: string
+  message?: string
 }
 
 export interface AcpMcpServerConfig {
@@ -570,7 +584,8 @@ export const DEFAULT_ACP_AGENTS: AcpAgentConfig[] = [
     command: '{{EXEC_PATH}}',
     args: ['{{APP_PATH}}/out/main/agent/index.js'],
     env: { ELECTRON_RUN_AS_NODE: '1' },
-    description: 'MIR 内置 Agent（基于 @mariozechner/pi-coding-agent 内核），支持任意 OpenAI 兼容接口与 Pi 原生工具链'
+    description: 'MIR 内置 Agent（基于 @mariozechner/pi-coding-agent 内核），支持任意 OpenAI 兼容接口与 Pi 原生工具链',
+    builtin: true
   },
   {
     id: 'pi',

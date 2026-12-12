@@ -37,6 +37,8 @@ import type {
   AcpAgentRuntimeInfo,
   AcpAuthMethod,
   AgentMonitorEntry,
+  AgentProbePayload,
+  AgentProbeResult,
   AgentRetryNowResult,
   SessionConfigOption
 } from '@shared/acp'
@@ -250,6 +252,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // -------------------------------------------------------------------------
   acpGetConfig: (): Promise<AcpConfig> => ipcRenderer.invoke('acp:get-config'),
   acpSetConfig: (patch: Partial<AcpConfig>): Promise<AcpConfig> => ipcRenderer.invoke('acp:set-config', patch),
+  acpRestoreDefaultAgents: (): Promise<AcpConfig> => ipcRenderer.invoke('acp:restore-default-agents'),
   acpGetState: (): Promise<AcpStateSnapshot> => ipcRenderer.invoke('acp:get-state'),
   acpGetAgents: (): Promise<AcpAgentRuntimeInfo[]> => ipcRenderer.invoke('acp:get-agents'),
   acpGetRegistry: (): Promise<AcpRegistryAgent[]> => ipcRenderer.invoke('acp:get-registry'),
@@ -325,6 +328,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('acp:test-harness-endpoint', payload),
   acpProbeMcpServer: (payload: McpServerProbePayload): Promise<McpServerProbeResult> =>
     ipcRenderer.invoke('acp:probe-mcp-server', payload),
+  acpProbeAgent: (payload: AgentProbePayload): Promise<AgentProbeResult> =>
+    ipcRenderer.invoke('acp:probe-agent', payload),
   acpGetTraffic: (): Promise<AcpTrafficEntry[]> => ipcRenderer.invoke('acp:get-traffic'),
   acpGetPermissions: (): Promise<AcpPermissionRequest[]> => ipcRenderer.invoke('acp:get-permissions'),
   acpSaveChatItems: (params: {
