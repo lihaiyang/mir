@@ -14,6 +14,7 @@
  */
 
 import { contextBridge, ipcRenderer, webFrame } from 'electron'
+import { resolveMacEditFallbackAction } from '../shared/macEditShortcut'
 import {
   USERSCRIPT_CHANNELS,
   USERSCRIPT_HOST_CHANNEL,
@@ -362,3 +363,31 @@ function installUserscripts(): void {
 }
 
 installUserscripts()
+
+if (process.platform === 'darwin') {
+  const win = (globalThis as {
+    addEventListener?: (
+      type: string,
+      listener: (e: {
+        key: string
+        metaKey: boolean
+        ctrlKey: boolean
+        altKey: boolean
+        shiftKey: boolean
+        defaultPrevented: boolean
+        target: EventTarget | null
+        preventDefault: () => void
+      }) => void
+    ) => void
+    getSelection?: () => { toString(): string } | null
+  })
+  if (typeof win.addEventListener === 'function') {
+    win.addEventListener('keydown', (e) => {
+      const selectionText = typeof win.getSelection === 'function' ? win.getSelection()?.toString() : ''
+      const action = resolveMacEditFallbackAction(e, selectionText)
+      if (!action) return
+      e.preventDefault()
+      ipcRenderer.send('app:mac-edit-action', action)
+    })
+  }
+}

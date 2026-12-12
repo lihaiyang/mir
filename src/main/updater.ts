@@ -42,7 +42,7 @@ import {
 } from './updaterDecision'
 
 const REPO = 'lihaiyang/mir'
-const RELEASES_URL = `https://github.com/${REPO}/releases/latest`
+const RELEASES_URL = `https://github.com/${REPO}/releases`
 const CHECK_INTERVAL = 60 * 60 * 1000
 const INITIAL_DELAY = 10 * 1000
 const UA = 'mir-updater'

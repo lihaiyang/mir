@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
+import type { MacEditAction } from '@shared/macEditShortcut'
 import type {
   LoadedPluginTheme,
   PluginChangedPayload,
@@ -534,5 +535,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     const listener = () => cb()
     ipcRenderer.on('schedules:updated', listener)
     return () => ipcRenderer.removeListener('schedules:updated', listener)
+  },
+  editAction: (action: MacEditAction): void => {
+    ipcRenderer.send('app:mac-edit-action', action)
   }
 })
