@@ -10,7 +10,7 @@
  *   5. 通道隔离（stable 不跨通道升到 dev，dev 不跨通道升到 stable）。
  */
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -288,6 +288,139 @@ try {
         decisionPendingArm64.kind === 'not-available' &&
         decisionPendingArm64.reason === 'pending-upload',
       JSON.stringify({ receivedArch, latestPendingArm64, decisionPendingArm64 })
+    )
+  }
+
+  // --- 7. RELEASES_URL 指向 Releases 列表页，且 macOS 应用菜单精简与中英文化 ---
+  {
+    const updaterSrc = readFileSync(join(root, 'src/main/updater.ts'), 'utf8')
+    check(
+      '7a RELEASES_URL 指向 /releases 列表页而非 /releases/latest',
+      updaterSrc.includes('const RELEASES_URL = `https://github.com/${REPO}/releases`') &&
+        !updaterSrc.includes('const RELEASES_URL = `https://github.com/${REPO}/releases/latest`')
+    )
+
+    const menuOutFile = join(work, 'appMenuTemplate.cjs')
+    execFileSync(
+      join(root, 'node_modules/.bin/esbuild'),
+      [
+        join(root, 'src/main/appMenuTemplate.ts'),
+        '--bundle',
+        '--platform=node',
+        '--format=cjs',
+        `--outfile=${menuOutFile}`
+      ],
+      { cwd: root, stdio: 'pipe' }
+    )
+    const {
+      resolveMenuLanguage,
+      formatUpdaterMenuState,
+      buildMacAppMenuTemplate
+    } = require(menuOutFile)
+
+    check(
+      '7b resolveMenuLanguage 默认 zh-CN，en 返回 en',
+      resolveMenuLanguage(undefined) === 'zh-CN' &&
+        resolveMenuLanguage({}) === 'zh-CN' &&
+        resolveMenuLanguage({ language: 'zh-CN' }) === 'zh-CN' &&
+        resolveMenuLanguage({ language: 'en' }) === 'en'
+    )
+
+    const zhUpdater = formatUpdaterMenuState(null, '0.3.90', 'zh-CN')
+    const enUpdater = formatUpdaterMenuState(null, '0.3.90', 'en')
+    const zhTemplate = buildMacAppMenuTemplate({
+      appName: 'MIR',
+      language: 'zh-CN',
+      updaterLabel: zhUpdater.label,
+      updaterEnabled: zhUpdater.enabled,
+      onCheckForUpdates: () => {},
+      onOpenReleases: () => {},
+      onRestart: () => {}
+    })
+    const enTemplate = buildMacAppMenuTemplate({
+      appName: 'MIR',
+      language: 'en',
+      updaterLabel: enUpdater.label,
+      updaterEnabled: enUpdater.enabled,
+      onCheckForUpdates: () => {},
+      onOpenReleases: () => {},
+      onRestart: () => {}
+    })
+
+    const zhSub = zhTemplate[0].submenu
+    const enSub = enTemplate[0].submenu
+    const forbiddenRoles = new Set(['services', 'hide', 'hideOthers', 'unhide'])
+    check(
+      '7c macOS 顶栏仅保留 MIR 菜单，且无 editMenu / 视图 / 窗口 与 services/hide 项',
+      zhTemplate.length === 1 &&
+        enTemplate.length === 1 &&
+        zhSub.every((item) => !forbiddenRoles.has(item.role)) &&
+        enSub.every((item) => !forbiddenRoles.has(item.role))
+    )
+
+    check(
+      '7d 中文模式全部为汉字标签，英文模式对应英文标签',
+      zhSub.map((i) => i.type || i.label).join('|') ===
+        '关于 MIR|separator|检查更新… (v0.3.90) ✓|打开下载页面…|separator|重启|退出 MIR' &&
+        enSub.map((i) => i.type || i.label).join('|') ===
+          'About MIR|separator|Check for Updates… (v0.3.90) ✓|Open Download Page…|separator|Restart|Quit MIR',
+      JSON.stringify({
+        zh: zhSub.map((i) => i.type || i.label),
+        en: enSub.map((i) => i.type || i.label)
+      })
+    )
+
+    const macEditOutFile = join(work, 'macEditShortcut.cjs')
+    execFileSync(
+      join(root, 'node_modules/.bin/esbuild'),
+      [
+        join(root, 'src/shared/macEditShortcut.ts'),
+        '--bundle',
+        '--platform=node',
+        '--format=cjs',
+        `--outfile=${macEditOutFile}`
+      ],
+      { cwd: root, stdio: 'pipe' }
+    )
+    const { resolveMacEditFallbackAction } = require(macEditOutFile)
+
+    const mainIndexSrc = readFileSync(join(root, 'src/main/index.ts'), 'utf8')
+    check(
+      '7e src/main/index.ts 已移除 before-input-event 中的 handleMacEditShortcut 强制拦截',
+      !mainIndexSrc.includes('handleMacEditShortcut')
+    )
+
+    const inputEl = { tagName: 'INPUT', readOnly: false, disabled: false }
+    const roInputEl = { tagName: 'INPUT', readOnly: true, disabled: false }
+    const ceEl = { tagName: 'DIV', isContentEditable: true }
+    const divEl = { tagName: 'DIV', isContentEditable: false }
+    const makeKey = (overrides = {}) => ({
+      key: 'c',
+      metaKey: true,
+      ctrlKey: false,
+      altKey: false,
+      shiftKey: false,
+      defaultPrevented: false,
+      target: inputEl,
+      ...overrides
+    })
+
+    check(
+      '7f defaultPrevented=true 时绝不兜底触发（保护 Monaco/xterm/网页自定义快捷键）',
+      resolveMacEditFallbackAction(makeKey({ key: 'z', defaultPrevented: true }), '') === null &&
+        resolveMacEditFallbackAction(makeKey({ key: 'c', defaultPrevented: true }), 'selected') === null
+    )
+
+    check(
+      '7g 未消费时对 INPUT/TEXTAREA/contentEditable 与选区复制正确返回兜底动作',
+      resolveMacEditFallbackAction(makeKey({ key: 'v', target: inputEl }), '') === 'paste' &&
+        resolveMacEditFallbackAction(makeKey({ key: 'z', target: ceEl }), '') === 'undo' &&
+        resolveMacEditFallbackAction(makeKey({ key: 'z', shiftKey: true, target: inputEl }), '') === 'redo' &&
+        resolveMacEditFallbackAction(makeKey({ key: 'a', target: inputEl }), '') === 'selectAll' &&
+        resolveMacEditFallbackAction(makeKey({ key: 'x', target: inputEl }), '') === 'cut' &&
+        resolveMacEditFallbackAction(makeKey({ key: 'c', target: divEl }), 'hello') === 'copy' &&
+        resolveMacEditFallbackAction(makeKey({ key: 'c', target: divEl }), '') === null &&
+        resolveMacEditFallbackAction(makeKey({ key: 'v', target: roInputEl }), '') === null
     )
   }
 

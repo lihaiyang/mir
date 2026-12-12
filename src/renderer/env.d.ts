@@ -337,6 +337,7 @@ interface ElectronAPI {
   ) => Promise<{ ok: boolean; run?: import('./src/stores/schedules').ScheduleRunRecord }>
   scheduleWebhookInfo: () => Promise<import('./src/stores/schedules').ScheduleWebhookInfo>
   onSchedulesUpdated: (cb: () => void) => () => void
+  editAction: (action: import('@shared/macEditShortcut').MacEditAction) => void
 }
 
 interface PathMentionEntry {

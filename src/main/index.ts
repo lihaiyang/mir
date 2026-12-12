@@ -1,8 +1,8 @@
 import { app, BrowserWindow, session, nativeImage, Menu, MenuItemConstructorOptions, clipboard, protocol, shell } from 'electron'
 import { join } from 'path'
 import { existsSync } from 'fs'
-import { getActiveOutRoot, getHotRuntimeInfo, getMirVersion, markHotBootOk } from './hotRuntime'
-import { buildAboutPanelOptions } from './aboutPanel'
+import { getActiveOutRoot, markHotBootOk } from './hotRuntime'
+import { setupMenu, updateMenuForState } from './appMenu'
 
 // Dev builds must use a separate userData directory so they do NOT share the
 // same mir-state.json as an installed (release) instance running at the same
@@ -31,7 +31,7 @@ import { shutdownAcp } from './acp'
 import { warmupShellPath } from '../shared/commandPath'
 import { initScheduler, shutdownAssistantBridge, stopScheduler } from './assistant'
 import { shutdownRemote } from './remote'
-import { initUpdater, checkForUpdateNow, setUpdaterStateListener, performPendingUpdate, hasPendingUpdate, applyUpdate, openReleasesPage, UpdaterEvent } from './updater'
+import { initUpdater, setUpdaterStateListener, performPendingUpdate, hasPendingUpdate } from './updater'
 import { registerPluginProtocol, initMainPlugins, PLUGIN_SCHEME } from './plugins'
 import { registerDocPreviewProtocol, clearDocRootTokens, DOC_PREVIEW_SCHEME } from './docPreview'
 import {
@@ -90,13 +90,6 @@ function setupBrowserSession(): void {
   // Pre-create the partition session to ensure service worker storage works
   session.fromPartition('persist:browser', { cache: true })
 }
-
-// Updater menu state — tracked in variables so buildAppMenu always uses
-// the latest label. We rebuild the menu on each state change (reliable for
-// closed menus) AND try to mutate the item in place (for open menus).
-  let updaterLabel = `检查更新… (v${getMirVersion()}) ✓`
-  let updaterEnabled = true
-  let appMenu: Electron.Menu | null = null
 
 type BrowserShortcutAction =
   | 'reload'
@@ -246,135 +239,6 @@ function buildWebviewContextMenu(
   )
 
   return Menu.buildFromTemplate(template)
-}
-
-// View submenu WITHOUT the default reload / forceReload accelerators.
-function buildViewSubmenu(): MenuItemConstructorOptions {
-  return {
-    label: '视图',
-    submenu: [
-      { role: 'toggleDevTools', label: '开发者工具' },
-      { type: 'separator' },
-      { role: 'resetZoom', label: '实际大小' },
-      { role: 'zoomIn', label: '放大' },
-      { role: 'zoomOut', label: '缩小' },
-      { type: 'separator' },
-      { role: 'togglefullscreen', label: '全屏' }
-    ]
-  }
-}
-
-// Windows/Linux: no app-name submenu, but still need an explicit menu so the
-// Electron default (which includes Ctrl+R reload) is not used.
-function buildDefaultMenu(): void {
-  const template: MenuItemConstructorOptions[] = [
-    { label: '文件', submenu: [{ role: 'quit' }] },
-    { role: 'editMenu' },
-    buildViewSubmenu()
-  ]
-  Menu.setApplicationMenu(Menu.buildFromTemplate(template))
-}
-
-function buildAppMenu(): void {
-  if (process.platform !== 'darwin') return
-  const template: MenuItemConstructorOptions[] = [
-    {
-      label: app.name,
-      submenu: [
-        { role: 'about' },
-        { type: 'separator' },
-        {
-          id: 'updater',
-          label: updaterLabel,
-          enabled: updaterEnabled,
-          click: () => { checkForUpdateNow(true).catch(() => {}) }
-        },
-        { label: '打开下载页面…', click: () => { openReleasesPage() } },
-        { type: 'separator' },
-        { role: 'services' },
-        { type: 'separator' },
-        { role: 'hide' },
-        { role: 'hideOthers' },
-        { role: 'unhide' },
-        { type: 'separator' },
-        {
-          id: 'restart-app',
-          label: '重启',
-          click: () => {
-            if (hasPendingUpdate()) {
-              applyUpdate()
-            } else {
-              app.relaunch()
-              app.quit()
-            }
-          }
-        },
-        { role: 'quit' }
-      ]
-    },
-    { role: 'editMenu' },
-    buildViewSubmenu(),
-    {
-      label: '窗口',
-      role: 'window',
-      submenu: [
-        { role: 'minimize', label: '最小化' },
-        { role: 'zoom', label: '缩放' },
-        { type: 'separator' },
-        { role: 'front', label: '前置全部窗口' }
-      ]
-    }
-  ]
-  appMenu = Menu.buildFromTemplate(template)
-  Menu.setApplicationMenu(appMenu)
-}
-
-function configureAboutPanel(): void {
-  const hotInfo = getHotRuntimeInfo()
-  app.setAboutPanelOptions(
-    buildAboutPanelOptions({
-      applicationName: app.name,
-      version: hotInfo.version,
-      shellVersion: hotInfo.shellVersion,
-      isHotUpdated: hotInfo.isHotUpdated
-    })
-  )
-}
-
-function setupMenu(): void {
-  configureAboutPanel()
-  if (process.platform === 'darwin') buildAppMenu()
-  else buildDefaultMenu()
-}
-
-function updateMenuForState(e: UpdaterEvent): void {
-  if (process.platform !== 'darwin') return
-  let label = `检查更新… (v${getMirVersion()}) ✓`
-  let enabled = true
-  if (e.status === 'checking') {
-    label = '正在检查更新…'
-    enabled = false
-  } else if (e.status === 'available' || e.status === 'downloading') {
-    label = `正在下载 v${e.version ?? ''}… ${e.progress ?? 0}%`
-    enabled = false
-  } else if (e.status === 'extracting') {
-    label = `正在解压 v${e.version ?? ''}…`
-    enabled = false
-  } else if (e.status === 'ready') {
-    label = `更新已就绪 (v${e.version ?? ''}) — 点击重启`
-    enabled = true
-  }
-  if (label === updaterLabel && enabled === updaterEnabled) return
-  updaterLabel = label
-  updaterEnabled = enabled
-  // Rebuild the whole menu — reliably updates when menu is closed.
-  buildAppMenu()
-  // Also try in-place mutation for when the menu is currently open.
-  const item = appMenu?.getMenuItemById('updater')
-  if (item) {
-    item.label = label
-    item.enabled = enabled
-  }
 }
 
 let mainWindow: BrowserWindow | null = null
