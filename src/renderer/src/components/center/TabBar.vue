@@ -633,7 +633,7 @@ onUnmounted(() => {
   color: var(--text-secondary);
   user-select: none;
   flex-shrink: 0;
-  border-radius: var(--radius-md, 8px);
+  border-radius: var(--radius-sm);
   border: 1px solid transparent;
   background: transparent;
   -webkit-app-region: no-drag;
@@ -684,7 +684,7 @@ onUnmounted(() => {
   font-variant-numeric: tabular-nums;
   font-weight: 600;
   color: var(--text-faint);
-  padding: 1px 3px;
+  padding: 1px 5px;
   border-radius: var(--radius-xs);
   background: var(--bg-tertiary);
   pointer-events: none;

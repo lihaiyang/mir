@@ -11,6 +11,7 @@
   --bg-secondary: #25272b;    /* panels, title bar, sidebar */
   --bg-tertiary: #2a2c30;     /* inputs, wells */
   --bg-elevated: #2e3035;     /* menus, cards floating above panels */
+  --bg-dialog: var(--bg-elevated);
   --bg-hover: #383b41;        /* hover states */
   --bg-active: rgba(92, 105, 203, 0.2);   /* accent-tinted active state */
   --bg-selected: rgba(92, 105, 203, 0.13); /* selected list items */
@@ -157,6 +158,7 @@
   --bg-secondary: #f8f8f9;
   --bg-tertiary: #f9f9fa;
   --bg-elevated: #fafbfb;
+  --bg-dialog: var(--bg-elevated);
   --bg-hover: #ebecef;
   --bg-active: rgba(92, 105, 203, 0.13);
   --bg-selected: rgba(92, 105, 203, 0.09);
@@ -245,7 +247,7 @@ html, body, #app {
 ::-webkit-scrollbar { width: 6px; height: 6px; }
 ::-webkit-scrollbar-track { background: var(--scrollbar-track); }
 ::-webkit-scrollbar-thumb {
-  background: var(--scrollbar-thumb);
+  background: color-mix(in srgb, var(--scrollbar-thumb) 55%, transparent);
   border-radius: var(--radius-pill);
   border: 1px solid transparent;
   background-clip: content-box;
@@ -259,7 +261,6 @@ html, body, #app {
 :focus-visible {
   outline: none;
   box-shadow: var(--focus-ring);
-  border-radius: var(--radius-sm);
 }
 
 button {
@@ -272,7 +273,7 @@ button {
   transition: background var(--transition-fast) ease, color var(--transition-fast) ease, opacity var(--transition-fast) ease;
 }
 button:disabled { opacity: 0.45; cursor: default; }
-button:not(:disabled):hover { background: var(--bg-hover); border-radius: var(--radius-sm); }
+button:not(:disabled):hover { background: var(--bg-hover); }
 button:not(:disabled):active { transform: translateY(0.5px); }
 
 input, textarea, select {

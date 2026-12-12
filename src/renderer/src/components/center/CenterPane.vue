@@ -779,6 +779,7 @@ async function openFolder() {
   background: var(--bg-secondary);
   border: 1px solid var(--border-color);
   border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-1);
   padding: 14px 18px;
   min-width: 320px;
 }
@@ -809,7 +810,7 @@ async function openFolder() {
   max-width: 420px;
   margin-top: 4px;
   padding: 8px 10px;
-  border-radius: var(--radius-md, 8px);
+  border-radius: var(--radius-md);
   border: 1px solid var(--warning-border, var(--border-color));
   background: var(--warning-bg, var(--bg-secondary));
   color: var(--warning-text, var(--text-primary));
@@ -827,7 +828,7 @@ async function openFolder() {
   height: 18px;
   padding: 0;
   border: none;
-  border-radius: var(--radius-sm, 4px);
+  border-radius: var(--radius-xs);
   background: transparent;
   color: inherit;
   opacity: 0.7;
@@ -912,7 +913,7 @@ async function openFolder() {
 }
 .splitter:hover,
 .splitter.dragging {
-  background: rgba(76, 194, 255, 0.35);
+  background: color-mix(in srgb, var(--accent) 32%, transparent);
 }
 .splitter-h { cursor: col-resize; }
 .splitter-v { cursor: row-resize; }
