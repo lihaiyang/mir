@@ -83,6 +83,8 @@ import {
   settingsOverlayOwnsKeyboard
 } from './composables/useGlobalActions'
 import { initRendererPlugins, reloadRendererPlugin, unloadRendererPlugin } from './plugins/loader'
+import { getAllGlobalViews } from './plugins/registries'
+import { calcGlobalViewsDockBadge } from './plugins/dockBadge'
 import { initAssistantBridge, disposeAssistantBridge } from './utils/assistantBridge'
 import { activateView, persistCurrentActiveView, resolveAndApplyStartupView } from './utils/viewNavigation'
 import {
@@ -130,6 +132,7 @@ const totalDockBadge = computed(() => {
     total += Math.max(0, wp.unreadCount || 0)
   }
   total += browserStore.totalUnreadCount
+  total += calcGlobalViewsDockBadge(getAllGlobalViews())
   return total
 })
 
