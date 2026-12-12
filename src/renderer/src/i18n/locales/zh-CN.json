@@ -1514,7 +1514,25 @@
           "closed": "已关闭"
         },
         "unsaved": "智能体配置有未保存的改动",
-        "summaryDisabled": "已停用"
+        "summaryDisabled": "已停用",
+        "builtinBadge": "内置",
+        "builtinSummarySub": "系统内置核心智能体",
+        "builtinCoreNotice": "系统核心内核",
+        "builtinCoreHint": "由 MIR 内置运行，核心启动参数已锁定。",
+        "configureModels": "配置模型与接口",
+        "id": "智能体 ID",
+        "idHint": "唯一标识符，仅允许小写字母、数字、连字符（-）和下划线（_）。",
+        "idReadonlyHint": "已保存的智能体 ID 不可修改，避免破坏既有会话归属。",
+        "idPlaceholder": "例如 custom-agent-1",
+        "idInvalidError": "智能体「{name}」的 ID 格式非法，仅允许小写字母、数字、连字符与下划线。",
+        "idDuplicateError": "智能体 ID「{id}」重复，请使用唯一 ID。",
+        "commandRequiredError": "智能体「{name}」的启动命令不能为空。",
+        "testCommand": "测试命令",
+        "testingCommand": "探测中…",
+        "probeOk": "可用：{path}",
+        "probeFail": "不可用：{message}",
+        "restoreDefaults": "恢复预置智能体",
+        "restoredHint": "已恢复预置智能体。"
       }
     },
       "groups": {

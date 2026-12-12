@@ -17,6 +17,9 @@
       <button class="ag-btn" type="button" :disabled="refreshing" @click="refreshRuntime">
         {{ t('settingsV2.ai.agents.refresh') }}
       </button>
+      <button class="ag-btn" type="button" :disabled="restoring" @click="restoreDefaults">
+        {{ t('settingsV2.ai.agents.restoreDefaults') }}
+      </button>
       <button class="ag-btn" type="button" @click="addAgent">
         {{ t('settingsV2.ai.agents.addAgent') }}
       </button>
@@ -26,7 +29,7 @@
     </template>
 
     <div v-if="errorMsg" class="ag-error">{{ errorMsg }}</div>
-    <div v-if="saved" class="ag-success">{{ t('settingsV2.ai.agents.savedHint') }}</div>
+    <div v-if="saved" class="ag-success">{{ savedHintText }}</div>
 
     <!-- 智能体（点条目就地展开编辑） -------------------------------------------- -->
     <SettingSection
@@ -56,9 +59,9 @@
       <div v-else class="ag-list">
         <SettingAccordionItem
           v-for="agent in draft.agents"
-          :key="agent.id"
-          :expanded="expandedId === agent.id"
-          :active="expandedId === agent.id"
+          :key="agent.draftKey"
+          :expanded="expandedId === agent.draftKey"
+          :active="expandedId === agent.draftKey"
           :muted="agent.enabled === false"
           @toggle="toggleAgentRow(agent)"
         >
@@ -70,9 +73,18 @@
               :title="statusLabel(runtimeStatus(agent.id))"
             />
             <span class="ag-list-main">
-              <span class="ag-list-title">{{ agent.name.trim() || agent.id }}</span>
+              <span class="ag-list-title-row">
+                <span class="ag-list-title">{{ agent.name.trim() || agent.id }}</span>
+                <span v-if="isBuiltin(agent)" class="ag-badge-builtin">
+                  {{ t('settingsV2.ai.agents.builtinBadge') }}
+                </span>
+              </span>
               <span class="ag-list-sub">
-                {{ agent.command.trim() || t('settingsV2.ai.agents.commandEmpty') }}
+                {{
+                  isBuiltin(agent)
+                    ? t('settingsV2.ai.agents.builtinSummarySub')
+                    : agent.command.trim() || t('settingsV2.ai.agents.commandEmpty')
+                }}
                 · {{ statusLabel(runtimeStatus(agent.id)) }}
                 · {{ t('settingsV2.ai.agents.sessionCount', { count: acpStore.sessionsForAgent(agent.id).length }) }}
               </span>
@@ -88,7 +100,7 @@
             />
           </template>
 
-          <!-- 就地展开：原右列全部字段，一个不少 -->
+          <!-- 就地展开：内置智能体隐藏内部启动细节，外部智能体提供完整编辑与命令探测 -->
           <SettingRow
             setting-id="ai.agents.runtime"
             :label="t('settingsV2.ai.agents.runtime')"
@@ -107,6 +119,25 @@
                 {{ t('settingsV2.ai.agents.sessionCount', { count: acpStore.sessionsForAgent(agent.id).length }) }}
               </span>
             </div>
+          </SettingRow>
+
+          <SettingRow
+            v-if="!isBuiltin(agent)"
+            setting-id="ai.agents.id"
+            :label="t('settingsV2.ai.agents.id')"
+            :description="agent.isNew ? t('settingsV2.ai.agents.idHint') : t('settingsV2.ai.agents.idReadonlyHint')"
+            vertical
+            :max-control-width="420"
+          >
+            <input
+              v-model="agent.id"
+              class="ag-input ag-mono"
+              type="text"
+              spellcheck="false"
+              :readonly="!agent.isNew"
+              :disabled="!agent.isNew"
+              :placeholder="t('settingsV2.ai.agents.idPlaceholder')"
+            />
           </SettingRow>
 
           <SettingRow
@@ -132,50 +163,90 @@
             />
           </SettingRow>
 
+          <!-- 内置 mir-harness：隐藏 {{EXEC_PATH}}/{{APP_PATH}}/ELECTRON_RUN_AS_NODE=1 等内部实现，提供快捷跳转模型配置 -->
           <SettingRow
-            setting-id="ai.agents.command"
-            :label="t('settingsV2.ai.agents.command')"
-            :description="t('settingsV2.ai.agents.commandHint')"
-            vertical
+            v-if="isBuiltin(agent)"
+            setting-id="ai.agents.builtinCore"
+            :label="t('settingsV2.ai.agents.builtinCoreNotice')"
+            :description="t('settingsV2.ai.agents.builtinCoreHint')"
+            hug
           >
-            <input
-              v-model="agent.command"
-              class="ag-input ag-mono"
-              type="text"
-              spellcheck="false"
-              placeholder="npx"
-            />
+            <button class="ag-btn ag-btn-sm" type="button" @click="goToModels">
+              {{ t('settingsV2.ai.agents.configureModels') }}
+            </button>
           </SettingRow>
 
-          <SettingRow
-            setting-id="ai.agents.args"
-            :label="t('settingsV2.ai.agents.args')"
-            :description="t('settingsV2.ai.agents.argsHint')"
-            vertical
-          >
-            <textarea
-              v-model="agent.argsText"
-              class="ag-input ag-textarea"
-              rows="3"
-              spellcheck="false"
-              placeholder="--yes&#10;@zed-industries/claude-code-acp"
-            />
-          </SettingRow>
+          <template v-else>
+            <SettingRow
+              setting-id="ai.agents.command"
+              :label="t('settingsV2.ai.agents.command')"
+              :description="t('settingsV2.ai.agents.commandHint')"
+              vertical
+            >
+              <div class="ag-cmd-row">
+                <input
+                  v-model="agent.command"
+                  class="ag-input ag-mono"
+                  type="text"
+                  spellcheck="false"
+                  placeholder="npx"
+                />
+                <button
+                  class="ag-btn ag-btn-sm"
+                  type="button"
+                  :disabled="probingKey === agent.draftKey"
+                  @click="probeAgent(agent)"
+                >
+                  {{
+                    probingKey === agent.draftKey
+                      ? t('settingsV2.ai.agents.testingCommand')
+                      : t('settingsV2.ai.agents.testCommand')
+                  }}
+                </button>
+              </div>
+              <div
+                v-if="probeResults[agent.draftKey]"
+                class="ag-probe-result"
+                :class="probeResults[agent.draftKey].ok ? 'ag-probe-result--ok' : 'ag-probe-result--fail'"
+              >
+                {{
+                  probeResults[agent.draftKey].ok
+                    ? t('settingsV2.ai.agents.probeOk', { path: probeResults[agent.draftKey].resolvedPath || agent.command.trim() })
+                    : t('settingsV2.ai.agents.probeFail', { message: probeResults[agent.draftKey].message || '' })
+                }}
+              </div>
+            </SettingRow>
 
-          <SettingRow
-            setting-id="ai.agents.env"
-            :label="t('settingsV2.ai.agents.env')"
-            :description="t('settingsV2.ai.agents.envHint')"
-            vertical
-          >
-            <textarea
-              v-model="agent.envText"
-              class="ag-input ag-textarea"
-              rows="3"
-              spellcheck="false"
-              placeholder="KEY=VALUE"
-            />
-          </SettingRow>
+            <SettingRow
+              setting-id="ai.agents.args"
+              :label="t('settingsV2.ai.agents.args')"
+              :description="t('settingsV2.ai.agents.argsHint')"
+              vertical
+            >
+              <textarea
+                v-model="agent.argsText"
+                class="ag-input ag-textarea"
+                rows="3"
+                spellcheck="false"
+                placeholder="--yes&#10;@zed-industries/claude-code-acp"
+              />
+            </SettingRow>
+
+            <SettingRow
+              setting-id="ai.agents.env"
+              :label="t('settingsV2.ai.agents.env')"
+              :description="t('settingsV2.ai.agents.envHint')"
+              vertical
+            >
+              <textarea
+                v-model="agent.envText"
+                class="ag-input ag-textarea"
+                rows="3"
+                spellcheck="false"
+                placeholder="KEY=VALUE"
+              />
+            </SettingRow>
+          </template>
 
           <SettingRow
             setting-id="ai.agents.description"
@@ -187,6 +258,7 @@
           </SettingRow>
 
           <SettingRow
+            v-if="!isBuiltin(agent)"
             setting-id="ai.agents.remove"
             :label="t('settingsV2.ai.agents.remove')"
             :description="t('settingsV2.ai.agents.removeHint')"
@@ -194,11 +266,11 @@
           >
             <button
               class="ag-btn ag-btn-sm"
-              :class="pendingRemoveId === agent.id ? 'ag-btn-danger-solid' : 'ag-btn-danger'"
+              :class="pendingRemoveId === agent.draftKey ? 'ag-btn-danger-solid' : 'ag-btn-danger'"
               type="button"
               @click="removeAgent(agent)"
             >
-              {{ pendingRemoveId === agent.id ? t('settingsV2.ai.agents.removeConfirm') : t('common.remove') }}
+              {{ pendingRemoveId === agent.draftKey ? t('settingsV2.ai.agents.removeConfirm') : t('common.remove') }}
             </button>
           </SettingRow>
         </SettingAccordionItem>
@@ -342,7 +414,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { AcpAgentConfig, AcpAgentStatus, AcpAutoApprove, AcpRegistryAgent } from '@shared/acp'
+import type {
+  AcpAgentConfig,
+  AcpAgentStatus,
+  AcpAutoApprove,
+  AcpRegistryAgent,
+  AgentProbeResult
+} from '@shared/acp'
 import { agentStatusColorVars, agentStatusTone } from '@shared/statusColors'
 import { useUIStore } from '../../../stores/ui'
 import { useAcpStore } from '../../../stores/acp'
@@ -355,8 +433,10 @@ import SettingStatusPill from '../ui/SettingStatusPill.vue'
 import SettingDirtyBar from '../ui/SettingDirtyBar.vue'
 import SettingAccordionItem from '../ui/SettingAccordionItem.vue'
 
-/** 草稿行：持久化配置 + textarea 友好的文本形态。 */
+/** 草稿行：持久化配置 + textarea 友好的文本形态 + 稳定列表 key。 */
 interface AgentDraft extends AcpAgentConfig {
+  draftKey: string
+  isNew?: boolean
   argsText: string
   envText: string
 }
@@ -381,17 +461,18 @@ const breadcrumbs = computed(() => [
 
 const saving = ref(false)
 const saved = ref(false)
+const savedHintText = ref('')
 const errorMsg = ref('')
 const refreshing = ref(false)
+const restoring = ref(false)
 const activeId = ref('')
 /**
- * 就地展开的 agent id：`null` = 还没初始化，`''` = 用户主动全部收起。
- *
- * 单列 + accordion 后右侧详情面板不存在了，点哪一条就在它正下方展开编辑区，
- * 同一时刻只展开一个；`activeId` 仍是「当前活跃条目」的唯一真源。
+ * 就地展开的 agent draftKey：`null` = 还没初始化，`''` = 用户主动全部收起。
  */
 const expandedId = ref<string | null>(null)
 const pendingRemoveId = ref<string | null>(null)
+const probingKey = ref<string | null>(null)
+const probeResults = ref<Record<string, AgentProbeResult>>({})
 
 const showRegistry = ref(false)
 const registryQuery = ref('')
@@ -401,13 +482,21 @@ const registryError = ref('')
 
 let savedTimer: ReturnType<typeof setTimeout> | null = null
 let removeTimer: ReturnType<typeof setTimeout> | null = null
+let draftSeq = 0
 /**
  * 上一次 seed / 保存时的 agents 签名，用于判断草稿有没有本地改动。
- *
- * 必须是 `ref`：`dirty` 是 computed，若基准是非响应式变量，computed 会把旧的
- * `true` 缓存住（「勾选即保存」这类即时生效动作之后就再也算不回 false）。
  */
 const seedSignature = ref('')
+
+const VALID_ID_RE = /^[a-z0-9][a-z0-9_-]*$/
+
+function isBuiltin(agent: { id: string; builtin?: boolean }): boolean {
+  return agent.builtin === true || agent.id === 'mir-harness'
+}
+
+function goToModels(): void {
+  uiStore.setSettingsRoute('ai.models')
+}
 
 /* ------------------------------- 转换层 -------------------------------- */
 
@@ -434,6 +523,8 @@ function envFromText(text: string): Record<string, string> | undefined {
 function toDraft(agents: AcpAgentConfig[]): AgentDraft[] {
   return agents.map((agent) => ({
     ...agent,
+    draftKey: agent.id,
+    isNew: false,
     args: [...(agent.args ?? [])],
     env: { ...(agent.env ?? {}) },
     argsText: (agent.args ?? []).join('\n'),
@@ -444,13 +535,17 @@ function toDraft(agents: AcpAgentConfig[]): AgentDraft[] {
 }
 
 function normalizeAgent(agent: AgentDraft): AcpAgentConfig {
-  const command = agent.command.trim() || 'npx'
+  const id = agent.id.trim()
+  const command = agent.command.trim()
   const description = agent.description?.trim()
   const config: AcpAgentConfig = {
-    id: agent.id,
-    name: agent.name.trim() || command || agent.id,
+    id,
+    name: agent.name.trim() || command || id,
     command,
     enabled: agent.enabled !== false
+  }
+  if (isBuiltin(agent)) {
+    config.builtin = true
   }
   const args = argsFromText(agent.argsText)
   if (args.length > 0) config.args = args
@@ -462,6 +557,25 @@ function normalizeAgent(agent: AgentDraft): AcpAgentConfig {
 
 function toConfig(agents: AgentDraft[]): AcpAgentConfig[] {
   return agents.map(normalizeAgent)
+}
+
+function validateAgents(agents: AgentDraft[]): string | null {
+  const seen = new Set<string>()
+  for (const agent of agents) {
+    const id = agent.id.trim()
+    const label = agent.name.trim() || id || 'agent'
+    if (!id || !VALID_ID_RE.test(id)) {
+      return t('settingsV2.ai.agents.idInvalidError', { name: label })
+    }
+    if (seen.has(id)) {
+      return t('settingsV2.ai.agents.idDuplicateError', { id })
+    }
+    seen.add(id)
+    if (!isBuiltin(agent) && !agent.command.trim()) {
+      return t('settingsV2.ai.agents.commandRequiredError', { name: label })
+    }
+  }
+  return null
 }
 
 function agentSignature(agents: AcpAgentConfig[]): string {
@@ -565,14 +679,14 @@ const draft = ref<{ agents: AgentDraft[] }>({ agents: [] })
 function seed(): void {
   draft.value = { agents: toDraft(acpStore.config.agents) }
   seedSignature.value = agentSignature(toConfig(draft.value.agents))
-  if (!draft.value.agents.some((agent) => agent.id === activeId.value)) {
-    activeId.value = draft.value.agents[0]?.id ?? ''
+  if (!draft.value.agents.some((agent) => agent.draftKey === activeId.value)) {
+    activeId.value = draft.value.agents[0]?.draftKey ?? ''
   }
   // 首次初始化时默认展开当前项；展开项被删掉时回落到当前项；用户主动收起（''）不覆盖。
   const expanded = expandedId.value
   if (
     expanded === null ||
-    (expanded !== '' && !draft.value.agents.some((agent) => agent.id === expanded))
+    (expanded !== '' && !draft.value.agents.some((agent) => agent.draftKey === expanded))
   ) {
     expandedId.value = activeId.value
   }
@@ -580,12 +694,12 @@ function seed(): void {
 
 /** 点条目：展开并设为当前项；再点一次收起（同一时刻只展开一个）。 */
 function toggleAgentRow(agent: AgentDraft): void {
-  if (expandedId.value === agent.id) {
+  if (expandedId.value === agent.draftKey) {
     expandedId.value = ''
     return
   }
-  expandedId.value = agent.id
-  activeId.value = agent.id
+  expandedId.value = agent.draftKey
+  activeId.value = agent.draftKey
   pendingRemoveId.value = null
 }
 
@@ -602,7 +716,8 @@ function errorText(e: unknown): string {
   return typeof e === 'string' ? e : String(e)
 }
 
-function flashSaved(): void {
+function flashSaved(message?: string): void {
+  savedHintText.value = message ?? t('settingsV2.ai.agents.savedHint')
   saved.value = true
   if (savedTimer) clearTimeout(savedTimer)
   savedTimer = setTimeout(() => {
@@ -630,9 +745,6 @@ async function persist(patch: Partial<{ agents: AcpAgentConfig[] }>, flash: bool
   errorMsg.value = ''
   try {
     await acpStore.saveConfig(patch)
-    // 落盘成功后**统一**同步脏检测基准（旧实现 checkbox @change="saveAgents" 走的也是
-    // 「保存 + 刷基准 + 闪已保存」这条完整路径）。漏掉这一步，`toggleAgent` 这类
-    // 即时生效动作会留下常驻的「有未保存的更改」误报。
     if (patch.agents) seedSignature.value = agentSignature(acpStore.config.agents)
     if (flash) flashSaved()
   } catch (e) {
@@ -643,17 +755,30 @@ async function persist(patch: Partial<{ agents: AcpAgentConfig[] }>, flash: bool
 }
 
 async function saveAgents(): Promise<void> {
+  const validationError = validateAgents(draft.value.agents)
+  if (validationError) {
+    errorMsg.value = validationError
+    return
+  }
   await persist({ agents: toConfig(draft.value.agents) }, true)
+  if (!errorMsg.value) {
+    // 同步 isNew 标记与 draftKey
+    seed()
+  }
 }
 
 function discard(): void {
+  errorMsg.value = ''
   seed()
 }
 
 /* ------------------------------- agent CRUD ----------------------------- */
 
 function uniqueAgentId(base: string): string {
-  const used = new Set(draft.value.agents.map((agent) => agent.id))
+  const used = new Set([
+    ...draft.value.agents.map((agent) => agent.id),
+    ...acpStore.config.agents.map((agent) => agent.id)
+  ])
   let id = base
   let suffix = 2
   while (used.has(id)) {
@@ -671,33 +796,77 @@ function slugify(value: string): string {
   return slug || 'agent'
 }
 
+function nextCustomAgentId(): string {
+  const used = new Set([
+    ...draft.value.agents.map((agent) => agent.id),
+    ...acpStore.config.agents.map((agent) => agent.id)
+  ])
+  let n = 1
+  while (used.has(`custom-agent-${n}`)) {
+    n += 1
+  }
+  return `custom-agent-${n}`
+}
+
 function addAgent(): void {
-  const id = uniqueAgentId(crypto.randomUUID())
+  const id = nextCustomAgentId()
+  const draftKey = `draft-${++draftSeq}`
   draft.value.agents.push({
+    draftKey,
+    isNew: true,
     id,
     name: '',
-    command: 'npx',
+    command: '',
     args: [],
     argsText: '',
     envText: '',
     enabled: true
   })
-  activeId.value = id
-  expandedId.value = id
+  activeId.value = draftKey
+  expandedId.value = draftKey
   pendingRemoveId.value = null
 }
 
-function toggleAgent(agent: AgentDraft | undefined, value: boolean): void {
+/**
+ * 解耦「立即操作」与「表单草稿」：
+ * 切换启用开关时，仅对持久化配置中对应 id 的项做 enabled patch，
+ * 不提交其他条目的未保存草稿。
+ */
+async function toggleAgent(agent: AgentDraft | undefined, value: boolean): Promise<void> {
   if (!agent) return
+  const hadDirtyBefore = dirty.value
   agent.enabled = value
-  // 启停是即时生效的语义：旧实现 checkbox 的 @change 直接调 saveAgents，
-  // 因此这里同样走「落盘 + 刷基准 + 闪已保存」的完整路径。
-  void persist({ agents: toConfig(draft.value.agents) }, true)
+  const persisted = acpStore.config.agents
+  const existsInPersisted = persisted.some((a) => a.id === agent.id && !agent.isNew)
+  if (!existsInPersisted) {
+    // 尚未保存的新建草稿：仅更新草稿态，不触发静默落盘
+    return
+  }
+  const patchedAgents = persisted.map((a) => (a.id === agent.id ? { ...a, enabled: value } : a))
+  saving.value = true
+  errorMsg.value = ''
+  try {
+    await acpStore.saveConfig({ agents: patchedAgents })
+    if (!hadDirtyBefore) {
+      seedSignature.value = agentSignature(acpStore.config.agents)
+    }
+    flashSaved()
+  } catch (e) {
+    errorMsg.value = errorText(e)
+  } finally {
+    saving.value = false
+  }
 }
 
-function removeAgent(agent: AgentDraft): void {
-  if (pendingRemoveId.value !== agent.id) {
-    pendingRemoveId.value = agent.id
+/**
+ * 解耦「立即操作」与「表单草稿」：
+ * 删除条目时，若是未保存的新草稿直接从草稿移除；
+ * 若已落盘，仅从持久化配置中删除该目标项，不顺带提交其他条目的未保存草稿。
+ */
+async function removeAgent(agent: AgentDraft): Promise<void> {
+  if (isBuiltin(agent)) return
+  if (pendingRemoveId.value !== agent.draftKey) {
+    pendingRemoveId.value = agent.draftKey
     if (removeTimer) clearTimeout(removeTimer)
     removeTimer = setTimeout(() => {
       pendingRemoveId.value = null
@@ -709,12 +878,84 @@ function removeAgent(agent: AgentDraft): void {
     clearTimeout(removeTimer)
     removeTimer = null
   }
-  const index = draft.value.agents.findIndex((item) => item.id === agent.id)
-  draft.value.agents = draft.value.agents.filter((item) => item.id !== agent.id)
+  const hadDirtyBefore = dirty.value
+  const index = draft.value.agents.findIndex((item) => item.draftKey === agent.draftKey)
+  draft.value.agents = draft.value.agents.filter((item) => item.draftKey !== agent.draftKey)
   const next = draft.value.agents[Math.min(Math.max(index, 0), Math.max(0, draft.value.agents.length - 1))]
-  activeId.value = next?.id ?? ''
+  activeId.value = next?.draftKey ?? ''
   expandedId.value = activeId.value
-  void saveAgents()
+
+  if (agent.isNew) {
+    return
+  }
+
+  const persisted = acpStore.config.agents
+  const filteredPersisted = persisted.filter((item) => item.id !== agent.id)
+  if (filteredPersisted.length === persisted.length) {
+    return
+  }
+
+  saving.value = true
+  errorMsg.value = ''
+  try {
+    await acpStore.saveConfig({ agents: filteredPersisted })
+    if (!hadDirtyBefore) {
+      seedSignature.value = agentSignature(acpStore.config.agents)
+    }
+    flashSaved()
+  } catch (e) {
+    errorMsg.value = errorText(e)
+  } finally {
+    saving.value = false
+  }
+}
+
+async function probeAgent(agent: AgentDraft): Promise<void> {
+  const command = agent.command.trim()
+  if (!command) {
+    probeResults.value = {
+      ...probeResults.value,
+      [agent.draftKey]: { ok: false, message: t('settingsV2.ai.agents.commandEmpty') }
+    }
+    return
+  }
+  probingKey.value = agent.draftKey
+  try {
+    const res = await window.electronAPI.acpProbeAgent({
+      command,
+      args: argsFromText(agent.argsText),
+      env: envFromText(agent.envText)
+    })
+    probeResults.value = { ...probeResults.value, [agent.draftKey]: res }
+  } catch (e) {
+    probeResults.value = {
+      ...probeResults.value,
+      [agent.draftKey]: { ok: false, message: errorText(e) }
+    }
+  } finally {
+    if (probingKey.value === agent.draftKey) probingKey.value = null
+  }
+}
+
+async function restoreDefaults(): Promise<void> {
+  restoring.value = true
+  errorMsg.value = ''
+  try {
+    const beforeIds = new Set(draft.value.agents.map((a) => a.id))
+    await acpStore.restoreDefaultAgents()
+    const restored = acpStore.config.agents.filter((a) => !beforeIds.has(a.id))
+    if (restored.length > 0) {
+      draft.value.agents.push(...toDraft(restored))
+    }
+    if (!dirty.value) {
+      seedSignature.value = agentSignature(acpStore.config.agents)
+    }
+    flashSaved(t('settingsV2.ai.agents.restoredHint'))
+  } catch (e) {
+    errorMsg.value = errorText(e)
+  } finally {
+    restoring.value = false
+  }
 }
 
 /* ------------------------------- registry ------------------------------- */
@@ -768,7 +1009,10 @@ function addFromRegistry(agent: AcpRegistryAgent): void {
   if (agent.unavailableReason || isRegistryAgentAdded(agent)) return
   const { command, args } = registryCommand(agent)
   const id = uniqueAgentId(slugify(agent.id || agent.name))
+  const draftKey = `draft-${++draftSeq}`
   draft.value.agents.push({
+    draftKey,
+    isNew: true,
     id,
     name: agent.name,
     command,
@@ -779,8 +1023,8 @@ function addFromRegistry(agent: AcpRegistryAgent): void {
     envText: '',
     enabled: true
   })
-  activeId.value = id
-  expandedId.value = id
+  activeId.value = draftKey
+  expandedId.value = draftKey
 }
 
 /* ------------------------- 深链高亮（搜索面板跳转） ---------------------- */
@@ -788,8 +1032,10 @@ function addFromRegistry(agent: AcpRegistryAgent): void {
 /** 只存在于展开区里的锚点：命中时先展开当前条目。 */
 const BODY_ANCHORS = new Set([
   'ai.agents.runtime',
+  'ai.agents.id',
   'ai.agents.name',
   'ai.agents.enabled',
+  'ai.agents.builtinCore',
   'ai.agents.command',
   'ai.agents.args',
   'ai.agents.env',
@@ -802,7 +1048,7 @@ watch(
   () => uiStore.settingsHighlightId,
   (id) => {
     if (!id || !BODY_ANCHORS.has(id)) return
-    if (!expandedId.value) expandedId.value = activeId.value || (draft.value.agents[0]?.id ?? '')
+    if (!expandedId.value) expandedId.value = activeId.value || (draft.value.agents[0]?.draftKey ?? '')
   },
   { flush: 'sync', immediate: true }
 )
@@ -943,6 +1189,13 @@ onBeforeUnmount(() => {
   flex: 1;
 }
 
+.ag-list-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
 .ag-list-title {
   font-size: var(--text-sm);
   font-weight: 500;
@@ -950,6 +1203,38 @@ onBeforeUnmount(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.ag-badge-builtin {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: var(--text-3xs);
+  font-weight: 600;
+}
+
+.ag-cmd-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ag-probe-result {
+  margin-top: 6px;
+  font-size: var(--text-xs);
+  font-family: var(--font-mono);
+  word-break: break-all;
+}
+
+.ag-probe-result--ok {
+  color: var(--text-success);
+}
+
+.ag-probe-result--fail {
+  color: var(--text-danger);
 }
 
 .ag-list-sub {

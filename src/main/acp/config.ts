@@ -5,8 +5,10 @@
  * 只有首次运行 / 老版本数据缺字段时才播种 DEFAULT_ACP_AGENTS。
  */
 import { getStore } from '../store'
-import { DEFAULT_ACP_CONFIG } from '../../shared/acp'
+import { DEFAULT_ACP_AGENTS, DEFAULT_ACP_CONFIG } from '../../shared/acp'
 import type { AcpAgentConfig, AcpAutoApprove, AcpConfig, AcpMcpServerConfig } from '../../shared/acp'
+
+const BUILTIN_MIR_HARNESS_ID = 'mir-harness'
 
 const STORE_KEY = 'acp'
 const SCHEMA_VERSION_KEY = 'acpSchemaVersion'
@@ -90,6 +92,13 @@ function normalizeAgent(raw: unknown): AcpAgentConfig | null {
   const description = asString(raw.description)
   if (description) agent.description = description
 
+  const builtin = asBoolean(raw.builtin)
+  if (id === BUILTIN_MIR_HARNESS_ID) {
+    agent.builtin = true
+  } else if (builtin === true) {
+    agent.builtin = true
+  }
+
   return agent
 }
 
@@ -166,6 +175,39 @@ function persistConfig(config: AcpConfig): void {
   getStore().set(SCHEMA_VERSION_KEY, ACP_CONFIG_VERSION)
 }
 
+function getDefaultMirHarness(): AcpAgentConfig {
+  const def = DEFAULT_ACP_AGENTS.find((a) => a.id === BUILTIN_MIR_HARNESS_ID) ?? DEFAULT_ACP_AGENTS[0]
+  return {
+    ...def,
+    args: def.args ? [...def.args] : undefined,
+    env: def.env ? { ...def.env } : undefined,
+    enabled: def.enabled ?? true,
+    builtin: true
+  }
+}
+
+/**
+ * 保护系统核心内置智能体 `mir-harness`：
+ * - 若缺失则从 `DEFAULT_ACP_AGENTS` 补回至列表首位；
+ * - 锁定 `command`、`args`、`env` 与 `builtin: true` 为标准配置，不允许篡改；
+ * - 保留用户修改的 `name`、`description` 与 `enabled` 状态。
+ */
+function ensureBuiltinMirHarness(agents: AcpAgentConfig[]): AcpAgentConfig[] {
+  const standard = getDefaultMirHarness()
+  const existing = agents.find((a) => a.id === BUILTIN_MIR_HARNESS_ID)
+  if (!existing) {
+    return [standard, ...agents]
+  }
+  const locked: AcpAgentConfig = {
+    ...standard,
+    name: existing.name || standard.name,
+    description: existing.description ?? standard.description,
+    enabled: existing.enabled !== false,
+    builtin: true
+  }
+  return agents.map((a) => (a.id === BUILTIN_MIR_HARNESS_ID ? locked : a))
+}
+
 function seedAgents(): AcpAgentConfig[] {
   // 走一遍归一化，保证内置项也带上 enabled=true 等默认值
   return normalizeAgents(DEFAULT_ACP_CONFIG.agents) ?? []
@@ -213,7 +255,17 @@ export function getAcpConfig(): AcpConfig {
   const version = asNumber(getStore().get(SCHEMA_VERSION_KEY)) ?? 1
   if (version < ACP_CONFIG_VERSION) {
     if (agents) config.agents = migrateAgents(agents, version)
+    config.agents = ensureBuiltinMirHarness(config.agents)
     persistConfig(config)
+  } else {
+    // 兼容历史配置文件：若缺失 mir-harness，自动补回至首位；并锁定核心字段
+    const ensured = ensureBuiltinMirHarness(config.agents)
+    if (ensured.length !== config.agents.length) {
+      config.agents = ensured
+      persistConfig(config)
+    } else {
+      config.agents = ensured
+    }
   }
 
   return config
@@ -225,8 +277,9 @@ export function setAcpConfig(patch: Partial<AcpConfig>): AcpConfig {
   const next: AcpConfig = { ...current }
 
   if (patch.agents !== undefined) {
-    // 用户提交的列表即最终列表：不合并内置项，也允许删到 0 个
-    next.agents = normalizeAgents(patch.agents) ?? []
+    // 兜底拦截：确保 mir-harness 不会被删除/清空，且核心启动字段锁定为标准配置
+    const normalized = normalizeAgents(patch.agents) ?? []
+    next.agents = ensureBuiltinMirHarness(normalized)
   }
   if (patch.autoApprovePermissions !== undefined) {
     next.autoApprovePermissions = normalizeAutoApprove(
@@ -267,4 +320,15 @@ export function getAgentConfig(agentId: string): AcpAgentConfig | undefined {
 /** 启用的 Agent 列表 */
 export function getEnabledAgents(): AcpAgentConfig[] {
   return getAcpConfig().agents.filter((agent) => agent.enabled !== false)
+}
+
+/**
+ * 恢复预置智能体（补回被删除的 DEFAULT_ACP_AGENTS 条目，不覆盖用户自定义项与已有项）。
+ */
+export function restoreDefaultAgents(): AcpConfig {
+  const current = getAcpConfig()
+  const existingIds = new Set(current.agents.map((a) => a.id))
+  const missing = seedAgents().filter((a) => !existingIds.has(a.id))
+  if (missing.length === 0) return current
+  return setAcpConfig({ agents: [...current.agents, ...missing] })
 }

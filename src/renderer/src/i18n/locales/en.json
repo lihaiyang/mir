@@ -1514,7 +1514,25 @@
           "closed": "Closed"
         },
         "unsaved": "Unsaved agent changes",
-        "summaryDisabled": "Disabled"
+        "summaryDisabled": "Disabled",
+        "builtinBadge": "Built-in",
+        "builtinSummarySub": "System core built-in agent",
+        "builtinCoreNotice": "Core runtime",
+        "builtinCoreHint": "Managed internally by MIR; launch parameters are locked.",
+        "configureModels": "Configure models & API",
+        "id": "Agent ID",
+        "idHint": "Unique identifier using lowercase letters, digits, hyphens (-), or underscores (_).",
+        "idReadonlyHint": "Saved agent IDs are read-only to preserve existing session bindings.",
+        "idPlaceholder": "e.g. custom-agent-1",
+        "idInvalidError": "Invalid ID for agent \"{name}\": use lowercase letters, digits, hyphens, or underscores.",
+        "idDuplicateError": "Duplicate agent ID \"{id}\". Please choose a unique ID.",
+        "commandRequiredError": "Command cannot be empty for agent \"{name}\".",
+        "testCommand": "Test command",
+        "testingCommand": "Testing…",
+        "probeOk": "Available: {path}",
+        "probeFail": "Unavailable: {message}",
+        "restoreDefaults": "Restore defaults",
+        "restoredHint": "Default agents restored."
       }
     },
       "groups": {

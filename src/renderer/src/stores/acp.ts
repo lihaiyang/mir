@@ -1522,6 +1522,11 @@ export const useAcpStore = defineStore('acp', () => {
     await refreshAgents()
   }
 
+  async function restoreDefaultAgents(): Promise<void> {
+    config.value = await window.electronAPI.acpRestoreDefaultAgents()
+    await refreshAgents()
+  }
+
   async function refreshAgents(): Promise<void> {
     agents.value = await window.electronAPI.acpGetAgents()
   }
@@ -2135,6 +2140,7 @@ export const useAcpStore = defineStore('acp', () => {
     // data
     refreshConfig,
     saveConfig,
+    restoreDefaultAgents,
     refreshAgents,
     refreshHistory,
     refreshAgentMonitor,
