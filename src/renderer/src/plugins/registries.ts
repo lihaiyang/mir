@@ -25,6 +25,8 @@ export interface GlobalViewRegistration {
   badge?: string | (() => string)
   /** 可选徽标样式类型（默认 'default'） */
   badgeType?: 'default' | 'danger' | 'accent' | (() => 'default' | 'danger' | 'accent')
+  /** 可选 Dock 未读数（显式声明时优先级高于 badge 自动解析） */
+  dockBadge?: number | (() => number)
   /** 在左栏全局入口区中的排序权重（越小越靠前，默认 100） */
   order?: number
   /** 右侧快捷齿轮/设置按钮回调（可选） */
