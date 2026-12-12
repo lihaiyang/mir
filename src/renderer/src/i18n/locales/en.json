@@ -188,6 +188,11 @@
         "name": "Porcelain",
         "alt": "瓷白",
         "desc": "Pure white canvas and editor well, near-white grey steps layered by hairline borders, 15:1 body text with an indigo accent"
+      },
+      "editorialIvory": {
+        "name": "Editorial Ivory",
+        "alt": "编辑部象牙",
+        "desc": "Warm ivory paper canvas with stone sidebar, crisp white cards, deep ink text and deep teal accent, paired with a warm-ink dark mode"
       }
     },
     "uiFontSize": "UI Font Size",

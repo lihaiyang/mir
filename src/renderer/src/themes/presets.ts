@@ -19,6 +19,7 @@ export type ThemeFamilyId =
   | 'pine'
   | 'verdigris'
   | 'porcelain'
+  | 'editorial-ivory'
 
 /** Preset ids that older builds persisted in mir-state.json. */
 export type LegacyThemePresetId =
@@ -623,6 +624,46 @@ export const THEME_FAMILIES: ThemeFamily[] = [
         warning: '#77580f',
         danger: '#b4342a',
         violet: '#7a3cbf',
+      }),
+    }
+  },
+  {
+    id: 'editorial-ivory',
+    nameKey: 'settings.themes.editorialIvory.name',
+    altKey: 'settings.themes.editorialIvory.alt',
+    descKey: 'settings.themes.editorialIvory.desc',
+    variants: {
+      dark: variant('dark', {
+        bgPrimary: '#181715',
+        bgSecondary: '#1f1d1a',
+        bgSunken: '#141311',
+        bgHover: '#2c2924',
+        border: 'rgba(237, 234, 228, 0.09)',
+        textPrimary: '#edeae4',
+        textSecondary: '#b2aca2',
+        textFaint: '#8f897f',
+        accent: '#14b8a6',
+        accentText: '#2dd4bf',
+        success: '#4ade80',
+        warning: '#eab308',
+        danger: '#f87171',
+        violet: '#c084fc',
+      }),
+      light: variant('light', {
+        bgPrimary: '#faf9f6',
+        bgSecondary: '#f2f0eb',
+        bgSunken: '#ffffff',
+        bgHover: '#f0efec',
+        border: 'rgba(28, 25, 23, 0.09)',
+        textPrimary: '#1c1917',
+        textSecondary: '#57534e',
+        textFaint: '#78716c',
+        accent: '#0f766e',
+        accentText: '#0d5c56',
+        success: '#15803d',
+        warning: '#a16207',
+        danger: '#b91c1c',
+        violet: '#7e22ce',
       }),
     }
   },
