@@ -31,7 +31,7 @@ import { shutdownAcp } from './acp'
 import { warmupShellPath } from '../shared/commandPath'
 import { initScheduler, shutdownAssistantBridge, stopScheduler } from './assistant'
 import { shutdownRemote } from './remote'
-import { initUpdater, checkForUpdateNow, setUpdaterStateListener, performPendingUpdate, hasPendingUpdate, openReleasesPage, UpdaterEvent } from './updater'
+import { initUpdater, checkForUpdateNow, setUpdaterStateListener, performPendingUpdate, hasPendingUpdate, applyUpdate, openReleasesPage, UpdaterEvent } from './updater'
 import { registerPluginProtocol, initMainPlugins, PLUGIN_SCHEME } from './plugins'
 import { registerDocPreviewProtocol, clearDocRootTokens, DOC_PREVIEW_SCHEME } from './docPreview'
 import {
@@ -297,6 +297,18 @@ function buildAppMenu(): void {
         { role: 'hideOthers' },
         { role: 'unhide' },
         { type: 'separator' },
+        {
+          id: 'restart-app',
+          label: '重启',
+          click: () => {
+            if (hasPendingUpdate()) {
+              applyUpdate()
+            } else {
+              app.relaunch()
+              app.quit()
+            }
+          }
+        },
         { role: 'quit' }
       ]
     },
