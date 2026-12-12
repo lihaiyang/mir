@@ -947,18 +947,18 @@ function formatFullTime(ts: number): string {
 }
 
 .td-card--warn {
-  border-color: color-mix(in srgb, var(--text-warning) 40%, transparent);
-  background: var(--warning-soft);
+  border-color: color-mix(in srgb, var(--text-warning) 32%, transparent);
+  background: color-mix(in srgb, var(--warning-soft) 45%, var(--bg-elevated));
 }
 
 .td-card--danger {
-  border-color: color-mix(in srgb, var(--text-danger) 40%, transparent);
-  background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--text-danger) 32%, transparent);
+  background: color-mix(in srgb, var(--danger-soft) 45%, var(--bg-elevated));
 }
 
 .td-card--done {
-  border-color: color-mix(in srgb, var(--text-success) 35%, transparent);
-  background: var(--success-soft);
+  border-color: color-mix(in srgb, var(--text-success) 28%, transparent);
+  background: color-mix(in srgb, var(--success-soft) 45%, var(--bg-elevated));
 }
 
 .td-card-head {
@@ -1040,7 +1040,7 @@ function formatFullTime(ts: number): string {
 .td-waiver-box {
   padding: 7px 9px;
   border-radius: var(--radius-sm);
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--bg-tertiary);
   border: 1px solid var(--border-subtle);
   font-size: 12px;
   color: var(--text-secondary);
@@ -1345,8 +1345,8 @@ function formatFullTime(ts: number): string {
 }
 
 .td-branch-card.is-blocked {
-  border-color: color-mix(in srgb, var(--text-warning) 50%, transparent);
-  background: color-mix(in srgb, var(--warning-soft) 55%, var(--bg-primary));
+  border-color: color-mix(in srgb, var(--text-warning) 38%, transparent);
+  background: color-mix(in srgb, var(--warning-soft) 40%, var(--bg-elevated));
 }
 
 .td-branch-card.is-done {
