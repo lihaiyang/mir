@@ -21,21 +21,32 @@
       </SettingRow>
 
       <SettingRow :label="t('settingsV2.system.hotUpdateTitle')" :description="t('settingsV2.system.hotUpdateDesc')">
-        <div class="sy-hot">
-          <SettingStatusPill :status="hotStatus" :label="hotStatusLabel" size="sm" />
-          <button type="button" class="sy-btn" :disabled="checking" @click="checkNow">
-            <Icon name="refresh" :size="13" />
-            <span>{{ checking ? t('settingsV2.system.checking') : t('updater.checkNow') }}</span>
-          </button>
-          <button
-            v-if="updaterInfo?.hasPendingUpdate"
-            type="button"
-            class="sy-btn sy-btn-primary"
-            @click="applyUpdate"
+        <div class="sy-hot-col">
+          <div class="sy-hot">
+            <SettingStatusPill :status="hotStatus" :label="hotStatusLabel" size="sm" />
+            <button type="button" class="sy-btn" :disabled="checking || updateInProgress" @click="checkNow">
+              <Icon name="refresh" :size="13" />
+              <span>{{ checking ? t('settingsV2.system.checking') : t('updater.checkNow') }}</span>
+            </button>
+            <button
+              v-if="updaterInfo?.hasPendingUpdate || updateFeedback?.status === 'ready'"
+              type="button"
+              class="sy-btn sy-btn-primary"
+              @click="applyUpdate"
+            >
+              <Icon name="download" :size="13" />
+              <span>{{ t('settingsV2.system.installUpdate') }}</span>
+            </button>
+          </div>
+          <div
+            v-if="updateFeedbackText"
+            class="sy-update-feedback"
+            :class="`is-${updateFeedbackTone}`"
+            :title="updateFeedbackTitle"
           >
-            <Icon name="download" :size="13" />
-            <span>{{ t('settingsV2.system.installUpdate') }}</span>
-          </button>
+            <Icon :name="updateFeedbackIcon" :size="12" />
+            <span>{{ updateFeedbackText }}</span>
+          </div>
         </div>
       </SettingRow>
 
@@ -131,7 +142,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useSettingsStore, type Settings } from '../../../stores/settings'
 import SettingPage from '../ui/SettingPage.vue'
@@ -159,8 +170,11 @@ const confirmingId = ref<string | null>(null)
 const fileInputEl = ref<HTMLInputElement | null>(null)
 
 type UpdaterInfo = Awaited<ReturnType<typeof window.electronAPI.getUpdaterInfo>>
+type UpdaterEventPayload = Parameters<Parameters<typeof window.electronAPI.onUpdaterEvent>[0]>[0]
 const updaterInfo = ref<UpdaterInfo | null>(null)
 const hotRuntime = ref<import('@shared/hotUpdate').HotRuntimeInfo | null>(null)
+const updateFeedback = ref<UpdaterEventPayload | null>(null)
+let offUpdaterEvent: (() => void) | null = null
 
 /* ── Backup / restore ─────────────────────────────────────────────────── */
 
@@ -397,22 +411,117 @@ async function runReset(domain: ResetDomain) {
 
 /* ── Updater ──────────────────────────────────────────────────────────── */
 
+const updateInProgress = computed(() => {
+  const s = updateFeedback.value?.status
+  return s === 'checking' || s === 'available' || s === 'downloading' || s === 'extracting'
+})
+
 const hotStatus = computed<StatusPillKind>(() => {
-  if (updaterInfo.value?.hasPendingUpdate) return 'warning'
+  if (updaterInfo.value?.hasPendingUpdate || updateFeedback.value?.status === 'ready') return 'warning'
+  if (updateFeedback.value?.status === 'checking' || updateFeedback.value?.status === 'downloading' || updateFeedback.value?.status === 'extracting') {
+    return 'connecting'
+  }
+  if (updateFeedback.value?.status === 'error') return 'error'
   if (hotRuntime.value?.isHotUpdated) return 'online'
   return 'idle'
 })
 
 const hotStatusLabel = computed(() => {
-  if (updaterInfo.value?.hasPendingUpdate) {
+  if (updaterInfo.value?.hasPendingUpdate || updateFeedback.value?.status === 'ready') {
     return t('settingsV2.system.updateReady', {
-      version: updaterInfo.value.downloadedVersion || updaterInfo.value.version || ''
+      version:
+        updateFeedback.value?.version ||
+        updaterInfo.value?.downloadedVersion ||
+        updaterInfo.value?.version ||
+        ''
     })
+  }
+  if (updateFeedback.value?.status === 'checking') {
+    return t('settingsV2.system.checking')
+  }
+  if (updateFeedback.value?.status === 'downloading' || updateFeedback.value?.status === 'extracting') {
+    const pct = typeof updateFeedback.value.progress === 'number' ? Math.round(updateFeedback.value.progress) : null
+    return pct !== null
+      ? t('updater.pillDownloading', { progress: pct })
+      : t('settingsV2.system.updateDownloading')
+  }
+  if (updateFeedback.value?.status === 'error') {
+    return t('updater.pillError')
   }
   if (hotRuntime.value?.isHotUpdated) {
     return t('updater.hotActiveTag', { shellVersion: hotRuntime.value.shellVersion })
   }
   return t('settingsV2.system.upToDate')
+})
+
+function compactUpdaterError(raw?: string): string {
+  const cleaned = (raw ?? '').replace(/\s+/g, ' ').trim()
+  if (!cleaned) return t('updater.pillError')
+  return cleaned.length > 90 ? `${cleaned.slice(0, 89)}…` : cleaned
+}
+
+const updateFeedbackText = computed(() => {
+  const ev = updateFeedback.value
+  if (!ev || ev.status === 'idle') return ''
+  switch (ev.status) {
+    case 'checking':
+      return t('settingsV2.system.updateStatusChecking')
+    case 'not-available':
+      return t('settingsV2.system.updateStatusUpToDate')
+    case 'available':
+      return t('settingsV2.system.updateStatusAvailable', { version: ev.version || '' })
+    case 'downloading':
+    case 'extracting': {
+      const pct = typeof ev.progress === 'number' ? Math.round(ev.progress) : null
+      return pct !== null
+        ? t('settingsV2.system.updateStatusDownloadingPct', { version: ev.version || '', progress: pct })
+        : t('settingsV2.system.updateStatusDownloading', { version: ev.version || '' })
+    }
+    case 'ready':
+      return t('settingsV2.system.updateStatusReady', { version: ev.version || updaterInfo.value?.downloadedVersion || '' })
+    case 'error':
+      return t('updater.checkError', { message: compactUpdaterError(ev.message) })
+    default:
+      return ''
+  }
+})
+
+const updateFeedbackTitle = computed(() => {
+  const ev = updateFeedback.value
+  if (ev?.status === 'error' && ev.message) return ev.message
+  return updateFeedbackText.value
+})
+
+const updateFeedbackTone = computed<'info' | 'success' | 'warning' | 'error'>(() => {
+  switch (updateFeedback.value?.status) {
+    case 'not-available':
+      return 'success'
+    case 'error':
+      return 'error'
+    case 'available':
+    case 'downloading':
+    case 'extracting':
+    case 'ready':
+      return 'warning'
+    default:
+      return 'info'
+  }
+})
+
+const updateFeedbackIcon = computed(() => {
+  switch (updateFeedback.value?.status) {
+    case 'not-available':
+    case 'ready':
+      return 'check-circle'
+    case 'error':
+      return 'alert-triangle'
+    case 'available':
+    case 'downloading':
+    case 'extracting':
+      return 'download'
+    default:
+      return 'refresh'
+  }
 })
 
 function onAutoUpdateChange(val: boolean) {
@@ -422,11 +531,28 @@ function onAutoUpdateChange(val: boolean) {
 
 async function checkNow() {
   checking.value = true
+  updateFeedback.value = { status: 'checking', manual: true }
   try {
     await window.electronAPI.checkForUpdates()
     await refreshInfo()
-  } catch {
-    // ignore
+    // Fallback for non-macOS / non-packaged environments where main process returns without emitting
+    if (updateFeedback.value?.status === 'checking') {
+      if (updaterInfo.value?.hasPendingUpdate) {
+        updateFeedback.value = {
+          status: 'ready',
+          version: updaterInfo.value.downloadedVersion || undefined,
+          manual: true
+        }
+      } else if (!updaterInfo.value?.busy) {
+        updateFeedback.value = { status: 'not-available', manual: true }
+      }
+    }
+  } catch (err) {
+    updateFeedback.value = {
+      status: 'error',
+      message: err instanceof Error ? err.message : String(err),
+      manual: true
+    }
   } finally {
     checking.value = false
   }
@@ -444,11 +570,31 @@ async function refreshInfo() {
   ])
   if (ver.status === 'fulfilled' && ver.value) appVersion.value = ver.value
   if (hot.status === 'fulfilled' && hot.value) hotRuntime.value = hot.value
-  if (upd.status === 'fulfilled' && upd.value) updaterInfo.value = upd.value
+  if (upd.status === 'fulfilled' && upd.value) {
+    updaterInfo.value = upd.value
+    if (upd.value.busy && !updateFeedback.value) {
+      updateFeedback.value = { status: 'checking' }
+    }
+  }
 }
 
 onMounted(() => {
   void refreshInfo()
+  offUpdaterEvent =
+    window.electronAPI.onUpdaterEvent?.((event) => {
+      updateFeedback.value = event
+      if (event.status === 'checking') {
+        checking.value = true
+      } else if (event.status === 'not-available' || event.status === 'error' || event.status === 'ready') {
+        checking.value = false
+        void refreshInfo()
+      }
+    }) ?? null
+})
+
+onUnmounted(() => {
+  offUpdaterEvent?.()
+  offUpdaterEvent = null
 })
 </script>
 
@@ -466,12 +612,43 @@ onMounted(() => {
   color: var(--text-primary);
 }
 
+.sy-hot-col {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  max-width: 100%;
+}
+
 .sy-hot {
   display: inline-flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
   justify-content: flex-end;
+}
+
+.sy-update-feedback {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--text-2xs);
+  line-height: 1.4;
+  color: var(--text-secondary);
+  text-align: right;
+  max-width: 360px;
+}
+
+.sy-update-feedback.is-success {
+  color: var(--text-success);
+}
+
+.sy-update-feedback.is-warning {
+  color: var(--text-accent);
+}
+
+.sy-update-feedback.is-error {
+  color: var(--text-danger);
 }
 
 .sy-btn {

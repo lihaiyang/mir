@@ -1,4 +1,4 @@
-import { app, shell, BrowserWindow } from 'electron'
+import { app, shell, BrowserWindow, net } from 'electron'
 import * as https from 'https'
 import * as fs from 'fs'
 import * as fsp from 'fs/promises'
@@ -31,6 +31,15 @@ import {
   verifyHotBundleIntegrity,
   writeJsonAtomic
 } from './hotUpdateUtils'
+import {
+  decideUpdateAvailability,
+  parseLatestTagFromAtomXml,
+  pickNewestZipAssetFromHtml,
+  resolveLatestRelease,
+  type LatestRelease,
+  type ReleaseChannel,
+  type ZipAssetLookupResult
+} from './updaterDecision'
 
 const REPO = 'lihaiyang/mir'
 const RELEASES_URL = `https://github.com/${REPO}/releases/latest`
@@ -141,212 +150,192 @@ function emit(event: UpdaterEvent): void {
   }
 }
 
-// Parse a release/app version for comparison. Supports both semver-style
-// versions (0.2.7) and four-part hotfix versions (0.2.7.1), plus the
-// dev- prefixed tags (dev-0.2.7) and -dev.N prerelease iterations.
-// A missing fourth component is treated as revision 0.
-interface ParsedVersion {
-  major: number
-  minor: number
-  patch: number
-  revision: number
-  pre: number | null
-}
+const RETRY_DELAY_MS = 600
+const META_TIMEOUT_MS = 15_000
+const BUFFER_TIMEOUT_MS = 60_000
 
-function parseVersion(v: string): ParsedVersion | null {
-  const cleaned = v.replace(/^dev-/, '').replace(/^v/, '')
-  const m = cleaned.match(/^(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?(?:-dev\.(\d+))?/)
-  if (!m) return null
-  return {
-    major: parseInt(m[1], 10),
-    minor: parseInt(m[2], 10),
-    patch: parseInt(m[3], 10),
-    revision: m[4] != null ? parseInt(m[4], 10) : 0,
-    pre: m[5] != null ? parseInt(m[5], 10) : null
+class HttpStatusError extends Error {
+  status: number
+  constructor(status: number, label = 'HTTP') {
+    super(`${label} ${status}`)
+    this.status = status
   }
 }
 
-function isNewer(remote: string, local: string): boolean {
-  const rp = parseVersion(remote)
-  const lp = parseVersion(local)
-  if (!rp || !lp) return false
-  if (rp.major !== lp.major) return rp.major > lp.major
-  if (rp.minor !== lp.minor) return rp.minor > lp.minor
-  if (rp.patch !== lp.patch) return rp.patch > lp.patch
-  if (rp.revision !== lp.revision) return rp.revision > lp.revision
-  // Same base version (0.2.2-dev.0 vs 0.2.2-dev.1): compare the dev iteration.
-  // A missing prerelease (stable) is treated as greater than any -dev.N —
-  // channels are isolated so this only matters within one channel.
-  const rPre = rp.pre === null ? Infinity : rp.pre
-  const lPre = lp.pre === null ? Infinity : lp.pre
-  return rPre > lPre
+function isTransientNetworkError(err: unknown): boolean {
+  if (err instanceof HttpStatusError) {
+    return err.status >= 500 || err.status === 429 || err.status === 408
+  }
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase()
+  const code = (err as { code?: string } | null)?.code?.toUpperCase() ?? ''
+  if (
+    code === 'ECONNRESET' ||
+    code === 'ETIMEDOUT' ||
+    code === 'ECONNABORTED' ||
+    code === 'EPIPE' ||
+    code === 'EAI_AGAIN' ||
+    code === 'ERR_NETWORK_CHANGED' ||
+    code === 'ERR_CONNECTION_RESET' ||
+    code === 'ERR_TIMED_OUT'
+  ) {
+    return true
+  }
+  return (
+    msg.includes('timeout') ||
+    msg.includes('timed out') ||
+    msg.includes('aborted') ||
+    msg.includes('econnreset') ||
+    msg.includes('socket hang up') ||
+    msg.includes('connection reset') ||
+    msg.includes('network changed') ||
+    msg.includes('temporarily unavailable')
+  )
 }
 
-// Channel: 'dev' if version has a prerelease tag (e.g. 0.2.0-dev.0),
-// otherwise 'stable'. Dev and stable are isolated update channels —
-// a dev build never updates to a stable release and vice versa.
-function getChannel(version: string): 'dev' | 'stable' {
-  return version.replace(/^v/, '').includes('-') ? 'dev' : 'stable'
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms)
+    timer.unref?.()
+  })
 }
 
-// For stable channel: fetch the Atom feed and find the latest entry with
-// a 'v' tag prefix (v0.2.0). For dev channel: find the latest 'dev-' tag.
-// Both channels use the same releases.atom feed — GitHub serves it from
-// github.com (not the API), so it has no rate limit. We filter by tag
-// prefix to isolate channels.
-//
-// IMPORTANT: the feed only carries the TAG name (dev-0.2.2), which does NOT
-// include the dev iteration of the version (0.2.2-dev.1). The exact version
-// is recovered from the release asset name (MIR-Dev-0.2.2-dev.1-arm64-mac.zip)
-// so the updater can distinguish 0.2.2-dev.0 from 0.2.2-dev.1.
-interface LatestRelease {
-  tag: string
-  version: string
-  assetName: string
+async function withTransientRetry<T>(label: string, fn: () => Promise<T>, maxRetries = 1): Promise<T> {
+  let attempt = 0
+  while (true) {
+    try {
+      return await fn()
+    } catch (err) {
+      if (attempt >= maxRetries || !isTransientNetworkError(err)) {
+        throw err
+      }
+      attempt++
+      const msg = err instanceof Error ? err.message : String(err)
+      logToFile(`${label} transient error (${msg}), retrying in ${RETRY_DELAY_MS}ms (attempt ${attempt}/${maxRetries})`)
+      await sleep(RETRY_DELAY_MS)
+    }
+  }
 }
 
-// electron-builder mac zip naming: MIR-{version}-arm64-mac.zip
-// (MIR-Dev- prefix for dev builds, from productName "MIR Dev").
-const ZIP_ASSET_RE = /^MIR(?:-Dev)?-([\d.]+(?:-dev\.\d+)?)-(?:arm64|x64)-mac\.zip$/
+function canUseElectronNetFetch(): boolean {
+  return typeof net?.fetch === 'function'
+}
+
+function resolveHttpsRedirectUrl(location: string, baseUrl: string): string {
+  const next = new URL(location, baseUrl)
+  if (next.protocol !== 'https:') {
+    throw new Error(`refusing non-https redirect: ${next.protocol}`)
+  }
+  return next.toString()
+}
+
+function httpsGetText(url: string, timeoutMs: number, label: string, redirects = 0): Promise<string> {
+  const { promise, resolve, reject } = Promise.withResolvers<string>()
+  if (redirects > 5) {
+    reject(new Error('too many redirects'))
+    return promise
+  }
+  const req = https.get(url, { headers: { 'User-Agent': UA } }, (res) => {
+    const status = res.statusCode ?? 0
+    if (status === 301 || status === 302 || status === 303 || status === 307 || status === 308) {
+      const loc = res.headers.location
+      res.resume()
+      if (!loc) {
+        reject(new Error('redirect without location'))
+        return
+      }
+      let nextUrl: string
+      try {
+        nextUrl = resolveHttpsRedirectUrl(loc, url)
+      } catch (err) {
+        reject(err instanceof Error ? err : new Error(String(err)))
+        return
+      }
+      httpsGetText(nextUrl, timeoutMs, label, redirects + 1).then(resolve, reject)
+      return
+    }
+    if (status !== 200) {
+      res.resume()
+      reject(new HttpStatusError(status, label))
+      return
+    }
+    let body = ''
+    res.setEncoding('utf-8')
+    res.on('data', (c: string) => { body += c })
+    res.on('end', () => resolve(body))
+    res.on('error', reject)
+  })
+  req.on('error', reject)
+  req.setTimeout(timeoutMs, () => {
+    req.destroy(new Error(`${label} timeout`))
+  })
+  return promise
+}
+
+async function fetchTextWithProxy(url: string, label: string, timeoutMs = META_TIMEOUT_MS): Promise<string> {
+  return withTransientRetry(label, async () => {
+    if (canUseElectronNetFetch()) {
+      try {
+        const res = await net.fetch(url, {
+          headers: { 'User-Agent': UA },
+          signal: AbortSignal.timeout(timeoutMs)
+        })
+        if (!res.ok) {
+          throw new HttpStatusError(res.status, label)
+        }
+        return await res.text()
+      } catch (err) {
+        if (err instanceof HttpStatusError) throw err
+        logToFile(`${label} net.fetch failed (${err instanceof Error ? err.message : String(err)}), falling back to https.get`)
+      }
+    }
+    return httpsGetText(url, timeoutMs, label)
+  })
+}
 
 // Fetch the atom feed and find the newest release tag for the given channel.
 // Stable: first entry with tag 'vX.Y.Z'. Dev: first entry with 'dev-X.Y.Z'.
-function fetchLatestTagFromAtom(channel: 'dev' | 'stable'): Promise<string> {
-  const { promise, resolve, reject } = Promise.withResolvers<string>()
-  const req = https.get(
+async function fetchLatestTagFromAtom(channel: ReleaseChannel): Promise<string> {
+  const xml = await fetchTextWithProxy(
     'https://github.com/' + REPO + '/releases.atom',
-    { headers: { 'User-Agent': UA } },
-    (res) => {
-      const status = res.statusCode ?? 0
-      if (status !== 200) {
-        res.resume()
-        reject(new Error('atom feed HTTP ' + status))
-        return
-      }
-      let xml = ''
-      res.setEncoding('utf-8')
-      res.on('data', (c: string) => { xml += c })
-      res.on('end', () => {
-        const entries = xml.split(/<entry>/).slice(1)
-        for (const entry of entries) {
-          // <id>tag:github.com,2008:Repository/.../v0.2.0</id>
-          // or <id>tag:github.com,2008:Repository/.../dev-0.2.0</id>
-          const idMatch = entry.match(/<id>[^<]*\/(v?\d+\.\d+\.\d+(?:\.\d+)?|dev-\d+\.\d+\.\d+(?:\.\d+)?)<\/id>/)
-          const linkMatch = entry.match(/<link[^>]*href="[^"]*\/releases\/tag\/(v?\d+\.\d+\.\d+(?:\.\d+)?|dev-\d+\.\d+\.\d+(?:\.\d+)?)"/)
-          const tag = idMatch?.[1] || linkMatch?.[1]
-          if (!tag) continue
-          if (channel === 'dev' && tag.startsWith('dev-')) {
-            resolve(tag)
-            return
-          }
-          if (channel === 'stable' && (tag.startsWith('v') || /^\d+\.\d+\.\d+(?:\.\d+)?$/.test(tag))) {
-            resolve(tag)
-            return
-          }
-        }
-        reject(new Error('no ' + channel + ' release found in atom feed'))
-      })
-      // Mid-body socket resets would otherwise retain `xml` until the
-      // request timeout fires (up to 15s).
-      res.on('error', reject)
-    }
+    'atom feed HTTP',
+    META_TIMEOUT_MS
   )
-  req.on('error', reject)
-  req.setTimeout(15000, () => {
-    req.destroy(new Error('request timeout'))
-  })
-  return promise
+  const tag = parseLatestTagFromAtomXml(xml, channel)
+  if (!tag) {
+    throw new Error('no ' + channel + ' release found in atom feed')
+  }
+  return tag
 }
 
 // Fetch the release page's asset list (GitHub's lazy-load endpoint) and pick
-// the newest mac zip asset. Returns its exact name, e.g.
-// "MIR-Dev-0.2.2-dev.1-arm64-mac.zip". When a release hosts multiple zips
-// (e.g. a re-published tag), the highest version wins.
-function fetchZipAssetName(tag: string): Promise<string | null> {
-  const { promise, resolve, reject } = Promise.withResolvers<string | null>()
-  const req = https.get(
-    'https://github.com/' + REPO + '/releases/expanded_assets/' + encodeURIComponent(tag),
-    { headers: { 'User-Agent': UA } },
-    (res) => {
-      const status = res.statusCode ?? 0
-      if (status !== 200) {
-        res.resume()
-        reject(new Error('release assets HTTP ' + status))
-        return
-      }
-      let html = ''
-      res.setEncoding('utf-8')
-      res.on('data', (c: string) => { html += c })
-      res.on('end', () => {
-        // <a href="/lihaiyang/mir/releases/download/dev-0.2.2/MIR-Dev-0.2.2-dev.1-arm64-mac.zip" ...>
-        const names: string[] = []
-        const re = /href="[^"]*\/releases\/download\/[^"]+\/(MIR(?:-Dev)?-[\d.]+(?:-dev\.\d+)?-(?:arm64|x64)-mac\.zip)"/g
-        let m: RegExpExecArray | null
-        while ((m = re.exec(html)) !== null) names.push(m[1])
-        if (names.length === 0) {
-          resolve(null)
-          return
-        }
-        // Pick the zip with the highest version
-        let best: string | null = null
-        for (const n of names) {
-          const v = n.match(ZIP_ASSET_RE)?.[1]
-          if (!v) continue
-          if (best === null || isNewer(v, best.match(ZIP_ASSET_RE)?.[1] ?? '')) best = n
-        }
-        resolve(best)
-      })
-      res.on('error', reject)
+// the newest mac zip asset for the given architecture. Distinguishes found / missing / failed.
+async function fetchZipAssetName(tag: string, arch: string): Promise<ZipAssetLookupResult> {
+  try {
+    const html = await fetchTextWithProxy(
+      'https://github.com/' + REPO + '/releases/expanded_assets/' + encodeURIComponent(tag),
+      'release assets HTTP',
+      META_TIMEOUT_MS
+    )
+    const best = pickNewestZipAssetFromHtml(html, arch)
+    if (!best) {
+      return { status: 'missing' }
     }
-  )
-  req.on('error', reject)
-  req.setTimeout(15000, () => {
-    req.destroy(new Error('release assets request timeout'))
-  })
-  return promise
+    return { status: 'found', assetName: best }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    return { status: 'failed', error: msg }
+  }
 }
 
 // Resolve the newest release for the local channel with its full version.
-// The atom feed gives the tag; the asset name on the release page gives the
-// exact version (including the dev iteration). Falls back to deriving the
-// version from the tag alone when the asset list cannot be fetched.
-async function fetchLatestRelease(): Promise<LatestRelease> {
-  const localChannel = getChannel(getMirVersion())
-  const tag = await fetchLatestTagFromAtom(localChannel)
-
-  let assetName: string | null = null
-  try {
-    assetName = await fetchZipAssetName(tag)
-  } catch (err) {
-    logToFile('asset name fetch failed, falling back to tag-derived version: ' + (err instanceof Error ? err.message : String(err)))
-  }
-
-  if (assetName) {
-    const ver = assetName.match(ZIP_ASSET_RE)?.[1]
-    if (ver) {
-      logToFile('latest release: tag=' + tag + ' asset=' + assetName + ' version=' + ver)
-      return { tag, version: ver, assetName }
-    }
-  }
-
-  // Only fall back to tag-derived version if the asset list request itself
-  // failed (network/HTML parse error). If the release page was fetched and
-  // contained no matching zip asset yet (e.g. CI still uploading), do not
-  // fabricate a URL that will 404.
-  if (assetName === null) {
-    throw new Error(`release ${tag} has no mac zip asset yet`)
-  }
-
-  // Fallback: derive the version from the tag (dev-0.2.2 -> 0.2.2-dev.0).
-  // This matches releases whose version is exactly X.Y.Z-dev.0.
-  const fallbackAsset = localChannel === 'dev'
-    ? 'MIR-Dev-' + tag.replace(/^dev-/, '') + '-dev.0-' + process.arch + '-mac.zip'
-    : 'MIR-' + tag.replace(/^v/, '') + '-' + process.arch + '-mac.zip'
-  const fallbackVersion = localChannel === 'dev'
-    ? tag.replace(/^dev-/, '') + '-dev.0'
-    : tag.replace(/^v/, '')
-  logToFile('latest release (fallback): tag=' + tag + ' version=' + fallbackVersion)
-  return { tag, version: fallbackVersion, assetName: fallbackAsset }
+async function fetchLatestRelease(localVersion: string): Promise<LatestRelease> {
+  return resolveLatestRelease({
+    localVersion,
+    arch: process.arch,
+    fetchLatestTag: fetchLatestTagFromAtom,
+    fetchZipAsset: (tag, arch) => fetchZipAssetName(tag, arch),
+    log: logToFile
+  })
 }
 
 function downloadFile(
@@ -920,7 +909,7 @@ function formatByteSize(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`
 }
 
-function downloadBuffer(url: string, onProgress?: (p: number) => void, redirects = 0): Promise<Buffer> {
+function httpsGetBuffer(url: string, onProgress?: (p: number) => void, redirects = 0): Promise<Buffer> {
   const { promise, resolve, reject } = Promise.withResolvers<Buffer>()
   if (redirects > 5) {
     reject(new Error('too many redirects'))
@@ -931,13 +920,23 @@ function downloadBuffer(url: string, onProgress?: (p: number) => void, redirects
     if (status === 301 || status === 302 || status === 303 || status === 307 || status === 308) {
       const loc = res.headers.location
       res.resume()
-      if (loc) downloadBuffer(loc, onProgress, redirects + 1).then(resolve, reject)
-      else reject(new Error('redirect without location'))
+      if (!loc) {
+        reject(new Error('redirect without location'))
+        return
+      }
+      let nextUrl: string
+      try {
+        nextUrl = resolveHttpsRedirectUrl(loc, url)
+      } catch (err) {
+        reject(err instanceof Error ? err : new Error(String(err)))
+        return
+      }
+      httpsGetBuffer(nextUrl, onProgress, redirects + 1).then(resolve, reject)
       return
     }
     if (status !== 200) {
       res.resume()
-      reject(new Error(`HTTP ${status}`))
+      reject(new HttpStatusError(status))
       return
     }
     const total = parseInt(res.headers['content-length'] ?? '0', 10)
@@ -959,8 +958,53 @@ function downloadBuffer(url: string, onProgress?: (p: number) => void, redirects
     res.on('error', reject)
   })
   req.on('error', reject)
-  req.setTimeout(60000, () => req.destroy(new Error('download buffer timeout')))
+  req.setTimeout(BUFFER_TIMEOUT_MS, () => req.destroy(new Error('download buffer timeout')))
   return promise
+}
+
+async function downloadBuffer(url: string, onProgress?: (p: number) => void): Promise<Buffer> {
+  return withTransientRetry('downloadBuffer', async () => {
+    if (canUseElectronNetFetch()) {
+      try {
+        const res = await net.fetch(url, {
+          headers: { 'User-Agent': UA },
+          signal: AbortSignal.timeout(BUFFER_TIMEOUT_MS)
+        })
+        if (!res.ok) {
+          throw new HttpStatusError(res.status)
+        }
+        const total = parseInt(res.headers.get('content-length') ?? '0', 10)
+        if (res.body && onProgress) {
+          const reader = res.body.getReader()
+          const chunks: Buffer[] = []
+          let received = 0
+          let lastPct = -1
+          while (true) {
+            const { done, value } = await reader.read()
+            if (done) break
+            const buf = Buffer.from(value)
+            chunks.push(buf)
+            received += buf.length
+            if (total) {
+              const pct = Math.min(100, Math.round((received / total) * 100))
+              if (pct !== lastPct) {
+                lastPct = pct
+                onProgress(pct)
+              }
+            }
+          }
+          return Buffer.concat(chunks)
+        }
+        const ab = await res.arrayBuffer()
+        onProgress?.(100)
+        return Buffer.from(ab)
+      } catch (err) {
+        if (err instanceof HttpStatusError) throw err
+        logToFile(`downloadBuffer net.fetch failed (${err instanceof Error ? err.message : String(err)}), falling back to https.get`)
+      }
+    }
+    return httpsGetBuffer(url, onProgress)
+  })
 }
 
 function findCachedCoreTarBySha(expectedSha: string): Buffer | null {
@@ -1430,55 +1474,29 @@ async function checkForUpdate(manual: boolean): Promise<void> {
   }
   busy = true
   activeManual = manual
+  const localVersion = getMirVersion()
+  logToFile(`checkForUpdate start (manual=${manual}, localVersion=${localVersion}, packaged=${app.isPackaged})`)
   try {
-    if (isTranslocated()) {
-      emit({
-        status: 'error',
-        message: 'App is running from a translocated location. Move MIR.app to /Applications and relaunch.',
-        manual: activeManual
-      })
-      return
-    }
-
-    // Fail fast if we cannot locate the install location or lack write
-    // permission to apply the update. Surfaced as an error event (shown for
-    // manual checks, silent for automatic polls).
-    const installedPath = findInstalledAppPath()
-    if (!installedPath) {
-      emit({
-        status: 'error',
-        message: '无法定位 MIR.app 安装位置，请确保已安装到「应用程序」文件夹。',
-        manual: activeManual
-      })
-      return
-    }
-    try {
-      fs.accessSync(path.dirname(installedPath), fs.constants.W_OK)
-    } catch {
-      emit({
-        status: 'error',
-        message: '无应用程序目录写入权限，请手动下载更新。',
-        manual: activeManual
-      })
-      return
-    }
-
     emit({ status: 'checking', manual: activeManual })
-    const latest = await fetchLatestRelease()
-    const remoteVersion = latest.version
-    const localVersion = getMirVersion()
+    const latest = await fetchLatestRelease(localVersion)
+    const decision = decideUpdateAvailability(latest, localVersion)
 
-    // Channel isolation: dev builds only update to newer dev builds,
-    // stable builds only update to newer stable builds.
-    if (getChannel(remoteVersion) !== getChannel(localVersion)) {
+    if (decision.kind === 'not-available') {
+      if (decision.reason === 'pending-upload') {
+        logToFile(
+          `release ${latest.tag} has no mac zip asset yet (CI uploading), treating as not-available`
+        )
+      } else {
+        logToFile(
+          `checkForUpdate result: not-available (reason=${decision.reason}, remote=${decision.remoteVersion}, local=${localVersion})`
+        )
+      }
       emit({ status: 'not-available', manual: activeManual })
       return
     }
 
-    if (!isNewer(remoteVersion, localVersion)) {
-      emit({ status: 'not-available', manual: activeManual })
-      return
-    }
+    const remoteVersion = decision.remoteVersion
+    logToFile(`checkForUpdate result: available (remote=${remoteVersion}, local=${localVersion}, tag=${latest.tag})`)
 
     // Already prepared this version (either hot update or full .app)
     if (
@@ -1486,6 +1504,7 @@ async function checkForUpdate(manual: boolean): Promise<void> {
       pendingHotUpdate.version === remoteVersion &&
       fs.existsSync(path.join(pendingHotUpdate.outRoot, 'main', 'index.js'))
     ) {
+      logToFile(`checkForUpdate reusing already-prepared hot update v${remoteVersion}`)
       emit({
         status: 'ready',
         version: remoteVersion,
@@ -1500,6 +1519,7 @@ async function checkForUpdate(manual: boolean): Promise<void> {
       downloadedAppPath &&
       fs.existsSync(downloadedAppPath)
     ) {
+      logToFile(`checkForUpdate reusing already-prepared full update v${remoteVersion}`)
       emit({
         status: 'ready',
         version: remoteVersion,
@@ -1510,9 +1530,33 @@ async function checkForUpdate(manual: boolean): Promise<void> {
       return
     }
 
-    // 优先走秒级增量热更新快通道；若无 manifest 或 runtimeHash 不匹配则自动无缝降级到全量包更新
+    // 优先走秒级增量热更新快通道（热更新只写 userData/hot-updates，不依赖 /Applications 写权限）；
+    // 若无 manifest 或 runtimeHash 不匹配则自动无缝降级到全量包更新。
     const hotOk = await tryHotUpdate(latest.tag, remoteVersion)
     if (hotOk) return
+
+    // 仅在必须执行全量 .app 替换时，再校验 App Translocation、安装位置与目录写权限
+    if (isTranslocated()) {
+      const msg = 'App is running from a translocated location. Move MIR.app to /Applications and relaunch.'
+      logToFile(`checkForUpdate error (full update blocked): ${msg}`)
+      emit({ status: 'error', message: msg, manual: activeManual })
+      return
+    }
+    const installedPath = findInstalledAppPath()
+    if (!installedPath) {
+      const msg = '无法定位 MIR.app 安装位置，请确保已安装到「应用程序」文件夹。'
+      logToFile(`checkForUpdate error (full update blocked): ${msg}`)
+      emit({ status: 'error', message: msg, manual: activeManual })
+      return
+    }
+    try {
+      fs.accessSync(path.dirname(installedPath), fs.constants.W_OK)
+    } catch {
+      const msg = '无应用程序目录写入权限，请手动下载更新。'
+      logToFile(`checkForUpdate error (full update blocked): ${msg}`)
+      emit({ status: 'error', message: msg, manual: activeManual })
+      return
+    }
 
     // Asset name and tag come from the resolved release (atom feed + asset
     // list): the asset name carries the exact version (e.g. MIR-Dev-0.2.2-
@@ -1640,6 +1684,7 @@ async function checkForUpdate(manual: boolean): Promise<void> {
     })
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
+    logToFile(`checkForUpdate error: ${message}`)
     console.warn('[updater] check failed:', message)
     emit({ status: 'error', message, manual: activeManual })
   } finally {

@@ -470,7 +470,7 @@ async function onVersionPillClick(): Promise<void> {
   } catch (err) {
     updaterErrorMsg.value = err instanceof Error ? err.message : String(err)
     updaterStatus.value = 'error'
-    scheduleUpdaterReset(3000)
+    scheduleUpdaterReset(6000)
   }
 }
 
@@ -527,7 +527,7 @@ onMounted(() => {
         downloadProgress.value = null
         updaterErrorMsg.value = event.message || ''
         updaterStatus.value = 'error'
-        scheduleUpdaterReset(3000)
+        scheduleUpdaterReset(6000)
         break
       case 'idle':
         if (updaterStatus.value !== 'ready') {
