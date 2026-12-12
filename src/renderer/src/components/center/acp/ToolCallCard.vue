@@ -392,7 +392,8 @@ function openTerminalTab(): void {
 }
 .tool-duration {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--text-2xs);
+  font-variant-numeric: tabular-nums;
   color: var(--text-faint);
   opacity: 0.8;
 }

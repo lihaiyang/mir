@@ -1123,12 +1123,12 @@ function onKeydown(event: KeyboardEvent): void {
   border: 1px solid var(--border-color);
   border-radius: var(--radius-xl);
   background: var(--bg-elevated);
-  box-shadow: var(--shadow-2);
+  box-shadow: var(--shadow-1);
   transition: border-color var(--transition-fast) ease, box-shadow var(--transition-fast) ease;
 }
 .composer-box:focus-within {
   border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-soft);
+  box-shadow: 0 0 0 2px var(--accent-soft), var(--shadow-2);
 }
 .composer-box.is-dragover {
   border-color: var(--accent);
@@ -1296,6 +1296,7 @@ function onKeydown(event: KeyboardEvent): void {
   min-width: 14px;
   font-family: var(--font-mono);
   font-size: var(--text-2xs);
+  font-variant-numeric: tabular-nums;
   color: var(--text-faint);
   text-align: center;
 }
@@ -1518,10 +1519,16 @@ function onKeydown(event: KeyboardEvent): void {
   padding: 0;
   border-radius: var(--radius-sm);
   color: var(--accent-strong);
+  transition: background var(--transition-fast) ease, color var(--transition-fast) ease;
 }
-.composer-send:hover:not(:disabled) { background: var(--bg-hover); }
+.composer-send:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent-soft) 150%, transparent);
+}
 .composer-send:disabled { color: var(--text-faint); }
-.composer-send:not(:disabled) { color: var(--accent-strong); }
+.composer-send:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
 
 .composer-stop {
   display: inline-flex;
@@ -1530,10 +1537,13 @@ function onKeydown(event: KeyboardEvent): void {
   height: 30px;
   padding: 0 var(--space-3);
   border-radius: var(--radius-sm);
+  background: var(--danger-soft);
+  border: 1px solid color-mix(in srgb, var(--text-danger) 25%, transparent);
   font-size: var(--text-xs);
   color: var(--text-danger);
+  transition: background var(--transition-fast) ease;
 }
-.composer-stop:hover { background: var(--bg-hover); }
+.composer-stop:hover { background: color-mix(in srgb, var(--danger-soft) 150%, transparent); }
 
 /* slash command & @ mention popup */
 .slash-popup {

@@ -673,7 +673,7 @@ function openAcpSettings(): void {
   border-radius: var(--radius-pill);
   background: var(--bg-secondary);
   border: 1px solid var(--border-subtle);
-  font-size: 11px;
+  font-size: var(--text-2xs);
   color: var(--text-faint);
   white-space: nowrap;
 }
@@ -683,6 +683,7 @@ function openAcpSettings(): void {
 }
 .metric-mono {
   font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
 }
 .context-bar {
@@ -737,7 +738,7 @@ function openAcpSettings(): void {
   white-space: nowrap;
 }
 .control-select {
-  height: 22px;
+  height: 24px;
   max-width: 190px;
   padding: 0 6px;
   border: 1px solid var(--border-color);
@@ -745,6 +746,7 @@ function openAcpSettings(): void {
   background: var(--bg-tertiary);
   color: var(--text-secondary);
   font-size: var(--text-xs);
+  transition: border-color var(--transition-fast) ease;
 }
 .control-select--model {
   max-width: 340px;

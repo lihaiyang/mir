@@ -292,12 +292,17 @@ const noticeIcon = computed(() => {
    不加高度，所以长列表下消息密度基本不变。 */
 .msg-time {
   flex: 0 0 auto;
-  font-size: 11px;
+  font-size: var(--text-2xs);
   line-height: 1.2;
   color: var(--text-faint);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   user-select: none;
+  opacity: 0.65;
+  transition: opacity var(--transition-fast) ease;
+}
+.chat-message:hover .msg-time {
+  opacity: 1;
 }
 /* 用户消息：贴在气泡左侧底部，与气泡同一行（不占额外行高） */
 .msg-time--user {
@@ -359,10 +364,11 @@ const noticeIcon = computed(() => {
 .user-bubble {
   width: fit-content;
   max-width: 100%;
-  padding: 8px 14px;
+  padding: 9px 14px;
   background: var(--bg-tertiary);
   border: 1px solid var(--border-subtle);
-  border-radius: 16px 16px 4px 16px;
+  border-radius: 12px 12px 4px 12px;
+  box-shadow: var(--shadow-1);
   color: var(--text-primary);
   font-size: var(--text-md);
   line-height: var(--leading-base);
@@ -478,7 +484,7 @@ const noticeIcon = computed(() => {
 }
 .agent-step-duration {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--text-2xs);
   font-variant-numeric: tabular-nums;
 }
 .link-btn {
@@ -517,8 +523,10 @@ const noticeIcon = computed(() => {
 }
 .thought-body {
   margin: var(--space-1) 0 var(--space-2) 18px;
-  padding-left: var(--space-3);
+  padding: 6px 10px 6px var(--space-3);
   border-left: 1px solid var(--border-color);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: color-mix(in srgb, var(--bg-secondary) 55%, transparent);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   line-height: 1.55;
@@ -602,7 +610,7 @@ const noticeIcon = computed(() => {
 }
 .wake-duration {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--text-2xs);
   font-variant-numeric: tabular-nums;
   opacity: 0.8;
   flex-shrink: 0;

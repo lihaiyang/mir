@@ -1651,11 +1651,11 @@ function openAcpSettings(): void {
   flex-shrink: 0;
   white-space: nowrap;
   padding: 1px 6px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   border: 1px solid var(--border-subtle);
   background: var(--bg-secondary);
   color: var(--text-faint);
-  font-size: 10px;
+  font-size: var(--text-3xs);
   letter-spacing: 0.02em;
 }
 .bg-turn.is-alert .bg-turn-tag {
@@ -1779,10 +1779,11 @@ function openAcpSettings(): void {
   padding: 6px 12px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-pill);
-  background: var(--bg-elevated);
+  background: color-mix(in srgb, var(--bg-elevated) 88%, transparent);
+  backdrop-filter: blur(8px);
   color: var(--text-secondary);
   font-size: var(--text-xs);
-  box-shadow: var(--shadow-1);
+  box-shadow: var(--shadow-2);
   z-index: 10;
 }
 .chat-jump:hover { color: var(--text-primary); background: var(--bg-hover); }
@@ -1841,8 +1842,9 @@ function openAcpSettings(): void {
   border-radius: var(--radius-md);
   background: var(--bg-secondary);
   text-align: left;
+  transition: background var(--transition-fast) ease, border-color var(--transition-fast) ease, box-shadow var(--transition-fast) ease;
 }
-.chat-command-chip:hover { border-color: var(--border-color); background: var(--bg-elevated); }
+.chat-command-chip:hover { border-color: var(--border-color); background: var(--bg-elevated); box-shadow: var(--shadow-1); }
 .chat-command-name {
   flex-shrink: 0;
   font-family: var(--font-mono);
