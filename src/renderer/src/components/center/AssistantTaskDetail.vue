@@ -759,6 +759,7 @@ function formatFullTime(ts: number): string {
   color: var(--text-secondary);
   font-size: 12px;
   cursor: pointer;
+  transition: background var(--transition-fast) ease, border-color var(--transition-fast) ease, color var(--transition-fast) ease;
 }
 
 .td-back-btn:hover {
@@ -801,7 +802,7 @@ function formatFullTime(ts: number): string {
 .td-tag {
   font-size: 10px;
   padding: 1px 6px;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   background: var(--bg-tertiary);
   color: var(--text-secondary);
 }
@@ -821,6 +822,7 @@ function formatFullTime(ts: number): string {
   background: transparent;
   color: var(--text-primary);
   cursor: pointer;
+  transition: background var(--transition-fast) ease, border-color var(--transition-fast) ease, color var(--transition-fast) ease;
 }
 
 .td-btn:hover {
@@ -1071,6 +1073,7 @@ function formatFullTime(ts: number): string {
 .td-progress-text {
   font-size: 11px;
   font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
 }
 
@@ -1262,6 +1265,7 @@ function formatFullTime(ts: number): string {
 .td-history-time {
   margin-left: auto;
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
   color: var(--text-faint);
 }
 
@@ -1306,6 +1310,8 @@ function formatFullTime(ts: number): string {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  padding-bottom: var(--space-1);
 }
 
 .td-stage-badge {
@@ -1320,6 +1326,7 @@ function formatFullTime(ts: number): string {
 .td-stage-count {
   font-size: 11px;
   font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   color: var(--text-faint);
 }
 
@@ -1337,7 +1344,12 @@ function formatFullTime(ts: number): string {
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
   background: var(--bg-primary);
-  transition: border-color 0.12s ease;
+  transition: border-color var(--transition-fast) ease, box-shadow var(--transition-fast) ease;
+}
+
+.td-branch-card:hover {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-1);
 }
 
 .td-branch-card.is-working {
