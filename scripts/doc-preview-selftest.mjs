@@ -94,14 +94,16 @@ function ok(value, what = '') {
 // ---------------------------------------------------------------------------
 // 1. 白名单 / MIME / inline 策略
 // ---------------------------------------------------------------------------
-check('kind: 四种可预览类型 + 扩展名映射', () => {
+check('kind: 五种可预览类型 + 扩展名映射', () => {
   eq(getDocumentPreviewKind('/a/b/doc.pdf'), 'pdf')
   eq(getDocumentPreviewKind('/a/b/doc.docx'), 'docx')
   eq(getDocumentPreviewKind('/a/b/doc.doc'), 'doc')
   eq(getDocumentPreviewKind('/a/b/page.html'), 'html')
   eq(getDocumentPreviewKind('/a/b/page.htm'), 'html')
   eq(getDocumentPreviewKind('/a/b/PAGE.HTML'), 'html', '大小写不敏感')
-  eq(Object.keys(PREVIEW_DOC_KIND_MAP).sort(), ['.doc', '.docx', '.htm', '.html', '.pdf'])
+  eq(getDocumentPreviewKind('/a/b/vector.svg'), 'svg')
+  eq(getDocumentPreviewKind('/a/b/VECTOR.SVG'), 'svg', 'SVG 大小写不敏感')
+  eq(Object.keys(PREVIEW_DOC_KIND_MAP).sort(), ['.doc', '.docx', '.htm', '.html', '.pdf', '.svg'])
 })
 
 check('kind: 非可预览类型返回 null', () => {
@@ -138,17 +140,18 @@ check('MIME: 关键扩展名全部显式钉住', () => {
   eq(getPreviewMimeType('/x/file.unknownext'), null, '未命中应透传')
 })
 
-check('inline 处置：仅 pdf/html/htm 强制 inline', () => {
+check('inline 处置：仅 pdf/html/htm/svg 强制 inline', () => {
   eq(shouldServeInline('/x/doc.pdf'), true)
   eq(shouldServeInline('/x/page.html'), true)
   eq(shouldServeInline('/x/page.htm'), true)
+  eq(shouldServeInline('/x/logo.svg'), true)
   eq(shouldServeInline('/x/page.css'), false)
-  eq(shouldServeInline('/x/logo.svg'), false)
 })
 
-check('frame 预览类型：pdf + html', () => {
+check('frame 预览类型：pdf + html + svg', () => {
   eq(isFramePreviewKind('pdf'), true)
   eq(isFramePreviewKind('html'), true)
+  eq(isFramePreviewKind('svg'), true)
   eq(isFramePreviewKind('docx'), false)
   eq(isFramePreviewKind('doc'), false)
   eq(isFramePreviewKind(null), false)

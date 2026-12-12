@@ -6,11 +6,11 @@
         <div ref="monacoEl" class="monaco-container" />
         <div v-if="hasSplitPreview" class="split-preview-pane">
           <MarkdownPreview v-if="isMarkdown" :content="previewContent" />
-          <DocumentPreview v-else :file-path="filePath" />
+          <DocumentPreview v-else :file-path="filePath" :reload-key="previewReloadKey" />
         </div>
       </div>
       <button
-        v-if="isMarkdown || isHtml"
+        v-if="isMarkdown || isSourcePreview"
         class="preview-toggle-btn"
         :title="togglePreviewTitle"
         @click="togglePreview"
@@ -31,7 +31,7 @@ import { useFileMetaStore } from '../../stores/fileMeta'
 import type { Tab } from '../../stores/tabs'
 import { acquireModel, releaseModel } from '../../utils/monacoModels'
 import { ensureMirMonacoThemes, getMonacoThemeName } from '../../utils/monacoTheme'
-import { isHtmlDocument, isPreviewableDocument } from '../../utils/docPreview'
+import { isSourceWithPreviewDocument, isPreviewableDocument } from '../../utils/docPreview'
 import MarkdownPreview from './MarkdownPreview.vue'
 import DocumentPreview from './DocumentPreview.vue'
 
@@ -47,15 +47,16 @@ const monacoEl = ref<HTMLDivElement | null>(null)
 const modified = ref(false)
 const showPreview = ref(true)
 const previewContent = ref('')
+const previewReloadKey = ref(0)
 
 const filePath = props.tab.filePath || ''
 const fileName = filePath.split('/').pop() || filePath
-const isDocPreview = computed(() => isPreviewableDocument(filePath) && !isHtml.value)
+const isSourcePreview = computed(() => isSourceWithPreviewDocument(filePath))
+const isDocPreview = computed(() => isPreviewableDocument(filePath) && !isSourcePreview.value)
 const isMarkdown = computed(() => filePath.endsWith('.md') || filePath.endsWith('.markdown') || filePath.endsWith('.mdx'))
-const isHtml = computed(() => isHtmlDocument(filePath))
-const hasSplitPreview = computed(() => (isMarkdown.value || isHtml.value) && showPreview.value)
+const hasSplitPreview = computed(() => (isMarkdown.value || isSourcePreview.value) && showPreview.value)
 const togglePreviewTitle = computed(() => {
-  if (isHtml.value) {
+  if (isSourcePreview.value) {
     return showPreview.value ? t('docPreview.source') : t('docPreview.preview')
   }
   return showPreview.value ? t('editor.hidePreview') : t('editor.showPreview')
@@ -143,7 +144,7 @@ function initEditor(content: string) {
 
   cleanContent = model.getValue()
 
-  showPreview.value = isHtml.value ? true : settingsStore.settings.markdownPreview !== false
+  showPreview.value = isSourcePreview.value ? true : settingsStore.settings.markdownPreview !== false
   if (isMarkdown.value && showPreview.value) {
     previewContent.value = cleanContent
   }
@@ -242,7 +243,7 @@ function detectLanguage(fp: string): string {
     vue: 'html', py: 'python', go: 'go', rs: 'rust', java: 'java',
     cpp: 'cpp', c: 'c', h: 'c', cs: 'csharp', rb: 'ruby',
     php: 'php', css: 'css', scss: 'scss', less: 'less',
-    html: 'html', json: 'json', md: 'markdown', yaml: 'yaml', yml: 'yaml',
+    html: 'html', htm: 'html', svg: 'xml', json: 'json', md: 'markdown', yaml: 'yaml', yml: 'yaml',
     sh: 'shell', bash: 'shell', toml: 'ini', xml: 'xml', sql: 'sql',
     kt: 'kotlin', swift: 'swift', dart: 'dart'
   }
@@ -257,6 +258,9 @@ async function save() {
   cleanContent = content
   modified.value = false
   tabStore.updateTab(props.tab.projectId, props.tab.id, { modified: false })
+  if (isSourcePreview.value && showPreview.value) {
+    previewReloadKey.value += 1
+  }
   window.dispatchEvent(new CustomEvent('mir-notification', {
     detail: { type: 'success', text: `Saved ${filePath.split('/').pop()}` }
   }))

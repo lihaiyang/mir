@@ -1,5 +1,7 @@
-import { useProjectStore, type Project } from '../stores/projects'
+import { useProjectStore, type Project, MIR_WORKSPACE_PROJECT_ID } from '../stores/projects'
 import { useTabStore } from '../stores/tabs'
+import { useRemoteStore } from '../stores/remote'
+import { useMirPreviewStore } from '../stores/mirPreview'
 import { activateView } from './viewNavigation'
 
 /**
@@ -93,8 +95,8 @@ export function resolveTargetPath(raw: string, projectPath?: string | null): str
   return normalizeSlashes(`${root}/${p.replace(/^\.\//, '')}`)
 }
 
-/** 按最长前缀匹配文件所属项目，匹配不到时退化为当前激活项目 / 第一个项目。 */
-export function findProjectForPath(filePath: string): Project | null {
+/** 仅按最长前缀匹配真正包含该路径的本地项目（不含虚拟 mir-workspace，不退化到兜底项目）。 */
+export function findOwnedProjectForPath(filePath: string): Project | null {
   const projectStore = useProjectStore()
   const projects = projectStore.projects ?? []
   if (!projects.length) return null
@@ -102,6 +104,7 @@ export function findProjectForPath(filePath: string): Project | null {
   let best: Project | null = null
   let bestLength = -1
   for (const project of projects) {
+    if (project.virtual === 'mir-workspace' || project.id === MIR_WORKSPACE_PROJECT_ID) continue
     const root = trimProjectRoot(project.path ?? '')
     if (!root) continue
     if (target === root || target.startsWith(`${root}/`)) {
@@ -111,7 +114,15 @@ export function findProjectForPath(filePath: string): Project | null {
       }
     }
   }
+  return best
+}
+
+/** 按最长前缀匹配文件所属项目，匹配不到时退化为当前激活项目 / 第一个项目。 */
+export function findProjectForPath(filePath: string): Project | null {
+  const best = findOwnedProjectForPath(filePath)
   if (best) return best
+  const projectStore = useProjectStore()
+  const projects = projectStore.projects ?? []
   return projectStore.activeProject ?? projects[0] ?? null
 }
 
@@ -147,16 +158,29 @@ async function canonicalPath(p: string): Promise<string> {
 }
 
 /**
- * 打开（或激活）文件预览标签。
- * - 已存在同路径 file 标签时只激活，不再新开（修掉原 ToolCallCard.openFile 的重复开标签问题）；
- * - 传了 line 时写入 fileLine，FileTab 会 revealLineInCenter；
- * - 文件不属于任何项目 / 没有可用项目时，退化为系统默认应用打开。
+ * 打开（或激活）文件预览：
+ * - 当处于 Mir 助理视图（remoteStore.active）时，直接在 Mir 顶部下拉预览幕布中就地打开，
+ *   不跳转、不污染用户的项目工作区；幕布顶栏保留一键「在所属项目中打开」升舱按钮。
+ * - 当处于普通项目工作区时，继续在对应项目工作区的 file 标签中打开（同路径自动去重激活）。
  */
 export function openFileForPreview(rawPath: string, line?: number): void {
-  void openFileForPreviewAsync(rawPath, line)
+  const remoteStore = useRemoteStore()
+  if (remoteStore.active) {
+    const suffix = splitLineSuffix(rawPath)
+    const targetLine = line ?? suffix.line
+    const baseCwd = remoteStore.currentCwd || useProjectStore().activeProject?.path
+    const filePath = resolveTargetPath(suffix.path, baseCwd)
+    if (!filePath) return
+    useMirPreviewStore().openFile(filePath, targetLine)
+    return
+  }
+  void openFileInProjectTab(rawPath, line)
 }
 
-async function openFileForPreviewAsync(rawPath: string, line?: number): Promise<void> {
+/**
+ * 显式在项目工作区标签中打开文件（供项目内点击及 Mir 预览幕布的「在项目中打开」升舱按钮使用）。
+ */
+export async function openFileInProjectTab(rawPath: string, line?: number): Promise<void> {
   const tabStore = useTabStore()
   const projectStore = useProjectStore()
   // `src/main/ipc.ts:42` 这种写法（工具输出里很常见）在这里拆出行号。

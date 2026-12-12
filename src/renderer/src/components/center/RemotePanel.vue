@@ -63,6 +63,21 @@
           </svg>
           <span>记忆 ({{ memoryCount }})</span>
         </button>
+
+        <button
+          v-if="mirPreviewStore.items.length > 0"
+          type="button"
+          class="mir-tool-btn"
+          :class="{ 'mir-tool-btn--primary': mirPreviewStore.open }"
+          :title="mirPreviewStore.open ? t('mirPreview.close', '收起预览 (Esc)') : t('mirPreview.reopen', '展开就地预览')"
+          @click="toggleMirPreview"
+        >
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3">
+            <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
+            <path d="M2 7.5h12" />
+          </svg>
+          <span>{{ t('mirPreview.toolbarBtn', '预览') }} ({{ mirPreviewStore.items.length }})</span>
+        </button>
       </div>
 
       <div class="mir-toolbar-right">
@@ -788,7 +803,12 @@
           @select-task="openTaskDetail"
           @action="onTaskAction"
         />
-        <AcpChatTab v-else-if="remoteStore.sessionId" :tab="remoteStore.remoteTab" hide-header-actions />
+        <AcpChatTab
+          v-else-if="remoteStore.sessionId"
+          :tab="remoteStore.remoteTab"
+          hide-header-actions
+          enable-in-place-preview
+        />
 
         <div v-else class="remote-empty">
           <div class="remote-empty-card">
@@ -881,6 +901,7 @@ import {
 } from '@shared/statusColors'
 import { useAcpStore, type ChatItem } from '../../stores/acp'
 import { useLayoutStore } from '../../stores/layout'
+import { useMirPreviewStore } from '../../stores/mirPreview'
 import { useRemoteStore } from '../../stores/remote'
 import { useSchedulesStore, type ScheduleJob, type ScheduleKind } from '../../stores/schedules'
 import { useSettingsStore, type StatusStyle } from '../../stores/settings'
@@ -911,9 +932,27 @@ const TASK_ARCHIVE_GRACE_MS = 2 * 60 * 60 * 1000
 const { t, locale } = useI18n()
 const acpStore = useAcpStore()
 const layout = useLayoutStore()
+const mirPreviewStore = useMirPreviewStore()
 const remoteStore = useRemoteStore()
 const schedulesStore = useSchedulesStore()
 const settingsStore = useSettingsStore()
+
+function toggleMirPreview(): void {
+  if (mirPreviewStore.open) {
+    mirPreviewStore.close()
+  } else {
+    mirPreviewStore.reopen()
+  }
+}
+
+watch(
+  () => remoteStore.sessionId,
+  (nextSid, prevSid) => {
+    if (prevSid && nextSid && nextSid !== prevSid && mirPreviewStore.open) {
+      mirPreviewStore.close()
+    }
+  }
+)
 const targets = ref<BrowserTargetInfo[]>([])
 const sidebarOpen = ref(localStorage.getItem(SIDEBAR_STORAGE_KEY) !== 'false')
 const resizingSidebar = ref(false)

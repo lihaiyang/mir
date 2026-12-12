@@ -13,7 +13,7 @@
  * preload bridge and the sandboxed renderer.
  */
 
-export type PreviewDocumentKind = 'pdf' | 'docx' | 'doc' | 'html'
+export type PreviewDocumentKind = 'pdf' | 'docx' | 'doc' | 'html' | 'svg'
 
 /** Lowercase extension (including the leading dot) → preview strategy. */
 export const PREVIEW_DOC_KIND_MAP: Readonly<Record<string, PreviewDocumentKind>> = {
@@ -21,7 +21,8 @@ export const PREVIEW_DOC_KIND_MAP: Readonly<Record<string, PreviewDocumentKind>>
   '.docx': 'docx',
   '.doc': 'doc',
   '.html': 'html',
-  '.htm': 'html'
+  '.htm': 'html',
+  '.svg': 'svg'
 }
 
 /**
@@ -64,7 +65,8 @@ export const PREVIEW_MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
 export const PREVIEW_INLINE_DISPOSITION_EXTENSIONS: ReadonlySet<string> = new Set([
   '.pdf',
   '.html',
-  '.htm'
+  '.htm',
+  '.svg'
 ])
 
 /**
@@ -94,11 +96,20 @@ export function isPreviewableDocument(filePath: string): boolean {
 }
 
 /**
- * HTML is the only previewable format that is *also* edited as source, so both
- * tab components need this decision — it lives here to keep one implementation.
+ * Formats that are *also* edited as text source alongside a live split preview
+ * in FileTab / EditorTab (HTML & SVG).
  */
 export function isHtmlDocument(filePath: string): boolean {
   return getDocumentPreviewKind(filePath || '') === 'html'
+}
+
+export function isSvgDocument(filePath: string): boolean {
+  return getDocumentPreviewKind(filePath || '') === 'svg'
+}
+
+export function isSourceWithPreviewDocument(filePath: string): boolean {
+  const kind = getDocumentPreviewKind(filePath || '')
+  return kind === 'html' || kind === 'svg'
 }
 
 /**
@@ -146,5 +157,5 @@ export function shouldServeInline(filePath: string): boolean {
  * mint a root token and hand back a frame URL.
  */
 export function isFramePreviewKind(kind: PreviewDocumentKind | null): boolean {
-  return kind === 'pdf' || kind === 'html'
+  return kind === 'pdf' || kind === 'html' || kind === 'svg'
 }

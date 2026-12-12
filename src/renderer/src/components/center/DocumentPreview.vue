@@ -1,6 +1,6 @@
 <template>
   <div class="doc-preview">
-    <div class="doc-toolbar">
+    <div v-if="!hideToolbar" class="doc-toolbar">
       <div class="doc-meta">
         <span class="doc-icon"><Icon name="file-text" :size="15" /></span>
         <span class="doc-filename" :title="filePath">{{ fileName }}</span>
@@ -72,12 +72,68 @@
     -->
     <div v-else-if="kind === 'html' && previewUrl" class="doc-frame-container">
       <iframe
+        :key="frameNonce"
         class="doc-html-frame"
         :src="previewUrl"
         :title="fileName"
         sandbox="allow-scripts"
         referrerpolicy="no-referrer"
       />
+    </div>
+
+    <!--
+      SVG is rendered via <img> served over mir-doc://: browsers disable all
+      scripts and external fetches inside <img src="*.svg">, giving crisp
+      vector rendering with built-in zoom/fit controls and zero XSS surface.
+    -->
+    <div v-else-if="kind === 'svg' && previewUrl" class="doc-svg-stage">
+      <div class="doc-svg-controls">
+        <button
+          type="button"
+          class="doc-svg-ctrl-btn"
+          :class="{ active: svgFit }"
+          :title="t('docPreview.svgFit')"
+          @click="setSvgFit"
+        >
+          {{ t('docPreview.svgFit') }}
+        </button>
+        <button
+          type="button"
+          class="doc-svg-ctrl-btn"
+          :title="t('docPreview.svgZoomOut')"
+          @click="zoomSvg(-0.25)"
+        >
+          −
+        </button>
+        <span class="doc-svg-zoom-label">{{ svgFit ? t('docPreview.svgFit') : `${Math.round(svgZoom * 100)}%` }}</span>
+        <button
+          type="button"
+          class="doc-svg-ctrl-btn"
+          :title="t('docPreview.svgZoomIn')"
+          @click="zoomSvg(0.25)"
+        >
+          +
+        </button>
+        <button
+          type="button"
+          class="doc-svg-ctrl-btn"
+          :class="{ active: svgCheckerboard }"
+          :title="t('docPreview.svgCheckerboard')"
+          @click="svgCheckerboard = !svgCheckerboard"
+        >
+          {{ t('docPreview.svgCheckerboard') }}
+        </button>
+      </div>
+      <div class="doc-svg-scroll" :class="{ 'is-checkerboard': svgCheckerboard }">
+        <img
+          :key="frameNonce"
+          class="doc-svg-img"
+          :class="{ 'is-fit': svgFit }"
+          :style="svgFit ? undefined : { transform: `scale(${svgZoom})`, transformOrigin: 'top center' }"
+          :src="previewUrl"
+          :alt="fileName"
+        />
+      </div>
     </div>
 
     <div v-else class="doc-html-scroll">
@@ -97,6 +153,8 @@ import Icon from '../ui/Icon.vue'
 
 const props = defineProps<{
   filePath: string
+  hideToolbar?: boolean
+  reloadKey?: number
 }>()
 
 const { t } = useI18n()
@@ -106,6 +164,20 @@ const errorMessage = ref('')
 const pdfUrl = ref('')
 const previewUrl = ref('')
 const htmlContent = ref('')
+const frameNonce = ref(0)
+const svgFit = ref(true)
+const svgZoom = ref(1)
+const svgCheckerboard = ref(false)
+
+function setSvgFit() {
+  svgFit.value = true
+  svgZoom.value = 1
+}
+
+function zoomSvg(delta: number) {
+  svgFit.value = false
+  svgZoom.value = Math.min(4, Math.max(0.25, Math.round((svgZoom.value + delta) * 100) / 100))
+}
 
 const kind = computed(() => getDocumentPreviewKind(props.filePath))
 const fileName = computed(() => props.filePath.split(/[/\\]/).pop() || props.filePath)
@@ -152,9 +224,11 @@ async function loadPreview() {
 
     if (res.kind === 'pdf') {
       pdfUrl.value = res.pdfUrl ?? res.previewUrl ?? ''
-    } else if (res.kind === 'html') {
-      // Served over mir-doc:// and rendered in a sandboxed iframe.
-      previewUrl.value = res.previewUrl ?? ''
+    } else if (res.kind === 'html' || res.kind === 'svg') {
+      // Served over mir-doc://; append cache-buster on reload so edits show up immediately.
+      const base = res.previewUrl ?? ''
+      frameNonce.value += 1
+      previewUrl.value = base ? `${base}${base.includes('?') ? '&' : '?'}v=${frameNonce.value}` : ''
     } else {
       htmlContent.value = res.html ?? ''
     }
@@ -204,8 +278,18 @@ function onExternalFileWritten(e: Event) {
 }
 
 watch(() => props.filePath, () => {
+  svgFit.value = true
+  svgZoom.value = 1
   void loadPreview()
 })
+
+watch(() => props.reloadKey, (v, prev) => {
+  if (v !== undefined && v !== prev) {
+    void loadPreview()
+  }
+})
+
+defineExpose({ reload: loadPreview })
 
 onMounted(() => {
   void loadPreview()
@@ -294,6 +378,11 @@ onBeforeUnmount(() => {
   color: var(--text-success, var(--accent-strong));
 }
 
+.badge-svg {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
 .badge-unknown {
   background: var(--bg-tertiary);
   color: var(--text-faint);
@@ -370,6 +459,98 @@ onBeforeUnmount(() => {
   /* Live HTML documents assume a page background of their own; keep it white
      instead of inheriting the app's dark surface so unstyled pages stay legible. */
   background: #fff;
+}
+
+.doc-svg-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg-sunken);
+}
+
+.doc-svg-controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border-hairline);
+  background: var(--bg-secondary);
+  flex-shrink: 0;
+}
+
+.doc-svg-ctrl-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.doc-svg-ctrl-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.doc-svg-ctrl-btn.active {
+  border-color: var(--accent);
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+}
+
+.doc-svg-zoom-label {
+  min-width: 44px;
+  text-align: center;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.doc-svg-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 20px;
+  background: #ffffff;
+}
+
+.doc-svg-scroll.is-checkerboard {
+  background-color: #f3f4f6;
+  background-image:
+    linear-gradient(45deg, #e5e7eb 25%, transparent 25%),
+    linear-gradient(-45deg, #e5e7eb 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #e5e7eb 75%),
+    linear-gradient(-45deg, transparent 75%, #e5e7eb 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+
+.doc-svg-img {
+  display: block;
+  max-width: none;
+  height: auto;
+}
+
+.doc-svg-img.is-fit {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  margin: auto;
 }
 
 .doc-state {

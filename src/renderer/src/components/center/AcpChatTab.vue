@@ -26,6 +26,7 @@
       </div>
 
       <div class="chat-body">
+        <MirPreviewDrawer v-if="enableInPlacePreview" />
         <div ref="listEl" class="chat-list" @scroll="onScroll">
           <div v-if="!items.length" class="chat-empty">
             <Icon name="robot" :size="28" class="chat-empty-icon" />
@@ -279,6 +280,7 @@ import PlanCard from './acp/PlanCard.vue'
 import PermissionCard from './acp/PermissionCard.vue'
 import ChatComposer from './acp/ChatComposer.vue'
 import SessionHeader from './acp/SessionHeader.vue'
+import MirPreviewDrawer from './MirPreviewDrawer.vue'
 import { ACP_VIEW_ENTERED_AT_KEY } from './acp/useSmoothReveal'
 import { useAcpStore, type ChatItem, type NoticeChatItem } from '../../stores/acp'
 import { useProjectStore } from '../../stores/projects'
@@ -294,7 +296,7 @@ import { sessionStatusColorVars } from '@shared/statusColors'
 import { isSilentBackgroundOrchestrationTurn } from '../../utils/backgroundTurn'
 import { isExplicitSilentMarkerText, stripExplicitSilentMarkerLines } from '@shared/silentTurn'
 
-const props = defineProps<{ tab: Tab; hideHeaderActions?: boolean }>()
+const props = defineProps<{ tab: Tab; hideHeaderActions?: boolean; enableInPlacePreview?: boolean }>()
 
 const { t } = useI18n()
 const acpStore = useAcpStore()

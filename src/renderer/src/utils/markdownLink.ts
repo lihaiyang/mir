@@ -1,5 +1,6 @@
 import i18n from '../i18n'
 import { useBrowserStore, PINNED_BROWSER_PROJECT_ID } from '../stores/browser'
+import { useMirPreviewStore } from '../stores/mirPreview'
 import { useProjectStore } from '../stores/projects'
 import { useRemoteStore } from '../stores/remote'
 import { useTabStore } from '../stores/tabs'
@@ -64,8 +65,14 @@ export function handleMarkdownLinkClick(event: MouseEvent): void {
     }
     const projectStore = useProjectStore()
     const remoteStore = useRemoteStore()
+    // Mir 助理视图内点击链接：在 Mir 顶部下拉预览幕布中就地预览，不跳离对话，也不污染工作区
+    if (remoteStore.active) {
+      const label = anchor.textContent?.trim()
+      useMirPreviewStore().openWeb(href, label && label !== href ? label : undefined)
+      return
+    }
     const project = projectStore.activeProject
-    if (project && !remoteStore.active) {
+    if (project) {
       const tabStore = useTabStore()
       void tabStore.addTab(project.id, 'browser', { title: href, browserUrl: href })
       return
