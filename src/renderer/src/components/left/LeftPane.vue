@@ -1236,11 +1236,11 @@ function cancelEdit() { editing.value = false }
 .left-item.active::after {
   content: '';
   position: absolute;
-  left: 0;
+  left: 3px;
   top: 50%;
   transform: translateY(-50%);
-  width: 3px;
-  height: 20px;
+  width: 2.5px;
+  height: 14px;
   border-radius: var(--radius-pill);
   background: var(--accent);
 }
@@ -1494,8 +1494,8 @@ function cancelEdit() { editing.value = false }
   padding: 5px 10px;
   min-height: 32px;
   border-radius: var(--radius-sm);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--bg-elevated) 70%, transparent);
+  border: 1px solid var(--border-hairline);
   color: var(--text-primary);
   cursor: pointer;
   transition: background var(--transition-fast) ease, border-color var(--transition-fast) ease;
@@ -1504,8 +1504,8 @@ function cancelEdit() { editing.value = false }
   background: var(--bg-hover);
 }
 .left-remote-wrap.active {
-  background: var(--accent-soft, rgba(11, 109, 169, 0.14));
-  border-color: var(--accent, rgba(11, 109, 169, 0.45));
+  background: var(--accent-soft);
+  border-color: var(--accent);
 }
 .mir-avatar-wrap {
   position: relative;
@@ -1574,13 +1574,14 @@ function cancelEdit() { editing.value = false }
   min-width: 13px;
   height: 13px;
   padding: 0 3px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--accent);
   color: var(--text-on-accent);
   font-size: var(--text-3xs);
   font-weight: 600;
   line-height: 13px;
   text-align: center;
+  font-variant-numeric: tabular-nums;
   pointer-events: none;
 }
 .left-remote-gear {
@@ -1613,8 +1614,8 @@ function cancelEdit() { editing.value = false }
   padding: 5px 10px;
   min-height: 32px;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-elevated);
+  border: 1px solid var(--border-hairline);
+  background: color-mix(in srgb, var(--bg-elevated) 70%, transparent);
   color: var(--text-primary);
   cursor: pointer;
   overflow: hidden;
@@ -1624,8 +1625,8 @@ function cancelEdit() { editing.value = false }
   background: var(--bg-hover);
 }
 .left-global-item.active {
-  background: var(--accent-soft, rgba(11, 109, 169, 0.14));
-  border-color: var(--accent, rgba(11, 109, 169, 0.45));
+  background: var(--accent-soft);
+  border-color: var(--accent);
 }
 .left-global-icon {
   width: 20px;
@@ -1713,6 +1714,7 @@ function cancelEdit() { editing.value = false }
   gap: 6px;
   flex-shrink: 0;
   padding: 8px 8px 10px;
+  border-top: 1px solid var(--border-subtle);
 }
 .left-settings-btn {
   display: flex;
@@ -1722,7 +1724,7 @@ function cancelEdit() { editing.value = false }
   min-width: 0;
   min-height: 32px;
   padding: 5px 10px;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
   color: var(--text-secondary);
   font-family: var(--font-ui);
   font-size: var(--text-sm);
@@ -1758,7 +1760,7 @@ function cancelEdit() { editing.value = false }
   height: 28px;
   padding: 0 8px;
   border: 1px solid transparent;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-faint);
   font-family: var(--font-mono);

@@ -116,9 +116,14 @@ async function createAgentSession() {
 }
 
 .empty-pane-icon {
-  display: flex;
+  width: 48px;
+  height: 48px;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
+  border-radius: var(--radius-lg);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-subtle);
   color: var(--text-faint);
   opacity: 0.78;
 }
