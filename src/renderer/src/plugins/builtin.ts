@@ -3,6 +3,7 @@ import TerminalTab from '../components/center/TerminalTab.vue'
 import EditorTab from '../components/center/EditorTab.vue'
 import FileTab from '../components/center/FileTab.vue'
 import DiffTab from '../components/center/DiffTab.vue'
+import GitGraphTab from '../components/center/GitGraphTab.vue'
 import BrowserTab from '../components/center/BrowserTab.vue'
 import SettingsTab from '../components/SettingsTab.vue'
 import PluginManager from '../components/PluginManager.vue'
@@ -53,6 +54,12 @@ export function registerBuiltin(): void {
     component: DiffTab,
     icon: 'diff',
     defaultTitle: 'Diff'
+  })
+  registerTabType({
+    type: 'git-graph',
+    component: GitGraphTab,
+    icon: 'git-branch',
+    defaultTitle: () => t('git.graphTitle')
   })
   registerTabType({
     type: 'settings',

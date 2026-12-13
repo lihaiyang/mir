@@ -76,6 +76,33 @@ interface ElectronAPI {
   gitStashPop: (cwd: string) => Promise<void>
   gitCheckoutDiscard: (cwd: string) => Promise<void>
   gitShowFile: (cwd: string, ref: string, file: string) => Promise<string>
+  gitUnstageAll: (cwd: string) => Promise<boolean>
+  gitDiscardFiles: (cwd: string, paths: string[]) => Promise<boolean>
+  gitResolveConflict: (
+    cwd: string,
+    filePath: string,
+    choice: import('@shared/git').GitConflictChoice | { content: string }
+  ) => Promise<boolean>
+  gitCommitAmend: (cwd: string, message: string) => Promise<boolean>
+  gitUndoLastCommit: (cwd: string) => Promise<boolean>
+  gitPullRebase: (cwd: string) => Promise<unknown>
+  gitPushSetUpstream: (cwd: string, branch?: string) => Promise<unknown>
+  gitDeleteBranch: (cwd: string, name: string, force?: boolean) => Promise<boolean>
+  gitRenameBranch: (cwd: string, oldName: string, newName: string) => Promise<boolean>
+  gitMergeBranch: (cwd: string, name: string) => Promise<unknown>
+  gitMergeAbort: (cwd: string) => Promise<boolean>
+  gitRebaseContinue: (cwd: string) => Promise<unknown>
+  gitRebaseAbort: (cwd: string) => Promise<boolean>
+  gitCherryPick: (cwd: string, hash: string) => Promise<unknown>
+  gitRevertCommit: (cwd: string, hash: string) => Promise<unknown>
+  gitCreateBranchAt: (cwd: string, name: string, startPoint: string) => Promise<boolean>
+  gitStashList: (cwd: string) => Promise<import('@shared/git').GitStashEntry[]>
+  gitStashSave: (cwd: string, message: string, includeUntracked?: boolean) => Promise<boolean>
+  gitStashApply: (cwd: string, index: number) => Promise<boolean>
+  gitStashPopIndex: (cwd: string, index: number) => Promise<boolean>
+  gitStashDrop: (cwd: string, index: number) => Promise<boolean>
+  gitLogGraph: (cwd: string, query?: import('@shared/git').GitGraphQuery) => Promise<import('@shared/git').GitGraphCommit[]>
+  gitCommitFiles: (cwd: string, hash: string) => Promise<import('@shared/git').GitCommitFile[]>
   searchStart: (id: string, opts: import('@shared/search').SearchOptions) => void
   searchCancel: (id: string) => void
   searchReplace: (req: import('@shared/search').SearchReplaceRequest) => Promise<import('@shared/search').SearchReplaceResult>
@@ -408,29 +435,14 @@ interface PluginInstallResult {
   pluginId?: string
 }
 
-interface GitStatus {
-  branch: string
-  tracking: string
-  ahead: number
-  behind: number
-  staged: string[]
-  modified: string[]
-  notAdded: string[]
-  deleted: string[]
-  renamed: { from: string; to: string }[]
-  conflicted: string[]
-  files: { path: string; index: string; working_dir: string }[]
-}
-
-interface GitCommit {
-  hash: string
-  date: string
-  message: string
-  refs: string
-  body: string
-  author_name: string
-  author_email: string
-}
+type GitRepoState = import('@shared/git').GitRepoState
+type GitStatus = import('@shared/git').GitStatus
+type GitCommit = import('@shared/git').GitCommit
+type GitStashEntry = import('@shared/git').GitStashEntry
+type GitGraphCommit = import('@shared/git').GitGraphCommit
+type GitGraphQuery = import('@shared/git').GitGraphQuery
+type GitCommitFile = import('@shared/git').GitCommitFile
+type GitConflictChoice = import('@shared/git').GitConflictChoice
 
 type SearchMatch = import('@shared/search').SearchMatch
 
