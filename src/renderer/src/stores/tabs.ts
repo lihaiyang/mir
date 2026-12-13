@@ -40,6 +40,8 @@ export interface Tab {
   editorActiveFile?: string
   filePath?: string
   fileLine?: number
+  fileCol?: number
+  fileMatchLength?: number
   diffFilePath?: string
   diffStaged?: boolean
   languageOverride?: string

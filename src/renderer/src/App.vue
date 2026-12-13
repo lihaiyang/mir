@@ -459,15 +459,22 @@ function onOpenCommandPalette() {
   showPalette.value = true
 }
 
-function openQuickOpenFile(filePath: string) {
+function openQuickOpenFile(filePath: string, line?: number) {
   if (!projectStore.activeProject) return
   const pid = projectStore.activeProject.id
   const fileName = filePath.split('/').pop() || filePath
   const existing = tabStore.getProjectTabs(pid).find(tt => tt.type === 'file' && tt.filePath === filePath)
   if (existing) {
+    if (line && line > 0) {
+      tabStore.updateTab(pid, existing.id, { fileLine: line, fileCol: 1, fileMatchLength: undefined })
+    }
     tabStore.setActiveTab(pid, existing.id)
   } else {
-    tabStore.addTab(pid, 'file', { title: fileName, filePath })
+    tabStore.addTab(pid, 'file', {
+      title: fileName,
+      filePath,
+      ...(line && line > 0 ? { fileLine: line, fileCol: 1 } : {})
+    })
   }
   recentStore.touchFile(filePath, pid)
 }

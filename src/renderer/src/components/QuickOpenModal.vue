@@ -11,9 +11,12 @@
         @keydown.arrow-up.prevent="move(-1)"
         @keydown.enter.prevent="openSelected"
       />
+      <div v-if="parsedQuery.line" class="qo-line-hint">
+        {{ $t('quickOpen.lineHint', { line: parsedQuery.line }) }}
+      </div>
       <div class="qo-list">
         <div
-          v-for="(item, idx) in filtered"
+          v-for="(item, idx) in renderedItems"
           :key="item.path"
           class="qo-item"
           :class="{ active: idx === selectedIdx, recent: item.isRecent }"
@@ -21,13 +24,16 @@
           @mousedown.prevent="openItem(item)"
         >
           <span class="qo-icon">{{ item.icon }}</span>
-          <span class="qo-name">{{ item.name }}</span>
-          <span class="qo-path">{{ item.dirPath }}</span>
+          <span class="qo-name" v-html="highlightFuzzy(item.name, parsedQuery.text)" />
+          <span class="qo-path" v-html="highlightFuzzy(item.dirPath, dirQuery)" />
           <span v-if="item.isRecent" class="qo-recent-badge">{{ $t('quickOpen.recent') }}</span>
         </div>
-        <div v-if="filtered.length === 0" class="qo-empty">
+        <div v-if="renderedItems.length === 0" class="qo-empty">
           {{ $t('quickOpen.noResults') }}
         </div>
+      </div>
+      <div v-if="totalMatched > MAX_RENDER" class="qo-footer">
+        {{ $t('quickOpen.truncated', { shown: MAX_RENDER, total: totalMatched }) }}
       </div>
     </div>
   </div>
@@ -35,30 +41,52 @@
 
 <script setup lang="ts">
 import { ref, computed, watch, nextTick, onMounted } from 'vue'
-import { useI18n } from 'vue-i18n'
 import { useProjectStore } from '../stores/projects'
 import { useRecentStore } from '../stores/recent'
-import { fuzzySort } from '../utils/fuzzy'
+import { fuzzyMatchIndices, fuzzySort } from '../utils/fuzzy'
 import { fileIcon } from '../constants'
 
-const emit = defineEmits<{ (e: 'close'): void; (e: 'open', path: string): void }>()
+const MAX_RENDER = 100
 
-const { t } = useI18n()
+const emit = defineEmits<{
+  (e: 'close'): void
+  (e: 'open', path: string, line?: number): void
+}>()
+
 const projectStore = useProjectStore()
 const recentStore = useRecentStore()
 
 const inputEl = ref<HTMLInputElement | null>(null)
 const query = ref('')
 const selectedIdx = ref(0)
-const allFiles = ref<{ path: string; name: string; dirPath: string; icon: string }[]>([])
+const allFiles = ref<{ path: string; relPath: string; name: string; dirPath: string; icon: string }[]>([])
 
 interface QuickOpenItem {
   path: string
+  relPath: string
   name: string
   dirPath: string
   icon: string
   isRecent: boolean
 }
+
+const parsedQuery = computed(() => {
+  const raw = query.value.trim()
+  const m = raw.match(/^(.*?):(\d+)$/)
+  if (m) {
+    const lineNum = Number.parseInt(m[2], 10)
+    return {
+      text: m[1].trim(),
+      line: Number.isFinite(lineNum) && lineNum > 0 ? lineNum : undefined
+    }
+  }
+  return { text: raw, line: undefined }
+})
+
+const dirQuery = computed(() => {
+  const t = parsedQuery.value.text
+  return t.includes('/') ? t : ''
+})
 
 const recentPaths = computed(() => {
   const set = new Set<string>()
@@ -71,11 +99,11 @@ const recentPaths = computed(() => {
 })
 
 const filtered = computed<QuickOpenItem[]>(() => {
-  const q = query.value.trim()
+  const q = parsedQuery.value.text
   const recent = recentPaths.value
-  const items = allFiles.value.map(f => ({
+  const items = allFiles.value.map((f) => ({
     ...f,
-    isRecent: recent.has(f.path),
+    isRecent: recent.has(f.path)
   }))
   if (!q) {
     return items.sort((a, b) => {
@@ -84,12 +112,17 @@ const filtered = computed<QuickOpenItem[]>(() => {
       return a.name.localeCompare(b.name)
     })
   }
-  return fuzzySort(q, items, i => i.name + ' ' + i.path)
+  return fuzzySort(q, items, (i) => i.name + ' ' + i.relPath)
 })
 
-watch(query, () => { selectedIdx.value = 0 })
-watch(filtered, () => {
-  if (selectedIdx.value >= filtered.value.length) selectedIdx.value = 0
+const totalMatched = computed(() => filtered.value.length)
+const renderedItems = computed(() => filtered.value.slice(0, MAX_RENDER))
+
+watch(query, () => {
+  selectedIdx.value = 0
+})
+watch(renderedItems, () => {
+  if (selectedIdx.value >= renderedItems.value.length) selectedIdx.value = 0
 })
 
 onMounted(async () => {
@@ -100,44 +133,61 @@ onMounted(async () => {
 async function loadFiles() {
   const project = projectStore.activeProject
   if (!project) return
-  const files: typeof allFiles.value = []
-  await walkDir(project.path, project.path, files)
-  allFiles.value = files
-}
-
-async function walkDir(root: string, dir: string, out: { path: string; name: string; dirPath: string; icon: string }[]) {
-  const entries = await window.electronAPI.readdir(dir)
-  for (const e of entries) {
-    if (e.name.startsWith('.')) continue
-    if (['node_modules', 'dist', 'out', '.cache', '__pycache__', '.next', '.git'].includes(e.name)) continue
-    const fullPath = dir === e.name ? e.name : `${dir}/${e.name}`
-    if (e.isDirectory) {
-      await walkDir(root, fullPath, out)
-    } else {
-      const relPath = fullPath.startsWith(root + '/') ? fullPath.slice(root.length + 1) : fullPath
-      out.push({
-        path: fullPath,
-        name: e.name,
-        dirPath: relPath.includes('/') ? relPath.slice(0, relPath.lastIndexOf('/')) : '',
-        icon: fileIcon(e.name),
-      })
-    }
+  try {
+    const res = await window.electronAPI.searchFiles({
+      rootPath: project.path,
+      useIgnoreFiles: true
+    })
+    const root = project.path.replace(/\/+$/, '')
+    allFiles.value = res.files.map((rel) => {
+      const relPosix = rel.replace(/\\/g, '/')
+      const slashIdx = relPosix.lastIndexOf('/')
+      const name = slashIdx === -1 ? relPosix : relPosix.slice(slashIdx + 1)
+      const dirPath = slashIdx === -1 ? '' : relPosix.slice(0, slashIdx)
+      return {
+        path: `${root}/${relPosix}`,
+        relPath: relPosix,
+        name,
+        dirPath,
+        icon: fileIcon(name)
+      }
+    })
+  } catch {
+    allFiles.value = []
   }
 }
 
+function escapeHtml(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
+function highlightFuzzy(target: string, q: string): string {
+  if (!target) return ''
+  if (!q) return escapeHtml(target)
+  const indices = fuzzyMatchIndices(q, target)
+  if (indices.length === 0) return escapeHtml(target)
+  const set = new Set(indices)
+  let out = ''
+  for (let i = 0; i < target.length; i++) {
+    const ch = escapeHtml(target[i])
+    out += set.has(i) ? `<mark class="qo-mark">${ch}</mark>` : ch
+  }
+  return out
+}
+
 function move(delta: number) {
-  const len = filtered.value.length
+  const len = renderedItems.value.length
   if (!len) return
   selectedIdx.value = (selectedIdx.value + delta + len) % len
 }
 
 function openSelected() {
-  const item = filtered.value[selectedIdx.value]
+  const item = renderedItems.value[selectedIdx.value]
   if (item) openItem(item)
 }
 
 function openItem(item: QuickOpenItem) {
-  emit('open', item.path)
+  emit('open', item.path, parsedQuery.value.line)
   emit('close')
 }
 </script>
@@ -187,6 +237,14 @@ function openItem(item: QuickOpenItem) {
 }
 .qo-input::placeholder { color: var(--text-faint); }
 
+.qo-line-hint {
+  padding: 4px 20px;
+  font-size: var(--text-xs);
+  color: var(--text-accent);
+  background: var(--accent-soft);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
 .qo-list {
   flex: 1;
   overflow-y: auto;
@@ -235,6 +293,13 @@ function openItem(item: QuickOpenItem) {
 }
 .qo-item.active .qo-path { color: var(--text-secondary); }
 
+:deep(.qo-mark) {
+  background: transparent;
+  color: var(--accent-strong);
+  font-weight: 700;
+  text-decoration: underline;
+}
+
 .qo-recent-badge {
   font-size: var(--text-xs);
   color: var(--text-accent);
@@ -255,5 +320,13 @@ function openItem(item: QuickOpenItem) {
   text-align: center;
   color: var(--text-faint);
   font-size: var(--text-md);
+}
+
+.qo-footer {
+  padding: 6px 14px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: var(--text-2xs);
+  color: var(--text-faint);
+  text-align: right;
 }
 </style>

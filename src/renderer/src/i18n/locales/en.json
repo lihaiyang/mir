@@ -294,11 +294,28 @@
     "wholeWord": "Whole word",
     "regex": "Regex",
     "filterExt": "Filter by ext (e.g. .ts,.vue)",
+    "includePlaceholder": "Include files (e.g. src/**, *.ts)",
+    "excludePlaceholder": "Exclude files (e.g. *.min.js, dist/**)",
+    "useIgnoreFiles": "Use .gitignore",
+    "toggleReplace": "Toggle replace",
+    "toggleFilters": "Toggle filters",
     "replaceWith": "Replace with...",
+    "replaceOne": "Replace match",
+    "replaceFile": "Replace in file",
+    "dismiss": "Dismiss",
     "searching": "Searching...",
+    "cancelSearch": "Cancel search",
+    "clearResults": "Clear results",
+    "collapseAll": "Collapse all",
+    "expandAll": "Expand all",
     "noResults": "No results",
+    "resultsSummary": "{count} results in {files} files ({scanned} scanned)",
+    "truncated": "Result limit reached, showing first {count} matches",
+    "invalidRegex": "Invalid regex: {message}",
     "replaceAll": "Replace All",
     "replaceConfirm": "Replace {count} occurrences of \"{from}\" with \"{to}\"?",
+    "replaceDone": "Replaced {count} occurrences across {files} files",
+    "replaceFailed": "Replace failed for some files: {message}",
     "noProject": "No project selected"
   },
   "terminal": {
@@ -482,9 +499,11 @@
     "togglePanelIcons": "Toggle Panel Icons"
   },
   "quickOpen": {
-    "placeholder": "Search files by name...",
+    "placeholder": "Search files by name (supports file:line)...",
     "noResults": "No matching files",
-    "recent": "Recent"
+    "recent": "Recent",
+    "lineHint": "Go to line {line}",
+    "truncated": "Showing top {shown} of {total} matches"
   },
   "status": {
     "uncommittedChanges": "Uncommitted Changes",
