@@ -9,10 +9,9 @@ import {
 import { getHotRuntimeInfo, getMirVersion } from './hotRuntime'
 import { getStore } from './store'
 import {
-  applyUpdate,
   checkForUpdateNow,
-  hasPendingUpdate,
   openReleasesPage,
+  restartApplication,
   type UpdaterEvent
 } from './updater'
 
@@ -68,12 +67,7 @@ function buildAppMenu(): void {
       openReleasesPage()
     },
     onRestart: () => {
-      if (hasPendingUpdate()) {
-        applyUpdate()
-      } else {
-        app.relaunch()
-        app.quit()
-      }
+      restartApplication()
     }
   })
   appMenu = Menu.buildFromTemplate(template)
