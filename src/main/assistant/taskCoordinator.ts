@@ -1,10 +1,10 @@
 /**
- * Mir 助手任务协调器（TaskCoordinator）：
+ * Mirai 任务协调器（TaskCoordinator）：
  *
  * 借鉴 dsh-ria 的核心调度与跟进思想：
- * 1. 异步派发：不阻塞 Mir 助手当前轮次，立即回执并把控制权交还给用户；
+ * 1. 异步派发：不阻塞 Mirai 当前轮次，立即回执并把控制权交还给用户；
  * 2. 事件驱动唤醒：监听 ACP 事件（prompt-start / prompt-end / permission-request / permission-resolved / session-removed）；
- *    - Worker 完成轮次或出错/取消时，通过 Outbox 排队唤醒 Mir 助手（若助手正在回答用户则延后至 prompt-end）；
+ *    - Worker 完成轮次或出错/取消时，通过 Outbox 排队唤醒 Mirai（若助手正在回答用户则延后至 prompt-end）；
  *    - 用户主动取消（stopReason === 'cancelled'）自动将任务置为 blocked，禁止静默重跑；
  *    - Worker 发起权限审批时自动关联任务为 blocked(waitingOn='approval')，审批完成后自动恢复 working；
  * 3. 60 秒首帧确认 + 30 秒 Outbox 定时器 + 启动恢复协调。
@@ -568,7 +568,7 @@ async function onAcpEvent(event: AcpEvent): Promise<void> {
   }
 
   if (event.type === 'prompt-end') {
-    // 若是 Mir 助手自己结束轮次，立刻 pump 积压在 Outbox 里的唤醒队列
+    // 若是 Mirai 自己结束轮次，立刻 pump 积压在 Outbox 里的唤醒队列
     if (event.sessionId === assistantId) {
       void pumpOutbox('assistant-turn-end')
       return
@@ -609,7 +609,7 @@ async function onAcpEvent(event: AcpEvent): Promise<void> {
           // ignore
         }
       } else {
-        // 保留 working 状态并记下 lastTurn，等待 Mir 助手审阅后决定 done/blocked/继续派发
+        // 保留 working 状态并记下 lastTurn，等待 Mirai 审阅后决定 done/blocked/继续派发
         try {
           s.transitionTask(task.taskId, 'working', {
             actor: 'system',
@@ -1013,14 +1013,14 @@ export async function dispatchAssistantTask(params: DispatchTaskParams): Promise
 
   if (targetSessionId) {
     if (assistantId && targetSessionId === assistantId) {
-      return { ok: false, code: 'cannot_dispatch_self', message: '不能把任务派发给 Mir 助手主会话自身' }
+      return { ok: false, code: 'cannot_dispatch_self', message: '不能把任务派发给 Mirai 主会话自身' }
     }
     const detail = getSessionDetail(targetSessionId)
     if (!detail || detail.status === 'closed') {
       return { ok: false, code: 'session_missing', message: `目标 ACP 会话未打开或已关闭：${targetSessionId}` }
     }
     if (detail.role === 'assistant-main') {
-      return { ok: false, code: 'cannot_dispatch_self', message: '不能把任务派发给 Mir 助手主会话' }
+      return { ok: false, code: 'cannot_dispatch_self', message: '不能把任务派发给 Mirai 主会话' }
     }
     if (isSessionPrompting(targetSessionId)) {
       return {

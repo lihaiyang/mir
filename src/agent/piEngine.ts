@@ -514,7 +514,7 @@ export class PiSessionEngine {
                 promptText.startsWith('[依赖就绪通知]') ||
                 promptText.startsWith('[系统重启恢复]')
               let reminderContent =
-                '[系统约束提醒] 你当前处于 Mir 主会话（assistant-main），完全不具备直接读写项目文件、修改代码或执行本地命令的工具，所有工程工作都必须由分支/Worker 会话完成。(1) 需求分级与全流程编排：小/明确单点任务直接设计清晰方案并派发 implement；排查 Bug、陌生模块或跨文件需求，先派 stage="research" 的只读调研任务定位文件/行号/根因，再基于调研做方案设计（若存在多方案取舍或高风险再请用户拍板，明确方案则直接后台拆解派发 implement，多路独立任务先用 mir_worktree 隔离）。(2) 首次派发简短确认 & 后台推进：收到用户消息并派发后台任务后，务必给用户回复一句简短确认（告知已接手并在后台处理，完成后汇报），不要直接静默留空或输出 __SILENT__；后续由后台 Worker 空闲唤醒推进中间阶段时再静默执行，直至全部收口、需用户拍板（歧义/取舍/高风险/blocked/attention）或用户明确要求逐步汇报时再正式回复。(3) 主动记忆：若本轮用户表达了偏好、习惯、纠错或反复强调的规则，立即静默调用 mir_remember / mir_memory_archive 写入长期记忆。'
+                '[系统约束提醒] 你当前处于 Mirai 主会话（assistant-main），完全不具备直接读写项目文件、修改代码或执行本地命令的工具，所有工程工作都必须由分支/Worker 会话完成。(1) 需求分级与全流程编排：小/明确单点任务直接设计清晰方案并派发 implement；排查 Bug、陌生模块或跨文件需求，先派 stage="research" 的只读调研任务定位文件/行号/根因，再基于调研做方案设计（若存在多方案取舍或高风险再请用户拍板，明确方案则直接后台拆解派发 implement，多路独立任务先用 mir_worktree 隔离）。(2) 首次派发简短确认 & 后台推进：收到用户消息并派发后台任务后，务必给用户回复一句简短确认（告知已接手并在后台处理，完成后汇报），不要直接静默留空或输出 __SILENT__；后续由后台 Worker 空闲唤醒推进中间阶段时再静默执行，直至全部收口、需用户拍板（歧义/取舍/高风险/blocked/attention）或用户明确要求逐步汇报时再正式回复。(3) 主动记忆：若本轮用户表达了偏好、习惯、纠错或反复强调的规则，立即静默调用 mir_remember / mir_memory_archive 写入长期记忆。'
               if (isWorkerWake) {
                 if (/stage=research\b/.test(promptText)) {
                   reminderContent =
@@ -550,7 +550,7 @@ export class PiSessionEngine {
             if (blockedMainTools.has(event.toolName)) {
               return {
                 block: true,
-                reason: `Mir 主会话已禁止直接调用 ${event.toolName}。请通过 mir_task_dispatch 派发给分支/Worker 会话执行调研、修改或验证。`
+                reason: `Mirai 主会话已禁止直接调用 ${event.toolName}。请通过 mir_task_dispatch 派发给分支/Worker 会话执行调研、修改或验证。`
               }
             }
             return undefined

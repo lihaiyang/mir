@@ -64,7 +64,7 @@
     "unpin": "取消固定",
     "unreadNotifications": "未读通知 {count} 个",
     "homeProject": "主目录",
-    "mirWorkspace": "Mir 工作区"
+    "mirWorkspace": "Mirai 工作区"
   },
   "workspace": {
     "title": "工作区",
@@ -235,7 +235,7 @@
     "startupPage": "启动时打开",
     "startupPageDesc": "选择每次启动 MIR 时默认进入的功能或页面",
     "startupRestore": "恢复上次关闭时的页面",
-    "startupMir": "Mir 助理",
+    "startupMir": "Mirai",
     "startupProject": "项目工作区",
     "startupBrowser": "内置浏览器",
     "startupWebpage": "独立网页",
@@ -425,7 +425,7 @@
     "unsupported": "该文件类型暂不支持预览"
   },
   "mirPreview": {
-    "ariaLabel": "Mir 就地预览",
+    "ariaLabel": "Mirai 就地预览",
     "clearAll": "清空",
     "close": "收起预览 (Esc)",
     "dragHandleTitle": "拖动调整预览高度（上拉可对照下方聊天记录，双击复原）",
@@ -1123,13 +1123,13 @@
     "onceTomorrow9am": "明早 9 点",
     "webhookOnlyHint": "该任务不会按时间自动触发，仅在收到外部 Webhook 请求或手动点击「立即触发测试」时执行。",
     "promptLabel": "执行指令（Prompt）",
-    "promptPlaceholder": "描述触发后需要 Mir 助理执行的具体任务或检查流程…",
-    "promptHint": "触发时将自动派发给 Mir 助理执行；若由 Webhook 触发，请求体 JSON 也会一并传入上下文。",
+    "promptPlaceholder": "描述触发后需要 Mirai 执行的具体任务或检查流程…",
+    "promptHint": "触发时将自动派发给 Mirai 执行；若由 Webhook 触发，请求体 JSON 也会一并传入上下文。",
     "targetCwdLabel": "目标工作目录（可选）",
     "targetCwdPlaceholder": "留空则使用默认助理工作区",
     "browse": "浏览",
     "targetAgentLabel": "执行 Agent（可选）",
-    "agentDefault": "默认（Mir 助理）",
+    "agentDefault": "默认（Mirai）",
     "runCountLabel": "已执行 {count} 次",
     "nextRunAt": "下次",
     "lastRunAt": "上次",
@@ -1231,8 +1231,8 @@
     "statusError": "异常",
     "statusIdle": "未连接",
     "policyTitle": "会话与安全策略",
-    "launchIntoMirMovedTitle": "启动 MIR 时默认进入 Mir 助理",
-    "launchIntoMirMovedHint": "该选项已整合至「常规 → 外观 → 启动时打开」，支持配置进入 Mir 助理、项目、浏览器、插件或恢复上次页面",
+    "launchIntoMirMovedTitle": "启动 MIR 时默认进入 Mirai",
+    "launchIntoMirMovedHint": "该选项已整合至「常规 → 外观 → 启动时打开」，支持配置进入 Mirai、项目、浏览器、插件或恢复上次页面",
     "launchIntoMirMovedAction": "前往设置",
     "quoteDesktopPromptLabel": "IM 回复引用桌面端提问",
     "quoteDesktopPromptHint": "在 QQ / 飞书 / 微信等 IM 通道推送桌面端触发的回复时，在开头附上简短提问引用（不影响桌面主面板与 Web 控制台）",
@@ -1272,7 +1272,7 @@
     "taskTreeDependsOn": "前置依赖",
     "taskTreeNoSession": "尚未分配会话",
     "taskDetailWaitingWorkerBranches": "Worker 执行中（{count} 个分支）",
-    "taskDetailWaitingAssistantClose": "Mir 主会话（待验收收口）",
+    "taskDetailWaitingAssistantClose": "Mirai 主会话（待验收收口）",
     "taskDetailOrchestratorMode": "编排模式",
     "taskDetailOrchestratorSummary": "多阶段编排 · {running} 个运行中 / 共 {total} 个子步骤",
     "taskDetailBack": "返回对话",
@@ -1351,7 +1351,7 @@
       "release": "合流发布"
     },
     "taskWaitingOn": {
-      "assistant": "Mir 主会话",
+      "assistant": "Mirai 主会话",
       "worker": "Worker 执行中",
       "user": "等待用户确认",
       "approval": "等待权限审批",
@@ -1372,7 +1372,7 @@
       "cascade_cancel": "级联取消"
     },
     "taskActors": {
-      "assistant": "Mir 助手",
+      "assistant": "Mirai",
       "user": "用户",
       "system": "系统"
     },
@@ -1814,9 +1814,9 @@
         "bookmarksBarDesc": "在地址栏下方显示书签栏。",
         "bookmarksNewTabDesc": "点击书签时在新标签页打开。",
         "verticalTabsDesc": "使用左侧垂直标签栏代替顶部标签。",
-        "assistantLimitsSection": "Mir 助手资源限制",
-        "assistantLimitsSubtitle": "控制 Mir 工作区与后台静默浏览器的自动清理上限（0 = 不限制）。",
-        "mirWorkspaceMaxTabs": "Mir 工作区标签上限",
+        "assistantLimitsSection": "Mirai 资源限制",
+        "assistantLimitsSubtitle": "控制 Mirai 工作区与后台静默浏览器的自动清理上限（0 = 不限制）。",
+        "mirWorkspaceMaxTabs": "Mirai 工作区标签上限",
         "mirWorkspaceMaxTabsDesc": "超过上限时按最近最少使用（LRU）自动关闭非激活、未固定且未修改的旧标签（0 = 不限制，1–50）。",
         "mirBgBrowserMaxWindows": "后台静默浏览器窗口上限",
         "mirBgBrowserMaxWindowsDesc": "助手后台静默浏览器窗口池的最大数量，超出时按 LRU 自动关闭隐藏窗口（0 = 不限制，1–20）。",
@@ -2041,7 +2041,7 @@
         "policySubtitle": "默认 Agent、会话策略与安全开关：默认折叠，展开后按需调整。",
         "policyDefaultAgentLabel": "默认对话 Agent",
         "policyDefaultAgentHint": "手机发来消息时自动创建/复用的 Agent（默认 mir-harness）",
-        "policySessionLabel": "进入 Mir 助理时的默认会话",
+        "policySessionLabel": "进入 Mirai 时的默认会话",
         "policySessionHint": "选择默认恢复最近一个历史会话，还是每次开启全新会话",
         "policySessionLatest": "继续最近一个会话",
         "policySessionNew": "每次开启新会话",

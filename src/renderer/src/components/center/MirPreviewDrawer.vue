@@ -6,7 +6,7 @@
       class="mir-preview-sheet"
       :style="sheetStyle"
       role="region"
-      :aria-label="t('mirPreview.ariaLabel', 'Mir 就地预览')"
+      :aria-label="t('mirPreview.ariaLabel', 'Mirai 就地预览')"
     >
       <!-- 顶部轻量工具栏：历史前后切换 + 当前预览项下拉 + 视图模式 + 一键升舱 + 关闭 -->
       <header class="mir-preview-bar">

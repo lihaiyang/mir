@@ -64,7 +64,7 @@
     "unpin": "Unpin",
     "unreadNotifications": "{count} unread notifications",
     "homeProject": "Home",
-    "mirWorkspace": "Mir Workspace"
+    "mirWorkspace": "Mirai Workspace"
   },
   "workspace": {
     "title": "Workspaces",
@@ -235,7 +235,7 @@
     "startupPage": "On Startup",
     "startupPageDesc": "Choose which view or feature opens automatically when launching MIR",
     "startupRestore": "Restore last open page",
-    "startupMir": "Mir Assistant",
+    "startupMir": "Mirai",
     "startupProject": "Project Workspace",
     "startupBrowser": "Built-in Browser",
     "startupWebpage": "Standalone Web Page",
@@ -425,7 +425,7 @@
     "unsupported": "Preview not available for this file type"
   },
   "mirPreview": {
-    "ariaLabel": "Mir In-Place Preview",
+    "ariaLabel": "Mirai In-Place Preview",
     "clearAll": "Clear",
     "close": "Hide Preview (Esc)",
     "dragHandleTitle": "Drag to resize preview (drag up to compare with chat, double-click to reset)",
@@ -1123,13 +1123,13 @@
     "onceTomorrow9am": "Tomorrow 9am",
     "webhookOnlyHint": "This job does not run on a timer. It executes only when called via its Webhook URL or manually triggered.",
     "promptLabel": "Prompt",
-    "promptPlaceholder": "Describe the task or check Mir Assistant should perform when triggered…",
-    "promptHint": "Dispatched to Mir Assistant when triggered. Webhook JSON payloads are included in the execution context.",
+    "promptPlaceholder": "Describe the task or check Mirai should perform when triggered…",
+    "promptHint": "Dispatched to Mirai when triggered. Webhook JSON payloads are included in the execution context.",
     "targetCwdLabel": "Working Directory (optional)",
     "targetCwdPlaceholder": "Leave blank for default assistant workspace",
     "browse": "Browse",
     "targetAgentLabel": "Target Agent (optional)",
-    "agentDefault": "Default (Mir Assistant)",
+    "agentDefault": "Default (Mirai)",
     "runCountLabel": "{count} runs",
     "nextRunAt": "Next",
     "lastRunAt": "Last",
@@ -1231,8 +1231,8 @@
     "statusError": "Error",
     "statusIdle": "Disconnected",
     "policyTitle": "Session & Security Policy",
-    "launchIntoMirMovedTitle": "Open Mir Assistant on startup",
-    "launchIntoMirMovedHint": "This setting has moved to General → Appearance → On Startup, where you can choose Mir Assistant, a project, browser, plugin, or restore last page",
+    "launchIntoMirMovedTitle": "Open Mirai on startup",
+    "launchIntoMirMovedHint": "This setting has moved to General → Appearance → On Startup, where you can choose Mirai, a project, browser, plugin, or restore last page",
     "launchIntoMirMovedAction": "Open Setting",
     "quoteDesktopPromptLabel": "Quote desktop prompt in IM replies",
     "quoteDesktopPromptHint": "Prepend a brief quote of the desktop user prompt to replies pushed to QQ / Feishu / WeChat IM channels (does not affect desktop panel or Web console)",
@@ -1272,7 +1272,7 @@
     "taskTreeDependsOn": "Depends on",
     "taskTreeNoSession": "No session assigned",
     "taskDetailWaitingWorkerBranches": "Workers running ({count} branches)",
-    "taskDetailWaitingAssistantClose": "Mir main session (ready for review & close)",
+    "taskDetailWaitingAssistantClose": "Mirai main session (ready for review & close)",
     "taskDetailOrchestratorMode": "Orchestrator",
     "taskDetailOrchestratorSummary": "Multi-stage orchestration · {running} running / {total} steps",
     "taskDetailBack": "Back to chat",
@@ -1351,7 +1351,7 @@
       "release": "Release"
     },
     "taskWaitingOn": {
-      "assistant": "Mir Main Session",
+      "assistant": "Mirai Main Session",
       "worker": "Worker Running",
       "user": "Waiting for User",
       "approval": "Waiting for Approval",
@@ -1372,7 +1372,7 @@
       "cascade_cancel": "Cascade Cancelled"
     },
     "taskActors": {
-      "assistant": "Mir Assistant",
+      "assistant": "Mirai",
       "user": "User",
       "system": "System"
     },
@@ -1814,9 +1814,9 @@
         "bookmarksBarDesc": "Show the bookmarks bar below the address bar.",
         "bookmarksNewTabDesc": "Open bookmarks in a new tab.",
         "verticalTabsDesc": "Use a vertical tab strip on the left instead of top tabs.",
-        "assistantLimitsSection": "Mir Assistant Limits",
-        "assistantLimitsSubtitle": "Auto-cleanup limits for Mir Workspace tabs and background browser windows (0 = unlimited).",
-        "mirWorkspaceMaxTabs": "Mir Workspace max tabs",
+        "assistantLimitsSection": "Mirai Limits",
+        "assistantLimitsSubtitle": "Auto-cleanup limits for Mirai Workspace tabs and background browser windows (0 = unlimited).",
+        "mirWorkspaceMaxTabs": "Mirai Workspace max tabs",
         "mirWorkspaceMaxTabsDesc": "Evict least-recently-used inactive, unpinned, unmodified tabs when exceeded (0 = unlimited, 1–50).",
         "mirBgBrowserMaxWindows": "Background browser max windows",
         "mirBgBrowserMaxWindowsDesc": "Maximum hidden background browser windows in the assistant pool; oldest hidden windows are closed first (0 = unlimited, 1–20).",
@@ -2041,7 +2041,7 @@
         "policySubtitle": "Default agent, session policy and security switches — collapsed by default, expand to adjust.",
         "policyDefaultAgentLabel": "Default chat agent",
         "policyDefaultAgentHint": "Agent created or reused when a message arrives from your phone (default mir-harness)",
-        "policySessionLabel": "Default session when opening Mir Assistant",
+        "policySessionLabel": "Default session when opening Mirai",
         "policySessionHint": "Resume the most recent session, or start a brand new one every time",
         "policySessionLatest": "Resume latest session",
         "policySessionNew": "Always start a new session",

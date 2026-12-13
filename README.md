@@ -14,7 +14,7 @@ MIR 已从早期的多窗格代码 IDE 演进为统一的 **mir 工作台（MIR 
 ├──────────┬─────────────────────────────────────────────┬───────────────────┤
 │ 左栏     │ 中央工作区（可无限拆分多窗格 + KeepAlive 标签）│ 右栏              │
 │          │                                             │                   │
-│ • Mir    │  • Mir 主会话（分支会话 / 任务 / 定时面板）   │ • 文件树          │
+│ • Mirai  │  • Mirai 主会话（分支会话 / 任务 / 定时面板） │ • 文件树          │
 │   工作台 │  • Monaco 代码编辑器 & Git Diff 对比         │ • Git 集成面板     │
 │ • 多项目 │  • node-pty 真实伪终端 (xterm.js)            │ • 全局正则搜索/替换│
 │ • 独立   │  • 内置 Chromium 浏览器（支持垂直标签/油猴）  │ • ACP 智能体与历史 │
@@ -95,7 +95,7 @@ MIR 以左栏顶部的 **Mir** 作为全局协同大脑，将内置执行内核�
   - **纯外部回调（`webhook`）**：常驻等待外部 HTTP 请求按需触发。
 - **内置本地 HTTP 回调服务**：
   - 默认监听 `127.0.0.1:19840`（端口占用时自动顺延），提供健康检查 `GET /hooks/health` 与任务触发端点 `POST /hooks/schedule/:id`（支持独立安全 `webhookToken` 校验与 JSON Payload 透传）。
-  - 外部 CI/CD、监控告警、Git Webhook 或本地脚本均可主动唤醒指定定时任务，将外部 Payload 摘要直接投递给 Mir 主会话或指定 Worker 会话处理。
+  - 外部 CI/CD、监控告警、Git Webhook 或本地脚本均可主动唤醒指定定时任务，将外部 Payload 摘要直接投递给 Mirai 主会话或指定 Worker 会话处理。
 - **AI 自主调度 + 可视化管理**：
   - Mir 可直接通过 `mir_schedule` MCP 工具自主创建、更新、启停、删除与触发定时任务；
   - 侧栏 **「定时」Tab** 提供可视化新建/编辑界面、任务启用开关、Webhook URL/Token 一键复制与最近 20 次运行历史（`recentRuns`）状态追踪。
@@ -104,7 +104,7 @@ MIR 以左栏顶部的 **Mir** 作为全局协同大脑，将内置执行内核�
 
 ### 5. 远程多端控制（Web 隧道 + 多平台机器人）
 
-无论身处何地，都可以通过移动端与即时通讯工具实时联动桌面端的同一个 **Mir 主会话**：
+无论身处何地，都可以通过移动端与即时通讯工具实时联动桌面端的同一个 **Mirai 主会话**：
 
 - **手机 Web 控制台（Cloudflare Quick Tunnel）**：
   - 无需自建公网服务器或域名：一键在本地拉起带一次性 20 字节随机安全 Token 的 HTTP/WS 移动端控制台，并通过内置托管或系统 `cloudflared` 生成临时 `https://*.trycloudflare.com` 公网地址与二维码（无公网环境亦可走局域网直连）。
@@ -210,7 +210,7 @@ npm run harness:selftest        # MIR Harness ACP 协议离线端到端自测（
 npm run harness:config-selftest # MIR Harness 配置热切换自测
 npm run harness:models-test     # MIR Harness 模型注册与参数校验测试
 npm run harness:steer-selftest  # MIR Harness 执行中插话（Steer）与中断自测
-npm run assistant:selftest      # Mir 助理持久化任务账本、DAG 依赖与调度自测
+npm run assistant:selftest      # Mirai 持久化任务账本、DAG 依赖与调度自测
 npm run acp:selftest            # ACP Client 协议客户端自测
 npm run userscripts:selftest    # 油猴脚本解析、@match 匹配与备份/恢复自测
 npm run status-badge:selftest   # 状态徽章「进行中 / 空闲」区分度（3 档 × 20 主题，ΔE/对比度/ΔL*）
@@ -245,7 +245,7 @@ mir/
 │   │   ├── assistant/              # Mir 控制桥 (bridge.ts)、任务账本/协调器、记忆、定时与 Webhook、静默 CDP
 │   │   └── remote/                 # 远程网关（Web 控制台、Cloudflare Tunnel、QQ/IM 通道）
 │   ├── agent/                      # 独立 MIR Harness 子进程（基于 Pi Coding Agent 内核）
-│   ├── assistant-mcp/              # Mir 助理 stdio MCP 垫片（回环 Token 转发至主进程 Bridge）
+│   ├── assistant-mcp/              # Mirai stdio MCP 垫片（回环 Token 转发至主进程 Bridge）
 │   ├── preload/                    # contextBridge 安全桥接与 webview 油猴注入脚本
 │   ├── shared/                     # 主进程 / 渲染进程 / Agent 共享类型契约
 │   └── renderer/                   # Vue 3 + Pinia + Monaco + xterm.js + vue-i18n 渲染进程

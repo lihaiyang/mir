@@ -127,7 +127,7 @@ async function callTool(role, name, args = {}) {
   })
   return (await res.json()).data
 }
-const POLICY_MARK = '未对 Mir 主会话开放'
+const POLICY_MARK = '未对 Mirai 主会话开放'
 
 console.log('================ 0. 防回归审计（新增工具必须显式分类） ================')
 console.log(JSON.stringify(audit, null, 2))
@@ -331,7 +331,7 @@ for (const [n, args] of [
   ['mir_schedule', { action: 'list' }]
 ]) {
   const r = await callTool('worker', n, args)
-  check(`Worker /call ${n} 未被策略拦截`, !String(r.text).includes(POLICY_MARK) && !String(r.text).includes('仅限 Mir 主会话'), String(r.text).slice(0, 200))
+  check(`Worker /call ${n} 未被策略拦截`, !String(r.text).includes(POLICY_MARK) && !String(r.text).includes('仅限 Mirai 主会话'), String(r.text).slice(0, 200))
 }
 const wd = await callTool('worker', 'mir_task_dispatch', { prompt: 'x' })
 check('Worker /call mir_task_dispatch 仍被拒绝（原有编排隔离保持）', wd.isError === true)

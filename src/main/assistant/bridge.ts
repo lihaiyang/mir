@@ -1,7 +1,7 @@
 /**
- * Mir 助理主进程控制桥（MirControlBridge）：
+ * Mirai 主进程控制桥（MirControlBridge）：
  *
- * 为 Mir 助理提供全量 IDE 操控能力：
+ * 为 Mirai 提供全量 IDE 操控能力：
  * - 应用元信息（版本号/运行环境/路径）、系统剪贴板、系统文件打开、设置读写
  * - 工作区/项目/标签页/分屏/编辑器上下文/可见终端/Git
  * - ACP Agent 调度、历史会话检索、挂起权限审批、长期记忆
@@ -296,13 +296,13 @@ function isMainVisibleTool(toolName: string): boolean {
  */
 function mainToolDenialReason(toolName: string, args: Record<string, unknown>): string | null {
   if (!isMainVisibleTool(toolName)) {
-    return `工具 ${toolName} 未对 Mir 主会话开放（白名单制 · 默认拒绝）。主会话只负责调研 / 设计 / 派发 / 验收；工程性工作请通过 mir_task_dispatch 派发给分支 Worker 会话执行。`
+    return `工具 ${toolName} 未对 Mirai 主会话开放（白名单制 · 默认拒绝）。主会话只负责调研 / 设计 / 派发 / 验收；工程性工作请通过 mir_task_dispatch 派发给分支 Worker 会话执行。`
   }
   const allowedActions = mainAllowedActions(toolName)
   if (allowedActions) {
     const action = strArg(args, ACTION_ARG_KEY)
     if (!allowedActions.has(action)) {
-      return `工具 ${toolName} 的 action="${action || '(空)'}" 未对 Mir 主会话开放（主会话仅允许：${[...allowedActions].join(' / ')}）。如需该操作，请转呈用户确认或派发给分支 Worker 会话。`
+      return `工具 ${toolName} 的 action="${action || '(空)'}" 未对 Mirai 主会话开放（主会话仅允许：${[...allowedActions].join(' / ')}）。如需该操作，请转呈用户确认或派发给分支 Worker 会话。`
     }
   }
   return null
@@ -311,7 +311,7 @@ function mainToolDenialReason(toolName: string, args: Record<string, unknown>): 
 const MIR_WORKSPACE_PROJECT_ID = 'mir-workspace'
 
 /**
- * Mir 主会话与分支会话调用时强制将前端标签/预览类工具路由到 mir-workspace，
+ * Mirai 主会话与分支会话调用时强制将前端标签/预览类工具路由到 mir-workspace，
  * 避免将预览文件、Diff、网页标签或终端开到用户的其他代码项目里。
  */
 const MIR_WORKSPACE_ROUTED_TOOLS = new Set([
@@ -705,7 +705,7 @@ const TOOLS: ToolDescriptor[] = [
   {
     name: 'mir_open_file',
     description:
-      '在指定项目（默认当前激活项目；Mir 主会话与分支会话调用时将自动路由到 mir-workspace 工作区）的编辑器中后台打开文件，并可跳转到指定行（默认 focus=false 不抢占前台视图）。',
+      '在指定项目（默认当前激活项目；Mirai 主会话与分支会话调用时将自动路由到 mir-workspace 工作区）的编辑器中后台打开文件，并可跳转到指定行（默认 focus=false 不抢占前台视图）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -723,7 +723,7 @@ const TOOLS: ToolDescriptor[] = [
   {
     name: 'mir_open_diff',
     description:
-      '在编辑器中后台打开指定文件的 Git Diff 对比视图（Mir 主会话与分支会话调用时将自动路由到 mir-workspace 工作区，默认 focus=false 不抢占前台视图）。',
+      '在编辑器中后台打开指定文件的 Git Diff 对比视图（Mirai 主会话与分支会话调用时将自动路由到 mir-workspace 工作区，默认 focus=false 不抢占前台视图）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -741,7 +741,7 @@ const TOOLS: ToolDescriptor[] = [
   {
     name: 'mir_open_web',
     description:
-      '在 Mir 工作区（mir-workspace）的后台标签页中打开网页/内置浏览器预览（Mir 主会话与分支会话调用时将自动路由到 mir-workspace；仅当传 focus: true 时才切到前台，默认 focus=false 不打断用户当前视图）。如只是后台静默查网页、读正文或抓包，请优先使用 mir_browser_open + mir_browser_read。',
+      '在 Mirai 工作区（mir-workspace）的后台标签页中打开网页/内置浏览器预览（Mirai 主会话与分支会话调用时将自动路由到 mir-workspace；仅当传 focus: true 时才切到前台，默认 focus=false 不打断用户当前视图）。如只是后台静默查网页、读正文或抓包，请优先使用 mir_browser_open + mir_browser_read。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -759,7 +759,7 @@ const TOOLS: ToolDescriptor[] = [
   {
     name: 'mir_tab_manage',
     description:
-      '管理项目中间区域的标签页与分屏：list（列出）、activate（切换）、close（关闭）、rename（重命名）、split（分屏）。Mir 主会话与分支会话调用时将自动路由到 mir-workspace 工作区；activate 默认 focus=false 仅切换工作区内部当前标签而不抢占前台视图。',
+      '管理项目中间区域的标签页与分屏：list（列出）、activate（切换）、close（关闭）、rename（重命名）、split（分屏）。Mirai 主会话与分支会话调用时将自动路由到 mir-workspace 工作区；activate 默认 focus=false 仅切换工作区内部当前标签而不抢占前台视图。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1018,7 +1018,7 @@ const TOOLS: ToolDescriptor[] = [
   {
     name: 'mir_task',
     description:
-      '管理 Mir 助手的持久化任务账本（create/update/check/transition/list/get/history/cascade_cancel）。支持 checklist 步骤、dependsOn 前置依赖（DAG 检环 + queueToken）、attention 卡点提问以及未完成 checklist 的 waiver 豁免门禁。',
+      '管理 Mirai 的持久化任务账本（create/update/check/transition/list/get/history/cascade_cancel）。支持 checklist 步骤、dependsOn 前置依赖（DAG 检环 + queueToken）、attention 卡点提问以及未完成 checklist 的 waiver 豁免门禁。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1082,7 +1082,7 @@ const TOOLS: ToolDescriptor[] = [
   {
     name: 'mir_task_dispatch',
     description:
-      '【推荐】异步派发任务给专业 Worker ACP 会话（不阻塞当前对话）。支持指定 stage（research/design/implement/verify/release）、parentTaskId 与 targetFiles 文件边界；执行前自动做工作区/忙碌状态/依赖 queueToken 预检，发送后立即返回并由后台监听 Worker 结束（prompt-end）自动唤醒 Mir 主会话按阶段验收。同仓库多个可独立拆分的任务默认并行派发（先用 mir_worktree 创建独立 worktree 目录作为 cwd，再锁定互不重叠的 targetFiles）。',
+      '【推荐】异步派发任务给专业 Worker ACP 会话（不阻塞当前对话）。支持指定 stage（research/design/implement/verify/release）、parentTaskId 与 targetFiles 文件边界；执行前自动做工作区/忙碌状态/依赖 queueToken 预检，发送后立即返回并由后台监听 Worker 结束（prompt-end）自动唤醒 Mirai 主会话按阶段验收。同仓库多个可独立拆分的任务默认并行派发（先用 mir_worktree 创建独立 worktree 目录作为 cwd，再锁定互不重叠的 targetFiles）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1185,12 +1185,12 @@ const TOOLS: ToolDescriptor[] = [
   },
   {
     name: 'mir_recall',
-    description: '读取 Mir 助理的跨会话长期记忆（~/.mir/assistant-memory.md）及预算统计。',
+    description: '读取 Mirai 的跨会话长期记忆（~/.mir/assistant-memory.md）及预算统计。',
     inputSchema: { type: 'object', properties: {} }
   },
   {
     name: 'mir_forget',
-    description: '根据关键词或内容片段从 Mir 长期记忆中删除过时、错误或用户要求遗忘的条目。',
+    description: '根据关键词或内容片段从 Mirai 长期记忆中删除过时、错误或用户要求遗忘的条目。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1516,7 +1516,7 @@ const TOOLS: ToolDescriptor[] = [
         runAt: { type: 'number', description: 'kind=once 时的触发时间戳（毫秒）' },
         prompt: { type: 'string', description: '触发时执行的指令 prompt（create 时必填）' },
         targetAgentId: { type: 'string', description: '可选：指定执行的 Agent ID（配合 targetCwd 使用）' },
-        targetCwd: { type: 'string', description: '可选：指定执行的工作目录（传空则直接唤醒 Mir 主会话）' },
+        targetCwd: { type: 'string', description: '可选：指定执行的工作目录（传空则直接唤醒 Mirai 主会话）' },
         webhookEnabled: { type: 'boolean', description: '是否允许外部 Webhook 触发（kind=webhook 默认 true）' },
         webhookToken: { type: 'string', description: '可选：自定义或轮换的 Webhook Token（不传自动生成）' },
         payload: { description: 'action=trigger 时可选附带的测试 payload' }
@@ -2814,7 +2814,7 @@ export async function ensureAssistantBridge(): Promise<void> {
                   ok: true,
                   data: errText(
                     mainDenial ??
-                      `工具 ${toolName} 仅限 Mir 主会话编排使用，当前分支/Worker 会话不可调用。`
+                      `工具 ${toolName} 仅限 Mirai 主会话编排使用，当前分支/Worker 会话不可调用。`
                   )
                 })
               )

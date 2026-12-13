@@ -515,7 +515,7 @@ async function handleRemoteInbound(rawText: string, channel: RemoteChannelAdapte
   if (text === '/help' || text === '/?') {
     await channel.reply(
       [
-        '🤖 MIR 远程控制指令：',
+        '🤖 Mirai 远程控制指令：',
         '/status - 查看当前会话、工作区与在线通道',
         '/new - 新建支线会话',
         '/clear - 重置并新建主会话',
@@ -645,7 +645,7 @@ async function handleRemoteInbound(rawText: string, channel: RemoteChannelAdapte
       })
       webConsole.broadcast({ type: 'user', text: channel.tag === 'Web' ? text : displayTag })
     } else {
-      const note = result.note ?? '已收到，Mir 正在处理手头任务，完成后按顺序处理你的消息。'
+      const note = result.note ?? '已收到，Mirai 正在处理手头任务，完成后按顺序处理你的消息。'
       void channel.reply(`⏳ ${note}`).catch((err) => logRemoteSendWarn(channel.tag, err))
       if (channel.tag !== 'Web') {
         webConsole.broadcast({ type: 'notice', text: `⏳ ${note}` })

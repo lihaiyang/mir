@@ -11,7 +11,7 @@ export function renderMobilePage(token: string): string {
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="theme-color" content="#0f1117" />
-  <title>MIR Remote</title>
+  <title>Mirai Remote</title>
   <style>
     :root {
       --bg: #0f1117;
@@ -108,7 +108,7 @@ export function renderMobilePage(token: string): string {
       <div class="title-wrap">
         <span id="dot" class="dot"></span>
         <div>
-          <div class="title">MIR Remote · mir-harness</div>
+          <div class="title">Mirai Remote · mir-harness</div>
           <div id="sub" class="sub">正在连接…</div>
         </div>
       </div>

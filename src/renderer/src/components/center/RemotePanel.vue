@@ -22,7 +22,7 @@
           type="button"
           class="mir-tool-btn mir-tool-btn--primary"
           :disabled="remoteStore.opening"
-          title="返回 Mir 全局唯一主会话"
+          title="返回 Mirai 全局唯一主会话"
           @click="remoteStore.backToPrimary()"
         >
           ← 返回主会话
@@ -55,7 +55,7 @@
         <button
           type="button"
           class="mir-tool-btn"
-          title="查看与编辑 Mir 助理跨会话长期记忆"
+          title="查看与编辑 Mirai 跨会话长期记忆"
           @click="openMemoryModal"
         >
           <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3">
@@ -83,7 +83,7 @@
       <div class="mir-toolbar-right">
         <span
           class="policy-label"
-          :title="remoteStore.isInBranch ? '当前处于临时支线会话中' : '当前处于 Mir 全局唯一主会话'"
+          :title="remoteStore.isInBranch ? '当前处于临时支线会话中' : '当前处于 Mirai 全局唯一主会话'"
         >
           <span>{{ remoteStore.isInBranch ? '支线会话' : '主会话 · 常驻' }}</span>
         </span>
@@ -122,7 +122,7 @@
         class="session-sidebar"
         :class="[`ss-mode-${statusStyle}`, { 'ss--narrow': narrowSidebar }]"
         :style="{ width: layout.remoteSidebarWidth + 'px' }"
-        aria-label="Mir 会话侧边栏"
+        aria-label="Mirai 会话侧边栏"
       >
         <div class="sidebar-head" :class="{ 'sidebar-head--searching': searchExpanded && sectionTab !== 'schedules' }">
           <template v-if="headShowsTabs">
@@ -275,7 +275,7 @@
                   :live-text="sessionBadgeLiveText(remoteStore.primaryEntry.sessionId)"
                   :title="sessionBadgeTitle(remoteStore.primaryEntry.sessionId)"
                 />
-                <span class="session-title">Mir 主会话</span>
+                <span class="session-title">Mirai 主会话</span>
                 <span class="sidebar-section-badge">常驻</span>
               </div>
               <div class="session-meta">
@@ -819,7 +819,7 @@
 
         <div v-else class="remote-empty">
           <div class="remote-empty-card">
-            <div class="remote-empty-title">Mir 助理 · {{ remoteStore.config.defaultAgentId || 'mir-harness' }}</div>
+            <div class="remote-empty-title">Mirai · {{ remoteStore.config.defaultAgentId || 'mir-harness' }}</div>
             <p class="remote-empty-desc">
               {{
                 remoteStore.opening
@@ -832,12 +832,12 @@
       </div>
     </div>
 
-    <!-- Mir 长期记忆编辑弹窗 -->
+    <!-- Mirai 长期记忆编辑弹窗 -->
     <div v-if="memoryOpen" class="memory-modal-backdrop" @click.self="memoryOpen = false">
-      <div class="memory-modal" role="dialog" aria-label="Mir 长期记忆编辑器">
+      <div class="memory-modal" role="dialog" aria-label="Mirai 长期记忆编辑器">
         <div class="memory-modal-head">
           <div>
-            <div class="memory-modal-title">Mir 长期记忆</div>
+            <div class="memory-modal-title">Mirai 长期记忆</div>
             <div class="memory-modal-path" :title="memoryPath">{{ memoryPath || '~/.mir/assistant-memory.md' }}</div>
           </div>
           <div class="memory-modal-head-actions">
@@ -868,7 +868,7 @@
           v-model="memoryDraft"
           class="memory-textarea"
           spellcheck="false"
-          placeholder="# Mir Assistant Memory&#10;&#10;- 在这里直接编辑或增删记忆条目（支持 Markdown，Cmd/Ctrl+S 保存）"
+          placeholder="# Mirai Memory&#10;&#10;- 在这里直接编辑或增删记忆条目（支持 Markdown，Cmd/Ctrl+S 保存）"
           @keydown.meta.s.prevent="saveMemory"
           @keydown.ctrl.s.prevent="saveMemory"
         />
@@ -1715,7 +1715,7 @@ async function openMemoryModal(): Promise<void> {
   const snap = await window.electronAPI.assistantMemoryGet()
   memoryCount.value = snap.count
   memoryPath.value = snap.path
-  memoryDraft.value = snap.content || '# Mir Assistant Memory\n\n'
+  memoryDraft.value = snap.content || '# Mirai Memory\n\n'
   memoryOpen.value = true
 }
 
@@ -1724,7 +1724,7 @@ function appendQuickMemory(): void {
   if (!note) return
   const bullet = /^[-*+]\s+/.test(note) ? note : `- ${note}`
   const current = memoryDraft.value.trimEnd()
-  memoryDraft.value = current ? `${current}\n${bullet}\n` : `# Mir Assistant Memory\n\n${bullet}\n`
+  memoryDraft.value = current ? `${current}\n${bullet}\n` : `# Mirai Memory\n\n${bullet}\n`
   quickMemoryNote.value = ''
 }
 
