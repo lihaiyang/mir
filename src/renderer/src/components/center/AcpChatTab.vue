@@ -242,13 +242,16 @@
       </template>
 
       <template #actions>
-        <select v-if="availableAgents.length" v-model="pickedAgentId" class="chat-agent-select">
-          <option v-for="agent in availableAgents" :key="agent.id" :value="agent.id">
-            {{ agent.name }}
-          </option>
-        </select>
+        <div v-if="availableAgents.length" class="chat-agent-select-wrap">
+          <select v-model="pickedAgentId" class="empty-pane-select chat-agent-select">
+            <option v-for="agent in availableAgents" :key="agent.id" :value="agent.id">
+              {{ agent.name }}
+            </option>
+          </select>
+          <Icon name="chevron-down" :size="12" class-name="chat-agent-chevron" />
+        </div>
         <button
-          class="btn-primary"
+          class="empty-pane-btn-primary"
           type="button"
           :disabled="!pickedAgentId || creating"
           :aria-label="creating ? t('acp.chat.creating', 'Starting…') : t('acp.chat.startSession', 'Start session')"
@@ -257,13 +260,27 @@
           <Icon name="plus" :size="13" />
           <span>{{ creating ? t('acp.chat.creating', 'Starting…') : t('acp.chat.startSession', 'Start session') }}</span>
         </button>
-        <button class="btn-secondary" type="button" @click="openAcpSettings">
+        <button class="empty-pane-btn-secondary" type="button" @click="openAcpSettings">
           {{ t('acp.openSettings', 'ACP settings') }}
         </button>
       </template>
 
-      <template v-if="createError" #footer>
-        <div class="chat-missing-error">{{ createError }}</div>
+      <template #footer>
+        <div v-if="createError" class="chat-missing-error">{{ createError }}</div>
+        <div class="chat-missing-quick">
+          <span class="chat-missing-quick-label">{{ t('acp.chat.orCreateLabel', '或新建：') }}</span>
+          <button type="button" class="chat-missing-quick-link" @click="switchToNewTab('editor')">
+            {{ t('tab.file', '文件') }}
+          </button>
+          <span class="chat-missing-quick-sep" aria-hidden="true">·</span>
+          <button type="button" class="chat-missing-quick-link" @click="switchToNewTab('terminal')">
+            {{ t('tab.terminal', '终端') }}
+          </button>
+          <span class="chat-missing-quick-sep" aria-hidden="true">·</span>
+          <button type="button" class="chat-missing-quick-link" @click="switchToNewTab('browser')">
+            {{ t('tab.browser', '浏览器') }}
+          </button>
+        </div>
       </template>
     </EmptyPaneHint>
   </div>
@@ -288,7 +305,7 @@ import { useTabStore } from '../../stores/tabs'
 import { useRemoteStore, REMOTE_PROJECT_ID } from '../../stores/remote'
 import { useBrowserStore } from '../../stores/browser'
 import { useWebPageStore } from '../../stores/webPages'
-import { getActiveGlobalViewId } from '../../plugins/registries'
+import { getActiveGlobalViewId, resolveTabTitle } from '../../plugins/registries'
 import { openSettings } from '../../composables/useGlobalActions'
 import type { Tab } from '../../stores/tabs'
 import type { AcpAgentConfig, AcpPermissionRequest, AcpSessionMetrics } from '@shared/acp'
@@ -1367,6 +1384,18 @@ function openAcpSettings(): void {
   // so this can be dispatched synchronously — no setTimeout race.
   window.dispatchEvent(new CustomEvent('mir-settings-section', { detail: 'acp' }))
 }
+
+async function switchToNewTab(type: 'editor' | 'terminal' | 'browser'): Promise<void> {
+  const projectId = props.tab.projectId
+  const project = projectStore.projects.find((p) => p.id === projectId) ?? projectStore.activeProject
+  const extra: Partial<Tab> = {
+    title: resolveTabTitle(type)
+  }
+  if (type === 'terminal' && project?.path) extra.terminalCwd = project.path
+  if (type === 'browser') extra.browserUrl = 'https://www.google.com'
+  await tabStore.addTab(projectId, type, extra)
+  tabStore.closeTab(projectId, props.tab.id).catch(() => undefined)
+}
 </script>
 
 <style scoped>
@@ -1873,19 +1902,57 @@ function openAcpSettings(): void {
 .chat-missing-error {
   font-size: var(--text-xs);
   color: var(--text-danger);
+  margin-bottom: var(--space-2);
 }
 
-/* Match global .btn-primary / .btn-secondary height (8px vertical padding + --leading-md + 1px border) */
+.chat-agent-select-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
 .chat-agent-select {
-  height: calc(var(--text-md) * var(--leading-md) + 18px);
-  max-width: 220px;
-  padding: 0 12px;
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-sm);
-  background: var(--bg-tertiary);
+  appearance: none;
+  padding-right: 28px !important;
+}
+
+.chat-agent-chevron {
+  position: absolute;
+  right: 10px;
+  pointer-events: none;
+  color: var(--text-faint);
+}
+
+.chat-missing-quick {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: var(--text-xs);
+  color: var(--text-faint);
+}
+
+.chat-missing-quick-label {
+  color: var(--text-faint);
+}
+
+.chat-missing-quick-link {
+  padding: 2px 6px;
+  border-radius: var(--radius-xs);
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  transition: color var(--transition-fast) ease, background var(--transition-fast) ease;
+}
+
+.chat-missing-quick-link:hover {
   color: var(--text-primary);
-  font-size: var(--text-md);
-  line-height: var(--leading-md);
+  background: var(--bg-hover);
+}
+
+.chat-missing-quick-sep {
+  color: var(--border-strong);
+  user-select: none;
 }
 
 .spin { animation: spin 1.1s linear infinite; }
