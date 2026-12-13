@@ -6,13 +6,16 @@ import { existsSync, readdirSync, readFileSync, statSync, mkdirSync, cpSync, rmS
 import { execFile } from 'child_process'
 import { promisify } from 'util'
 import { getStore } from './store'
-import { dispatchAssistantTask } from './assistant/taskCoordinator'
+import { dispatchAssistantTask, ingestExternalEvent } from './assistant/taskCoordinator'
 import { evalTargetJs, listBrowserTargets } from './assistant/browserInspector'
 import { getRemoteState } from './remote/gateway'
 import type { AcpMcpServerConfig } from '../shared/acp'
 import type {
   LoadedPluginTheme,
   LoadedPluginThemeMonaco,
+  MiraiIngressResult,
+  PluginAssistantEmitEventInput,
+  PluginAssistantNotifyOptions,
   PluginChangedPayload,
   PluginInstallSourceInfo,
   PluginManifest,
@@ -94,6 +97,8 @@ export interface MainPluginContext {
   }
   assistant: {
     dispatchBackground: (params: PluginBackgroundDispatchParams) => Promise<PluginBackgroundDispatchResult>
+    emitEvent: (event: PluginAssistantEmitEventInput) => Promise<MiraiIngressResult>
+    notify: (text: string, opts?: PluginAssistantNotifyOptions) => Promise<MiraiIngressResult>
   }
   /** 受控网页桥接 API：仅允许枚举并操作后台托管窗口与已登记 `<webview>`，绝不触碰主窗口 renderer。 */
   browser: {
@@ -647,6 +652,49 @@ export function createMainContext(
               error: err instanceof Error ? err.message : String(err)
             }
           }
+        },
+        async emitEvent(event: PluginAssistantEmitEventInput): Promise<MiraiIngressResult> {
+          try {
+            return await ingestExternalEvent({
+              ...(event && typeof event === 'object' ? event : {}),
+              source: `plugin:${pluginId}`,
+              sourceType: 'plugin'
+            })
+          } catch (err) {
+            return {
+              ok: false,
+              accepted: false,
+              decision: 'invalid',
+              error: err instanceof Error ? err.message : String(err)
+            }
+          }
+        },
+        async notify(text: string, opts?: PluginAssistantNotifyOptions): Promise<MiraiIngressResult> {
+          const clean = typeof text === 'string' ? text.trim() : ''
+          if (!clean) {
+            return {
+              ok: false,
+              accepted: false,
+              decision: 'invalid',
+              error: 'notify text 不能为空'
+            }
+          }
+          const title = opts?.title?.trim() || clean.slice(0, 80)
+          return await ingestExternalEvent({
+            source: `plugin:${pluginId}`,
+            sourceType: 'plugin',
+            eventType: opts?.eventType?.trim() || 'plugin.notify',
+            title,
+            body: clean,
+            payload: opts?.payload,
+            priority: opts?.priority ?? 'normal',
+            replyPolicy: opts?.replyPolicy ?? 'auto',
+            ...(typeof opts?.silent === 'boolean' ? { silent: opts.silent } : {}),
+            ...(opts?.dedupeKey ? { dedupeKey: opts.dedupeKey } : {}),
+            ...(opts?.threadId ? { threadId: opts.threadId } : {}),
+            ...(opts?.sender ? { sender: opts.sender } : {}),
+            ...(opts?.metadata ? { metadata: opts.metadata } : {})
+          })
         }
       },
       browser: {

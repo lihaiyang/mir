@@ -24,6 +24,11 @@ export interface ResolvedWakeEntry {
   taskId?: string
   stage?: string
   workerSessionId?: string
+  ingressSource?: string
+  ingressEventType?: string
+  ingressTitle?: string
+  replyPolicy?: string
+  silent?: boolean
   text: string
   wakeMeta: AcpPromptMeta
   readyMark?: { taskId: string; readyAt: number }
@@ -39,6 +44,13 @@ const URGENT_WAKE_KINDS = new Set([
   'worker_closed'
 ])
 
+const INGRESS_PRIORITY_MAP: Record<string, number> = {
+  urgent: 15,
+  high: 35,
+  normal: 65,
+  low: 85
+}
+
 /** 数值越小优先级越高 */
 const WAKE_KIND_PRIORITY: Record<string, number> = {
   permission_request: 10,
@@ -52,6 +64,7 @@ const WAKE_KIND_PRIORITY: Record<string, number> = {
   ui_resume: 52,
   startup_recovery: 55,
   worker_idle: 60,
+  ingress_event: 65,
   queue_wake: 70
 }
 
@@ -60,7 +73,8 @@ export function isBatchableWakeEntry(entry: OutboxEntry): boolean {
     entry.kind === 'assistant_wake' ||
     entry.kind === 'queue_wake' ||
     entry.kind === 'queue_blocked' ||
-    entry.kind === 'watchdog_alert'
+    entry.kind === 'watchdog_alert' ||
+    entry.kind === 'ingress_event'
   )
 }
 
@@ -68,6 +82,7 @@ export function getWakeKind(entry: OutboxEntry): string {
   if (entry.kind === 'watchdog_alert') return 'watchdog_alert'
   if (entry.kind === 'queue_wake') return 'queue_wake'
   if (entry.kind === 'queue_blocked') return 'queue_blocked'
+  if (entry.kind === 'ingress_event') return 'ingress_event'
   if (entry.kind === 'assistant_wake') {
     const raw = entry.payload.kind
     return typeof raw === 'string' && raw.trim() ? raw.trim() : 'assistant_wake'
@@ -76,6 +91,13 @@ export function getWakeKind(entry: OutboxEntry): string {
 }
 
 export function getWakePriority(entry: OutboxEntry): number {
+  if (entry.kind === 'ingress_event') {
+    const score = entry.payload.priorityScore
+    if (typeof score === 'number' && Number.isFinite(score)) return score
+    const prio = typeof entry.payload.priority === 'string' ? entry.payload.priority : ''
+    if (prio in INGRESS_PRIORITY_MAP) return INGRESS_PRIORITY_MAP[prio]
+    return INGRESS_PRIORITY_MAP.normal
+  }
   const wakeKind = getWakeKind(entry)
   if (wakeKind in WAKE_KIND_PRIORITY) return WAKE_KIND_PRIORITY[wakeKind]
   return 80
@@ -98,6 +120,7 @@ function wakeKindTitle(wakeKind: string): string {
     ui_resume: '用户恢复任务',
     startup_recovery: '系统重启恢复',
     worker_idle: 'Worker 空闲通知',
+    ingress_event: '外部入站事件',
     queue_wake: '前置依赖就绪'
   }
   return map[wakeKind] ?? wakeKind
@@ -229,6 +252,42 @@ export function resolveWakeEntry(entry: OutboxEntry, store: Pick<TaskStore, 'get
     }
   }
 
+  if (entry.kind === 'ingress_event') {
+    const text = String(entry.payload.text ?? '').trim()
+    if (!text) return null
+    const source = typeof entry.payload.source === 'string' ? entry.payload.source : 'external'
+    const eventType = typeof entry.payload.eventType === 'string' ? entry.payload.eventType : 'event'
+    const title = typeof entry.payload.title === 'string' ? entry.payload.title : ''
+    const ingressPriority = typeof entry.payload.priority === 'string' ? entry.payload.priority : 'normal'
+    const replyPolicy =
+      typeof entry.payload.replyPolicy === 'string' ? entry.payload.replyPolicy : 'auto'
+    const silent =
+      typeof entry.payload.silent === 'boolean'
+        ? entry.payload.silent
+        : replyPolicy === 'auto' || replyPolicy === 'silent'
+    const isUrgent = ingressPriority === 'urgent'
+    const titleSnippet = title ? `：${title.slice(0, 50)}${title.length > 50 ? '…' : ''}` : ''
+    return {
+      entry,
+      wakeKind: 'ingress_event',
+      priority,
+      urgent: isUrgent,
+      ingressSource: source,
+      ingressEventType: eventType,
+      ingressTitle: title,
+      replyPolicy,
+      silent,
+      text,
+      wakeMeta: {
+        source: 'assistant-wake',
+        wakeKind: 'ingress_event',
+        replyPolicy,
+        silent,
+        wakeLabel: `外部入站 [${source}]${titleSnippet}`
+      }
+    }
+  }
+
   return null
 }
 
@@ -333,7 +392,16 @@ export function buildBatchedWakePrompt(
       `type=${item.wakeKind}`,
       ...(item.taskId ? [`taskId=${item.taskId}`] : []),
       ...(item.stage ? [`stage=${item.stage}`] : []),
-      ...(item.workerSessionId ? [`workerSessionId=${item.workerSessionId}`] : [])
+      ...(item.workerSessionId ? [`workerSessionId=${item.workerSessionId}`] : []),
+      ...(typeof item.entry.payload.source === 'string'
+        ? [`source=${item.entry.payload.source}`]
+        : []),
+      ...(typeof item.entry.payload.eventType === 'string'
+        ? [`eventType=${item.entry.payload.eventType}`]
+        : []),
+      ...(typeof item.entry.payload.replyPolicy === 'string'
+        ? [`replyPolicy=${item.entry.payload.replyPolicy}`]
+        : [])
     ]
     lines.push('')
     lines.push(`### ${idx + 1}. [${tag} · ${wakeKindTitle(item.wakeKind)}] ${metaParts.join(' | ')}`)
@@ -352,20 +420,37 @@ export function buildBatchedWakeMeta(sorted: readonly ResolvedWakeEntry[]): AcpP
   const hasQueueBlocked = sorted.some((i) => i.wakeKind === 'queue_blocked')
   const hasWatchdog = sorted.some((i) => i.wakeKind === 'watchdog_alert')
   const hasPermission = sorted.some((i) => i.wakeKind === 'permission_request')
+  const allIngress = sorted.every((i) => i.wakeKind === 'ingress_event')
   const primaryWakeKind = hasPermission
     ? 'permission_request'
     : hasQueueBlocked
       ? 'queue_blocked'
       : hasWatchdog
         ? 'watchdog_alert'
-        : 'batched_wake'
+        : allIngress
+          ? 'ingress_event'
+          : 'batched_wake'
+  const replyPolicy = allIngress
+    ? sorted.some((i) => i.replyPolicy === 'notify_all')
+      ? 'notify_all'
+      : sorted.some((i) => i.replyPolicy === 'origin_only')
+        ? 'origin_only'
+        : sorted.every((i) => i.replyPolicy === 'silent')
+          ? 'silent'
+          : 'auto'
+    : undefined
+  const silent = allIngress ? sorted.every((i) => i.silent !== false) : undefined
   const urgentCount = sorted.filter((i) => i.urgent).length
   const labelSuffix = urgentCount > 0 ? `（含 ${urgentCount} 条告警）` : ''
   return {
     source: 'assistant-wake',
     wakeKind: primaryWakeKind,
     taskId: sorted.find((i) => i.taskId)?.taskId,
-    wakeLabel: `批量后台唤醒 · ${sorted.length} 条事件${labelSuffix}`
+    ...(replyPolicy ? { replyPolicy } : {}),
+    ...(typeof silent === 'boolean' ? { silent } : {}),
+    wakeLabel: allIngress
+      ? `批量外部入站 · ${sorted.length} 条事件${labelSuffix}`
+      : `批量后台唤醒 · ${sorted.length} 条事件${labelSuffix}`
   }
 }
 

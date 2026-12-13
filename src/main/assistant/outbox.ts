@@ -33,6 +33,7 @@ export type OutboxKind =
   | 'queue_wake'
   | 'queue_blocked'
   | 'watchdog_alert'
+  | 'ingress_event'
   | 'remote_notice'
   | 'desktop_toast'
 
