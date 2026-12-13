@@ -204,7 +204,8 @@ export function setupIpcHandlers(): void {
   })
 
   ipcMain.handle('fs:exists', async (_e, p: string) => {
-    return fs.existsSync(p)
+    if (typeof p !== 'string' || !p.trim()) return false
+    return fs.existsSync(expandHomePath(p))
   })
 
   ipcMain.handle('fs:mkdir', async (_e, dirPath: string) => {
