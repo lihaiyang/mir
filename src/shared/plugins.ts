@@ -2,6 +2,51 @@
  * MIR 插件系统共享类型与常量（主进程 / 预加载 / 渲染进程 / MIR Harness 共用）。
  */
 
+import type {
+  IngressPriority,
+  IngressReplyPolicy,
+  MiraiIngressEvent,
+  MiraiIngressInput,
+  MiraiIngressResult
+} from './ingress'
+
+export type {
+  IngressPriority,
+  IngressReplyPolicy,
+  MiraiIngressEvent,
+  MiraiIngressInput,
+  MiraiIngressResult
+}
+
+export interface PluginAssistantEmitEventInput {
+  eventType: string
+  title: string
+  body?: string
+  payload?: unknown
+  priority?: IngressPriority
+  replyPolicy?: IngressReplyPolicy
+  silent?: boolean
+  dedupeKey?: string
+  threadId?: string
+  sender?: string
+  hopCount?: number
+  timestamp?: number
+  metadata?: Record<string, unknown>
+}
+
+export interface PluginAssistantNotifyOptions {
+  title?: string
+  eventType?: string
+  priority?: IngressPriority
+  replyPolicy?: IngressReplyPolicy
+  silent?: boolean
+  dedupeKey?: string
+  threadId?: string
+  sender?: string
+  payload?: unknown
+  metadata?: Record<string, unknown>
+}
+
 export interface PluginMcpServerDeclaration {
   command: string
   args?: string[]

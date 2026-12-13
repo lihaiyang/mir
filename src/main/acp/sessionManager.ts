@@ -681,6 +681,8 @@ function handleAgentExit(runtime: AgentRuntime, exit: AgentExit): void {
         ...(turnMeta?.source ? { source: turnMeta.source } : {}),
         ...(turnMeta?.wakeKind ? { wakeKind: turnMeta.wakeKind } : {}),
         ...(turnMeta?.taskId ? { taskId: turnMeta.taskId } : {}),
+        ...(turnMeta?.replyPolicy ? { replyPolicy: turnMeta.replyPolicy } : {}),
+        ...(typeof turnMeta?.silent === 'boolean' ? { silent: turnMeta.silent } : {}),
         ...(turnHasRemoteInput ? { hasRemoteInput: true } : {}),
         ...(desktopPromptPreview ? { desktopPromptPreview } : {})
       })
@@ -1385,6 +1387,8 @@ async function startRun(
       ...(meta?.source ? { source: meta.source } : {}),
       ...(meta?.wakeKind ? { wakeKind: meta.wakeKind } : {}),
       ...(meta?.taskId ? { taskId: meta.taskId } : {}),
+      ...(meta?.replyPolicy ? { replyPolicy: meta.replyPolicy } : {}),
+      ...(typeof meta?.silent === 'boolean' ? { silent: meta.silent } : {}),
       ...(hasRemoteInput ? { hasRemoteInput: true } : {}),
       ...(desktopPromptPreview ? { desktopPromptPreview } : {})
     })
@@ -1415,6 +1419,8 @@ async function startRun(
       ...(meta?.source ? { source: meta.source } : {}),
       ...(meta?.wakeKind ? { wakeKind: meta.wakeKind } : {}),
       ...(meta?.taskId ? { taskId: meta.taskId } : {}),
+      ...(meta?.replyPolicy ? { replyPolicy: meta.replyPolicy } : {}),
+      ...(typeof meta?.silent === 'boolean' ? { silent: meta.silent } : {}),
       ...(hasRemoteInput ? { hasRemoteInput: true } : {}),
       ...(desktopPromptPreview ? { desktopPromptPreview } : {})
     })

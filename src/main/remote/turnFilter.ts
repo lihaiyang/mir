@@ -63,7 +63,7 @@ export function isUserDecisionToolCall(title: string | null | undefined, rawInpu
  * - 其余情况（例如 `assistant-wake` + 未继续调用 `mir_task_dispatch` 且产出正式汇报）放行推送到 QQ/飞书/微信。
  */
 export function isInternalWorkerCoordinationTurn(
-  event: Pick<PromptEndEvent, 'source' | 'wakeKind' | 'hasRemoteInput' | 'error'>,
+  event: Pick<PromptEndEvent, 'source' | 'wakeKind' | 'replyPolicy' | 'silent' | 'hasRemoteInput' | 'error'>,
   activity?: TurnActivity
 ): boolean {
   if (event.hasRemoteInput) return false
@@ -71,6 +71,16 @@ export function isInternalWorkerCoordinationTurn(
   if (event.source !== 'assistant-wake') return false
   if (event.wakeKind && (event.wakeKind === 'schedule_trigger' || event.wakeKind === 'schedule_webhook')) return false
   if (event.error) return false
+  if (event.wakeKind === 'ingress_event') {
+    if (activity?.hasUserDecision) return false
+    if (event.replyPolicy === 'silent' || event.silent === true) {
+      return true
+    }
+    if (typeof activity?.replyText === 'string' && isSilentBackgroundPlaceholderText(activity.replyText)) {
+      return true
+    }
+    return false
+  }
   if (event.wakeKind && NON_SILENT_WAKE_KINDS.has(event.wakeKind)) return false
   if (activity?.hasUserDecision) return false
   if (activity?.calledTaskDispatch) return true

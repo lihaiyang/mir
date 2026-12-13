@@ -325,8 +325,12 @@ export interface AcpPromptMeta {
   wakeLabel?: string
   /** 关联任务 ID（可选） */
   taskId?: string
-  /** 唤醒类型（如 worker_idle / queue_wake / startup_recovery 等） */
+  /** 唤醒类型（如 worker_idle / queue_wake / startup_recovery / ingress_event 等） */
   wakeKind?: string
+  /** 入站事件回复策略 */
+  replyPolicy?: string
+  /** 入站事件是否以静默模式处理 */
+  silent?: boolean
 }
 
 export interface AcpQueuedInputItem {
@@ -502,6 +506,8 @@ export type AcpEvent =
       source?: AcpPromptSource
       wakeKind?: string
       taskId?: string
+      replyPolicy?: string
+      silent?: boolean
       hasRemoteInput?: boolean
       desktopPromptPreview?: string
     }

@@ -17,7 +17,9 @@ import {
   writeSync
 } from 'node:fs'
 import http from 'node:http'
+import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
+import type { MiraiIngressResult } from '../../shared/ingress'
 import type {
   ScheduleCreateInput,
   ScheduleJob,
@@ -56,6 +58,46 @@ function atomicWrite(file: string, text: string): void {
 
 export function generateWebhookToken(): string {
   return `mir_wh_${randomBytes(18).toString('hex')}`
+}
+
+export function generateIngressToken(): string {
+  return `mir_in_${randomBytes(20).toString('hex')}`
+}
+
+export const DEFAULT_INGRESS_DISCOVERY_FILE = join(homedir(), '.mir', 'ingress.json')
+
+export interface IngressDiscoveryInfo {
+  url: string
+  token: string
+  pid: number
+  updatedAt: number
+}
+
+export function loadOrCreateIngressToken(tokenFile: string): string {
+  try {
+    if (existsSync(tokenFile)) {
+      const raw = readFileSync(tokenFile, 'utf8').trim()
+      if (raw.startsWith('mir_in_') && raw.length >= 20) {
+        return raw
+      }
+    }
+  } catch {
+    // ignore and regenerate
+  }
+  const token = generateIngressToken()
+  try {
+    atomicWrite(tokenFile, `${token}\n`)
+  } catch {
+    // ignore write error in read-only env
+  }
+  return token
+}
+
+export function writeIngressDiscoveryFile(
+  discoveryFile: string,
+  info: IngressDiscoveryInfo
+): void {
+  atomicWrite(discoveryFile, JSON.stringify(info, null, 2) + '\n')
 }
 
 function safeTokenEqual(expected: string, provided: string): boolean {
@@ -522,22 +564,30 @@ export class ScheduleWebhookServer {
   private port = 0
   private readonly preferredPort: number
   private readonly store: ScheduleStore
+  private readonly ingressToken?: string
   private readonly onTriggerJob: (
     jobId: string,
     payload?: unknown
   ) => Promise<{ ok: boolean; runId?: string; dropped?: boolean; reason?: string; error?: string }>
+  private readonly onIngress?: (
+    payload: unknown
+  ) => Promise<MiraiIngressResult>
 
   constructor(options: {
     store: ScheduleStore
     preferredPort?: number
+    ingressToken?: string
     onTriggerJob: (
       jobId: string,
       payload?: unknown
     ) => Promise<{ ok: boolean; runId?: string; dropped?: boolean; reason?: string; error?: string }>
+    onIngress?: (payload: unknown) => Promise<MiraiIngressResult>
   }) {
     this.store = options.store
     this.preferredPort = options.preferredPort ?? DEFAULT_WEBHOOK_PORT
+    this.ingressToken = options.ingressToken
     this.onTriggerJob = options.onTriggerJob
+    this.onIngress = options.onIngress
   }
 
   info(): ScheduleWebhookInfo {
@@ -614,6 +664,61 @@ export class ScheduleWebhookServer {
 
       if (req.method === 'GET' && url.pathname === '/hooks/health') {
         this.sendJson(res, 200, { ok: true, ...this.info(), timestamp: Date.now() })
+        return
+      }
+
+      if (req.method === 'POST' && url.pathname === '/hooks/ingress') {
+        if (!this.onIngress || !this.ingressToken) {
+          this.sendJson(res, 404, { ok: false, error: 'Ingress endpoint is not enabled' })
+          return
+        }
+
+        const provided = extractRequestToken(req, url)
+        if (!safeTokenEqual(this.ingressToken, provided)) {
+          this.sendJson(res, 401, { ok: false, error: 'Unauthorized: invalid ingress token' })
+          return
+        }
+
+        let payload: unknown
+        try {
+          const rawBody = await readHttpBody(req, MAX_WEBHOOK_BODY_BYTES)
+          if (!rawBody.trim()) {
+            this.sendJson(res, 400, { ok: false, accepted: false, decision: 'invalid', error: 'Empty request body' })
+            return
+          }
+          payload = parseWebhookPayload(rawBody, String(req.headers['content-type'] || ''))
+          if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+            this.sendJson(res, 400, {
+              ok: false,
+              accepted: false,
+              decision: 'invalid',
+              error: 'Ingress body must be a JSON object'
+            })
+            return
+          }
+        } catch (err) {
+          this.sendJson(res, 413, { ok: false, error: err instanceof Error ? err.message : String(err) })
+          return
+        }
+
+        const result = await this.onIngress(payload)
+        const status =
+          result.decision === 'rate_limited'
+            ? 429
+            : result.decision === 'invalid'
+              ? 400
+              : result.decision === 'enqueued'
+                ? 200
+                : 200
+        this.sendJson(res, status, {
+          ok: result.ok,
+          accepted: result.accepted,
+          decision: result.decision,
+          ...(result.eventId ? { eventId: result.eventId } : {}),
+          ...(result.outboxId ? { outboxId: result.outboxId } : {}),
+          ...(result.reason ? { reason: result.reason } : {}),
+          ...(result.error ? { error: result.error } : {})
+        })
         return
       }
 

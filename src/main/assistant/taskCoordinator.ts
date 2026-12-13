@@ -49,6 +49,7 @@ import {
 } from '../remote/gateway'
 import { AssistantOutbox, OUTBOX_TICK_MS, type OutboxEntry } from './outbox'
 import { pumpOutboxEntries } from './outboxBatch'
+import { MiraiIngressService } from './ingress'
 import { isTerminalStatus, MAX_RECOVERY_ATTEMPTS, TaskStore, TaskStoreError } from './taskStore'
 import {
   AssistantWatchdog,
@@ -66,6 +67,7 @@ const BRANCH_ARCHIVE_SWEEP_INTERVAL_MS = 60_000
 
 let store: TaskStore | null = null
 let outbox: AssistantOutbox | null = null
+let ingressService: MiraiIngressService | null = null
 let watchdog: AssistantWatchdog | null = null
 let disposeAcp: (() => void) | null = null
 let disposeMonitor: (() => void) | null = null
@@ -893,7 +895,16 @@ async function doPumpOutbox(): Promise<void> {
     resolvePrimarySession: resolveLivePrimaryAssistantSession,
     isSessionPrompting,
     sendPrompt: async (sessionId, prompt, meta) => {
-      await sendAcpPrompt(sessionId, prompt, meta)
+      await sendAcpPrompt(sessionId, prompt, {
+        ...meta,
+        ...(meta.wakeKind === 'ingress_event'
+          ? {
+              wakeKind: 'ingress_event',
+              ...(meta.replyPolicy ? { replyPolicy: meta.replyPolicy } : {}),
+              ...(typeof meta.silent === 'boolean' ? { silent: meta.silent } : {})
+            }
+          : {})
+      })
     },
     deliverNonWake: deliverNonWakeEntry
   })
@@ -1242,6 +1253,23 @@ export async function performUiTaskAction(
     void pumpOutbox('ui-answer-attention')
   }
   return getTasksSnapshot()
+}
+
+export function getIngressService(): MiraiIngressService {
+  if (!ingressService) {
+    ingressService = new MiraiIngressService({
+      getOutbox: () => ensureTaskCoordinator().outbox,
+      pumpOutbox: (reason?: string) => pumpOutbox(reason)
+    })
+  }
+  return ingressService
+}
+
+export async function ingestExternalEvent(
+  event: import('../../shared/ingress').MiraiIngressInput | unknown
+): Promise<import('../../shared/ingress').MiraiIngressResult> {
+  ensureTaskCoordinator()
+  return getIngressService().ingest(event)
 }
 
 export function getTaskRelatedIdForSession(sessionId: string): string | undefined {

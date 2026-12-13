@@ -19,13 +19,16 @@ import { getState as getAcpState, sendPrompt as sendAcpPrompt } from '../acp/ses
 import { ensurePrimaryAssistantSession, getActiveAssistantSessionId, sendRemoteNotice } from '../remote/gateway'
 import {
   computeNextCronRun,
+  DEFAULT_INGRESS_DISCOVERY_FILE,
   DEFAULT_WEBHOOK_PORT,
+  loadOrCreateIngressToken,
   parseCronExpression,
   ScheduleStore,
   ScheduleWebhookServer,
+  writeIngressDiscoveryFile,
   type ScheduleExecutionResult
 } from './schedulerCore'
-import { dispatchAssistantTask } from './taskCoordinator'
+import { dispatchAssistantTask, ingestExternalEvent } from './taskCoordinator'
 import { getTriggerRouter, type ExternalTriggerEvent, type TriggerRouter } from './triggerRouter'
 
 export {
@@ -156,11 +159,33 @@ async function runScheduledJob(
         ? `手动触发定时任务：${job.name}`
         : `定时执行：${job.name}`
 
-  await sendAcpPrompt(sessionId, [{ type: 'text', text: promptText }], {
-    source: 'assistant-wake',
-    wakeKind: context.trigger === 'webhook' ? 'schedule_webhook' : 'schedule_trigger',
-    wakeLabel
-  })
+  const wakeKind = context.trigger === 'webhook' ? 'schedule_webhook' : 'schedule_trigger'
+
+  // 若主会话当前空闲，直接投递并保持既有定时任务/Webhook 语义；否则复用入站通道入队缓冲
+  try {
+    await sendAcpPrompt(sessionId, [{ type: 'text', text: promptText }], {
+      source: 'assistant-wake',
+      wakeKind,
+      wakeLabel
+    })
+  } catch (err) {
+    // 若直接唤醒失败，降级尝试通过入站服务排队重试
+    const fallback = await ingestExternalEvent({
+      source: context.trigger === 'webhook' ? `webhook:${job.id}` : `schedule:${job.id}`,
+      sourceType: context.trigger === 'webhook' ? 'webhook' : 'schedule',
+      eventType: wakeKind,
+      title: wakeLabel,
+      body: promptText,
+      payload: context.payload,
+      priority: 'high',
+      replyPolicy: 'notify_all',
+      silent: false,
+      dedupeKey: `schedule:${job.id}:${context.runId}`
+    })
+    if (!fallback.ok) {
+      return { status: 'error', error: err instanceof Error ? err.message : String(err) }
+    }
+  }
 
   sendRemoteNotice(`⏰ ${wakeLabel}`)
   return { status: 'ok' }
@@ -275,16 +300,34 @@ export async function handleWebhook(
 
 export async function initScheduler(): Promise<ScheduleWebhookInfo> {
   const store = ensureSchedulerStore()
+  const tokenFile = join(schedulesDir(), 'ingress.token')
+  const ingressToken = loadOrCreateIngressToken(tokenFile)
   if (!globalWebhook) {
     globalWebhook = new ScheduleWebhookServer({
       store,
       preferredPort: DEFAULT_WEBHOOK_PORT,
+      ingressToken,
       onTriggerJob: async (jobId, payload) => {
         return handleWebhook(jobId, payload)
+      },
+      onIngress: async (payload) => {
+        return ingestExternalEvent(payload)
       }
     })
   }
   const webhookInfo = await globalWebhook.start()
+  if (webhookInfo.enabled && webhookInfo.baseUrl) {
+    try {
+      writeIngressDiscoveryFile(DEFAULT_INGRESS_DISCOVERY_FILE, {
+        url: `${webhookInfo.baseUrl}/hooks/ingress`,
+        token: ingressToken,
+        pid: process.pid,
+        updatedAt: Date.now()
+      })
+    } catch (err) {
+      console.warn('[scheduler] write ingress discovery file failed:', err)
+    }
+  }
 
   if (!initialized) {
     initialized = true
