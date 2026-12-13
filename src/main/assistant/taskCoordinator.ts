@@ -988,6 +988,13 @@ export async function dispatchAssistantTask(params: DispatchTaskParams): Promise
       message: `任务 ${taskId} 处于阻塞态（${task.blockedReason}），请先解除阻塞再派发`
     }
   }
+  if (task.status === 'paused') {
+    return {
+      ok: false,
+      code: 'task_paused',
+      message: `任务 ${taskId} 已暂停（paused），请先恢复任务后再派发`
+    }
+  }
 
   // 2. 依赖门禁与 queueToken 校验
   if (task.dependsOn.length > 0) {
@@ -1191,6 +1198,121 @@ export async function performUiTaskAction(
       reason: opts?.reason?.trim() || '用户在看板手动标记完成',
       ...(waiver ? { waiver } : {})
     })
+  } else if (action === 'pause' && task) {
+    const reason = opts?.reason?.trim() || '用户在看板暂停任务'
+    const children = s.allTasks().filter((t) => t.parentTaskId === taskId)
+    const isOrchestratorParent =
+      task.kind === 'requirement' || (!task.executorSessionId && children.length > 0)
+
+    if (isOrchestratorParent && children.length > 0) {
+      const sessionsToCancel = new Set<string>()
+      for (const child of children) {
+        if (child.status === 'open' || child.status === 'working' || child.status === 'blocked') {
+          if (child.executorSessionId && isSessionPrompting(child.executorSessionId)) {
+            sessionsToCancel.add(child.executorSessionId)
+          }
+          s.transitionTask(child.taskId, 'paused', {
+            actor: 'user',
+            waitingOn: 'user',
+            reason
+          })
+        }
+      }
+      if (task.executorSessionId && isSessionPrompting(task.executorSessionId)) {
+        sessionsToCancel.add(task.executorSessionId)
+      }
+      const currentParent = s.getTask(taskId)
+      if (currentParent && currentParent.status !== 'paused' && !isTerminalStatus(currentParent.status)) {
+        s.transitionTask(taskId, 'paused', {
+          actor: 'user',
+          waitingOn: 'user',
+          reason
+        })
+      }
+      for (const sid of sessionsToCancel) {
+        await cancelPrompt(sid)
+      }
+    } else {
+      const sid = task.executorSessionId
+      const shouldCancelPrompt = Boolean(sid && isSessionPrompting(sid))
+      if (task.status !== 'paused' && !isTerminalStatus(task.status)) {
+        s.transitionTask(taskId, 'paused', {
+          actor: 'user',
+          waitingOn: 'user',
+          reason
+        })
+      }
+      if (sid && shouldCancelPrompt) {
+        await cancelPrompt(sid)
+      }
+    }
+  } else if (action === 'resume' && task) {
+    const reason = opts?.reason?.trim() || '用户在看板恢复执行任务'
+    const children = s.allTasks().filter((t) => t.parentTaskId === taskId)
+    const isOrchestratorParent =
+      task.kind === 'requirement' || (!task.executorSessionId && children.length > 0)
+
+    if (isOrchestratorParent && children.length > 0) {
+      const resumedChildIds: string[] = []
+      for (const child of children) {
+        if (child.status === 'paused') {
+          s.transitionTask(child.taskId, 'open', {
+            actor: 'user',
+            waitingOn: 'assistant',
+            reason
+          })
+          resumedChildIds.push(child.taskId)
+        }
+      }
+      const currentParent = s.getTask(taskId)
+      let latestRev = currentParent?.revision ?? task.revision
+      if (currentParent && currentParent.status === 'paused') {
+        const updatedParent = s.transitionTask(taskId, 'open', {
+          actor: 'user',
+          waitingOn: 'assistant',
+          reason
+        })
+        latestRev = updatedParent.revision
+      }
+      const childSummary = resumedChildIds.length > 0
+        ? `已恢复的子任务：${resumedChildIds.join(', ')}`
+        : '无处于 paused 的子任务'
+      o.enqueue({
+        kind: 'assistant_wake',
+        dedupeKey: `ui_resume:${taskId}:${latestRev}`,
+        payload: {
+          kind: 'ui_resume',
+          taskId,
+          text: `[用户恢复执行任务] 父任务 taskId=${taskId}（目标=${task.goal}）已由用户恢复为 open。\n- ${childSummary}\n请检查子任务状态与原 Worker 会话后继续推进或续派。`
+        }
+      })
+      void pumpOutbox('ui-resume')
+    } else {
+      const updated = task.status === 'paused'
+        ? s.transitionTask(taskId, 'open', {
+            actor: 'user',
+            waitingOn: 'assistant',
+            reason
+          })
+        : task
+      o.enqueue({
+        kind: 'assistant_wake',
+        dedupeKey: `ui_resume:${taskId}:${updated.revision}`,
+        payload: {
+          kind: 'ui_resume',
+          taskId,
+          ...(updated.executorSessionId ? { workerSessionId: updated.executorSessionId } : {}),
+          text: [
+            `[用户恢复执行任务] taskId=${taskId}（目标=${updated.goal}）已由用户从 paused 恢复为 open。`,
+            ...(updated.executorSessionId
+              ? [`- 原 Worker 会话：${updated.executorSessionId}（请用 mir_read_agent 检查进度后决定续派该会话或新开/收口）`]
+              : ['- 尚未分配 Worker 会话，请决定是否通过 mir_task_dispatch 派发执行。']),
+            ...(updated.executorCwd ? [`- 工作目录：${updated.executorCwd}`] : [])
+          ].join('\n')
+        }
+      })
+      void pumpOutbox('ui-resume')
+    }
   } else if (action === 'reopen') {
     s.transitionTask(taskId, 'open', {
       actor: 'user',
@@ -1312,6 +1434,7 @@ export function formatTaskStatusLabel(status: AssistantTaskStatus): string {
     open: '待派发',
     working: '进行中',
     blocked: '已阻塞',
+    paused: '已暂停',
     done: '已完成',
     failed: '失败',
     cancelled: '已取消'

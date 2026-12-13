@@ -41,6 +41,7 @@ export const TASK_STATUSES: readonly AssistantTaskStatus[] = [
   'open',
   'working',
   'blocked',
+  'paused',
   'done',
   'failed',
   'cancelled'
@@ -48,7 +49,7 @@ export const TASK_STATUSES: readonly AssistantTaskStatus[] = [
 export const TASK_STAGES: readonly AssistantTaskStage[] = ['research', 'design', 'implement', 'verify', 'release']
 export const TASK_KINDS: readonly AssistantTaskKind[] = ['requirement', 'step']
 export const TERMINAL_STATUSES: readonly AssistantTaskStatus[] = ['done', 'failed', 'cancelled']
-export const ACTIVE_STATUSES: readonly AssistantTaskStatus[] = ['open', 'working', 'blocked']
+export const ACTIVE_STATUSES: readonly AssistantTaskStatus[] = ['open', 'working', 'blocked', 'paused']
 
 export const MAX_DEPENDENCIES = 8
 export const CHECKLIST_MAX_ITEMS = 50
@@ -59,9 +60,10 @@ const TASK_ARCHIVE_WINDOW_MS = 24 * 60 * 60 * 1000
 const TASK_ARCHIVE_KEEP = 50
 
 export const TASK_TRANSITIONS: Record<AssistantTaskStatus, readonly AssistantTaskStatus[]> = {
-  open: ['open', 'working', 'blocked', 'cancelled', 'done', 'failed'],
-  working: ['open', 'working', 'done', 'failed', 'blocked', 'cancelled'],
-  blocked: ['open', 'cancelled', 'done', 'failed'],
+  open: ['open', 'working', 'blocked', 'paused', 'cancelled', 'done', 'failed'],
+  working: ['open', 'working', 'done', 'failed', 'blocked', 'paused', 'cancelled'],
+  blocked: ['open', 'paused', 'cancelled', 'done', 'failed'],
+  paused: ['open', 'working', 'paused', 'cancelled', 'done', 'failed'],
   done: ['open'],
   failed: ['open'],
   cancelled: ['open']
@@ -71,6 +73,7 @@ export const WAITING_ON_BY_STATUS: Record<AssistantTaskStatus, AssistantWaitingO
   open: 'assistant',
   working: 'worker',
   blocked: 'user',
+  paused: 'user',
   done: 'none',
   failed: 'none',
   cancelled: 'none'
@@ -713,6 +716,7 @@ export class TaskStore {
 
     const workingChildren = children.filter((c) => c.status === 'working')
     const blockedChildren = children.filter((c) => c.status === 'blocked')
+    const pausedChildren = children.filter((c) => c.status === 'paused')
     const allTerminal = children.every((c) => isTerminalStatus(c.status))
 
     let targetStatus: AssistantTaskStatus | null = null
@@ -729,6 +733,10 @@ export class TaskStore {
       targetWaitingOn = blockedChildren[0].waitingOn || 'user'
       targetBlockedReason = '存在阻塞中的子步骤'
       targetReason = targetBlockedReason
+    } else if (pausedChildren.length > 0) {
+      targetStatus = 'paused'
+      targetWaitingOn = 'user'
+      targetReason = '存在已暂停的子步骤'
     } else if (allTerminal) {
       targetStatus = 'open'
       targetWaitingOn = 'assistant'
@@ -740,11 +748,11 @@ export class TaskStore {
     if (parent.status === targetStatus && parent.waitingOn === targetWaitingOn) return
 
     if (targetStatus === 'working') {
-      if (parent.status === 'blocked') {
+      if (parent.status === 'blocked' || parent.status === 'paused') {
         this.transitionTask(parent.taskId, 'open', {
           actor: 'system',
           waitingOn: 'assistant',
-          reason: '子步骤阻塞已解除，恢复推进'
+          reason: parent.status === 'paused' ? '子步骤已恢复执行' : '子步骤阻塞已解除，恢复推进'
         })
       }
       if (this.getTask(parent.taskId)?.status === 'open') {
@@ -783,8 +791,26 @@ export class TaskStore {
       return
     }
 
+    if (targetStatus === 'paused') {
+      if (parent.status === 'paused') {
+        if (parent.waitingOn !== 'user') {
+          parent.waitingOn = 'user'
+          parent.revision += 1
+          parent.updatedAt = at
+          this.save()
+        }
+      } else {
+        this.transitionTask(parent.taskId, 'paused', {
+          actor: 'system',
+          waitingOn: 'user',
+          reason: targetReason
+        })
+      }
+      return
+    }
+
     // targetStatus === 'open' (allTerminal)
-    if (parent.status === 'working' || parent.status === 'blocked') {
+    if (parent.status === 'working' || parent.status === 'blocked' || parent.status === 'paused') {
       this.transitionTask(parent.taskId, 'open', {
         actor: 'system',
         waitingOn: 'assistant',
@@ -835,6 +861,7 @@ export class TaskStore {
     let openCount = 0
     let workingCount = 0
     let blockedCount = 0
+    let pausedCount = 0
     let doneCount = 0
     let failedCount = 0
     let cancelledCount = 0
@@ -858,6 +885,9 @@ export class TaskStore {
           break
         case 'blocked':
           blockedCount += 1
+          break
+        case 'paused':
+          pausedCount += 1
           break
         case 'done':
           doneCount += 1
@@ -899,6 +929,7 @@ export class TaskStore {
       openCount,
       workingCount,
       blockedCount,
+      pausedCount,
       doneCount,
       failedCount,
       cancelledCount,
@@ -1272,7 +1303,7 @@ export class TaskStore {
       seen.add(id)
       const t = this.getTask(id)
       if (!t) return
-      if (t.status === 'open' || t.status === 'blocked') {
+      if (t.status === 'open' || t.status === 'blocked' || t.status === 'paused') {
         this.transitionTask(id, 'cancelled', {
           actor: 'system',
           reason: `上游 ${upstreamId} 已取消`,

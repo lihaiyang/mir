@@ -5,7 +5,7 @@
  * 针对 MIR 的 Electron + ACP 多 Agent 架构进行了轻量化适配。
  */
 
-export type AssistantTaskStatus = 'open' | 'working' | 'blocked' | 'done' | 'failed' | 'cancelled'
+export type AssistantTaskStatus = 'open' | 'working' | 'blocked' | 'paused' | 'done' | 'failed' | 'cancelled'
 
 export type AssistantTaskStage = 'research' | 'design' | 'implement' | 'verify' | 'release'
 
@@ -161,6 +161,7 @@ export interface AssistantTaskRollup {
   openCount: number
   workingCount: number
   blockedCount: number
+  pausedCount: number
   doneCount: number
   failedCount: number
   cancelledCount: number
@@ -198,6 +199,8 @@ export type AssistantTaskUiAction =
   | 'stop_worker'
   | 'answer_attention'
   | 'retry'
+  | 'pause'
+  | 'resume'
 
 export interface AssistantTaskUiActionOptions {
   answer?: string

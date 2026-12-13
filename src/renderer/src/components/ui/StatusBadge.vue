@@ -134,6 +134,7 @@ const TASK_LABEL_KEYS: Record<string, string> = {
   open: 'remote.status.taskOpen',
   working: 'remote.status.taskWorking',
   blocked: 'remote.status.taskBlocked',
+  paused: 'remote.status.taskPaused',
   done: 'remote.status.taskDone',
   failed: 'remote.status.taskFailed',
   cancelled: 'remote.status.taskCancelled'
@@ -212,6 +213,8 @@ const glyph = computed(() => {
         return 'cross'
       case 'cancelled':
         return 'dash'
+      case 'paused':
+        return 'dash'
       case 'open':
         return 'ring'
       default:
@@ -284,6 +287,7 @@ const dotShape = computed(() => {
     case 'failed':
       return 'diamond'
     case 'cancelled':
+    case 'paused':
       return 'dash'
     default:
       return 'ring'
