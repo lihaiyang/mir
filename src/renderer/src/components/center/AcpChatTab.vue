@@ -656,7 +656,9 @@ const displayBlocks = computed<DisplayBlock[]>(() => {
     const turnStartTime =
       isLatestTurn && activeTurnStart && activeTurnStart > 0
         ? triggerAt && triggerAt > 0
-          ? Math.min(triggerAt, activeTurnStart)
+          ? triggerAt - activeTurnStart > 5_000
+            ? triggerAt
+            : Math.min(triggerAt, activeTurnStart)
           : activeTurnStart
         : triggerAt
     const turnStepsKey = turnTriggerItem ? `steps:turn:${turnTriggerItem.id}` : undefined

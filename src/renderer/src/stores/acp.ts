@@ -535,10 +535,17 @@ export const useAcpStore = defineStore('acp', () => {
             for (let i = state.items.length - 1; i >= 0; i -= 1) {
               const item = state.items[i]
               if (item.kind === 'user' || (item.kind === 'notice' && item.wakeMeta)) {
-                if (item.turnStartedAt) {
-                  effectiveStart = item.turnStartedAt
-                } else {
-                  item.turnStartedAt = startedAt
+                const isEndedTurn = Boolean(item.turnEndedAt) || item.turnDurationMs !== undefined
+                const canReuseTurnStart =
+                  !isEndedTurn &&
+                  (!item.turnStartedAt ||
+                    (startedAt - item.turnStartedAt >= 0 && startedAt - item.turnStartedAt < 15_000))
+                if (!isEndedTurn) {
+                  if (item.turnStartedAt && canReuseTurnStart) {
+                    effectiveStart = item.turnStartedAt
+                  } else {
+                    item.turnStartedAt = startedAt
+                  }
                 }
                 break
               }
@@ -720,15 +727,22 @@ export const useAcpStore = defineStore('acp', () => {
           if (delivered && (delivered.source === 'user' || delivered.source === 'remote')) {
             const displayText = formatDeliveredText(delivered)
             if (displayText || (delivered.images && delivered.images.length > 0)) {
+              const turnStartedAt =
+                state.promptInFlight &&
+                state.currentTurnStartedAt &&
+                Math.abs(now() - state.currentTurnStartedAt) < 15_000
+                  ? state.currentTurnStartedAt
+                  : undefined
               state.items.push({
                 kind: 'user',
                 id: itemId(),
-                at: delivered.at || now(),
+                at: turnStartedAt ?? (delivered.at || now()),
                 text: displayText,
                 images: delivered.images?.length ? delivered.images : undefined,
                 inputId: delivered.inputId,
                 delivery: 'delivered',
-                disposition: delivered.disposition
+                disposition: delivered.disposition,
+                ...(turnStartedAt !== undefined ? { turnStartedAt } : {})
               })
               if (state.items.filter((i) => i.kind === 'user').length === 1) {
                 state.session.firstPrompt = displayText || '[Image]'
@@ -1292,7 +1306,7 @@ export const useAcpStore = defineStore('acp', () => {
         break
       }
       case 'user_message_chunk': {
-        // 只出现在 session/load 回放里
+        // 出现在 session/load 回放或远程通道（QQ/飞书等）首条消息上屏时
         const text = textOfUpdate(update)
         if (!text) return
         const last = targetItems[targetItems.length - 1]
@@ -1306,18 +1320,33 @@ export const useAcpStore = defineStore('acp', () => {
             last.wakeMeta = parsed
           }
         } else {
+          const activeTurnStartedAt =
+            !isReplaying &&
+            state.promptInFlight &&
+            state.currentTurnStartedAt &&
+            Math.abs(now() - state.currentTurnStartedAt) < 15_000
+              ? state.currentTurnStartedAt
+              : undefined
+          const itemAt = activeTurnStartedAt ?? now()
           const wakeMeta = parseSystemWakeReplay(text)
           if (wakeMeta) {
             targetItems.push({
               kind: 'notice',
               id: itemId(),
-              at: now(),
+              at: itemAt,
               level: 'info',
               text: wakeMeta.summary,
-              wakeMeta
+              wakeMeta,
+              ...(activeTurnStartedAt !== undefined ? { turnStartedAt: activeTurnStartedAt } : {})
             })
           } else {
-            targetItems.push({ kind: 'user', id: itemId(), at: now(), text })
+            targetItems.push({
+              kind: 'user',
+              id: itemId(),
+              at: itemAt,
+              text,
+              ...(activeTurnStartedAt !== undefined ? { turnStartedAt: activeTurnStartedAt } : {})
+            })
           }
         }
         break
