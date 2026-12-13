@@ -35,6 +35,7 @@ import { initUpdater, setUpdaterStateListener, performPendingUpdate, hasPendingU
 import { registerPluginProtocol, initMainPlugins, PLUGIN_SCHEME } from './plugins'
 import { registerDocPreviewProtocol, clearDocRootTokens, DOC_PREVIEW_SCHEME } from './docPreview'
 import { initBrowserDownloads, type PopupTracker } from './browserDownloads'
+import { applyGlobalProxy } from './proxy'
 import {
   getRestoredWindowBounds,
   applyWindowState,
@@ -601,6 +602,7 @@ app.whenReady().then(async () => {
   }
 
   setupBrowserSession()
+  void applyGlobalProxy()
   initBrowserDownloads(() => mainWindow, popupTracker)
   setupMenu()
   setupIpcHandlers()

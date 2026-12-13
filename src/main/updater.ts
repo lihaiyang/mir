@@ -338,7 +338,75 @@ async function fetchLatestRelease(localVersion: string): Promise<LatestRelease> 
   })
 }
 
-function downloadFile(
+async function downloadFile(
+  url: string,
+  dest: string,
+  onProgress: (p: number) => void,
+  redirects = 0
+): Promise<void> {
+  if (canUseElectronNetFetch()) {
+    try {
+      const res = await net.fetch(url, {
+        headers: { 'User-Agent': UA },
+        signal: AbortSignal.timeout(180000)
+      })
+      if (!res.ok) {
+        throw new HttpStatusError(res.status)
+      }
+      const total = parseInt(res.headers.get('content-length') ?? '0', 10)
+      const file = fs.createWriteStream(dest)
+      try {
+        if (res.body) {
+          const reader = res.body.getReader()
+          let received = 0
+          let lastPct = -1
+          while (true) {
+            const { done, value } = await reader.read()
+            if (done) break
+            const buf = Buffer.from(value)
+            if (!file.write(buf)) {
+              await new Promise<void>((resolveWrite, rejectWrite) => {
+                file.once('drain', resolveWrite)
+                file.once('error', rejectWrite)
+              })
+            }
+            received += buf.length
+            if (total) {
+              const pct = Math.min(100, Math.round((received / total) * 100))
+              if (pct !== lastPct) {
+                lastPct = pct
+                onProgress(pct)
+              }
+            }
+          }
+        } else {
+          const ab = await res.arrayBuffer()
+          file.write(Buffer.from(ab))
+          onProgress(100)
+        }
+        await new Promise<void>((resolveClose, rejectClose) => {
+          file.once('error', rejectClose)
+          file.end(() => resolveClose())
+        })
+        return
+      } catch (err) {
+        file.destroy()
+        try {
+          fs.unlinkSync(dest)
+        } catch {
+          /* ignore */
+        }
+        throw err
+      }
+    } catch (err) {
+      if (err instanceof HttpStatusError) throw err
+      logToFile(`downloadFile net.fetch failed (${err instanceof Error ? err.message : String(err)}), falling back to https.get`)
+    }
+  }
+  return downloadFileViaHttps(url, dest, onProgress, redirects)
+}
+
+function downloadFileViaHttps(
   url: string,
   dest: string,
   onProgress: (p: number) => void,
@@ -367,7 +435,7 @@ function downloadFile(
       const loc = res.headers.location
       res.resume()
       if (loc) {
-        downloadFile(loc, dest, onProgress, redirects + 1).then(resolve, reject)
+        downloadFileViaHttps(loc, dest, onProgress, redirects + 1).then(resolve, reject)
       } else {
         reject(new Error('redirect without location'))
       }
@@ -702,9 +770,31 @@ function resolveDownloadUrl(url: string): Promise<string> {
   return promise
 }
 
-// Download a specific byte range from a URL. Uses the keep-alive agent
-// and hits the resolved CDN URL directly (no redirect per request).
-function downloadRange(url: string, start: number, end: number): Promise<Buffer> {
+// Download a specific byte range from a URL. Uses net.fetch first so it
+// respects Electron session/global proxy (including SOCKS5/HTTP), and falls
+// back to the keep-alive https.Agent if net.fetch is unavailable or fails.
+async function downloadRange(url: string, start: number, end: number): Promise<Buffer> {
+  if (canUseElectronNetFetch()) {
+    try {
+      const res = await net.fetch(url, {
+        headers: { 'User-Agent': UA, Range: `bytes=${start}-${end - 1}` },
+        signal: AbortSignal.timeout(60000)
+      })
+      if (res.status !== 206 && res.status !== 200) {
+        throw new HttpStatusError(res.status)
+      }
+      return Buffer.from(await res.arrayBuffer())
+    } catch (err) {
+      if (err instanceof HttpStatusError) {
+        throw new Error(`range request HTTP ${err.status}`)
+      }
+      logToFile(`downloadRange net.fetch failed (${err instanceof Error ? err.message : String(err)}), falling back to https.get`)
+    }
+  }
+  return downloadRangeViaHttps(url, start, end)
+}
+
+function downloadRangeViaHttps(url: string, start: number, end: number): Promise<Buffer> {
   const { promise, resolve, reject } = Promise.withResolvers<Buffer>()
   const opts: https.RequestOptions = {
     headers: { 'User-Agent': UA, Range: `bytes=${start}-${end - 1}` },

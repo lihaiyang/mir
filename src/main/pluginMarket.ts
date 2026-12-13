@@ -41,6 +41,8 @@ import {
   syncPluginMcpConfig
 } from './plugins'
 import { getStore } from './store'
+import { buildProxyEnv } from '../shared/proxy'
+import { getCurrentProxyConfig } from './proxy'
 
 const execAsync = promisify(execFile)
 
@@ -307,9 +309,8 @@ async function fetchJsonWithTimeout(url: string): Promise<unknown> {
   timer.unref?.()
 
   try {
-    // 优先使用 Electron net.fetch（自动继承系统/会话代理与 HTTPS_PROXY），不可用时回退到 Node global fetch
-    const hasEnvProxy = Boolean(process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy)
-    const doFetch = !hasEnvProxy && typeof net?.fetch === 'function' ? net.fetch.bind(net) : fetch
+    // 优先使用 Electron net.fetch（自动遵循 defaultSession 代理设置与系统代理），不可用时回退到 Node global fetch
+    const doFetch = typeof net?.fetch === 'function' ? net.fetch.bind(net) : fetch
     const res = await doFetch(url, {
       signal: controller.signal,
       headers: {
@@ -359,7 +360,7 @@ async function fetchFromGitSource(rawUrl: string): Promise<PluginMarketEntry[]> 
     try {
       await execAsync('git', cloneArgs, {
         timeout: 20_000,
-        env: GIT_NON_INTERACTIVE_ENV
+        env: buildProxyEnv(getCurrentProxyConfig(), GIT_NON_INTERACTIVE_ENV)
       })
     } catch (err: unknown) {
       throw new Error(formatGitInstallError(err, gitUrl, inferredBranch))

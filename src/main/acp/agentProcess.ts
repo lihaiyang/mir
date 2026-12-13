@@ -12,7 +12,9 @@ import { basename, isAbsolute } from 'node:path'
 import { app } from 'electron'
 import type { AcpAgentConfig } from '../../shared/acp'
 import { buildAugmentedPathEnv, getShellPath } from '../../shared/commandPath'
+import { buildProxyEnv } from '../../shared/proxy'
 import { buildAugmentedNodePath, getActiveOutRoot } from '../hotRuntime'
+import { getCurrentProxyConfig } from '../proxy'
 
 /** 仓库内脚本（如内置 Agent bundle）不在会话 cwd 下，用该占位符展开成 app path */
 export const APP_PATH_TOKEN = '{{APP_PATH}}'
@@ -102,7 +104,7 @@ export function resolveUnixShell(): { shell: string, login: boolean } {
 }
 
 function buildEnv(agent: AcpAgentConfig): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env }
+  let env: NodeJS.ProcessEnv = { ...process.env }
   if (!env.MIR_USER_DATA_DIR) {
     try {
       env.MIR_USER_DATA_DIR = app.getPath('userData')
@@ -117,6 +119,9 @@ function buildEnv(agent: AcpAgentConfig): NodeJS.ProcessEnv {
   const basePath = [env.PATH, shellPath].filter(Boolean).join(process.platform === 'win32' ? ';' : ':')
   const augmentedPath = buildAugmentedPathEnv({ ...env, PATH: basePath })
   if (augmentedPath) env.PATH = augmentedPath
+
+  // 全局网络代理环境变量注入（放在 agent.env 合并之前，保留单 Agent 显式覆盖能力）
+  env = buildProxyEnv(getCurrentProxyConfig(), env)
 
   for (const [key, value] of Object.entries(agent.env ?? {})) {
     env[key] = expandPlaceholders(value)

@@ -1465,6 +1465,19 @@ export const SETTINGS_REGISTRY: SettingRegistryItem[] = [
     keywords: ['update', 'autoupdate', 'hotupdate', 'gengxin', 'gx', 'banben', '更新', '热更新', '自动更新', '版本']
   },
   {
+    id: 'system.networkProxy',
+    route: 'system',
+    groupKey: 'settingsV2.groups.system',
+    routeTitleKey: 'settingsV2.nav.system',
+    titleKey: 'settingsV2.system.proxyTitle',
+    descKey: 'settingsV2.system.proxySubtitle',
+    control: 'link',
+    keywords: [
+      'proxy', 'network', 'http', 'https', 'socks', 'socks5', 'socks4', 'bypass',
+      'daili', 'wangluo', 'dl', '代理', '网络代理', '翻墙', '梯子', '直连'
+    ]
+  },
+  {
     id: 'system.backup',
     route: 'system',
     groupKey: 'settingsV2.groups.system',

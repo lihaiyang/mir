@@ -66,6 +66,97 @@
     </SettingSection>
 
     <SettingSection
+      setting-id="system.networkProxy"
+      :title="t('settingsV2.system.proxyTitle')"
+      :subtitle="t('settingsV2.system.proxySubtitle')"
+    >
+      <SettingRow
+        :label="t('settingsV2.system.proxyMode')"
+        :description="t('settingsV2.system.proxyModeDesc')"
+        :modified="isProxyModified"
+        resettable
+        @reset="resetProxy"
+      >
+        <SettingSegmented
+          :model-value="proxyDraft.mode"
+          :options="proxyModeOptions"
+          :aria-label="t('settingsV2.system.proxyMode')"
+          @update:model-value="onProxyModeChange"
+        />
+      </SettingRow>
+
+      <template v-if="proxyDraft.mode === 'custom'">
+        <SettingRow
+          :label="t('settingsV2.system.proxyProtocol')"
+          :description="t('settingsV2.system.proxyProtocolDesc')"
+        >
+          <SettingSegmented
+            :model-value="proxyDraft.protocol"
+            :options="proxyProtocolOptions"
+            :aria-label="t('settingsV2.system.proxyProtocol')"
+            @update:model-value="onProxyProtocolChange"
+          />
+        </SettingRow>
+
+        <SettingRow
+          :label="t('settingsV2.system.proxyHost')"
+          :description="t('settingsV2.system.proxyHostDesc')"
+          :max-control-width="340"
+        >
+          <input
+            v-model="proxyDraft.host"
+            type="text"
+            class="sy-input"
+            :placeholder="t('settingsV2.system.proxyHostPlaceholder')"
+            @input="onProxyHostInput"
+            @blur="commitProxyDraft"
+            @keydown.enter="commitProxyDraft"
+          />
+        </SettingRow>
+
+        <SettingRow
+          :label="t('settingsV2.system.proxyBypass')"
+          :description="t('settingsV2.system.proxyBypassDesc')"
+          :max-control-width="340"
+        >
+          <input
+            v-model="proxyDraft.bypass"
+            type="text"
+            class="sy-input"
+            :placeholder="t('settingsV2.system.proxyBypassPlaceholder')"
+            @blur="commitProxyDraft"
+            @keydown.enter="commitProxyDraft"
+          />
+        </SettingRow>
+      </template>
+
+      <SettingRow
+        :label="t('settingsV2.system.proxyTestLabel')"
+        :description="t('settingsV2.system.proxyTestDesc')"
+      >
+        <div class="sy-hot-col">
+          <button
+            type="button"
+            class="sy-btn"
+            :disabled="proxyTesting || (proxyDraft.mode === 'custom' && !proxyDraft.host.trim())"
+            @click="runProxyTest"
+          >
+            <Icon name="refresh" :size="13" />
+            <span>{{ proxyTesting ? t('settingsV2.system.proxyTesting') : t('settingsV2.system.proxyTestBtn') }}</span>
+          </button>
+          <div
+            v-if="proxyTestMessage"
+            class="sy-update-feedback"
+            :class="proxyTestOk ? 'is-success' : 'is-error'"
+          >
+            <Icon :name="proxyTestOk ? 'check-circle' : 'alert-triangle'" :size="12" />
+            <span>{{ proxyTestMessage }}</span>
+          </div>
+        </div>
+      </SettingRow>
+    </SettingSection>
+
+    <SettingSection
       :title="t('settingsV2.system.backupTitle')"
       :subtitle="t('settingsV2.system.backupSubtitle')"
     >
@@ -142,12 +233,21 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import {
+  DEFAULT_NETWORK_PROXY_CONFIG,
+  normalizeProxyConfig,
+  parseProxyInput,
+  type NetworkProxyConfig,
+  type ProxyMode,
+  type ProxyProtocol
+} from '@shared/proxy'
 import { useSettingsStore, type Settings } from '../../../stores/settings'
 import SettingPage from '../ui/SettingPage.vue'
 import SettingSection from '../ui/SettingSection.vue'
 import SettingRow from '../ui/SettingRow.vue'
+import SettingSegmented, { type SegmentedOption } from '../ui/SettingSegmented.vue'
 import SettingSwitch from '../ui/SettingSwitch.vue'
 import SettingStatusPill, { type StatusPillKind } from '../ui/SettingStatusPill.vue'
 import SettingDirtyBar from '../ui/SettingDirtyBar.vue'
@@ -384,7 +484,7 @@ const resetDomains = computed<ResetDomain[]>(() => [
     id: 'general',
     labelKey: 'settingsV2.system.resetGeneral',
     descKey: 'settingsV2.system.resetGeneralDesc',
-    keys: ['language', 'startupPage', 'showNotificationToasts', 'autoUpdate']
+    keys: ['language', 'startupPage', 'showNotificationToasts', 'autoUpdate', 'networkProxy']
   },
   {
     id: 'all',
@@ -407,6 +507,130 @@ async function runReset(domain: ResetDomain) {
   confirmingId.value = null
   messageIsError.value = false
   message.value = t('settingsV2.system.resetDone')
+}
+
+/* ── Network Proxy ────────────────────────────────────────────────────── */
+
+const proxyDraft = reactive<NetworkProxyConfig>({
+  ...normalizeProxyConfig(settings.value.networkProxy)
+})
+
+watch(
+  () => settings.value.networkProxy,
+  (val) => {
+    const normalized = normalizeProxyConfig(val)
+    proxyDraft.mode = normalized.mode
+    proxyDraft.protocol = normalized.protocol
+    proxyDraft.host = normalized.host
+    proxyDraft.bypass = normalized.bypass
+  },
+  { deep: true }
+)
+
+const isProxyModified = computed(() => {
+  const cur = normalizeProxyConfig(settings.value.networkProxy)
+  return (
+    cur.mode !== DEFAULT_NETWORK_PROXY_CONFIG.mode ||
+    cur.protocol !== DEFAULT_NETWORK_PROXY_CONFIG.protocol ||
+    cur.host !== DEFAULT_NETWORK_PROXY_CONFIG.host ||
+    cur.bypass !== DEFAULT_NETWORK_PROXY_CONFIG.bypass
+  )
+})
+
+const proxyModeOptions = computed<Array<SegmentedOption<ProxyMode>>>(() => [
+  { value: 'direct', label: t('settingsV2.system.proxyModeDirect') },
+  { value: 'system', label: t('settingsV2.system.proxyModeSystem') },
+  { value: 'custom', label: t('settingsV2.system.proxyModeCustom') }
+])
+
+const proxyProtocolOptions: Array<SegmentedOption<ProxyProtocol>> = [
+  { value: 'http', label: 'HTTP' },
+  { value: 'https', label: 'HTTPS' },
+  { value: 'socks5', label: 'SOCKS5' },
+  { value: 'socks4', label: 'SOCKS4' }
+]
+
+const proxyTesting = ref(false)
+const proxyTestOk = ref(false)
+const proxyTestMessage = ref('')
+
+function clearProxyTestStatus() {
+  proxyTestMessage.value = ''
+  proxyTestOk.value = false
+}
+
+function commitProxyDraft() {
+  const normalized = normalizeProxyConfig(proxyDraft)
+  proxyDraft.mode = normalized.mode
+  proxyDraft.protocol = normalized.protocol
+  proxyDraft.host = normalized.host
+  proxyDraft.bypass = normalized.bypass
+  void settingsStore.update({ networkProxy: normalized })
+}
+
+function onProxyModeChange(mode: ProxyMode) {
+  proxyDraft.mode = mode
+  clearProxyTestStatus()
+  commitProxyDraft()
+}
+
+function onProxyProtocolChange(protocol: ProxyProtocol) {
+  proxyDraft.protocol = protocol
+  clearProxyTestStatus()
+  commitProxyDraft()
+}
+
+function onProxyHostInput() {
+  clearProxyTestStatus()
+  const parsed = parseProxyInput(proxyDraft.host, proxyDraft.protocol)
+  if (parsed.protocolDetected) {
+    proxyDraft.protocol = parsed.protocol
+    proxyDraft.host = parsed.host
+  }
+}
+
+function resetProxy() {
+  clearProxyTestStatus()
+  const next = { ...DEFAULT_NETWORK_PROXY_CONFIG }
+  proxyDraft.mode = next.mode
+  proxyDraft.protocol = next.protocol
+  proxyDraft.host = next.host
+  proxyDraft.bypass = next.bypass
+  void settingsStore.update({ networkProxy: next })
+}
+
+async function runProxyTest() {
+  const normalized = normalizeProxyConfig(proxyDraft)
+  proxyDraft.mode = normalized.mode
+  proxyDraft.protocol = normalized.protocol
+  proxyDraft.host = normalized.host
+  proxyDraft.bypass = normalized.bypass
+  await settingsStore.update({ networkProxy: normalized })
+
+  proxyTesting.value = true
+  clearProxyTestStatus()
+  try {
+    const res = await window.electronAPI.testNetworkProxy(normalized)
+    if (res.ok) {
+      proxyTestOk.value = true
+      proxyTestMessage.value = t('settingsV2.system.proxyTestSuccess', {
+        latency: res.latencyMs ?? 0,
+        status: res.status ?? 204
+      })
+    } else {
+      proxyTestOk.value = false
+      proxyTestMessage.value = t('settingsV2.system.proxyTestFail', {
+        error: res.error || 'Unknown error'
+      })
+    }
+  } catch (err) {
+    proxyTestOk.value = false
+    proxyTestMessage.value = t('settingsV2.system.proxyTestFail', {
+      error: err instanceof Error ? err.message : String(err)
+    })
+  } finally {
+    proxyTesting.value = false
+  }
 }
 
 /* ── Updater ──────────────────────────────────────────────────────────── */
@@ -694,6 +918,27 @@ onUnmounted(() => {
   color: var(--text-on-accent);
   border-radius: var(--radius-sm);
   filter: brightness(1.08);
+}
+
+.sy-input {
+  width: 100%;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  outline: none;
+  transition: border-color var(--duration-fast);
+}
+
+.sy-input:focus {
+  border-color: var(--accent);
+}
+
+.sy-input::placeholder {
+  color: var(--text-faint);
 }
 
 .sy-confirm {
