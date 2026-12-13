@@ -1,120 +1,39 @@
-import { useProjectStore, type Project, MIR_WORKSPACE_PROJECT_ID } from '../stores/projects'
+import { useProjectStore, type Project } from '../stores/projects'
 import { useTabStore } from '../stores/tabs'
 import { useRemoteStore } from '../stores/remote'
 import { useMirPreviewStore } from '../stores/mirPreview'
 import { activateView } from './viewNavigation'
+import {
+  decodeFileUrl,
+  findOwnedProjectInList,
+  isMirInternalPath,
+  isMirWorkspaceProject,
+  isRelativeTargetPath,
+  normalizeTargetPath,
+  resolveCandidatePaths,
+  resolveTargetPath,
+  splitLineSuffix
+} from './openTargetPaths'
 
-/**
- * 统一的「打开 / 揭示文件」落点。
- *
- * 会话消息（Markdown 正文、工具卡片 chip、resource_link）与标签右键菜单都收敛到这里，
- * 保证：
- * - 同一路径只会有一个 file 标签（点击已有文件时激活而不是再开一个重复标签）；
- * - 相对路径按「所属项目根」解析（先按最长前缀匹配项目，再退化为当前激活项目）；
- * - 「在访达中显示」只有一个调用口径，便于后续在 main 侧加校验。
- */
-
-/** `file:///abs/path` -> 本地绝对路径（复用原 markdownLink 中的实现，行为保持不变）。 */
-export function decodeFileUrl(rawHref: string): string {
-  try {
-    const parsed = new URL(rawHref)
-    if (parsed.protocol !== 'file:') return ''
-    let pathname = decodeURIComponent(parsed.pathname)
-    // On Windows, file:///C:/foo -> pathname is /C:/foo
-    if (/^\/[A-Za-z]:\//.test(pathname)) {
-      pathname = pathname.slice(1)
-    }
-    return pathname
-  } catch {
-    return decodeURIComponent(rawHref.replace(/^file:\/\//, ''))
-  }
-}
-
-function safeDecode(value: string): string {
-  try {
-    return decodeURIComponent(value)
-  } catch {
-    return value
-  }
-}
-
-function isAbsolutePath(p: string): boolean {
-  return p.startsWith('/') || /^[A-Za-z]:[\\/]/.test(p) || p.startsWith('\\\\')
+export {
+  decodeFileUrl,
+  isMirInternalPath,
+  isMirWorkspaceProject,
+  isRelativeTargetPath,
+  normalizeTargetPath,
+  resolveCandidatePaths,
+  resolveTargetPath,
+  splitLineSuffix
 }
 
 function normalizeSlashes(p: string): string {
   return p.replace(/\\/g, '/')
 }
 
-function trimProjectRoot(p: string): string {
-  const normalized = normalizeSlashes(p).replace(/\/+$/, '')
-  return normalized === '' ? '/' : normalized
-}
-
-/**
- * 把会话里出现的各种写法归一化成可用的路径：
- * - 去掉包裹用的反引号 / 引号；
- * - `file://` URL 解码成本地路径；
- * - 百分号编码还原；
- * - 反斜杠统一成 `/`。
- */
-export function normalizeTargetPath(raw: string): string {
-  let p = (raw ?? '').trim()
-  if (!p) return ''
-  p = p.replace(/^[`'"]+/, '').replace(/[`'"]+$/, '')
-  if (p.startsWith('file://')) {
-    const decoded = decodeFileUrl(p)
-    if (decoded) p = decoded
-  }
-  p = safeDecode(p)
-  return normalizeSlashes(p.trim())
-}
-
-/**
- * 拆掉 `路径:行号` / `路径:行:列` 后缀（中英文冒号都认）。
- * 只在「冒号后面是纯数字」时拆，避免误伤 `C:\\foo` 或文件名里的冒号。
- */
-export function splitLineSuffix(raw: string): { path: string; line?: number } {
-  const value = (raw ?? '').trim()
-  const match = /^(.*?)[:：](\d+)(?:[:：](\d+))?$/.exec(value)
-  if (!match) return { path: value }
-  const line = Number(match[2])
-  return { path: match[1], ...(line > 0 ? { line } : {}) }
-}
-
-/** 相对路径按项目根拼成绝对路径；无法归属项目时原样返回。 */
-export function resolveTargetPath(raw: string, projectPath?: string | null): string {
-  const p = normalizeTargetPath(raw)
-  if (!p) return ''
-  if (isAbsolutePath(p)) return p
-  // `~/...` 只能在 main 侧展开（renderer 拿不到 home 目录）：fs:readFile / fs:previewDocument
-  // 会先做 `~` -> os.homedir() 展开，所以这里原样返回，保留用户写法。
-  if (p.startsWith('~/') || p === '~') return p
-  const root = projectPath ? trimProjectRoot(projectPath) : ''
-  if (!root) return p
-  return normalizeSlashes(`${root}/${p.replace(/^\.\//, '')}`)
-}
-
 /** 仅按最长前缀匹配真正包含该路径的本地项目（不含虚拟 mir-workspace，不退化到兜底项目）。 */
 export function findOwnedProjectForPath(filePath: string): Project | null {
   const projectStore = useProjectStore()
-  const projects = projectStore.projects ?? []
-  if (!projects.length) return null
-  const target = normalizeSlashes(filePath)
-  let best: Project | null = null
-  let bestLength = -1
-  for (const project of projects) {
-    if (project.virtual === 'mir-workspace' || project.id === MIR_WORKSPACE_PROJECT_ID) continue
-    const root = trimProjectRoot(project.path ?? '')
-    if (!root) continue
-    if (target === root || target.startsWith(`${root}/`)) {
-      if (root.length > bestLength) {
-        best = project
-        bestLength = root.length
-      }
-    }
-  }
-  return best
+  return findOwnedProjectInList(filePath, projectStore.projects ?? [])
 }
 
 /** 按最长前缀匹配文件所属项目，匹配不到时退化为当前激活项目 / 第一个项目。 */
@@ -157,6 +76,40 @@ async function canonicalPath(p: string): Promise<string> {
   return comparablePath(resolved)
 }
 
+async function pathExists(p: string): Promise<boolean> {
+  try {
+    if (typeof window.electronAPI?.exists === 'function') {
+      return Boolean(await window.electronAPI.exists(p))
+    }
+    if (typeof window.electronAPI?.stat === 'function') {
+      return (await window.electronAPI.stat(p)) !== null
+    }
+  } catch {
+    /* ignore */
+  }
+  return false
+}
+
+async function resolveExistingPreviewPath(rawRelativeOrPath: string): Promise<string> {
+  const remoteStore = useRemoteStore()
+  const projectStore = useProjectStore()
+  const activeProject = projectStore.activeProject
+  const candidates = resolveCandidatePaths(rawRelativeOrPath, {
+    remoteCwd: remoteStore.currentCwd,
+    activeProject,
+    projects: projectStore.projects ?? []
+  })
+  for (const candidate of candidates) {
+    if (await pathExists(candidate)) {
+      return candidate
+    }
+  }
+  const fallbackBase =
+    (activeProject && !isMirWorkspaceProject(activeProject) ? activeProject.path : '') ||
+    remoteStore.currentCwd
+  return resolveTargetPath(rawRelativeOrPath, fallbackBase)
+}
+
 /**
  * 打开（或激活）文件预览：
  * - 当处于 Mir 助理视图（remoteStore.active）时，直接在 Mir 顶部下拉预览幕布中就地打开，
@@ -168,6 +121,15 @@ export function openFileForPreview(rawPath: string, line?: number): void {
   if (remoteStore.active) {
     const suffix = splitLineSuffix(rawPath)
     const targetLine = line ?? suffix.line
+    const normalized = normalizeTargetPath(suffix.path)
+    if (!normalized) return
+    if (isRelativeTargetPath(normalized)) {
+      void resolveExistingPreviewPath(normalized).then((hitPath) => {
+        if (!hitPath) return
+        useMirPreviewStore().openFile(hitPath, targetLine)
+      })
+      return
+    }
     const baseCwd = remoteStore.currentCwd || useProjectStore().activeProject?.path
     const filePath = resolveTargetPath(suffix.path, baseCwd)
     if (!filePath) return

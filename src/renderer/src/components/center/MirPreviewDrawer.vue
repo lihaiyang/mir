@@ -278,6 +278,9 @@
           <div v-if="textLoading" class="mir-preview-state">{{ t('common.loading', '加载中...') }}</div>
           <div v-else-if="textError" class="mir-preview-state">
             <Icon name="alert-triangle" :size="24" />
+            <div v-if="textErrorIsNotFound" class="mir-preview-state-title">
+              {{ t('mirPreview.fileNotFoundTitle', '文件不存在') }}
+            </div>
             <div class="mir-preview-state-desc">{{ textError }}</div>
           </div>
           <MarkdownPreview v-else :content="textContent" />
@@ -288,6 +291,9 @@
           <div v-if="textLoading" class="mir-preview-state">{{ t('common.loading', '加载中...') }}</div>
           <div v-else-if="textError" class="mir-preview-state">
             <Icon name="alert-triangle" :size="24" />
+            <div v-if="textErrorIsNotFound" class="mir-preview-state-title">
+              {{ t('mirPreview.fileNotFoundTitle', '文件不存在') }}
+            </div>
             <div class="mir-preview-state-desc">{{ textError }}</div>
           </div>
           <div ref="codeScrollEl" v-else class="mir-preview-code-scroll">
@@ -357,6 +363,7 @@ const localReloadKey = ref(0)
 // Text / Markdown / Code state
 const textLoading = ref(false)
 const textError = ref('')
+const textErrorIsNotFound = ref(false)
 const textContent = ref('')
 const imageError = ref('')
 
@@ -443,6 +450,7 @@ async function loadTextFile(fp: string, targetLine?: number) {
   const seq = ++textLoadSeq
   textLoading.value = true
   textError.value = ''
+  textErrorIsNotFound.value = false
   try {
     const { content } = await window.electronAPI.readFile(fp)
     if (seq !== textLoadSeq) return
@@ -453,7 +461,12 @@ async function loadTextFile(fp: string, targetLine?: number) {
     }
   } catch (err) {
     if (seq !== textLoadSeq) return
-    textError.value = err instanceof Error ? err.message : String(err)
+    const rawMsg = err instanceof Error ? err.message : String(err)
+    const isNotFound = /\bENOENT\b|no such file or directory/i.test(rawMsg)
+    textErrorIsNotFound.value = isNotFound
+    textError.value = isNotFound
+      ? t('mirPreview.fileNotFoundDesc', { path: fp })
+      : rawMsg
     textContent.value = ''
   } finally {
     if (seq === textLoadSeq) {

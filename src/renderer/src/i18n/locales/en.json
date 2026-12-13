@@ -429,6 +429,8 @@
     "clearAll": "Clear",
     "close": "Hide Preview (Esc)",
     "dragHandleTitle": "Drag to resize preview (drag up to compare with chat, double-click to reset)",
+    "fileNotFoundDesc": "Could not find \"{path}\" in the current project or workspace. The relative path mentioned in chat may not exist under this directory.",
+    "fileNotFoundTitle": "File Not Found",
     "imageLoadFailed": "Failed to load image",
     "next": "Next preview",
     "openExternalShort": "Open External",
