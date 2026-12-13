@@ -133,7 +133,7 @@
         <div class="welcome-actions">
           <button class="btn-primary welcome-btn" @click="openMirAssistant">
             <Icon name="robot" :size="14" />
-            <span>Mir 助理</span>
+            <span>Mirai</span>
           </button>
           <button class="btn-secondary welcome-btn" @click="openFolder">{{ $t('titlebar.addProject') }}</button>
         </div>

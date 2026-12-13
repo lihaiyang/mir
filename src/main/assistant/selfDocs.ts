@@ -24,7 +24,7 @@ const SECTIONS: Record<Exclude<ArchitectureTopic, 'all'>, { title: string; summa
     details: [
       '- 主进程 (src/main/): 负责窗口管理、electron-store 状态持久化 (mir-state)、node-pty 终端、simple-git、文件搜索、插件/油猴脚本、自动更新、ACP 会话管理、Remote 网关与 MirControlBridge。',
       '- Preload (src/preload/index.ts): 通过 contextBridge 向渲染器暴露安全的 window.electronAPI，webview.ts 负责内嵌网页的油猴脚本注入与状态同步。',
-      '- 渲染进程 (src/renderer/src/): Vue 3 + Pinia + Monaco Editor + xterm.js + vue-i18n，围绕 LeftPane（项目/Mir 助理/独立网页/浏览器）、CenterPane（多窗格 Split Tree + KeepAlive Tab）、RightPane（文件树/Git/搜索/ACP）组织。',
+      '- 渲染进程 (src/renderer/src/): Vue 3 + Pinia + Monaco Editor + xterm.js + vue-i18n，围绕 LeftPane（项目/Mirai/独立网页/浏览器）、CenterPane（多窗格 Split Tree + KeepAlive Tab）、RightPane（文件树/Git/搜索/ACP）组织。',
       '- 独立子进程: src/agent/index.ts (out/main/agent/index.js) 是基于 Pi Coding Agent (@mariozechner/pi-coding-agent) 内核的 MIR Harness，与 src/assistant-mcp/index.ts 均通过 ELECTRON_RUN_AS_NODE=1 启动，不引入 electron 依赖。'
     ].join('\n')
   },
@@ -35,7 +35,7 @@ const SECTIONS: Record<Exclude<ArchitectureTopic, 'all'>, { title: string; summa
       '- 核心模块: src/agent/piEngine.ts（封装 createAgentSession、SessionManager、AuthStorage、ModelRegistry、DefaultResourceLoader）与 src/agent/agent.ts（ACP 协议适配）。',
       '- 配置桥接: 读取 ~/.mir-harness/config.json（apiBase/apiKey/model/models/approvalMode），动态注册为 Pi 的 mir-harness OpenAI-compatible Provider，同时兼容 ~/.pi/agent/auth.json 与 models.json。',
       '- 工具链: 使用 Pi 原生 read / grep / find / ls / edit / write / bash 工具；其中 edit / write / bash 经 wrapWithPermission 拦截，在 ask 模式下通过 ACP requestPermission 弹出桌面/手机审批。',
-      '- MCP 兼容: 保留 src/agent/mcp.ts（SessionMcpRegistry），将外部与内置 mcpServers 转为 Pi customTools 注入，确保 Mir 助理的 mir-ide 工具在 Pi 内核下完整可用。'
+      '- MCP 兼容: 保留 src/agent/mcp.ts（SessionMcpRegistry），将外部与内置 mcpServers 转为 Pi customTools 注入，确保 Mirai 的 mir-ide 工具在 Pi 内核下完整可用。'
     ].join('\n')
   },
   acp: {
@@ -49,18 +49,18 @@ const SECTIONS: Record<Exclude<ArchitectureTopic, 'all'>, { title: string; summa
     ].join('\n')
   },
   assistant: {
-    title: 'Mir 助理（全量 IDE 控制桥 + 异步任务编排）',
+    title: 'Mirai（全量 IDE 控制桥 + 异步任务编排）',
     summary: '左栏顶部 Mir 入口背后的全局控制桥（HTTP + stdio MCP + 任务协调器 TaskCoordinator + 渲染进程 ActionExecutor）',
     details: [
-      '- 通信链路: Mir 助理会话启动时自动注入 out/main/assistant-mcp/index.js（src/assistant-mcp/index.ts），将 tools/list 与 tools/call 通过本地回环 HTTP + 随机 Token 转发给主进程 src/main/assistant/bridge.ts。',
-      '- 异步任务编排 (dsh-ria 启发): src/main/assistant/taskStore.ts 维护持久化任务状态机（open/working/blocked/done/failed/cancelled）、Checklist 门禁与 DAG 依赖；src/main/assistant/outbox.ts 提供幂等退避投递；src/main/assistant/taskCoordinator.ts 监听 ACP 事件（prompt-end/permission-request/session-removed），在 Worker 完成、中断或依赖就绪时自动唤醒 Mir 助手，并在重启后执行恢复协调。',
+      '- 通信链路: Mirai 会话启动时自动注入 out/main/assistant-mcp/index.js（src/assistant-mcp/index.ts），将 tools/list 与 tools/call 通过本地回环 HTTP + 随机 Token 转发给主进程 src/main/assistant/bridge.ts。',
+      '- 异步任务编排 (dsh-ria 启发): src/main/assistant/taskStore.ts 维护持久化任务状态机（open/working/blocked/done/failed/cancelled）、Checklist 门禁与 DAG 依赖；src/main/assistant/outbox.ts 提供幂等退避投递；src/main/assistant/taskCoordinator.ts 监听 ACP 事件（prompt-end/permission-request/session-removed），在 Worker 完成、中断或依赖就绪时自动唤醒 Mirai，并在重启后执行恢复协调。',
       '- 主进程直控: 处理版本/通道查询 (mir_app_info)、更新器 (mir_updater)、Worktree 隔离 (mir_worktree)、ACP 调度 (mir_task/mir_task_dispatch/mir_read_agent/mir_acp_permissions)、插件/油猴脚本管理、剪贴板、系统打开、窗口截图与分层记忆 (~/.mir/assistant-memory.md + ~/.mir/assistant-memory-archive/)；主会话 (assistant-main) 物理剥离读写改与命令工具，按 调研(research) -> 设计(design) -> 实现(implement) -> 独立验收(verify) -> 合流(release) 全流程编排分支 Worker。',
       '- 渲染进程联动: src/renderer/src/utils/assistantBridge.ts 接收主进程 assistant:command IPC，直接操纵 Pinia Stores、Monaco Editor、可见 xterm 终端与 <webview>；RemotePanel.vue 提供实时任务看板抽屉。'
     ].join('\n')
   },
   remote: {
     title: '手机远程控制（QQ / 飞书 / 微信 Claw + Cloudflare Quick Tunnel）',
-    summary: '同一 Mir 助理大脑的多端同步通道，支持 QQ 官方扫码、飞书长连接、微信 Claw iLink 与免服务器公网 Web 隧道',
+    summary: '同一 Mirai 大脑的多端同步通道，支持 QQ 官方扫码、飞书长连接、微信 Claw iLink 与免服务器公网 Web 隧道',
     details: [
       '- 统一网关: src/main/remote/gateway.ts 将 QQ / 飞书 / 微信 Claw / Web 消息统一路由至全局唯一 primarySessionId 主会话（默认 mir-harness），共用斜杠命令（/status /new /clear /stop /cd /agent）、权限审批转发及任务唤醒推送。',
       '- QQ 通道: src/main/remote/qqBot.ts 复用 QQ 开放平台 Lite Bind API（q.qq.com/lite/create_bind_task + poll_bind_result + AES-256-GCM 解密 appSecret），使用 @tencent-connect/qqbot-nodejs 建立 WebSocket 长连接，支持 ownerOnly 主人白名单与 C2C 输入状态。',
@@ -75,7 +75,7 @@ const SECTIONS: Record<Exclude<ArchitectureTopic, 'all'>, { title: string; summa
     details: [
       '- 通道判定: 版本号包含 -dev（或开发环境变量 ELECTRON_RENDERER_URL 存在）识别为 dev 通道，否则为 release 正式版；dev 版用户数据自动隔离至 mir-dev 目录（src/main/index.ts）。',
       '- 更新引擎: src/main/updater.ts 对接 GitHub Releases（lihaiyang/mir），支持 macOS Blockmap 增量块校验下载、解压缓存至 userData/update-cache、并在退出/applyUpdate 时调度 detached 替换脚本完成 .app 替换与重启。',
-      '- 对话操控: Mir 助理可通过 mir_app_info 查询当前通道，通过 mir_updater 执行 list_releases（区分 release/dev 标签）、check、apply、set_auto_update。'
+      '- 对话操控: Mirai 可通过 mir_app_info 查询当前通道，通过 mir_updater 执行 list_releases（区分 release/dev 标签）、check、apply、set_auto_update。'
     ].join('\n')
   },
   'plugins-userscripts': {

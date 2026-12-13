@@ -2,7 +2,7 @@
  * Mir 定时任务引擎与外部 Webhook 回调主进程集成层（Scheduler）：
  *
  * - 持久化存储于 join(app.getPath('userData'), 'assistant-schedules', 'schedules.json')
- * - 定时轮询到期任务，触发时派发/唤醒 Mir 主会话或指定 Worker 会话，并向所有窗口推送 `schedules:updated`
+ * - 定时轮询到期任务，触发时派发/唤醒 Mirai 主会话或指定 Worker 会话，并向所有窗口推送 `schedules:updated`
  * - 启动本地 HTTP Webhook 服务（默认 127.0.0.1:19840，占用自动顺延）
  */
 import { app, BrowserWindow } from 'electron'
@@ -146,7 +146,7 @@ async function runScheduledJob(
     live = getAcpState().sessions.find((s) => s.sessionId === sessionId && s.status === 'active')
   }
   if (!live || !sessionId) {
-    return { status: 'error', error: '无法启动或获取 Mir 主会话' }
+    return { status: 'error', error: '无法启动或获取 Mirai 主会话' }
   }
 
   const wakeLabel =

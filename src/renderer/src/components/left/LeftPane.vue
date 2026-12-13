@@ -42,7 +42,7 @@
           <path d="M18.6 16.4v2.6M17.3 17.7h2.6" stroke-width="1.5" />
         </svg>
       </span>
-      <span class="remote-name">Mir</span>
+      <span class="remote-name">Mirai</span>
       <button
         class="left-remote-action"
         :class="{ active: projectStore.activeProjectId === MIR_WORKSPACE_PROJECT_ID }"

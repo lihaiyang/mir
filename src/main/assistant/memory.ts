@@ -1,5 +1,5 @@
 /**
- * Mir 助理跨会话长期记忆存储（~/.mir/assistant-memory.md）与按需归档（~/.mir/assistant-memory-archive/）。
+ * Mirai 跨会话长期记忆存储（~/.mir/assistant-memory.md）与按需归档（~/.mir/assistant-memory-archive/）。
  *
  * 借鉴 dsh-ria/lib/memory.mjs：
  * - 核心记忆（注入 system prompt）实行严格预算管理（Unicode code point）：
@@ -22,7 +22,7 @@ export const MEMORY_BUDGET_DEFAULTS = {
 
 const ARCHIVE_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/
 const ARCHIVE_PAGE_CHARS = 4000
-const DEFAULT_HEADER = '# Mir Assistant Memory\n'
+const DEFAULT_HEADER = '# Mirai Memory\n'
 
 export interface AssistantMemoryBudgetStats {
   chars: number

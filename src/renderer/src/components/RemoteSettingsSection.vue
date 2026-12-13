@@ -517,7 +517,7 @@
 
       <div class="remote-row">
         <div class="row-info">
-          <div class="row-label">进入 Mir 助理时的默认会话</div>
+          <div class="row-label">进入 Mirai 时的默认会话</div>
           <div class="row-hint">选择默认恢复最近一个历史会话，还是每次开启全新会话</div>
         </div>
         <select
