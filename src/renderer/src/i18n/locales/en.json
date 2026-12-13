@@ -1279,6 +1279,8 @@
     "taskDetailOrchestratorSummary": "Multi-stage orchestration · {running} running / {total} steps",
     "taskDetailBack": "Back to chat",
     "taskDetailBackTitle": "Return to active conversation",
+    "backToTask": "← Back to Task",
+    "backToTaskTitle": "Back to task: {goal}",
     "taskDetailArchived": "Archived",
     "taskDetailOpenWorker": "Open Worker Session",
     "taskDetailOpenWorkerTitle": "Jump to the Worker session for this task",

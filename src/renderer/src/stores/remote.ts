@@ -35,6 +35,7 @@ export const useRemoteStore = defineStore('remote', () => {
   const coldTasksHasMore = ref(false)
   const coldTasksLoading = ref(false)
   const selectedTaskId = ref<string | null>(null)
+  const returnToTaskId = ref<string | null>(null)
   const qqStatus = ref<QqBotStatusView>({
     loggedIn: false,
     ready: false,
@@ -164,6 +165,14 @@ export const useRemoteStore = defineStore('remote', () => {
 
   function selectTask(taskId: string | null): void {
     selectedTaskId.value = taskId
+  }
+
+  function setReturnToTaskId(taskId: string | null): void {
+    returnToTaskId.value = taskId
+  }
+
+  function clearReturnToTaskId(): void {
+    returnToTaskId.value = null
   }
 
   function applyTasksSnapshot(snap: AssistantTasksSnapshot): void {
@@ -401,6 +410,7 @@ export const useRemoteStore = defineStore('remote', () => {
 
   async function newSession(): Promise<string> {
     if (opening.value) return sessionId.value
+    clearReturnToTaskId()
     opening.value = true
     try {
       const sid = await window.electronAPI.remoteNewSession()
@@ -479,6 +489,7 @@ export const useRemoteStore = defineStore('remote', () => {
   })
 
   async function backToPrimary(): Promise<void> {
+    clearReturnToTaskId()
     if (primarySessionId.value) {
       await switchSession(primarySessionId.value)
     } else {
@@ -555,6 +566,7 @@ export const useRemoteStore = defineStore('remote', () => {
     allMergedTasks,
     selectedTaskId,
     selectedTask,
+    returnToTaskId,
     taskSessionIds,
     latestTaskBySessionId,
     activeHistory,
@@ -573,6 +585,8 @@ export const useRemoteStore = defineStore('remote', () => {
     init,
     dispose,
     selectTask,
+    setReturnToTaskId,
+    clearReturnToTaskId,
     applyTasksSnapshot,
     refreshTasks,
     loadColdTasks,

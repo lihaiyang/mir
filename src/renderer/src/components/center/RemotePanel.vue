@@ -29,6 +29,16 @@
         </button>
 
         <button
+          v-if="backToTaskTarget"
+          type="button"
+          class="mir-tool-btn"
+          :title="t('remote.backToTaskTitle', { goal: backToTaskTarget.goal || backToTaskTarget.taskId })"
+          @click="returnToTask"
+        >
+          {{ t('remote.backToTask') }}
+        </button>
+
+        <button
           type="button"
           class="mir-tool-btn"
           :class="{ 'mir-tool-btn--primary': !remoteStore.isInBranch }"
@@ -1836,7 +1846,30 @@ function scheduleTimeBadge(job: ScheduleJob): string {
   return describeScheduleJob(job, loc)
 }
 
+const backToTaskTarget = computed(() => {
+  if (remoteStore.selectedTaskId || schedulesStore.isEditingView) return null
+  const preferredId = remoteStore.returnToTaskId
+  if (preferredId) {
+    const found = remoteStore.allMergedTasks.find((task) => task.taskId === preferredId)
+    if (found) return found
+    return { taskId: preferredId, goal: '' }
+  }
+  if (!remoteStore.sessionId) return null
+  const fallback = remoteStore.latestTaskBySessionId.get(remoteStore.sessionId)
+  return fallback ?? null
+})
+
+function returnToTask(): void {
+  const target = backToTaskTarget.value
+  if (!target) return
+  remoteStore.clearReturnToTaskId()
+  openTaskDetail(target.taskId)
+}
+
 async function openWorkerSession(sessionId: string): Promise<void> {
+  if (remoteStore.selectedTaskId) {
+    remoteStore.setReturnToTaskId(remoteStore.selectedTaskId)
+  }
   remoteStore.selectTask(null)
   await pickHistory(sessionId)
 }
