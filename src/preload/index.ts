@@ -13,7 +13,15 @@ import type {
   PluginVersionEntry
 } from '@shared/plugins'
 import type { DocumentPreviewResult } from '@shared/docPreview'
-import type { SearchMatch } from '../main/search'
+import type {
+  SearchCompleteInfo,
+  SearchFilesOptions,
+  SearchFilesResult,
+  SearchMatch,
+  SearchOptions,
+  SearchReplaceRequest,
+  SearchReplaceResult
+} from '@shared/search'
 import type { UpdaterEvent } from '../main/updater'
 import type {
   AcpChatSearchResult,
@@ -150,16 +158,23 @@ contextBridge.exposeInMainWorld('electronAPI', {
   gitCheckoutDiscard: (cwd: string) => ipcRenderer.invoke('git:checkoutDiscard', cwd),
   gitShowFile: (cwd: string, ref: string, file: string) => ipcRenderer.invoke('git:showFile', cwd, ref, file),
 
-  // Search (streaming)
-  searchStart: (id: string, opts: unknown) => ipcRenderer.send('search:start', id, opts),
+  // Search (streaming + replace + file listing)
+  searchStart: (id: string, opts: SearchOptions) => ipcRenderer.send('search:start', id, opts),
   searchCancel: (id: string) => ipcRenderer.send('search:cancel', id),
+  searchReplace: (req: SearchReplaceRequest): Promise<SearchReplaceResult> =>
+    ipcRenderer.invoke('search:replace', req),
+  searchFiles: (opts: SearchFilesOptions): Promise<SearchFilesResult> =>
+    ipcRenderer.invoke('search:files', opts),
   onSearchResults: (cb: (id: string, matches: SearchMatch[]) => void) => {
     const listener = (_e: Electron.IpcRendererEvent, data: { id: string; matches: SearchMatch[] }) => cb(data.id, data.matches)
     ipcRenderer.on('search:results', listener)
     return () => ipcRenderer.removeListener('search:results', listener)
   },
-  onSearchComplete: (cb: (id: string, filesProcessed: number, totalMatches: number) => void) => {
-    const listener = (_e: Electron.IpcRendererEvent, data: { id: string; filesProcessed: number; totalMatches: number }) => cb(data.id, data.filesProcessed, data.totalMatches)
+  onSearchComplete: (
+    cb: (id: string, filesProcessed: number, totalMatches: number, meta?: { truncated?: boolean; engine?: 'rg' | 'node' }) => void
+  ) => {
+    const listener = (_e: Electron.IpcRendererEvent, data: SearchCompleteInfo) =>
+      cb(data.id, data.filesProcessed, data.totalMatches, { truncated: data.truncated, engine: data.engine })
     ipcRenderer.on('search:complete', listener)
     return () => ipcRenderer.removeListener('search:complete', listener)
   },

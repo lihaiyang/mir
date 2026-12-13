@@ -199,16 +199,31 @@ function initEditor(content: string) {
     run: () => toggleWordWrap()
   })
 
-  // Jump to line if specified (e.g. from search results)
+  // Jump to line/col if specified (e.g. from search results or QuickOpen)
   if (props.tab.fileLine) {
-    editor.revealLineInCenter(props.tab.fileLine)
-    editor.setPosition({ lineNumber: props.tab.fileLine, column: 1 })
+    jumpToPosition(props.tab.fileLine, props.tab.fileCol, props.tab.fileMatchLength)
   }
 
   resizeObs = new ResizeObserver(() => editor?.layout())
   if (monacoEl.value) resizeObs.observe(monacoEl.value)
 
   currentWordWrap = resolveWordWrap()
+}
+
+function jumpToPosition(line: number, col?: number, matchLength?: number) {
+  if (!editor) return
+  const column = col && col > 0 ? col : 1
+  editor.revealLineInCenter(line)
+  editor.setPosition({ lineNumber: line, column })
+  if (matchLength && matchLength > 0) {
+    editor.setSelection({
+      startLineNumber: line,
+      startColumn: column,
+      endLineNumber: line,
+      endColumn: column + matchLength
+    })
+  }
+  editor.focus()
 }
 
 function resolveWordWrap(): 'off' | 'on' | 'wordWrapColumn' | 'bounded' {
@@ -292,12 +307,14 @@ watch(() => settingsStore.settings.editorWordWrap, () => {
 watch(() => settingsStore.settings.editorWordWrapColumn, () => {
   editor?.updateOptions({ wordWrapColumn: resolveWordWrapColumn() })
 })
-watch(() => props.tab.fileLine, (line) => {
-  if (line && editor) {
-    editor.revealLineInCenter(line)
-    editor.setPosition({ lineNumber: line, column: 1 })
+watch(
+  () => [props.tab.fileLine, props.tab.fileCol, props.tab.fileMatchLength] as const,
+  ([line, col, matchLength]) => {
+    if (line && editor) {
+      jumpToPosition(line, col, matchLength)
+    }
   }
-})
+)
 
 onActivated(() => {
   if (isDocPreview.value) return

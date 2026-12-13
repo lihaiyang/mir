@@ -283,11 +283,28 @@
     "wholeWord": "全词匹配",
     "regex": "正则",
     "filterExt": "按扩展名过滤（如 .ts,.vue）",
+    "includePlaceholder": "包含文件（如 src/**, *.ts）",
+    "excludePlaceholder": "排除文件（如 *.min.js, dist/**）",
+    "useIgnoreFiles": "遵循 .gitignore",
+    "toggleReplace": "切换替换",
+    "toggleFilters": "切换过滤条件",
     "replaceWith": "替换为...",
+    "replaceOne": "替换此项",
+    "replaceFile": "替换当前文件",
+    "dismiss": "移除结果",
     "searching": "正在搜索...",
+    "cancelSearch": "取消搜索",
+    "clearResults": "清空结果",
+    "collapseAll": "全部折叠",
+    "expandAll": "全部展开",
     "noResults": "没有结果",
+    "resultsSummary": "{count} 条结果（{files} 个文件，已扫描 {scanned} 个）",
+    "truncated": "结果已达上限，仅显示前 {count} 条",
+    "invalidRegex": "正则表达式无效：{message}",
     "replaceAll": "替换全部",
     "replaceConfirm": "将 {count} 处 \"{from}\" 替换为 \"{to}\"？",
+    "replaceDone": "已替换 {files} 个文件中的 {count} 处匹配",
+    "replaceFailed": "部分文件替换失败：{message}",
     "noProject": "没有选中的项目"
   },
   "terminal": {
@@ -471,9 +488,11 @@
     "togglePanelIcons": "切换面板图标"
   },
   "quickOpen": {
-    "placeholder": "按文件名搜索...",
+    "placeholder": "按文件名搜索（支持 文件名:行号）...",
     "noResults": "没有匹配的文件",
-    "recent": "最近"
+    "recent": "最近",
+    "lineHint": "跳转到第 {line} 行",
+    "truncated": "仅显示前 {shown} 条（共 {total} 条匹配）"
   },
   "status": {
     "uncommittedChanges": "存在未提交更改",

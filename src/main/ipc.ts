@@ -8,7 +8,13 @@ import { createPtyProcess, closePtyProcess, writePtyProcess, resizePtyProcess } 
 import { loadDocumentPreview } from './docPreview'
 import { listPathMentions, type ListPathMentionsParams } from './pathMention'
 import { runGitCommand } from './git'
-import { startSearch, cancelSearch } from './search'
+import {
+  startSearch,
+  cancelSearch,
+  replaceInFiles,
+  listProjectFiles
+} from './search'
+import type { SearchFilesOptions, SearchOptions, SearchReplaceRequest } from '../shared/search'
 import { checkForUpdateNow, applyUpdate, setAutoUpdate, getUpdaterInfo } from './updater'
 import { getMirVersion, getHotRuntimeInfo } from './hotRuntime'
 import { getStore } from './store'
@@ -337,13 +343,15 @@ export function setupIpcHandlers(): void {
   ipcMain.handle('git:showFile', (_e, cwd: string, ref: string, file: string) => runGitCommand(cwd, 'showFile', `${ref}:${file}`))
 
   // --- Search (streaming: results sent via search:results / search:complete events) ---
-  ipcMain.on('search:start', (e, id: string, opts) => {
+  ipcMain.on('search:start', (e, id: string, opts: SearchOptions) => {
     const win = BrowserWindow.fromWebContents(e.sender)
     if (win) startSearch(id, opts, win)
   })
   ipcMain.on('search:cancel', (_e, id: string) => {
     cancelSearch(id)
   })
+  ipcMain.handle('search:replace', (_e, req: SearchReplaceRequest) => replaceInFiles(req))
+  ipcMain.handle('search:files', (_e, opts: SearchFilesOptions) => listProjectFiles(opts))
 
   // --- App ---
   ipcMain.handle('app:getVersion', () => getMirVersion())

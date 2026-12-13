@@ -69,10 +69,19 @@ interface ElectronAPI {
   gitStashPop: (cwd: string) => Promise<void>
   gitCheckoutDiscard: (cwd: string) => Promise<void>
   gitShowFile: (cwd: string, ref: string, file: string) => Promise<string>
-  searchStart: (id: string, opts: unknown) => void
+  searchStart: (id: string, opts: import('@shared/search').SearchOptions) => void
   searchCancel: (id: string) => void
-  onSearchResults: (cb: (id: string, matches: SearchMatch[]) => void) => () => void
-  onSearchComplete: (cb: (id: string, filesProcessed: number, totalMatches: number) => void) => () => void
+  searchReplace: (req: import('@shared/search').SearchReplaceRequest) => Promise<import('@shared/search').SearchReplaceResult>
+  searchFiles: (opts: import('@shared/search').SearchFilesOptions) => Promise<import('@shared/search').SearchFilesResult>
+  onSearchResults: (cb: (id: string, matches: import('@shared/search').SearchMatch[]) => void) => () => void
+  onSearchComplete: (
+    cb: (
+      id: string,
+      filesProcessed: number,
+      totalMatches: number,
+      meta?: { truncated?: boolean; engine?: 'rg' | 'node' }
+    ) => void
+  ) => () => void
   onSearchError: (cb: (id: string, message: string) => void) => () => void
   getVersion: () => Promise<string>
   getHotRuntimeInfo: () => Promise<import('@shared/hotUpdate').HotRuntimeInfo>
@@ -416,12 +425,7 @@ interface GitCommit {
   author_email: string
 }
 
-interface SearchMatch {
-  file: string
-  line: number
-  col: number
-  text: string
-}
+type SearchMatch = import('@shared/search').SearchMatch
 
 type UpdaterStatus = 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'extracting' | 'ready' | 'error'
 
