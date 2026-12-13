@@ -1068,7 +1068,7 @@ const TOOLS: ToolDescriptor[] = [
         },
         checkIndex: { type: 'number', description: 'action=check 时的 0-based 步骤索引' },
         checkDone: { type: 'boolean', description: 'action=check 时的勾选状态' },
-        status: { type: 'string', enum: ['open', 'working', 'blocked', 'done', 'failed', 'cancelled'] },
+        status: { type: 'string', enum: ['open', 'working', 'blocked', 'paused', 'done', 'failed', 'cancelled'] },
         waitingOn: { type: 'string', enum: ['assistant', 'worker', 'user', 'approval', 'environment', 'dependency', 'none'] },
         blockedReason: { type: 'string', description: 'status=blocked 时的原因说明' },
         attention: { type: 'object', description: '卡点提问结构 {kind, question, options?}' },

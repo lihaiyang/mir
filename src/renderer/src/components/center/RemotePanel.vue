@@ -1202,6 +1202,7 @@ interface TaskRollupSummary {
   total: number
   done: number
   blocked: number
+  paused: number
   running: number
   activeStage?: AssistantTaskStage
   pillText: string
@@ -1241,6 +1242,8 @@ function taskRollupSummary(task: AssistantTaskView): TaskRollupSummary | null {
       doneCount?: number
       blocked?: number
       blockedCount?: number
+      paused?: number
+      pausedCount?: number
       running?: number
       working?: number
       workingCount?: number
@@ -1263,6 +1266,10 @@ function taskRollupSummary(task: AssistantTaskView): TaskRollupSummary | null {
     backendRollup?.blockedCount ??
     backendRollup?.blocked ??
     blockedChildren.length
+  const paused =
+    backendRollup?.pausedCount ??
+    backendRollup?.paused ??
+    children.filter((c) => c.status === 'paused').length
   const running =
     backendRollup?.workingCount ??
     backendRollup?.running ??
@@ -1287,6 +1294,7 @@ function taskRollupSummary(task: AssistantTaskView): TaskRollupSummary | null {
     total,
     done,
     blocked,
+    paused,
     running,
     activeStage,
     pillText: parts.join(' · '),
@@ -1300,6 +1308,7 @@ function taskDisplayStatus(task: AssistantTaskView): AssistantTaskStatus {
   if (!rollup) return task.status
   if (rollup.blocked > 0 || task.status === 'blocked') return 'blocked'
   if (rollup.running > 0 || task.status === 'working') return 'working'
+  if (task.status === 'paused' || rollup.paused > 0) return 'paused'
   return task.status
 }
 
@@ -1317,10 +1326,11 @@ const blockedTaskCount = computed(
 const TASK_STATUS_PRIORITY: Record<AssistantTaskStatus, number> = {
   blocked: 0,
   working: 1,
-  open: 2,
-  failed: 3,
-  done: 4,
-  cancelled: 5
+  paused: 2,
+  open: 3,
+  failed: 4,
+  done: 5,
+  cancelled: 6
 }
 
 function matchesTaskSearch(t: AssistantTaskView, q: string): boolean {
@@ -1878,6 +1888,7 @@ const TASK_STATUS_LABEL_KEYS: Record<AssistantTaskStatus, string> = {
   open: 'remote.status.taskOpen',
   working: 'remote.status.taskWorking',
   blocked: 'remote.status.taskBlocked',
+  paused: 'remote.status.taskPaused',
   done: 'remote.status.taskDone',
   failed: 'remote.status.taskFailed',
   cancelled: 'remote.status.taskCancelled'

@@ -45,6 +45,25 @@
           <span>{{ t('remote.taskDetailOpenWorker') }}</span>
         </button>
         <button
+          v-if="task.status === 'open' || task.status === 'working' || task.status === 'blocked'"
+          type="button"
+          class="td-btn td-btn--warn"
+          :disabled="actionLoading"
+          @click="$emit('action', task.taskId, 'pause')"
+        >
+          {{ t('remote.taskDetailPauseTask') }}
+        </button>
+        <button
+          v-if="task.status === 'paused'"
+          type="button"
+          class="td-btn td-btn--accent"
+          :disabled="actionLoading"
+          @click="$emit('action', task.taskId, 'resume')"
+        >
+          <Icon name="play" :size="12" />
+          <span>{{ t('remote.taskDetailResumeTask') }}</span>
+        </button>
+        <button
           v-if="task.status === 'working' && task.executorSessionId"
           type="button"
           class="td-btn td-btn--warn"
@@ -54,7 +73,7 @@
           {{ t('remote.taskDetailStopWorker') }}
         </button>
         <button
-          v-if="task.status === 'open' || task.status === 'working' || task.status === 'blocked'"
+          v-if="task.status === 'open' || task.status === 'working' || task.status === 'blocked' || task.status === 'paused'"
           type="button"
           class="td-btn"
           :disabled="actionLoading"
@@ -63,7 +82,7 @@
           {{ t('remote.taskDetailMarkDone') }}
         </button>
         <button
-          v-if="task.status === 'open' || task.status === 'working' || task.status === 'blocked'"
+          v-if="task.status === 'open' || task.status === 'working' || task.status === 'blocked' || task.status === 'paused'"
           type="button"
           class="td-btn td-btn--danger"
           :disabled="actionLoading"
@@ -267,6 +286,15 @@
             </span>
           </div>
         </div>
+      </section>
+
+      <!-- 已暂停提示条 -->
+      <section v-if="task.status === 'paused'" class="td-card td-card--paused">
+        <div class="td-card-head">
+          <Icon name="pause" :size="13" />
+          <span>{{ t('remote.taskDetailPausedSection') }}</span>
+        </div>
+        <div class="td-card-text">{{ t('remote.taskDetailPausedHint') }}</div>
       </section>
 
       <!-- 阻塞原因 / Attention 卡点 -->
@@ -1023,6 +1051,7 @@ function statusLabel(status: AssistantTaskStatus): string {
     open: 'remote.status.taskOpen',
     working: 'remote.status.taskWorking',
     blocked: 'remote.status.taskBlocked',
+    paused: 'remote.status.taskPaused',
     done: 'remote.status.taskDone',
     failed: 'remote.status.taskFailed',
     cancelled: 'remote.status.taskCancelled'
@@ -1299,6 +1328,11 @@ function formatFullTime(ts: number): string {
 .td-card--done {
   border-color: color-mix(in srgb, var(--text-success) 28%, transparent);
   background: color-mix(in srgb, var(--success-soft) 45%, var(--bg-elevated));
+}
+
+.td-card--paused {
+  border-color: color-mix(in srgb, var(--border-strong) 70%, transparent);
+  background: color-mix(in srgb, var(--bg-hover) 55%, var(--bg-elevated));
 }
 
 .td-card-head {

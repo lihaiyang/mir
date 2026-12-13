@@ -11,7 +11,7 @@
  * | 已完成 | `--text-success`  | `done`               | `ready`                                      |
  * | 需注意 | `--text-warning`  | `blocked`            | `retrying` / `waiting_permission` / `interrupted` |
  * | 异常   | `--text-danger`   | `failed`             | `error`                                      |
- * | 未激活 | `--text-faint`    | `open` / `cancelled` | `idle` / `closed`                            |
+ * | 未激活 | `--text-faint`    | `open` / `paused` / `cancelled` | `idle` / `closed` |
  *
  * 组件用法：
  *   - CSS class 体系：`:style="statusColorVars(task.status)"` 配合 `color: var(--status-color)`
@@ -75,7 +75,7 @@ export const STATUS_TONE_BAR_VAR: Record<StatusTone, string> = {
 /* 状态 → 语义分类                                                             */
 /* -------------------------------------------------------------------------- */
 
-/** 任务侧 `AssistantTaskStatus`（六值） */
+/** 任务侧 `AssistantTaskStatus`（七值） */
 export const TASK_STATUS_TONE: Record<AssistantTaskStatus, StatusTone> = {
   working: 'active',
   done: 'done',
@@ -83,6 +83,8 @@ export const TASK_STATUS_TONE: Record<AssistantTaskStatus, StatusTone> = {
   failed: 'error',
   // 刚创建未开始：既非进行中也非异常
   open: 'inactive',
+  // 用户主动暂停，等待恢复，不是异常
+  paused: 'inactive',
   // 取消是人主动收尾，不是异常（历史上与 failed 同为红色）
   cancelled: 'inactive'
 }
