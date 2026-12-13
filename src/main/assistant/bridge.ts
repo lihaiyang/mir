@@ -71,10 +71,11 @@ import {
 } from '../remote/gateway'
 import { buildAugmentedNodePath, getActiveOutRoot, getHotRuntimeInfo, getMirVersion, resolveActiveOutPath } from '../hotRuntime'
 import {
-  applyUpdate,
   checkForUpdateNow,
   getUpdaterInfo,
+  hasPendingUpdate,
   openReleasesPage,
+  restartApplication,
   setAutoUpdate
 } from '../updater'
 import {
@@ -202,7 +203,9 @@ const MAIN_ALLOWED_TOOL_ACTIONS = new Map<string, ReadonlySet<string>>([
   // 更新器只读；check 会下载、apply 会重启应用、set_auto_update 属配置修改。
   ['mir_updater', new Set(['status', 'list_releases'])],
   // 远程控制只读；start_*/stop_* 属网络服务启停（含公网隧道）。
-  ['mir_remote_control', new Set(['status'])]
+  ['mir_remote_control', new Set(['status'])],
+  // 窗口状态查询与安全重启整个应用；minimize/maximize/unmaximize/toggle_fullscreen/focus/reload 保持禁用。
+  ['mir_window', new Set(['status', 'restart'])]
 ])
 
 /**
@@ -236,7 +239,6 @@ const MAIN_REVIEWED_DENIED_TOOLS = new Set([
   'mir_tab_manage',
   'mir_set_layout',
   'mir_ui',
-  'mir_window',
   'mir_webpage_list',
   'mir_webpage_open',
   // 命令执行与仓库写操作
@@ -827,13 +829,13 @@ const TOOLS: ToolDescriptor[] = [
   },
   {
     name: 'mir_window',
-    description: '查询或控制 MIR 主窗口状态：status（查询聚焦/最大化/全屏/尺寸）、focus（置顶聚焦）、minimize（最小化）、maximize（最大化）、unmaximize（还原）、toggle_fullscreen（切换全屏）、reload（重新加载界面）。',
+    description: '查询或控制 MIR 主窗口状态：status（查询聚焦/最大化/全屏/尺寸）、focus（置顶聚焦）、minimize（最小化）、maximize（最大化）、unmaximize（还原）、toggle_fullscreen（切换全屏）、reload（重新加载界面）、restart（安全重启整个 MIR 应用；若有待安装更新则自动应用并重启）。',
     inputSchema: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
-          enum: ['status', 'focus', 'minimize', 'maximize', 'unmaximize', 'toggle_fullscreen', 'reload']
+          enum: ['status', 'focus', 'minimize', 'maximize', 'unmaximize', 'toggle_fullscreen', 'reload', 'restart']
         }
       },
       required: ['action']
@@ -1627,6 +1629,76 @@ function readAgentConversationWithSpill(sessionId: string, options: ReadAgentPag
   }
 }
 
+let restartScheduled = false
+
+function findActiveMainPromptSessionId(): string | null {
+  try {
+    const state = getAcpState()
+    const mainSession = state.sessions.find((s) => s.role === 'assistant-main' && isSessionPrompting(s.sessionId))
+    return mainSession?.sessionId ?? null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 安全调度整个 MIR 应用重启（防吞最后一句回复）：
+ * - 若已有待安装更新，restartApplication() 会自动走 applyUpdate()；否则走 app.relaunch() + app.quit()。
+ * - 维护模块级 restartScheduled 重入锁，重复调用直接返回 { alreadyScheduled: true }。
+ * - 若当前有正在 prompting 的 assistant-main 会话，等待一次 prompt-end 后再额外延迟 450ms（给桌面/Remote 发信留时间），
+ *   并设置 3000ms 最长硬兜底定时器；若当前无活跃 prompting，则使用 800ms 延迟。定时器不使用 .unref()。
+ */
+function scheduleAppRestart(): { alreadyScheduled: boolean; hasPendingUpdate: boolean } {
+  const pending = hasPendingUpdate()
+  if (restartScheduled) {
+    return { alreadyScheduled: true, hasPendingUpdate: pending }
+  }
+  restartScheduled = true
+
+  let executed = false
+  let disposeListener: (() => void) | null = null
+  let fallbackTimer: ReturnType<typeof setTimeout> | null = null
+  let postPromptTimer: ReturnType<typeof setTimeout> | null = null
+
+  const triggerRestart = () => {
+    if (executed) return
+    executed = true
+    if (fallbackTimer) {
+      clearTimeout(fallbackTimer)
+      fallbackTimer = null
+    }
+    if (postPromptTimer) {
+      clearTimeout(postPromptTimer)
+      postPromptTimer = null
+    }
+    if (disposeListener) {
+      disposeListener()
+      disposeListener = null
+    }
+    restartApplication()
+  }
+
+  const activeMainSessionId = findActiveMainPromptSessionId()
+  if (activeMainSessionId) {
+    disposeListener = addAcpEventListener((event: AcpEvent) => {
+      if (event.type === 'prompt-end' && event.sessionId === activeMainSessionId) {
+        if (disposeListener) {
+          disposeListener()
+          disposeListener = null
+        }
+        if (!postPromptTimer && !executed) {
+          postPromptTimer = setTimeout(triggerRestart, 450)
+        }
+      }
+    })
+    fallbackTimer = setTimeout(triggerRestart, 3000)
+  } else {
+    fallbackTimer = setTimeout(triggerRestart, 800)
+  }
+
+  return { alreadyScheduled: false, hasPendingUpdate: pending }
+}
+
 async function executeTool(name: string, args: Record<string, unknown>): Promise<{ text: string; isError?: boolean }> {
   try {
     switch (name) {
@@ -1704,8 +1776,12 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
           if (!info.hasPendingUpdate) {
             return errText('当前没有已下载待安装的更新，请先执行 check 检查并下载更新。')
           }
-          setTimeout(() => applyUpdate(), 200)
-          return okText({ applying: true, downloadedVersion: info.downloadedVersion })
+          const scheduled = scheduleAppRestart()
+          return okText({
+            applying: true,
+            alreadyScheduled: scheduled.alreadyScheduled,
+            downloadedVersion: info.downloadedVersion
+          })
         }
         if (action === 'set_auto_update') {
           const enabled = boolArg(args, 'enabled')
@@ -1848,8 +1924,17 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
           })
         )
       case 'mir_window': {
-        const win = mainWindow()
         const action = strArg(args, 'action')
+        if (action === 'restart') {
+          const scheduled = scheduleAppRestart()
+          return okText({
+            ok: true,
+            restarting: true,
+            alreadyScheduled: scheduled.alreadyScheduled,
+            hasPendingUpdate: scheduled.hasPendingUpdate
+          })
+        }
+        const win = mainWindow()
         if (action === 'focus') {
           if (win.isMinimized()) win.restore()
           win.show()

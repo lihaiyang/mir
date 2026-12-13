@@ -1909,6 +1909,15 @@ export function applyUpdate(): void {
   app.quit()
 }
 
+export function restartApplication(): void {
+  if (hasPendingUpdate()) {
+    applyUpdate()
+    return
+  }
+  app.relaunch()
+  app.quit()
+}
+
 export function getUpdaterInfo(): {
   version: string
   shellVersion: string

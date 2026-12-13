@@ -158,7 +158,7 @@ const mustBeInvisible = [
   'mir_git', 'mir_terminal_exec', 'mir_terminal_close', 'mir_spawn_agent', 'mir_ask_agent',
   'mir_acp_config', 'mir_acp_session_control', 'mir_capture_screenshot', 'mir_open_external',
   'mir_default_browser', 'mir_add_project', 'mir_manage_project', 'mir_switch_project',
-  'mir_tab_manage', 'mir_set_layout', 'mir_ui', 'mir_window', 'mir_webpage_list', 'mir_webpage_open'
+  'mir_tab_manage', 'mir_set_layout', 'mir_ui', 'mir_webpage_list', 'mir_webpage_open'
 ]
 for (const n of mustBeInvisible) check(`/tools 主会话不出现 ${n}`, !mainNames.includes(n))
 console.log(`主会话被隐藏（共 ${declared.length - mainNames.length} 个）:\n  ${declared.filter((n) => !mainNames.includes(n)).join('\n  ')}`)
@@ -170,7 +170,7 @@ const mustBeVisible = [
   'mir_list_agents', 'mir_acp_history', 'mir_agent_monitor', 'mir_read_agent',
   'mir_task', 'mir_task_dispatch', 'mir_remember', 'mir_recall', 'mir_forget',
   'mir_memory_archive', 'mir_notify', 'mir_browser_targets', 'mir_browser_read',
-  'mir_worktree', 'mir_acp_permissions', 'mir_schedule', 'mir_updater', 'mir_remote_control'
+  'mir_worktree', 'mir_acp_permissions', 'mir_schedule', 'mir_updater', 'mir_remote_control', 'mir_window'
 ]
 for (const n of mustBeVisible) check(`/tools 主会话可见 ${n}`, mainNames.includes(n))
 
@@ -199,11 +199,16 @@ for (const n of ['mir_settings_get', 'mir_get_state', 'mir_get_editor_context', 
   check(`主会话 /call ${n} 通过白名单准入（未被策略拦截）`, !String(r.text).includes(POLICY_MARK), String(r.text).slice(0, 200))
   console.log(`      -> ${String(r.text).slice(0, 110).replace(/\n/g, ' ')}`)
 }
+{
+  const r = await callTool('assistant-main', 'mir_window', { action: 'status' })
+  check('主会话 /call mir_window action=status 通过白名单准入（未被策略拦截）', !String(r.text).includes(POLICY_MARK), String(r.text).slice(0, 200))
+  console.log(`      -> ${String(r.text).slice(0, 110).replace(/\n/g, ' ')}`)
+}
 
 console.log('\n================ 4. 主会话：action 细粒度收窄 ================')
 const mainByName = new Map(mainTools.map((t) => [t.name, t]))
 /* mir_worktree 的 action 三个全部保留（编排必需），其风险由 MAIN_ARG_OVERRIDES 的 force=false 收口 */
-const enumNarrowedTools = ['mir_schedule', 'mir_updater', 'mir_remote_control', 'mir_acp_permissions']
+const enumNarrowedTools = ['mir_schedule', 'mir_updater', 'mir_remote_control', 'mir_acp_permissions', 'mir_window']
 const narrowedTools = [...enumNarrowedTools, 'mir_worktree']
 for (const name of enumNarrowedTools) {
   const m = mainByName.get(name)
@@ -212,6 +217,15 @@ for (const name of enumNarrowedTools) {
   check(`${name} 主会话 action enum 已被收窄`, m.inputSchema.properties.action.enum.length < f.inputSchema.properties.action.enum.length)
   check(`${name} 描述含主会话可用 action 说明`, m.description.includes('【主会话可用 action】'))
 }
+check(
+  'mir_window 主会话 action enum 精确收窄为 [status, restart]',
+  JSON.stringify(mainByName.get('mir_window').inputSchema.properties.action.enum) === JSON.stringify(['status', 'restart'])
+)
+check(
+  '全量 mir_window 保留 8 个 action',
+  JSON.stringify(fullTools.find((t) => t.name === 'mir_window').inputSchema.properties.action.enum) ===
+    JSON.stringify(['status', 'focus', 'minimize', 'maximize', 'unmaximize', 'toggle_fullscreen', 'reload', 'restart'])
+)
 const fWt = fullTools.find((t) => t.name === 'mir_worktree')
 console.log(`mir_worktree: 全量=${JSON.stringify(fWt.inputSchema.properties.action.enum)} 主会话=${JSON.stringify(mainByName.get('mir_worktree').inputSchema.properties.action.enum)}`)
 check('mir_worktree 保留 create/list/remove（release 收口编排必需）', JSON.stringify(mainByName.get('mir_worktree').inputSchema.properties.action.enum) === JSON.stringify(['create', 'list', 'remove']))
@@ -231,6 +245,12 @@ for (const [n, args] of [
   ['mir_remote_control', { action: 'stop_feishu' }],
   ['mir_remote_control', { action: 'start_wechat' }],
   ['mir_acp_permissions', { action: 'resolve', requestId: 'x', optionId: 'y' }],
+  ['mir_window', { action: 'focus' }],
+  ['mir_window', { action: 'minimize' }],
+  ['mir_window', { action: 'maximize' }],
+  ['mir_window', { action: 'unmaximize' }],
+  ['mir_window', { action: 'toggle_fullscreen' }],
+  ['mir_window', { action: 'reload' }],
   ['mir_worktree', { action: 'purge', repoPath: tmpdir() }]
 ]) {
   const r = await callTool('assistant-main', n, args)
@@ -248,7 +268,7 @@ for (const n of [...mustBeInvisible, 'mir_not_exist_tool']) {
 console.log('\n================ 6. 回归：Worker / 分支会话能力不受影响 ================')
 check('Worker 可见数 = 已注册 - 2', workerNames.length === declared.length - 2, `实际 ${workerNames.length}`)
 check('分支会话可见数 = 已注册 - 2', branchTools.length === declared.length - 2, `实际 ${branchTools.length}`)
-for (const n of [...mustBeInvisible, 'mir_schedule', 'mir_updater', 'mir_remote_control', 'mir_acp_permissions']) {
+for (const n of [...mustBeInvisible, 'mir_schedule', 'mir_updater', 'mir_remote_control', 'mir_acp_permissions', 'mir_window']) {
   check(`Worker 仍可见 ${n}`, workerNames.includes(n))
 }
 check('Worker 不可见 mir_task_dispatch（编排工具仅主会话）', !workerNames.includes('mir_task_dispatch'))
