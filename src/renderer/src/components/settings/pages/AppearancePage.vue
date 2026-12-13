@@ -30,7 +30,7 @@
         </button>
       </template>
 
-      <div class="ap-gallery-wrap" @mouseleave="clearHoverPreview">
+      <div class="ap-gallery-wrap" @mouseleave="onGalleryMouseLeave">
         <div class="ap-mode-row">
           <span class="ap-mode-label">{{ t('settingsV2.appearance.themeMode') }}</span>
           <div class="ap-seg" role="radiogroup" :aria-label="t('settingsV2.appearance.themeMode')">
@@ -52,19 +52,22 @@
 
         <div class="ap-theme-grid" role="radiogroup" :aria-label="t('settings.theme')">
           <!-- 10 builtin families: one card each, both variants shipped -->
-          <button
+          <div
             v-for="family in themeFamilies"
             :key="family.id"
-            type="button"
             role="radio"
             :aria-checked="activeThemePresetId === family.id"
+            tabindex="0"
             class="ap-theme-card"
             :class="{
               active: activeThemePresetId === family.id,
               previewing: hoveredPresetId === family.id && activeThemePresetId !== family.id
             }"
-            @mouseenter="previewFamily(family)"
+            @mouseenter="schedulePreview(family.id, activeVariant)"
+            @mouseleave="onCardMouseLeave(family.id)"
             @click="selectFamily(family)"
+            @keydown.enter.self.prevent="selectFamily(family)"
+            @keydown.space.self.prevent="selectFamily(family)"
           >
             <div class="ap-theme-preview" :style="{ borderColor: familyColors(family).border }">
               <!-- Both variants previewed in one card: canvas / panel / text / accent -->
@@ -90,28 +93,49 @@
                 <span class="ap-theme-name">{{ familyName(family) }}</span>
                 <span class="ap-theme-alt">{{ familyAltName(family) }}</span>
               </div>
-              <div class="ap-theme-desc">{{ familyDesc(family) }}</div>
+              <div class="ap-theme-desc-row">
+                <div class="ap-theme-desc">{{ familyDesc(family) }}</div>
+                <button
+                  v-if="activeThemePresetId !== family.id"
+                  type="button"
+                  class="ap-preview-btn"
+                  :class="{ active: hoveredPresetId === family.id }"
+                  :aria-pressed="hoveredPresetId === family.id"
+                  @click.stop="toggleButtonPreview(family.id, activeVariant)"
+                  @keydown.enter.stop
+                  @keydown.space.stop
+                >
+                  {{
+                    hoveredPresetId === family.id
+                      ? t('settingsV2.appearance.previewingBtn')
+                      : t('settingsV2.appearance.previewBtn')
+                  }}
+                </button>
+              </div>
             </div>
 
             <span v-if="activeThemePresetId === family.id" class="ap-theme-check" aria-hidden="true">
               <Icon name="check" :size="11" />
             </span>
-          </button>
+          </div>
 
           <!-- Plugin / market themes: single variant each, shown after the builtins -->
-          <button
+          <div
             v-for="preset in pluginThemePresets"
             :key="preset.id"
-            type="button"
             role="radio"
             :aria-checked="activeThemePresetId === preset.id"
+            tabindex="0"
             class="ap-theme-card"
             :class="{
               active: activeThemePresetId === preset.id,
               previewing: hoveredPresetId === preset.id && activeThemePresetId !== preset.id
             }"
-            @mouseenter="previewThemePreset(preset)"
+            @mouseenter="schedulePreview(preset.id, preset.base)"
+            @mouseleave="onCardMouseLeave(preset.id)"
             @click="selectThemePreset(preset)"
+            @keydown.enter.self.prevent="selectThemePreset(preset)"
+            @keydown.space.self.prevent="selectThemePreset(preset)"
           >
             <div class="ap-theme-preview" :style="{ borderColor: preset.preview.border }">
               <div class="ap-variant-row" :class="{ on: activeVariant === preset.base }">
@@ -138,15 +162,33 @@
                   </span>
                 </span>
               </div>
-              <div v-if="themePresetDisplayDesc(preset)" class="ap-theme-desc">
-                {{ themePresetDisplayDesc(preset) }}
+              <div class="ap-theme-desc-row">
+                <div v-if="themePresetDisplayDesc(preset)" class="ap-theme-desc">
+                  {{ themePresetDisplayDesc(preset) }}
+                </div>
+                <button
+                  v-if="activeThemePresetId !== preset.id"
+                  type="button"
+                  class="ap-preview-btn"
+                  :class="{ active: hoveredPresetId === preset.id }"
+                  :aria-pressed="hoveredPresetId === preset.id"
+                  @click.stop="toggleButtonPreview(preset.id, preset.base)"
+                  @keydown.enter.stop
+                  @keydown.space.stop
+                >
+                  {{
+                    hoveredPresetId === preset.id
+                      ? t('settingsV2.appearance.previewingBtn')
+                      : t('settingsV2.appearance.previewBtn')
+                  }}
+                </button>
               </div>
             </div>
 
             <span v-if="activeThemePresetId === preset.id" class="ap-theme-check" aria-hidden="true">
               <Icon name="check" :size="11" />
             </span>
-          </button>
+          </div>
         </div>
       </div>
     </SettingSection>
@@ -299,11 +341,16 @@ const statusStyleOptions = computed<Array<{ value: StatusStyle; label: string }>
   { value: 'bar', label: t('settingsV2.appearance.statusStyleBar') }
 ])
 
+const HOVER_PREVIEW_DELAY_MS = 1300
+
 const activeThemePreset = computed(() =>
   resolveThemePreset(settings.value.themePreset, settings.value.theme)
 )
 const activeThemePresetId = computed(() => activeThemePreset.value.id)
 const hoveredPresetId = ref<string | null>(null)
+const previewSource = ref<'hover' | 'button' | null>(null)
+let hoverTimer: ReturnType<typeof setTimeout> | null = null
+let pendingPreviewId: string | null = null
 
 /** Dark/light is an independent axis: the family choice is never reset by it. */
 const activeVariant = computed<ThemeBase>(() =>
@@ -372,22 +419,80 @@ function familyDesc(family: ThemeFamily): string {
   return t(family.descKey)
 }
 
-function previewFamily(family: ThemeFamily) {
-  hoveredPresetId.value = family.id
+function cancelHoverTimer() {
+  if (hoverTimer !== null) {
+    clearTimeout(hoverTimer)
+    hoverTimer = null
+  }
+  pendingPreviewId = null
+}
+
+function applyPreviewDom(id: string, base: ThemeBase, source: 'hover' | 'button') {
+  hoveredPresetId.value = id
+  previewSource.value = source
   const root = document.documentElement
-  // Preview the family in the variant the user already picked.
-  root.setAttribute('data-theme', activeVariant.value)
-  root.setAttribute('data-theme-preset', family.id)
+  root.setAttribute('data-theme', base)
+  root.setAttribute('data-theme-preset', id)
+}
+
+function schedulePreview(id: string, base: ThemeBase) {
+  cancelHoverTimer()
+  if (id === activeThemePresetId.value) return
+  pendingPreviewId = id
+  hoverTimer = setTimeout(() => {
+    hoverTimer = null
+    pendingPreviewId = null
+    applyPreviewDom(id, base, 'hover')
+  }, HOVER_PREVIEW_DELAY_MS)
+}
+
+function onCardMouseLeave(id: string) {
+  if (pendingPreviewId === id || hoverTimer !== null) {
+    cancelHoverTimer()
+  }
+}
+
+function toggleButtonPreview(id: string, base: ThemeBase) {
+  cancelHoverTimer()
+  if (id === activeThemePresetId.value) return
+  if (hoveredPresetId.value === id && previewSource.value === 'button') {
+    clearPreview()
+    return
+  }
+  applyPreviewDom(id, base, 'button')
+}
+
+function clearPreview() {
+  cancelHoverTimer()
+  if (!hoveredPresetId.value) {
+    previewSource.value = null
+    return
+  }
+  hoveredPresetId.value = null
+  previewSource.value = null
+  settingsStore.applyTheme()
+}
+
+function onGalleryMouseLeave() {
+  cancelHoverTimer()
+  if (previewSource.value === 'hover') {
+    clearPreview()
+  }
 }
 
 function selectFamily(family: ThemeFamily) {
+  cancelHoverTimer()
   hoveredPresetId.value = null
+  previewSource.value = null
   // Do not pass `theme`: update() keeps the current variant for a family.
   void settingsStore.update({ themePreset: family.id })
 }
 
 function selectVariant(base: ThemeBase) {
+  cancelHoverTimer()
   if (activeVariant.value === base) return
+  hoveredPresetId.value = null
+  previewSource.value = null
   void settingsStore.update({ theme: base })
 }
 
@@ -403,21 +508,10 @@ function themePresetDisplayDesc(preset: ThemePreset): string {
   return preset.description || preset.descriptionZh || ''
 }
 
-function previewThemePreset(preset: ThemePreset) {
-  hoveredPresetId.value = preset.id
-  const root = document.documentElement
-  root.setAttribute('data-theme', preset.base)
-  root.setAttribute('data-theme-preset', preset.id)
-}
-
-function clearHoverPreview() {
-  if (!hoveredPresetId.value) return
-  hoveredPresetId.value = null
-  settingsStore.applyTheme()
-}
-
 function selectThemePreset(preset: ThemePreset) {
+  cancelHoverTimer()
   hoveredPresetId.value = null
+  previewSource.value = null
   void settingsStore.update({
     themePreset: preset.id,
     theme: preset.base
@@ -425,7 +519,7 @@ function selectThemePreset(preset: ThemePreset) {
 }
 
 function openThemeMarket() {
-  clearHoverPreview()
+  clearPreview()
   uiStore.setPluginManagerTab('market')
   uiStore.setPluginMarketCategory('theme')
   uiStore.setSettingsRoute('extensions.plugins')
@@ -449,7 +543,7 @@ const accentSwatches = computed<Array<{ id: NonNullable<Settings['accentColor']>
 ])
 
 onBeforeUnmount(() => {
-  clearHoverPreview()
+  clearPreview()
 })
 </script>
 
@@ -516,7 +610,13 @@ onBeforeUnmount(() => {
   background: var(--bg-tertiary);
   border: 1px solid var(--border-color);
   text-align: left;
+  cursor: pointer;
   transition: border-color var(--transition-fast) ease, transform var(--transition-fast) ease, box-shadow var(--transition-fast) ease;
+}
+
+.ap-theme-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .ap-theme-card:hover {
@@ -679,12 +779,56 @@ onBeforeUnmount(() => {
   background: var(--accent-soft);
 }
 
+.ap-theme-desc-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  min-height: 20px;
+}
+
 .ap-theme-desc {
+  flex: 1;
+  min-width: 0;
   font-size: var(--text-2xs);
   color: var(--text-faint);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.ap-preview-btn {
+  flex-shrink: 0;
+  padding: 2px 7px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  font-size: var(--text-3xs);
+  font-weight: 500;
+  line-height: 1.3;
+  opacity: 0.72;
+  transition: opacity var(--transition-fast) ease, background var(--transition-fast) ease, color var(--transition-fast) ease, border-color var(--transition-fast) ease;
+}
+
+.ap-theme-card:hover .ap-preview-btn,
+.ap-theme-card:focus-within .ap-preview-btn,
+.ap-preview-btn:focus-visible {
+  opacity: 1;
+}
+
+.ap-preview-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.ap-preview-btn.active {
+  opacity: 1;
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--text-accent);
 }
 
 .ap-theme-check {
