@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { MacEditAction } from '@shared/macEditShortcut'
+import type { BrowserDownloadEvent, BrowserDownloadItem } from '@shared/browserDownloads'
 import type {
   LoadedPluginTheme,
   PluginChangedPayload,
@@ -550,5 +551,34 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   editAction: (action: MacEditAction): void => {
     ipcRenderer.send('app:mac-edit-action', action)
+  },
+
+  // -------------------------------------------------------------------------
+  // Browser Downloads
+  // -------------------------------------------------------------------------
+  browserDownloadList: (): Promise<BrowserDownloadItem[]> =>
+    ipcRenderer.invoke('browser-download:list'),
+  browserDownloadPause: (id: string): Promise<boolean> =>
+    ipcRenderer.invoke('browser-download:pause', id),
+  browserDownloadResume: (id: string): Promise<boolean> =>
+    ipcRenderer.invoke('browser-download:resume', id),
+  browserDownloadCancel: (id: string): Promise<boolean> =>
+    ipcRenderer.invoke('browser-download:cancel', id),
+  browserDownloadRetry: (id: string): Promise<boolean> =>
+    ipcRenderer.invoke('browser-download:retry', id),
+  browserDownloadOpen: (id: string): Promise<boolean> =>
+    ipcRenderer.invoke('browser-download:open', id),
+  browserDownloadShowInFolder: (id: string): Promise<boolean> =>
+    ipcRenderer.invoke('browser-download:show-in-folder', id),
+  browserDownloadRemove: (id: string): Promise<boolean> =>
+    ipcRenderer.invoke('browser-download:remove', id),
+  browserDownloadClearCompleted: (): Promise<boolean> =>
+    ipcRenderer.invoke('browser-download:clear-completed'),
+  browserDownloadOpenFolder: (): Promise<boolean> =>
+    ipcRenderer.invoke('browser-download:open-folder'),
+  onBrowserDownloadEvent: (cb: (event: BrowserDownloadEvent) => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, event: BrowserDownloadEvent) => cb(event)
+    ipcRenderer.on('browser-download:event', listener)
+    return () => ipcRenderer.removeListener('browser-download:event', listener)
   }
 })

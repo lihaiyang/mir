@@ -34,6 +34,7 @@ import { shutdownRemote } from './remote'
 import { initUpdater, setUpdaterStateListener, performPendingUpdate, hasPendingUpdate } from './updater'
 import { registerPluginProtocol, initMainPlugins, PLUGIN_SCHEME } from './plugins'
 import { registerDocPreviewProtocol, clearDocRootTokens, DOC_PREVIEW_SCHEME } from './docPreview'
+import { initBrowserDownloads, type PopupTracker } from './browserDownloads'
 import {
   getRestoredWindowBounds,
   applyWindowState,
@@ -90,6 +91,10 @@ function setupBrowserSession(): void {
   // Pre-create the partition session to ensure service worker storage works
   session.fromPartition('persist:browser', { cache: true })
 }
+
+// Track popup BrowserWindows opened from <webview> so we can close blank
+// download-only popups once `will-download` fires from them.
+const popupTracker: PopupTracker = new Map()
 
 type BrowserShortcutAction =
   | 'reload'
@@ -478,6 +483,27 @@ function shouldOpenAsPopupWindow(details: Electron.HandlerDetails): boolean {
 }
 
 function configurePopupWindow(childWindow: BrowserWindow, hostWebContents: Electron.WebContents | null): void {
+  const wcId = childWindow.webContents.id
+  const meta = {
+    window: childWindow,
+    createdAt: Date.now(),
+    hasCommittedNavigation: false
+  }
+  popupTracker.set(wcId, meta)
+  childWindow.webContents.on('did-navigate', (_e, url) => {
+    if (url && url !== 'about:blank') {
+      meta.hasCommittedNavigation = true
+    }
+  })
+  childWindow.webContents.on('did-navigate-in-page', (_e, url, isMainFrame) => {
+    if (isMainFrame && url && url !== 'about:blank') {
+      meta.hasCommittedNavigation = true
+    }
+  })
+  childWindow.on('closed', () => {
+    popupTracker.delete(wcId)
+  })
+
   childWindow.setMenuBarVisibility(false)
   childWindow.webContents.setBackgroundThrottling(false)
   childWindow.webContents.on('context-menu', (_e, params) => {
@@ -575,6 +601,7 @@ app.whenReady().then(async () => {
   }
 
   setupBrowserSession()
+  initBrowserDownloads(() => mainWindow, popupTracker)
   setupMenu()
   setupIpcHandlers()
   void warmupShellPath()

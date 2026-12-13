@@ -162,12 +162,27 @@
        :aria-label="$t('browser.bookmarks')"><Icon name="bookmark" :size="13" /></button>
       <button class="icon-btn" @click="openDevTools" :title="$t('browser.devTools')" :aria-label="$t('browser.devTools')"><Icon name="wrench" :size="13" /></button>
       <button
+        class="icon-btn bd-trigger-btn"
+        :class="{ active: browserDownloadsStore.popoverOpen, pulse: browserDownloadsStore.recentlyStarted }"
+        data-download-trigger
+        :title="$t('browser.downloads')"
+        :aria-label="$t('browser.downloads')"
+        @click="browserDownloadsStore.togglePopover()"
+      >
+        <Icon name="download" :size="13" />
+        <span v-if="browserDownloadsStore.activeCount > 0" class="bd-trigger-badge">
+          {{ browserDownloadsStore.activeCount > 99 ? '99+' : browserDownloadsStore.activeCount }}
+        </span>
+      </button>
+      <button
         v-if="activeUserScriptCommands.length > 0"
         class="icon-btn"
         :title="t('userscripts.menuTitle')"
         @click="showUserScriptMenu"
       ><Icon name="zap" :size="13" /></button>
     </div>
+
+    <BrowserDownloadPopover />
 
     <!-- Bookmark edit popover (Cmd/Ctrl+D or star click) -->
     <div v-if="popoverOpen" class="bp-bookmark-popover">
@@ -558,6 +573,8 @@ import { useRemoteStore } from '../../stores/remote'
 import { useBookmarkStore, type BookmarkItem } from '../../stores/bookmarks'
 import { useBrowserHistoryStore, extractHostname, type BrowserSuggestionItem } from '../../stores/browserHistory'
 import { useSettingsStore } from '../../stores/settings'
+import { useBrowserDownloadsStore } from '../../stores/browserDownloads'
+import BrowserDownloadPopover from './BrowserDownloadPopover.vue'
 import { openSettings, openPluginManager } from '../../composables/useGlobalActions'
 import { getActiveGlobalViewId } from '../../plugins/registries'
 import type {
@@ -593,6 +610,7 @@ const remoteStore = useRemoteStore()
 const bookmarkStore = useBookmarkStore()
 const browserHistoryStore = useBrowserHistoryStore()
 const settingsStore = useSettingsStore()
+const browserDownloadsStore = useBrowserDownloadsStore()
 
 const browserProject = computed(() => browserStore.getProject(props.projectId))
 const tabs = computed(() => browserStore.getTabs(props.projectId))
@@ -775,6 +793,7 @@ interface TabRuntimeState {
   zoomFactor: number
   domReadyOnce: boolean
   didStartLoadingOnce: boolean
+  hasCommittedNonBlankNav: boolean
   mountedAt: number
   crashed: boolean
   crashRecoveryCount: number
@@ -829,6 +848,7 @@ function state(id: string): TabRuntimeState {
       zoomFactor: 1,
       domReadyOnce: false,
       didStartLoadingOnce: false,
+      hasCommittedNonBlankNav: false,
       mountedAt: 0,
       crashed: false,
       crashRecoveryCount: 0,
@@ -1073,8 +1093,33 @@ function handleWindowOnline() {
   }
 }
 
+let unsubDownloadCreated: (() => void) | null = null
+
+function handleDownloadCreatedForTabCleanup(item: { url: string; fromWebContentsId?: number }) {
+  if (!item.fromWebContentsId) return
+  for (const tab of tabs.value) {
+    const wv = webviews[tab.id]
+    if (!wv) continue
+    let wcId: number | undefined
+    try {
+      wcId = wv.getWebContentsId?.()
+    } catch {
+      wcId = undefined
+    }
+    if (wcId !== item.fromWebContentsId) continue
+    const st = state(tab.id)
+    const createdRecently = st.mountedAt > 0 && Date.now() - st.mountedAt <= 4000
+    const titleEmptyOrMatchesUrl = !tab.title || tab.title === item.url || tab.title === tab.url
+    if (createdRecently && !st.hasCommittedNonBlankNav && titleEmptyOrMatchesUrl && tabs.value.length > 1) {
+      browserStore.closeTab(tab.id, props.projectId)
+    }
+    break
+  }
+}
+
 onMounted(async () => {
   window.addEventListener('online', handleWindowOnline)
+  unsubDownloadCreated = browserDownloadsStore.onDownloadCreated(handleDownloadCreatedForTabCleanup)
   await bookmarkStore.load()
   await browserHistoryStore.load()
 })
@@ -1892,6 +1937,7 @@ function onNavigated(id: string, e: DidNavigateEvent) {
   const url = e?.url
   const st = state(id)
   if (url && url !== 'about:blank') {
+    st.hasCommittedNonBlankNav = true
     st.crashed = false
     st.crashRecoveryCount = 0
     st.networkRetryCount = 0
@@ -1973,6 +2019,10 @@ watch(() => browserActionBus.nonce, () => {
 
 onUnmounted(() => {
   window.removeEventListener('online', handleWindowOnline)
+  if (unsubDownloadCreated) {
+    unsubDownloadCreated()
+    unsubDownloadCreated = null
+  }
   clearTabPrewarmTimer()
   for (const timer of crashReloadTimers.values()) clearTimeout(timer)
   crashReloadTimers.clear()
@@ -2381,6 +2431,29 @@ onUnmounted(() => {
   object-fit: contain;
 }
 .bp-bm-globe { color: var(--text-faint); flex-shrink: 0; }
+
+.bd-trigger-btn {
+  position: relative;
+}
+.bd-trigger-btn.pulse {
+  color: var(--accent-strong, var(--accent-color));
+}
+.bd-trigger-badge {
+  position: absolute;
+  top: -2px;
+  right: -3px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--accent-strong, var(--accent-color));
+  color: #fff;
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 14px;
+  text-align: center;
+  pointer-events: none;
+}
 
 /* Bookmark Edit Popover */
 .bp-bookmark-popover {

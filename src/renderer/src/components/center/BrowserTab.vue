@@ -18,12 +18,27 @@
       </button>
       <button class="icon-btn" @click="openDevTools" :title="$t('browser.devTools')" :aria-label="$t('browser.devTools')"><Icon name="wrench" :size="13" /></button>
       <button
+        class="icon-btn bd-trigger-btn"
+        :class="{ active: browserDownloadsStore.popoverOpen, pulse: browserDownloadsStore.recentlyStarted }"
+        data-download-trigger
+        :title="$t('browser.downloads')"
+        :aria-label="$t('browser.downloads')"
+        @click="browserDownloadsStore.togglePopover()"
+      >
+        <Icon name="download" :size="13" />
+        <span v-if="browserDownloadsStore.activeCount > 0" class="bd-trigger-badge">
+          {{ browserDownloadsStore.activeCount > 99 ? '99+' : browserDownloadsStore.activeCount }}
+        </span>
+      </button>
+      <button
         v-if="userScriptCommands.length > 0"
         class="icon-btn us-menu-btn"
         :title="t('userscripts.menuTitle')"
         @click="showUserScriptMenu"
       ><Icon name="zap" :size="13" /></button>
     </div>
+
+    <BrowserDownloadPopover v-if="!isStandalone" />
 
     <!-- Bookmarks bar -->
     <div v-if="settingsStore.settings.showBookmarksBar && bookmarkStore.bookmarks.length > 0" class="bookmarks-bar">
@@ -90,6 +105,8 @@ import { useBookmarkStore, type BookmarkItem } from '../../stores/bookmarks'
 import { activateView } from '../../utils/viewNavigation'
 import { useBrowserHistoryStore } from '../../stores/browserHistory'
 import { useSettingsStore } from '../../stores/settings'
+import { useBrowserDownloadsStore } from '../../stores/browserDownloads'
+import BrowserDownloadPopover from './BrowserDownloadPopover.vue'
 import { useContextMenu } from '../../composables/useContextMenu'
 import { openPluginManager } from '../../composables/useGlobalActions'
 import { getActiveGlobalViewId } from '../../plugins/registries'
@@ -111,6 +128,7 @@ const tabStore = useTabStore()
 const projectStore = useProjectStore()
 const webPageStore = useWebPageStore()
 const settingsStore = useSettingsStore()
+const browserDownloadsStore = useBrowserDownloadsStore()
 const browserStore = useBrowserStore()
 const remoteStore = useRemoteStore()
 const bookmarkStore = useBookmarkStore()
@@ -860,5 +878,27 @@ function showBmMenu(e: MouseEvent, bm: BookmarkItem) {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+.bd-trigger-btn {
+  position: relative;
+}
+.bd-trigger-btn.pulse {
+  color: var(--accent-strong, var(--accent-color));
+}
+.bd-trigger-badge {
+  position: absolute;
+  top: -2px;
+  right: -3px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--accent-strong, var(--accent-color));
+  color: #fff;
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 14px;
+  text-align: center;
+  pointer-events: none;
 }
 </style>

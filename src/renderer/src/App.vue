@@ -55,6 +55,7 @@ import { useTabStore } from './stores/tabs'
 import { useUIStore } from './stores/ui'
 import { useWebPageStore } from './stores/webPages'
 import { useBrowserStore, browserReloadBus, browserActionBus, PINNED_BROWSER_PROJECT_ID } from './stores/browser'
+import { useBrowserDownloadsStore } from './stores/browserDownloads'
 import { useBookmarkStore } from './stores/bookmarks'
 import { useBrowserHistoryStore } from './stores/browserHistory'
 import { useTerminalStore } from './stores/terminal'
@@ -109,6 +110,7 @@ const recentStore = useRecentStore()
 const fileMetaStore = useFileMetaStore()
 const acpStore = useAcpStore()
 const remoteStore = useRemoteStore()
+const browserDownloadsStore = useBrowserDownloadsStore()
 
 const showPalette = ref(false)
 const showQuickOpen = ref(false)
@@ -157,6 +159,7 @@ onMounted(async () => {
     await browserStore.load()
     await bookmarkStore.load()
     await browserHistoryStore.load()
+    void browserDownloadsStore.init()
     syncBrowserProjectsToOrder()
     await terminalStore.load()
     await workspaceStore.load()
