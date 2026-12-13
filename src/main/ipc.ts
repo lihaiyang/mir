@@ -34,6 +34,7 @@ import {
   type TabTargetInput
 } from './assistant/tabTargets'
 import { registerUserscriptIpc } from './userscripts-ipc'
+import { registerBrowserDownloadIpc } from './browserDownloads'
 import {
   listPluginsForRenderer,
   setPluginEnabled,
@@ -454,4 +455,7 @@ export function setupIpcHandlers(): void {
 
   // --- Userscripts (油猴脚本) ---
   registerUserscriptIpc()
+
+  // --- Browser Downloads ---
+  registerBrowserDownloadIpc()
 }

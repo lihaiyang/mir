@@ -343,6 +343,21 @@ interface ElectronAPI {
   scheduleWebhookInfo: () => Promise<import('./src/stores/schedules').ScheduleWebhookInfo>
   onSchedulesUpdated: (cb: () => void) => () => void
   editAction: (action: import('@shared/macEditShortcut').MacEditAction) => void
+
+  // Browser Downloads
+  browserDownloadList: () => Promise<import('@shared/browserDownloads').BrowserDownloadItem[]>
+  browserDownloadPause: (id: string) => Promise<boolean>
+  browserDownloadResume: (id: string) => Promise<boolean>
+  browserDownloadCancel: (id: string) => Promise<boolean>
+  browserDownloadRetry: (id: string) => Promise<boolean>
+  browserDownloadOpen: (id: string) => Promise<boolean>
+  browserDownloadShowInFolder: (id: string) => Promise<boolean>
+  browserDownloadRemove: (id: string) => Promise<boolean>
+  browserDownloadClearCompleted: () => Promise<boolean>
+  browserDownloadOpenFolder: () => Promise<boolean>
+  onBrowserDownloadEvent: (
+    cb: (event: import('@shared/browserDownloads').BrowserDownloadEvent) => void
+  ) => () => void
 }
 
 interface PathMentionEntry {
