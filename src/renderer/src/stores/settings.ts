@@ -1,5 +1,10 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
+import {
+  DEFAULT_NETWORK_PROXY_CONFIG,
+  normalizeProxyConfig,
+  type NetworkProxyConfig
+} from '../../../shared/proxy'
 import { toPlainObject } from '../utils'
 import {
   defaultPresetForBase,
@@ -95,6 +100,8 @@ export interface Settings {
   mirBgBrowserMaxWindows: number
   /** 后台静默浏览器空闲自动关闭分钟数（0 = 不自动关闭，1..240） */
   mirBgBrowserIdleMinutes: number
+  /** 全局网络代理设置 */
+  networkProxy: NetworkProxyConfig
 }
 
 /**
@@ -147,7 +154,8 @@ const defaults: Settings = {
   startupPage: { mode: 'restore' },
   mirWorkspaceMaxTabs: 10,
   mirBgBrowserMaxWindows: 5,
-  mirBgBrowserIdleMinutes: 30
+  mirBgBrowserIdleMinutes: 30,
+  networkProxy: { ...DEFAULT_NETWORK_PROXY_CONFIG }
 }
 
 function log(msg: string) {
@@ -237,7 +245,11 @@ export const ACCENT_SWATCHES: AccentSwatch[] = (Object.keys(ACCENT_MAP) as Accen
 )
 
 export const useSettingsStore = defineStore('settings', () => {
-  const settings = ref<Settings>({ ...defaults, startupPage: { ...defaults.startupPage } })
+  const settings = ref<Settings>({
+    ...defaults,
+    startupPage: { ...defaults.startupPage },
+    networkProxy: { ...defaults.networkProxy }
+  })
   const hasStoredStartupPage = ref(false)
 
   async function load() {
@@ -279,7 +291,8 @@ export const useSettingsStore = defineStore('settings', () => {
           (cleaned as Partial<Settings>).mirBgBrowserIdleMinutes,
           240,
           defaults.mirBgBrowserIdleMinutes
-        )
+        ),
+        networkProxy: normalizeProxyConfig((cleaned as Record<string, unknown>).networkProxy)
       }
       // Preserve stored custom/plugin themePreset string before plugins load;
       // DOM rendering falls back safely via resolveThemePreset() until
@@ -330,7 +343,11 @@ export const useSettingsStore = defineStore('settings', () => {
       }
     } else {
       hasStoredStartupPage.value = false
-      settings.value = { ...defaults, startupPage: { ...defaults.startupPage } }
+      settings.value = {
+        ...defaults,
+        startupPage: { ...defaults.startupPage },
+        networkProxy: { ...defaults.networkProxy }
+      }
     }
     log('load: after merge, settings.value.editorWordWrap=' + settings.value.editorWordWrap)
     log('load: all settings keys=' + Object.keys(settings.value).join(','))
@@ -370,6 +387,9 @@ export const useSettingsStore = defineStore('settings', () => {
         240,
         defaults.mirBgBrowserIdleMinutes
       )
+    }
+    if ('networkProxy' in cleanPatch) {
+      cleanPatch.networkProxy = normalizeProxyConfig(cleanPatch.networkProxy)
     }
 
     const hasPreset = 'themePreset' in cleanPatch && cleanPatch.themePreset !== undefined

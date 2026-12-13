@@ -84,12 +84,18 @@ import type {
   ScheduleWebhookInfo
 } from '@shared/schedules'
 import type { ListPathMentionsParams, PathMentionEntry } from '../main/pathMention'
+import type { NetworkProxyConfig } from '@shared/proxy'
+import type { ProxyTestResult } from '../main/proxy'
 
 contextBridge.exposeInMainWorld('electronAPI', {
   // Store
   storeGet: (key: string) => ipcRenderer.invoke('store:get', key),
   storeSet: (key: string, value: unknown) => ipcRenderer.invoke('store:set', key, value),
   storeDelete: (key: string) => ipcRenderer.invoke('store:delete', key),
+
+  // Network proxy
+  testNetworkProxy: (config: NetworkProxyConfig): Promise<ProxyTestResult> =>
+    ipcRenderer.invoke('proxy:test', config),
 
   // Dialog
   openFolder: () => ipcRenderer.invoke('dialog:openFolder'),

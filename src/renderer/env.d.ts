@@ -23,6 +23,13 @@ interface ElectronAPI {
   storeGet: (key: string) => Promise<unknown>
   storeSet: (key: string, value: unknown) => Promise<void>
   storeDelete: (key: string) => Promise<void>
+  testNetworkProxy: (config: import('@shared/proxy').NetworkProxyConfig) => Promise<{
+    ok: boolean
+    tcpOk: boolean
+    latencyMs?: number
+    status?: number
+    error?: string
+  }>
   openFolder: () => Promise<string | null>
   openFolderAt: (defaultPath: string) => Promise<string | null>
   showSaveDialog: () => Promise<string | null>

@@ -15,6 +15,7 @@ import { getStore } from './store'
 import { registerAcpIpc } from './acp'
 import { onBrowserInspectorSettingsUpdated } from './assistant/browserInspector'
 import { refreshAppMenu } from './appMenu'
+import { applyGlobalProxy, testNetworkProxy } from './proxy'
 import type { MacEditAction } from '../shared/macEditShortcut'
 import type { ScheduleCreateInput, ScheduleUpdateInput } from '../shared/schedules'
 import {
@@ -124,8 +125,10 @@ export function setupIpcHandlers(): void {
     if (key === 'settings') {
       onBrowserInspectorSettingsUpdated()
       refreshAppMenu()
+      void applyGlobalProxy()
     }
   })
+  ipcMain.handle('proxy:test', (_e, config: unknown) => testNetworkProxy(config))
   ipcMain.handle('store:delete', (_e, key: string) => getStore().delete(key))
 
   // --- Dialog ---

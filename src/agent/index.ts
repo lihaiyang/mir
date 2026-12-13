@@ -39,7 +39,22 @@ function shutdown(code: number, reason: string): void {
   setTimeout(() => process.exit(code), 0)
 }
 
+async function setupEnvHttpProxyDispatcher(): Promise<void> {
+  const proxyEnv = process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy
+  if (!proxyEnv || !/^https?:\/\//i.test(proxyEnv.trim())) return
+  try {
+    const undici = await import('undici')
+    if (typeof undici.EnvHttpProxyAgent === 'function' && typeof undici.setGlobalDispatcher === 'function') {
+      undici.setGlobalDispatcher(new undici.EnvHttpProxyAgent())
+      debug(`enabled undici EnvHttpProxyAgent (${proxyEnv.trim()})`)
+    }
+  } catch (err) {
+    debug(`undici EnvHttpProxyAgent setup skipped: ${describe(err)}`)
+  }
+}
+
 function main(): void {
+  void setupEnvHttpProxyDispatcher()
   const stream = ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin))
 
   // 构造函数会同步回调，HarnessAgent 就在这里被创建
