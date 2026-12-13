@@ -18,6 +18,7 @@ export type BuiltinTabType =
   | 'browser'
   | 'file'
   | 'diff'
+  | 'git-graph'
   | 'settings'
   | 'acp-chat'
   | 'workflow'
@@ -42,6 +43,9 @@ export interface Tab {
   fileLine?: number
   diffFilePath?: string
   diffStaged?: boolean
+  diffMode?: 'working' | 'staged' | 'commit'
+  diffBaseRef?: string
+  diffTargetRef?: string
   languageOverride?: string
   encoding?: string
   lineEnding?: 'lf' | 'crlf'
@@ -865,6 +869,8 @@ function defaultTitle(type: TabType): string {
       return 'File'
     case 'diff':
       return 'Diff'
+    case 'git-graph':
+      return 'Git Graph'
     case 'settings':
       return 'Settings'
     default:

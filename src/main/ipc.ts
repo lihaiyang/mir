@@ -7,7 +7,32 @@ import * as jschardet from 'jschardet'
 import { createPtyProcess, closePtyProcess, writePtyProcess, resizePtyProcess } from './pty'
 import { loadDocumentPreview } from './docPreview'
 import { listPathMentions, type ListPathMentionsParams } from './pathMention'
-import { runGitCommand } from './git'
+import {
+  runGitCommand,
+  gitUnstageAll,
+  gitDiscardFiles,
+  gitResolveConflict,
+  gitCommitAmend,
+  gitUndoLastCommit,
+  gitPullRebase,
+  gitPushSetUpstream,
+  gitDeleteBranch,
+  gitRenameBranch,
+  gitMergeBranch,
+  gitMergeAbort,
+  gitRebaseContinue,
+  gitRebaseAbort,
+  gitCherryPick,
+  gitRevertCommit,
+  gitCreateBranchAt,
+  gitStashList,
+  gitStashSave,
+  gitStashApply,
+  gitStashPopIndex,
+  gitStashDrop,
+  gitLogGraph,
+  gitCommitFiles
+} from './git'
 import { startSearch, cancelSearch } from './search'
 import { checkForUpdateNow, applyUpdate, setAutoUpdate, getUpdaterInfo } from './updater'
 import { getMirVersion, getHotRuntimeInfo } from './hotRuntime'
@@ -335,6 +360,33 @@ export function setupIpcHandlers(): void {
   ipcMain.handle('git:checkoutDiscard', (_e, cwd: string) => runGitCommand(cwd, 'checkoutDiscard'))
   ipcMain.handle('git:stageAll', (_e, cwd: string) => runGitCommand(cwd, 'stageAll'))
   ipcMain.handle('git:showFile', (_e, cwd: string, ref: string, file: string) => runGitCommand(cwd, 'showFile', `${ref}:${file}`))
+  ipcMain.handle('git:unstageAll', (_e, cwd: string) => gitUnstageAll(cwd))
+  ipcMain.handle('git:discardFiles', (_e, cwd: string, paths: string[]) => gitDiscardFiles(cwd, paths))
+  ipcMain.handle('git:resolveConflict', (_e, cwd: string, filePath: string, choice: 'ours' | 'theirs' | 'both' | { content: string }) =>
+    gitResolveConflict(cwd, filePath, choice)
+  )
+  ipcMain.handle('git:commitAmend', (_e, cwd: string, message: string) => gitCommitAmend(cwd, message))
+  ipcMain.handle('git:undoLastCommit', (_e, cwd: string) => gitUndoLastCommit(cwd))
+  ipcMain.handle('git:pullRebase', (_e, cwd: string) => gitPullRebase(cwd))
+  ipcMain.handle('git:pushSetUpstream', (_e, cwd: string, branch?: string) => gitPushSetUpstream(cwd, branch))
+  ipcMain.handle('git:deleteBranch', (_e, cwd: string, name: string, force?: boolean) => gitDeleteBranch(cwd, name, force))
+  ipcMain.handle('git:renameBranch', (_e, cwd: string, oldName: string, newName: string) => gitRenameBranch(cwd, oldName, newName))
+  ipcMain.handle('git:mergeBranch', (_e, cwd: string, name: string) => gitMergeBranch(cwd, name))
+  ipcMain.handle('git:mergeAbort', (_e, cwd: string) => gitMergeAbort(cwd))
+  ipcMain.handle('git:rebaseContinue', (_e, cwd: string) => gitRebaseContinue(cwd))
+  ipcMain.handle('git:rebaseAbort', (_e, cwd: string) => gitRebaseAbort(cwd))
+  ipcMain.handle('git:cherryPick', (_e, cwd: string, hash: string) => gitCherryPick(cwd, hash))
+  ipcMain.handle('git:revertCommit', (_e, cwd: string, hash: string) => gitRevertCommit(cwd, hash))
+  ipcMain.handle('git:createBranchAt', (_e, cwd: string, name: string, startPoint: string) => gitCreateBranchAt(cwd, name, startPoint))
+  ipcMain.handle('git:stashList', (_e, cwd: string) => gitStashList(cwd))
+  ipcMain.handle('git:stashSave', (_e, cwd: string, message: string, includeUntracked?: boolean) =>
+    gitStashSave(cwd, message, includeUntracked)
+  )
+  ipcMain.handle('git:stashApply', (_e, cwd: string, index: number) => gitStashApply(cwd, index))
+  ipcMain.handle('git:stashPopIndex', (_e, cwd: string, index: number) => gitStashPopIndex(cwd, index))
+  ipcMain.handle('git:stashDrop', (_e, cwd: string, index: number) => gitStashDrop(cwd, index))
+  ipcMain.handle('git:logGraph', (_e, cwd: string, query?: import('@shared/git').GitGraphQuery) => gitLogGraph(cwd, query))
+  ipcMain.handle('git:commitFiles', (_e, cwd: string, hash: string) => gitCommitFiles(cwd, hash))
 
   // --- Search (streaming: results sent via search:results / search:complete events) ---
   ipcMain.on('search:start', (e, id: string, opts) => {
