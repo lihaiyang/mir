@@ -1109,7 +1109,7 @@ export async function dispatchAssistantTask(params: DispatchTaskParams): Promise
     task: s.toView(updated),
     sessionId: targetSessionId,
     requestId,
-    message: `已异步派发任务 ${taskId}（stage=${updated.stage ?? 'implement'}）至 ${targetAgentId}（会话 ${targetSessionId}）。若属中间推进且无需用户决策，请保持静默直接结束当前轮次等待系统唤醒；仅当需要用户拍板或用户明确要求逐步汇报时再向用户回复。`
+    message: `已异步派发任务 ${taskId}（stage=${updated.stage ?? 'implement'}）至 ${targetAgentId}（会话 ${targetSessionId}）。若本轮是收到用户新消息后的首次派发，请简短回复用户已开始后台处理后再结束轮次；若本轮是后台 Worker 唤醒后的中间阶段续派且无需用户决策，请保持静默直接结束当前轮次等待系统唤醒。`
   }
 }
 
