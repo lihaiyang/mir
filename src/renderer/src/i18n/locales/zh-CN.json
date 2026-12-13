@@ -1279,6 +1279,8 @@
     "taskDetailOrchestratorSummary": "多阶段编排 · {running} 个运行中 / 共 {total} 个子步骤",
     "taskDetailBack": "返回对话",
     "taskDetailBackTitle": "返回当前会话",
+    "backToTask": "← 回到任务",
+    "backToTaskTitle": "回到来源任务：{goal}",
     "taskDetailArchived": "已归档",
     "taskDetailOpenWorker": "跳转 Worker 会话",
     "taskDetailOpenWorkerTitle": "跳转到该任务关联的 Worker 会话",

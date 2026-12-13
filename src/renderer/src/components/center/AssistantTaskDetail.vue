@@ -361,7 +361,7 @@
       </section>
 
       <!-- Checklist 进度与明细 -->
-      <section class="td-section">
+      <section v-if="!(isOrchestratorRequirement && task.checklist.length === 0)" class="td-section">
         <div class="td-section-head">
           <span class="td-section-title">{{ t('remote.taskDetailChecklistTitle') }}</span>
           <span v-if="task.checklist.length > 0" class="td-progress-text">
@@ -384,6 +384,10 @@
           </li>
         </ul>
       </section>
+      <div v-else class="td-checklist-inline-empty">
+        <span class="td-section-title">{{ t('remote.taskDetailChecklistTitle') }}</span>
+        <span class="td-muted">· {{ t('remote.taskDetailChecklistEmpty') }}</span>
+      </div>
 
       <!-- 阶段流水线与分支会话（当存在子任务时展示） -->
       <section v-if="childTasks.length > 0" class="td-section">
@@ -407,54 +411,69 @@
             v-for="group in groupedChildStages"
             :key="group.stage"
             class="td-stage-group"
+            :class="[`is-stage-${group.stageState}`, { 'is-single': group.tasks.length === 1 }]"
           >
             <div class="td-stage-header">
-              <span class="td-stage-badge">{{ stageLabel(group.stage) }}</span>
+              <div class="td-stage-header-left">
+                <span class="td-stage-dot" />
+                <span class="td-stage-badge">{{ stageLabel(group.stage) }}</span>
+              </div>
               <span class="td-stage-count">{{ group.doneCount }} / {{ group.tasks.length }}</span>
             </div>
 
-            <div class="td-branch-grid">
+            <div class="td-branch-grid" :class="{ 'is-single': group.tasks.length === 1 }">
               <div
                 v-for="child in group.tasks"
                 :key="child.taskId"
                 class="td-branch-card"
                 :class="{
+                  'is-single': group.tasks.length === 1,
                   'is-blocked': child.status === 'blocked',
+                  'is-failed': child.status === 'failed',
                   'is-working': child.status === 'working',
                   'is-done': child.status === 'done'
                 }"
               >
-                <div class="td-branch-card-top">
-                  <StatusBadge
-                    kind="task"
-                    size="xs"
-                    :status="child.status"
-                    :attention-kind="childAttentionKind(child)"
-                  />
-                  <span class="td-branch-title" :title="child.goal">{{ child.goal }}</span>
-                </div>
-
-                <div class="td-branch-meta">
-                  <span v-if="worktreeShortName(child)" class="td-branch-wt td-mono" :title="child.refs?.worktreePath || child.executorCwd || ''">
-                    <Icon name="diff" :size="11" />
-                    <span class="td-branch-wt-text">{{ worktreeShortName(child) }}</span>
-                  </span>
-                  <span v-if="shouldShowChildSessionBadge(child)" class="td-branch-run">
+                <div class="td-branch-main">
+                  <div class="td-branch-card-top">
                     <StatusBadge
-                      kind="session"
+                      kind="task"
                       size="xs"
-                      :status="childSessionRunState(child)!"
-                      :live-text="childSessionRetryText(child)"
-                      :title="childSessionTitle(child)"
+                      :status="child.status"
+                      :attention-kind="childAttentionKind(child)"
                     />
-                  </span>
-                  <span v-else-if="!child.executorSessionId" class="td-branch-nosess">
-                    {{ t('remote.taskTreeNoSession') }}
-                  </span>
-                </div>
+                    <span class="td-branch-title" :title="child.goal">{{ child.goal }}</span>
+                  </div>
 
-                <div v-if="childBlockedText(child)" class="td-branch-blocked" :title="childBlockedText(child)">
-                  {{ childBlockedText(child) }}
+                  <div class="td-branch-meta">
+                    <span v-if="worktreeShortName(child)" class="td-branch-wt td-mono" :title="child.refs?.worktreePath || child.executorCwd || ''">
+                      <Icon name="diff" :size="11" />
+                      <span class="td-branch-wt-text">{{ worktreeShortName(child) }}</span>
+                    </span>
+                    <span v-if="child.executorAgentId" class="td-branch-agent td-mono">
+                      {{ child.executorAgentId }}
+                    </span>
+                    <span v-if="shouldShowChildSessionBadge(child)" class="td-branch-run">
+                      <StatusBadge
+                        kind="session"
+                        size="xs"
+                        :status="childSessionRunState(child)!"
+                        :live-text="childSessionRetryText(child)"
+                        :title="childSessionTitle(child)"
+                      />
+                    </span>
+                    <span v-else-if="!child.executorSessionId" class="td-branch-nosess">
+                      {{ t('remote.taskTreeNoSession') }}
+                    </span>
+                    <span class="td-branch-duration td-mono">{{ childDurationText(child) }}</span>
+                  </div>
+
+                  <div v-if="childIssueText(child)" class="td-branch-issue" :class="{ 'is-failed': child.status === 'failed' }" :title="childIssueText(child)">
+                    {{ childIssueText(child) }}
+                  </div>
+                  <div v-else-if="childSummaryText(child)" class="td-branch-summary" :title="childSummaryText(child)">
+                    {{ childSummaryText(child) }}
+                  </div>
                 </div>
 
                 <div class="td-branch-actions">
@@ -794,10 +813,19 @@ const groupedChildStages = computed(() => {
   }
   return STAGE_ORDER.map((st) => {
     const tasks = buckets.get(st) ?? []
+    const doneCount = tasks.filter((c) => c.status === 'done').length
+    const hasBlocked = tasks.some((c) => c.status === 'blocked' || c.status === 'failed')
+    const hasWorking = tasks.some((c) => c.status === 'working')
+    let stageState: 'done' | 'running' | 'blocked' | 'pending' = 'pending'
+    if (hasBlocked) stageState = 'blocked'
+    else if (hasWorking) stageState = 'running'
+    else if (tasks.length > 0 && doneCount === tasks.length) stageState = 'done'
+    else if (doneCount > 0) stageState = 'running'
     return {
       stage: st,
       tasks,
-      doneCount: tasks.filter((c) => c.status === 'done').length
+      doneCount,
+      stageState
     }
   }).filter((g) => g.tasks.length > 0)
 })
@@ -879,9 +907,27 @@ function worktreeShortName(child: AssistantTaskView): string {
   return parts[parts.length - 1] || wt
 }
 
-function childBlockedText(child: AssistantTaskView): string {
-  if (child.status !== 'blocked') return ''
-  return child.attention?.question || child.blockedReason || ''
+function childIssueText(child: AssistantTaskView): string {
+  if (child.status === 'blocked') {
+    return child.attention?.question || child.blockedReason || ''
+  }
+  if (child.status === 'failed') {
+    return child.failure?.message || child.lastTurn?.error || ''
+  }
+  return ''
+}
+
+function childSummaryText(child: AssistantTaskView): string {
+  const raw = child.resolution?.summary || child.lastTurn?.summary || ''
+  if (!raw) return ''
+  return raw.replace(/\s+/g, ' ').trim()
+}
+
+function childDurationText(child: AssistantTaskView): string {
+  const start = child.createdAt
+  if (!start) return ''
+  const end = child.closedAt ?? nowTick.value
+  return formatDurationMs(end - start)
 }
 
 const relatedTaskIds = computed<string[]>(() => {
@@ -1822,14 +1868,47 @@ function formatFullTime(ts: number): string {
   gap: 12px;
 }
 
+.td-checklist-inline-empty {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  padding: 2px 0;
+}
+
 .td-stage-group {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px 12px;
+  padding: 10px 12px 10px 14px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-subtle);
   background: var(--bg-secondary);
+  transition: border-color var(--transition-fast) ease, background var(--transition-fast) ease;
+}
+
+.td-stage-group::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 10px;
+  bottom: 10px;
+  width: 2.5px;
+  border-radius: 0 2px 2px 0;
+  background: var(--border-color);
+}
+
+.td-stage-group.is-stage-done::before {
+  background: color-mix(in srgb, var(--text-success) 70%, transparent);
+}
+
+.td-stage-group.is-stage-running::before {
+  background: var(--accent-strong);
+}
+
+.td-stage-group.is-stage-blocked::before {
+  background: var(--text-warning);
 }
 
 .td-stage-header {
@@ -1838,16 +1917,52 @@ function formatFullTime(ts: number): string {
   justify-content: space-between;
   gap: 8px;
   border-bottom: 1px solid var(--border-subtle);
-  padding-bottom: var(--space-1);
+  padding-bottom: 6px;
+}
+
+.td-stage-header-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.td-stage-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-faint);
+  flex-shrink: 0;
+}
+
+.td-stage-group.is-stage-done .td-stage-dot {
+  background: var(--text-success);
+}
+
+.td-stage-group.is-stage-running .td-stage-dot {
+  background: var(--accent-strong);
+}
+
+.td-stage-group.is-stage-blocked .td-stage-dot {
+  background: var(--text-warning);
 }
 
 .td-stage-badge {
   font-size: 11px;
   font-weight: 600;
   padding: 2px 7px;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+.td-stage-group.is-stage-running .td-stage-badge {
   background: var(--accent-soft);
   color: var(--accent-strong);
+}
+
+.td-stage-group.is-stage-blocked .td-stage-badge {
+  background: var(--warning-soft);
+  color: var(--text-warning);
 }
 
 .td-stage-count {
@@ -1859,19 +1974,40 @@ function formatFullTime(ts: number): string {
 
 .td-branch-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
   gap: 8px;
+}
+
+.td-branch-grid.is-single {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .td-branch-card {
   display: flex;
   flex-direction: column;
   gap: 7px;
+  min-width: 0;
   padding: 9px 11px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
   background: var(--bg-primary);
-  transition: border-color var(--transition-fast) ease, box-shadow var(--transition-fast) ease;
+  transition: border-color var(--transition-fast) ease, box-shadow var(--transition-fast) ease, background var(--transition-fast) ease;
+}
+
+.td-branch-card.is-single {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 10px 12px;
+}
+
+.td-branch-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
 }
 
 .td-branch-card:hover {
@@ -1885,16 +2021,21 @@ function formatFullTime(ts: number): string {
 
 .td-branch-card.is-blocked {
   border-color: color-mix(in srgb, var(--text-warning) 38%, transparent);
-  background: color-mix(in srgb, var(--warning-soft) 40%, var(--bg-elevated));
+  background: color-mix(in srgb, var(--warning-soft) 35%, var(--bg-elevated));
+}
+
+.td-branch-card.is-failed {
+  border-color: color-mix(in srgb, var(--text-danger) 38%, transparent);
+  background: color-mix(in srgb, var(--danger-soft) 32%, var(--bg-elevated));
 }
 
 .td-branch-card.is-done {
-  opacity: 0.88;
+  background: color-mix(in srgb, var(--bg-primary) 92%, var(--bg-secondary));
 }
 
 .td-branch-card-top {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 7px;
   min-width: 0;
 }
@@ -1913,6 +2054,10 @@ function formatFullTime(ts: number): string {
   word-break: break-word;
 }
 
+.td-branch-card.is-single .td-branch-title {
+  -webkit-line-clamp: 1;
+}
+
 .td-branch-meta {
   display: flex;
   align-items: center;
@@ -1926,12 +2071,12 @@ function formatFullTime(ts: number): string {
   align-items: center;
   gap: 4px;
   padding: 1px 6px;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   background: var(--bg-tertiary);
   color: var(--text-secondary);
   font-size: 10px;
   min-width: 0;
-  max-width: 100%;
+  max-width: 240px;
   flex: 0 1 auto;
 }
 
@@ -1939,6 +2084,20 @@ function formatFullTime(ts: number): string {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.td-branch-agent {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-tertiary);
+  color: var(--text-faint);
+}
+
+.td-branch-duration {
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-faint);
 }
 
 .td-branch-run {
@@ -1958,20 +2117,40 @@ function formatFullTime(ts: number): string {
   color: var(--text-faint);
 }
 
-.td-branch-blocked {
+.td-branch-issue {
   font-size: 11px;
   line-height: 1.4;
   color: var(--text-warning);
-  padding: 4px 7px;
-  border-radius: 4px;
+  padding: 3px 7px;
+  border-radius: var(--radius-xs);
   background: var(--warning-soft);
-  word-break: break-word;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.td-branch-issue.is-failed {
+  color: var(--text-danger);
+  background: var(--danger-soft);
+}
+
+.td-branch-summary {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .td-branch-actions {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex-shrink: 0;
+}
+
+.td-branch-card:not(.is-single) .td-branch-actions {
   margin-top: auto;
   padding-top: 2px;
 }
@@ -1980,13 +2159,15 @@ function formatFullTime(ts: number): string {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 3px 8px;
+  padding: 4px 9px;
   font-size: 11px;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-xs);
   border: 1px solid var(--border-color);
   background: transparent;
   color: var(--text-secondary);
   cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--transition-fast) ease, border-color var(--transition-fast) ease, color var(--transition-fast) ease;
 }
 
 .td-branch-btn:hover {
@@ -2003,6 +2184,14 @@ function formatFullTime(ts: number): string {
 .td-branch-btn--accent:hover {
   background: var(--accent);
   color: var(--text-on-accent);
+}
+
+@media (max-width: 640px) {
+  .td-branch-card.is-single {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
 }
 
 .td-dep-row {
