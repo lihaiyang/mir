@@ -75,7 +75,7 @@ const SECTIONS: Record<Exclude<ArchitectureTopic, 'all'>, { title: string; summa
     details: [
       '- 通道判定: 版本号包含 -dev（或开发环境变量 ELECTRON_RENDERER_URL 存在）识别为 dev 通道，否则为 release 正式版；dev 版用户数据自动隔离至 mir-dev 目录（src/main/index.ts）。',
       '- 更新引擎: src/main/updater.ts 对接 GitHub Releases（lihaiyang/mir），支持 macOS Blockmap 增量块校验下载、解压缓存至 userData/update-cache、并在退出/applyUpdate 时调度 detached 替换脚本完成 .app 替换与重启。',
-      '- 对话操控: Mirai 可通过 mir_app_info 查询当前通道，通过 mir_updater 执行 list_releases（区分 release/dev 标签）、check、apply、set_auto_update。'
+      '- 对话操控: Mirai 主会话可通过 mir_app_info 查询当前通道，通过 mir_updater 执行 status、list_releases（区分 release/dev 标签）、check、apply（set_auto_update / open_releases 仅限 Worker 或设置面板操作）。'
     ].join('\n')
   },
   'plugins-userscripts': {

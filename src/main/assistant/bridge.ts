@@ -204,8 +204,8 @@ const MAIN_ALLOWED_TOOL_ACTIONS = new Map<string, ReadonlySet<string>>([
   ['mir_acp_permissions', new Set(['list'])],
   // 定时任务只读；create/update/delete/trigger 属配置修改，且 webhook 会暴露外部 HTTP 回调。
   ['mir_schedule', new Set(['list', 'webhook_info'])],
-  // 更新器只读；check 会下载、apply 会重启应用、set_auto_update 属配置修改。
-  ['mir_updater', new Set(['status', 'list_releases'])],
+  // 更新器：用户明确授权 Mirai 主会话远程检查下载并应用更新重启；set_auto_update / open_releases 保持禁用。
+  ['mir_updater', new Set(['status', 'list_releases', 'check', 'apply'])],
   // 远程控制只读与媒体发送；start_*/stop_* 属网络服务启停（含公网隧道），保持禁用。
   ['mir_remote_control', new Set(['status', 'send_media'])],
   // 窗口状态查询与安全重启整个应用；minimize/maximize/unmaximize/toggle_fullscreen/focus/reload 保持禁用。
