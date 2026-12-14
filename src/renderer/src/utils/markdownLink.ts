@@ -9,6 +9,22 @@ import { useContextMenu } from '../composables/useContextMenu'
 import { copyTargetPath, openFileForPreview, revealInFinder } from './openTarget'
 import { activateView } from './viewNavigation'
 
+function collectContextPaths(anchor: HTMLElement): string[] {
+  const scope = anchor.closest('.chat-message, .markdown, .md-content, .message-body, .tool-text')
+  if (!scope) return []
+  const refs = scope.querySelectorAll<HTMLAnchorElement>('a.md-file-ref[data-path]')
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const ref of refs) {
+    if (ref === anchor) continue
+    const p = ref.getAttribute('data-path')?.trim() || ref.getAttribute('href')?.trim() || ''
+    if (!p || seen.has(p)) continue
+    seen.add(p)
+    out.push(p)
+  }
+  return out
+}
+
 /**
  * 统一处理 Markdown / 聊天消息 / 工具卡片中的超链接点击事件。
  * - 阻止主窗口导航，防止外部网页替换整个 IDE 界面。
@@ -54,7 +70,12 @@ export function handleMarkdownLinkClick(event: MouseEvent): void {
   if (anchor.classList.contains('md-file-ref')) {
     const raw = anchor.getAttribute('data-path') || href
     const lineValue = Number(anchor.getAttribute('data-line') ?? '')
-    openFileForPreview(raw, Number.isFinite(lineValue) && lineValue > 0 ? lineValue : undefined)
+    const contextPaths = collectContextPaths(anchor)
+    openFileForPreview(
+      raw,
+      Number.isFinite(lineValue) && lineValue > 0 ? lineValue : undefined,
+      contextPaths
+    )
     return
   }
 
@@ -98,6 +119,7 @@ export function handleMarkdownLinkContextMenu(event: MouseEvent): void {
   if (!raw) return
   const lineValue = Number(anchor.getAttribute('data-line') ?? '')
   const line = Number.isFinite(lineValue) && lineValue > 0 ? lineValue : undefined
+  const contextPaths = collectContextPaths(anchor)
   const t = i18n.global.t
   const { show } = useContextMenu()
   show(event, [
@@ -107,17 +129,17 @@ export function handleMarkdownLinkContextMenu(event: MouseEvent): void {
         ? t('fileRef.preview', '预览')
         : t('fileRef.open', '打开'),
       icon: 'file-text',
-      action: () => openFileForPreview(raw, line)
+      action: () => openFileForPreview(raw, line, contextPaths)
     },
     {
       label: t('fileRef.revealInFinder', '在访达中显示'),
       icon: 'external-link',
-      action: () => revealInFinder(raw)
+      action: () => revealInFinder(raw, contextPaths)
     },
     {
       label: t('fileRef.copyPath', '复制路径'),
       icon: 'copy',
-      action: () => copyTargetPath(raw)
+      action: () => copyTargetPath(raw, contextPaths)
     }
   ])
 }

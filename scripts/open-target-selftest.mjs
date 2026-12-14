@@ -139,7 +139,72 @@ try {
     'home'
   )
 
-  console.log('open-target:selftest 全部通过 (7 组断言)')
+  // 8. extractContextDirPrefixes：提取目录前缀（跳过裸文件名、去重、剥离行号）
+  assert.deepEqual(
+    mod.extractContextDirPrefixes([
+      'gateway.ts',
+      'src/main/remote/telegramBot.ts:42',
+      './src/main/remote/wechat.ts',
+      '/Users/alice/repo/src/renderer/App.vue',
+      'README.md'
+    ]),
+    ['src/main/remote', '/Users/alice/repo/src/renderer']
+  )
+
+  // 9. buildContextPrefixedPaths：结合上下文目录前缀生成优先候选相对路径
+  assert.deepEqual(
+    mod.buildContextPrefixedPaths('gateway.ts', [
+      'src/main/remote/telegramBot.ts',
+      'src/renderer/components/RemoteTelegramPanel.vue'
+    ]),
+    ['src/main/remote/gateway.ts', 'src/renderer/components/gateway.ts']
+  )
+  // 绝对路径或 ~/... 不再拼接上下文前缀
+  assert.deepEqual(
+    mod.buildContextPrefixedPaths('/tmp/gateway.ts', ['src/main/remote/telegramBot.ts']),
+    []
+  )
+  assert.deepEqual(
+    mod.buildContextPrefixedPaths('~/gateway.ts', ['src/main/remote/telegramBot.ts']),
+    []
+  )
+
+  // 10. matchAndRankSearchedFiles：裸文件名/后缀精确匹配，按「上下文目录前缀 > 路径更浅 > 字典序」排序
+  const repoFiles = [
+    'src/main/remote/index.ts',
+    'src/main/index.ts',
+    'src/renderer/src/components/index.ts',
+    'src/renderer/src/components/RemoteTelegramPanel.vue',
+    'src/main/remote/gateway.ts',
+    'src/main/other/my-index.ts' // 不应被 `index.ts` 后缀误匹配
+  ]
+  // 10a. 有上下文前缀 `src/main/remote/telegramBot.ts` 时，`src/main/remote/index.ts` 排第一，其次浅路径 `src/main/index.ts`
+  assert.deepEqual(
+    mod.matchAndRankSearchedFiles('index.ts:12', '/Users/alice/repo', repoFiles, [
+      'src/main/remote/telegramBot.ts'
+    ]),
+    [
+      '/Users/alice/repo/src/main/remote/index.ts',
+      '/Users/alice/repo/src/main/index.ts',
+      '/Users/alice/repo/src/renderer/src/components/index.ts'
+    ]
+  )
+  // 10b. 无上下文时，按路径更浅 > 字典序排序
+  assert.deepEqual(
+    mod.matchAndRankSearchedFiles('index.ts', '/Users/alice/repo', repoFiles),
+    [
+      '/Users/alice/repo/src/main/index.ts',
+      '/Users/alice/repo/src/main/remote/index.ts',
+      '/Users/alice/repo/src/renderer/src/components/index.ts'
+    ]
+  )
+  // 10c. 裸文件名 `RemoteTelegramPanel.vue` 精确匹配
+  assert.deepEqual(
+    mod.matchAndRankSearchedFiles('RemoteTelegramPanel.vue', '/Users/alice/repo', repoFiles),
+    ['/Users/alice/repo/src/renderer/src/components/RemoteTelegramPanel.vue']
+  )
+
+  console.log('open-target:selftest 全部通过 (10 组断言)')
 } finally {
   cleanup()
 }

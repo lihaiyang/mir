@@ -536,6 +536,7 @@
   },
   "mirPreview": {
     "ariaLabel": "Mirai 就地预览",
+    "candidatesLabel": "同名文件",
     "clearAll": "清空",
     "close": "收起预览 (Esc)",
     "dragHandleTitle": "拖动调整预览高度（上拉可对照下方聊天记录，双击复原）",
@@ -550,6 +551,7 @@
     "openInProjectTitle": "在所属项目「{name}」的工作区标签中打开编辑",
     "openSystemBrowser": "在系统浏览器中打开",
     "prev": "上一个预览",
+    "quickSearchFile": "快速搜索文件",
     "recentItems": "本轮预览列表",
     "reload": "刷新",
     "removeItem": "从列表移除",

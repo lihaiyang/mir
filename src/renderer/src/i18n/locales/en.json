@@ -536,6 +536,7 @@
   },
   "mirPreview": {
     "ariaLabel": "Mirai In-Place Preview",
+    "candidatesLabel": "Matches",
     "clearAll": "Clear",
     "close": "Hide Preview (Esc)",
     "dragHandleTitle": "Drag to resize preview (drag up to compare with chat, double-click to reset)",
@@ -550,6 +551,7 @@
     "openInProjectTitle": "Open for editing in project \"{name}\"",
     "openSystemBrowser": "Open in system browser",
     "prev": "Previous preview",
+    "quickSearchFile": "Quick Search File",
     "recentItems": "Preview History",
     "reload": "Reload",
     "removeItem": "Remove from list",
