@@ -218,6 +218,16 @@ for (const name of enumNarrowedTools) {
   check(`${name} 描述含主会话可用 action 说明`, m.description.includes('【主会话可用 action】'))
 }
 check(
+  'mir_updater 主会话 action enum 精确收窄为 [status, list_releases, check, apply]',
+  JSON.stringify(mainByName.get('mir_updater').inputSchema.properties.action.enum) ===
+    JSON.stringify(['status', 'list_releases', 'check', 'apply'])
+)
+check(
+  '全量 mir_updater 保留 6 个 action',
+  JSON.stringify(fullTools.find((t) => t.name === 'mir_updater').inputSchema.properties.action.enum) ===
+    JSON.stringify(['status', 'list_releases', 'check', 'apply', 'set_auto_update', 'open_releases'])
+)
+check(
   'mir_window 主会话 action enum 精确收窄为 [status, restart]',
   JSON.stringify(mainByName.get('mir_window').inputSchema.properties.action.enum) === JSON.stringify(['status', 'restart'])
 )
@@ -237,8 +247,6 @@ for (const [n, args] of [
   ['mir_schedule', { action: 'create', name: 'x', kind: 'interval', intervalMs: 1000, prompt: 'x' }],
   ['mir_schedule', { action: 'update', id: 'x' }],
   ['mir_schedule', { action: 'trigger', id: 'x' }],
-  ['mir_updater', { action: 'apply' }],
-  ['mir_updater', { action: 'check' }],
   ['mir_updater', { action: 'set_auto_update', enabled: false }],
   ['mir_updater', { action: 'open_releases' }],
   ['mir_remote_control', { action: 'start_web' }],
