@@ -353,6 +353,9 @@ function handleWebviewNewWindow(url: string) {
     activateView({ kind: 'browser', id: PINNED_BROWSER_PROJECT_ID }, { userInitiated: true })
   } else if (projectStore.activeProject) {
     tabStore.addTab(projectStore.activeProject.id, 'browser', { title: '', browserUrl: url })
+  } else {
+    browserStore.openTab(url, PINNED_BROWSER_PROJECT_ID)
+    activateView({ kind: 'browser', id: PINNED_BROWSER_PROJECT_ID }, { userInitiated: true })
   }
 }
 
