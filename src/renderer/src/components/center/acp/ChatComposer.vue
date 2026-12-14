@@ -270,15 +270,39 @@
           class="composer-file-input"
           @change="onFileSelect"
         />
-        <button
-          class="composer-attach"
-          type="button"
-          :disabled="disabled"
-          :title="t('acp.composer.attachImage', 'Attach image')"
-          @click="fileInputEl?.click()"
-         :aria-label="t('acp.composer.attachImage', 'Attach image')">
-          <Icon name="plus" :size="13" />
-        </button>
+        <div class="composer-tools">
+          <button
+            class="composer-tool-btn"
+            type="button"
+            :disabled="disabled"
+            :title="t('acp.composer.attachImage', 'Attach image')"
+            :aria-label="t('acp.composer.attachImage', 'Attach image')"
+            @click="fileInputEl?.click()"
+          >
+            <Icon name="plus" :size="13" />
+          </button>
+          <button
+            v-if="availableCommands.length > 0"
+            class="composer-tool-btn composer-tool-glyph"
+            type="button"
+            :disabled="disabled"
+            :title="t('acp.composer.slashQuickTrigger', '插入 / 指令')"
+            :aria-label="t('acp.composer.slashQuickTrigger', '插入 / 指令')"
+            @mousedown.prevent="triggerSlash"
+          >
+            <span aria-hidden="true">/</span>
+          </button>
+          <button
+            class="composer-tool-btn composer-tool-glyph"
+            type="button"
+            :disabled="disabled"
+            :title="t('acp.composer.atQuickTrigger', '插入 @ 引用文件或目录')"
+            :aria-label="t('acp.composer.atQuickTrigger', '插入 @ 引用文件或目录')"
+            @mousedown.prevent="triggerAt"
+          >
+            <span aria-hidden="true">@</span>
+          </button>
+        </div>
         <span class="composer-hint">{{ hintText }}</span>
         <!-- Stop 与 Send 并存：忙的时候也照样能发消息，打不打断由 Agent 自己决定 -->
         <button
@@ -286,8 +310,9 @@
           class="composer-stop"
           type="button"
           :title="t('acp.composer.stop', 'Stop')"
+          :aria-label="t('acp.composer.stop', 'Stop')"
           @click="emit('cancel')"
-         :aria-label="t('acp.composer.stop', 'Stop')">
+        >
           <Icon name="x" :size="12" />
           <span>{{ t('acp.composer.stop', 'Stop') }}</span>
         </button>
@@ -296,9 +321,10 @@
           type="button"
           :disabled="!canSend"
           :title="sendTitle"
+          :aria-label="t('acp.composer.send', 'Send')"
           @click="submit()"
-         :aria-label="t('acp.composer.send', 'Send')">
-          <Icon name="send" :size="13" />
+        >
+          <Icon name="arrow-up" :size="14" />
         </button>
       </div>
     </div>
@@ -309,7 +335,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '../../ui/Icon.vue'
-import type { AcpQueuedInputItem, AvailableCommand } from '@shared/acp'
+import type { AcpQueuedInputItem, AcpSessionRole, AvailableCommand } from '@shared/acp'
 
 const props = withDefaults(
   defineProps<{
@@ -317,6 +343,8 @@ const props = withDefaults(
     cwd?: string
     disabled?: boolean
     busy?: boolean
+    /** 当前会话角色（assistant-main / assistant-branch / worker） */
+    sessionRole?: AcpSessionRole
     /** 是否属于 Mir 全局主会话（忙碌时默认排队而非插话） */
     isMainAssistant?: boolean
     /** 已交给 Agent 但还没送达的插话条数（可撤回） */
@@ -333,6 +361,7 @@ const props = withDefaults(
     cwd: '',
     disabled: false,
     busy: false,
+    sessionRole: 'worker',
     isMainAssistant: false,
     queued: 0,
     queuedItems: () => [],
@@ -403,30 +432,58 @@ const mentionLoading = ref(false)
 let mentionTimer: ReturnType<typeof setTimeout> | null = null
 let mentionReqSeq = 0
 
-const placeholderText = computed(
-  () => props.placeholder || t('acp.composer.placeholder', 'Ask the agent…')
+const effectiveRole = computed<AcpSessionRole>(() =>
+  props.isMainAssistant ? 'assistant-main' : props.sessionRole || 'worker'
 )
 
-const hintText = computed(() =>
-  props.busy
-    ? props.isMainAssistant
-      ? t('acp.composer.busyHintMain', '正在干活，发送将排队等待本轮结束 · ⌘Enter 强制打断')
-      : t('acp.composer.busyHint', '正在干活，随时可以再发消息 · ⌘Enter 强制打断')
-    : t('acp.composer.hint', 'Enter 发送 · Shift+Enter 换行')
-)
+const placeholderText = computed(() => {
+  if (props.placeholder) return props.placeholder
+  if (effectiveRole.value === 'assistant-main') {
+    return t(
+      'acp.composer.placeholderMain',
+      '交代任务、调度项目或随便聊聊…（/ 指令 · {\'@\'} 引用）'
+    )
+  }
+  if (effectiveRole.value === 'assistant-branch') {
+    return t('acp.composer.placeholderBranch', '在这条支线里继续推演或排查…')
+  }
+  return t('acp.composer.placeholderWorker', '下达编码、排查或测试指令…')
+})
+
+const hintText = computed(() => {
+  if (!props.busy) {
+    return t('acp.composer.hint', 'Enter 发送 · Shift+Enter 换行')
+  }
+  if (effectiveRole.value === 'assistant-main') {
+    return t(
+      'acp.composer.busyHintMain',
+      'Mirai 正在处理，新指令将自动排队 · ⌘Enter 立即插话'
+    )
+  }
+  if (effectiveRole.value === 'assistant-branch') {
+    return t(
+      'acp.composer.busyHintBranch',
+      '支线处理中，可继续补充指令 · ⌘Enter 立即打断'
+    )
+  }
+  return t('acp.composer.busyHint', '正在执行，可随时补充指令 · ⌘Enter 强制打断')
+})
 
 /** 忙不忙都能发：这是「像真人对话」的关键 */
 const canSend = computed(
   () => !props.disabled && (text.value.trim().length > 0 || images.value.length > 0)
 )
 
-const sendTitle = computed(() =>
-  props.busy
-    ? props.isMainAssistant
-      ? t('acp.composer.sendWhileBusyMain', '发送（将排队等待本轮结束）')
-      : t('acp.composer.sendWhileBusy', '发给他（由他决定是否打断当前任务）')
-    : t('acp.composer.send', '发送')
-)
+const sendTitle = computed(() => {
+  if (!props.busy) return t('acp.composer.send', '发送')
+  if (effectiveRole.value === 'assistant-main') {
+    return t('acp.composer.sendWhileBusyMain', '发送（Mirai 处理中，将自动排队）')
+  }
+  if (effectiveRole.value === 'assistant-branch') {
+    return t('acp.composer.sendWhileBusyBranch', '发送（将排队或由支线判断时机）')
+  }
+  return t('acp.composer.sendWhileBusy', '发送（由 Agent 决定是否打断当前任务）')
+})
 
 function queuedChannelLabel(item: AcpQueuedInputItem): string {
   switch (item.channel) {
@@ -845,6 +902,57 @@ function focusInput(): void {
   inputEl.value?.focus()
 }
 
+function triggerSlash(): void {
+  if (props.disabled) return
+  const el = inputEl.value
+  const current = text.value
+  const trimmed = current.trimStart()
+  let nextText: string
+  let nextCursor: number
+  if (!trimmed) {
+    nextText = '/'
+    nextCursor = 1
+  } else if (trimmed.startsWith('/')) {
+    nextText = current
+    const leadingWs = current.length - trimmed.length
+    nextCursor = leadingWs + 1
+  } else {
+    nextText = `/${trimmed}`
+    nextCursor = 1
+  }
+  text.value = nextText
+  cursorPos.value = nextCursor
+  dismissed.value = false
+  void nextTick(() => {
+    resize()
+    focusInput()
+    el?.setSelectionRange(nextCursor, nextCursor)
+  })
+}
+
+function triggerAt(): void {
+  if (props.disabled) return
+  const el = inputEl.value
+  const value = text.value
+  const isFocused = el && document.activeElement === el
+  const start = isFocused ? (el.selectionStart ?? value.length) : value.length
+  const end = isFocused ? (el.selectionEnd ?? start) : start
+  const before = value.slice(0, start)
+  const after = value.slice(end)
+  const needLeadingSpace = before.length > 0 && !/\s$/.test(before)
+  const insert = needLeadingSpace ? ' @' : '@'
+  const nextValue = `${before}${insert}${after}`
+  const nextCursor = before.length + insert.length
+  text.value = nextValue
+  cursorPos.value = nextCursor
+  mentionDismissed.value = false
+  void nextTick(() => {
+    resize()
+    focusInput()
+    el?.setSelectionRange(nextCursor, nextCursor)
+  })
+}
+
 function syncCursor(): void {
   const el = inputEl.value
   if (!el) return
@@ -1112,23 +1220,50 @@ function onKeydown(event: KeyboardEvent): void {
 .composer {
   position: relative;
   flex-shrink: 0;
-  padding: var(--space-3) max(var(--space-6), calc((100% - 920px) / 2)) var(--space-4);
-  border-top: 1px solid var(--border-subtle);
-  background: var(--bg-primary);
+  padding: var(--space-4) max(var(--space-6), calc((100% - 920px) / 2)) calc(var(--space-4) + 6px);
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--bg-primary) 0%, transparent) 0%,
+    color-mix(in srgb, var(--bg-primary) 88%, transparent) 22%,
+    var(--bg-primary) 48%
+  );
 }
 
 .composer-box {
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--border-color);
+  border: 1px solid color-mix(in srgb, var(--border-color) 92%, transparent);
   border-radius: var(--radius-xl);
   background: var(--bg-elevated);
-  box-shadow: var(--shadow-1);
-  transition: border-color var(--transition-fast) ease, box-shadow var(--transition-fast) ease;
+  box-shadow:
+    0 1px 0 0 rgba(255, 255, 255, 0.04) inset,
+    0 6px 20px rgba(0, 0, 0, 0.16),
+    var(--shadow-1);
+  transition:
+    border-color var(--transition-fast) var(--ease-out),
+    box-shadow var(--transition-fast) var(--ease-out),
+    background-color var(--transition-fast) var(--ease-out);
+}
+:global([data-theme='light']) .composer-box {
+  border-color: color-mix(in srgb, var(--border-strong) 62%, var(--border-color));
+  box-shadow:
+    0 1px 0 0 rgba(255, 255, 255, 0.85) inset,
+    0 8px 24px rgba(23, 30, 42, 0.08),
+    0 2px 6px rgba(23, 30, 42, 0.04);
 }
 .composer-box:focus-within {
   border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-soft), var(--shadow-2);
+  box-shadow:
+    0 1px 0 0 rgba(255, 255, 255, 0.07) inset,
+    0 0 0 2px var(--accent-soft),
+    0 10px 28px rgba(0, 0, 0, 0.22);
+}
+:global([data-theme='light']) .composer-box:focus-within {
+  border-color: var(--accent);
+  box-shadow:
+    0 1px 0 0 rgba(255, 255, 255, 0.92) inset,
+    0 0 0 2px var(--accent-soft),
+    0 10px 28px rgba(23, 30, 42, 0.11);
 }
 .composer-box.is-dragover {
   border-color: var(--accent);
@@ -1456,7 +1591,14 @@ function onKeydown(event: KeyboardEvent): void {
 }
 
 .composer-file-input { display: none; }
-.composer-attach {
+.composer-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.composer-tool-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1465,19 +1607,35 @@ function onKeydown(event: KeyboardEvent): void {
   padding: 0;
   border-radius: var(--radius-sm);
   color: var(--text-secondary);
+  transition:
+    background-color var(--transition-fast) ease,
+    color var(--transition-fast) ease,
+    transform var(--transition-fast) ease;
 }
-.composer-attach:hover:not(:disabled) {
+.composer-tool-btn:hover:not(:disabled) {
   background: var(--bg-hover);
   color: var(--text-primary);
 }
-.composer-attach:disabled { opacity: 0.4; }
+.composer-tool-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+.composer-tool-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.composer-tool-glyph {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  line-height: 1;
+}
 .composer.is-disabled .composer-box { opacity: 0.6; }
 
 .composer-input {
   width: 100%;
-  min-height: 44px;
+  min-height: 46px;
   max-height: 220px;
-  padding: 10px var(--space-4) 2px;
+  padding: 12px var(--space-4) 4px;
   border: none;
   border-radius: var(--radius-xl) var(--radius-xl) 0 0;
   background: transparent;
@@ -1498,7 +1656,7 @@ function onKeydown(event: KeyboardEvent): void {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  padding: 6px var(--space-2) 6px var(--space-4);
+  padding: 6px 10px 8px 12px;
 }
 .composer-hint {
   flex: 1;
@@ -1517,17 +1675,31 @@ function onKeydown(event: KeyboardEvent): void {
   width: 32px;
   height: 32px;
   padding: 0;
-  border-radius: var(--radius-sm);
-  color: var(--accent-strong);
-  transition: background var(--transition-fast) ease, color var(--transition-fast) ease;
+  border-radius: var(--radius-pill);
+  transition:
+    background-color var(--transition-fast) ease,
+    color var(--transition-fast) ease,
+    transform var(--transition-fast) ease,
+    box-shadow var(--transition-fast) ease,
+    opacity var(--transition-fast) ease;
+}
+.composer-send:not(:disabled) {
+  background: var(--accent);
+  color: var(--text-on-accent);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--accent) 32%, transparent);
 }
 .composer-send:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent-soft) 150%, transparent);
+  background: color-mix(in srgb, var(--accent) 88%, var(--text-on-accent));
+  box-shadow: 0 3px 12px color-mix(in srgb, var(--accent) 42%, transparent);
 }
-.composer-send:disabled { color: var(--text-faint); }
-.composer-send:not(:disabled) {
-  background: var(--accent-soft);
-  color: var(--accent-strong);
+.composer-send:active:not(:disabled) {
+  transform: scale(0.96);
+}
+.composer-send:disabled {
+  background: var(--bg-tertiary);
+  color: var(--text-faint);
+  opacity: 0.65;
+  cursor: default;
 }
 
 .composer-stop {
@@ -1536,14 +1708,17 @@ function onKeydown(event: KeyboardEvent): void {
   gap: 4px;
   height: 30px;
   padding: 0 var(--space-3);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-pill);
   background: var(--danger-soft);
   border: 1px solid color-mix(in srgb, var(--text-danger) 25%, transparent);
   font-size: var(--text-xs);
   color: var(--text-danger);
-  transition: background var(--transition-fast) ease;
+  transition:
+    background-color var(--transition-fast) ease,
+    transform var(--transition-fast) ease;
 }
 .composer-stop:hover { background: color-mix(in srgb, var(--danger-soft) 150%, transparent); }
+.composer-stop:active { transform: scale(0.96); }
 
 /* slash command & @ mention popup */
 .slash-popup {

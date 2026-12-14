@@ -210,6 +210,7 @@
         :cwd="session.cwd || projectStore.activeProject?.path"
         :disabled="composerDisabled"
         :busy="busy"
+        :session-role="sessionRole"
         :is-main-assistant="isMainAssistant"
         :queued="queuedInputs"
         :queued-items="queuedItems"
@@ -308,7 +309,7 @@ import { useWebPageStore } from '../../stores/webPages'
 import { getActiveGlobalViewId, resolveTabTitle } from '../../plugins/registries'
 import { openSettings } from '../../composables/useGlobalActions'
 import type { Tab } from '../../stores/tabs'
-import type { AcpAgentConfig, AcpPermissionRequest, AcpSessionMetrics } from '@shared/acp'
+import type { AcpAgentConfig, AcpPermissionRequest, AcpSessionMetrics, AcpSessionRole } from '@shared/acp'
 import { sessionStatusColorVars } from '@shared/statusColors'
 import { isSilentBackgroundOrchestrationTurn } from '../../utils/backgroundTurn'
 import { isExplicitSilentMarkerText, stripExplicitSilentMarkerLines } from '@shared/silentTurn'
@@ -354,7 +355,8 @@ const session = computed(() => {
   return acpStore.sessions[id]?.session ?? null
 })
 
-const isMainAssistant = computed(() => session.value?.role === 'assistant-main')
+const sessionRole = computed<AcpSessionRole>(() => session.value?.role ?? 'worker')
+const isMainAssistant = computed(() => sessionRole.value === 'assistant-main')
 
 const items = computed(() => {
   const id = sessionId.value
@@ -1021,7 +1023,16 @@ const composerPlaceholder = computed(() => {
   if (loading.value || sessionStatus.value === 'loading') {
     return t('acp.chat.connectingPlaceholder', 'Connecting agent… you can browse history while waiting')
   }
-  return ''
+  if (sessionRole.value === 'assistant-main') {
+    return t(
+      'acp.composer.placeholderMain',
+      '交代任务、调度项目或随便聊聊…（/ 指令 · {\'@\'} 引用）'
+    )
+  }
+  if (sessionRole.value === 'assistant-branch') {
+    return t('acp.composer.placeholderBranch', '在这条支线里继续推演或排查…')
+  }
+  return t('acp.composer.placeholderWorker', '下达编码、排查或测试指令…')
 })
 
 const sessionStatusNotice = computed(() => {
