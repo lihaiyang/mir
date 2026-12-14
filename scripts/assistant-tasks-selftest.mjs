@@ -1839,6 +1839,119 @@ async function run() {
     `topReq should return to open/assistant when all children are terminal, got ${parentReadyToClose.status}/${parentReadyToClose.waitingOn}`
   )
 
+  // 13. buildDispatchParentHint & buildWorkerIdleText 父子归口软检测与引导校验
+  const { buildDispatchParentHint, buildWorkerIdleText } = coordinatorMod
+
+  // 13.1 单点任务不误触发（仅有当前 1 个无 parent 的非 requirement 任务，且无未终态 requirement）
+  const hintSingle = buildDispatchParentHint({
+    isNewTask: true,
+    taskId: 'task_single_1',
+    kind: 'step',
+    parentTaskId: null,
+    activeTasks: [
+      { taskId: 'task_single_1', goal: '修改单行文案', kind: 'step', status: 'working', parentTaskId: null, updatedAt: 100 },
+      { taskId: 'req_done_1', goal: '已完成旧需求', kind: 'requirement', status: 'done', parentTaskId: null, updatedAt: 50 }
+    ]
+  })
+  assert(hintSingle === undefined, `single standalone task should not trigger parentHint, got: ${hintSingle}`)
+
+  // 13.2 已传 parentTaskId 不触发（即使热存存在多个 requirement 与孤儿任务）
+  const hintWithParent = buildDispatchParentHint({
+    isNewTask: true,
+    taskId: 'task_child_1',
+    kind: 'step',
+    parentTaskId: 'req_open_1',
+    activeTasks: [
+      { taskId: 'req_open_1', goal: '核心需求', kind: 'requirement', status: 'open', parentTaskId: null, updatedAt: 200 },
+      { taskId: 'task_orphan_1', goal: '孤儿任务1', kind: 'step', status: 'working', parentTaskId: null, updatedAt: 150 },
+      { taskId: 'task_orphan_2', goal: '孤儿任务2', kind: 'step', status: 'working', parentTaskId: null, updatedAt: 160 }
+    ]
+  })
+  assert(hintWithParent === undefined, `task with parentTaskId should not trigger parentHint, got: ${hintWithParent}`)
+
+  // 13.3 信号 A 触发：热存中存在未终态 requirement
+  const hintSignalA = buildDispatchParentHint({
+    isNewTask: true,
+    taskId: 'task_unlinked_a',
+    kind: 'step',
+    parentTaskId: null,
+    activeTasks: [
+      { taskId: 'req_open_1', goal: '用户中心改版需求', kind: 'requirement', status: 'open', parentTaskId: null, updatedAt: 300 },
+      { taskId: 'task_unlinked_a', goal: '修改头像组件', kind: 'step', status: 'working', parentTaskId: null, updatedAt: 310 }
+    ]
+  })
+  assert(
+    typeof hintSignalA === 'string' && hintSignalA.includes('req_open_1') && hintSignalA.includes('mir_task(action="update"'),
+    `signal A should trigger parentHint with req_open_1, got: ${hintSignalA}`
+  )
+
+  // 13.4 信号 B 触发：热存中存在 >= 2 个未终态、无 parentTaskId 且非 requirement 的平级活跃任务（含本次）
+  const hintSignalB = buildDispatchParentHint({
+    isNewTask: true,
+    taskId: 'task_peer_2',
+    kind: 'step',
+    parentTaskId: null,
+    activeTasks: [
+      { taskId: 'task_peer_1', goal: '后端接口改造', kind: 'step', status: 'working', parentTaskId: null, updatedAt: 400 },
+      { taskId: 'task_peer_2', goal: '前端联调改造', kind: 'step', status: 'working', parentTaskId: null, updatedAt: 410 }
+    ]
+  })
+  assert(
+    typeof hintSignalB === 'string' && hintSignalB.includes('2 个未终态且无 parentTaskId'),
+    `signal B should trigger parentHint with >=2 orphan peers, got: ${hintSignalB}`
+  )
+
+  // 13.5 非新建任务（续派已有 taskId）或 requirement 本身不触发
+  assert(
+    buildDispatchParentHint({
+      isNewTask: false,
+      taskId: 'task_peer_2',
+      kind: 'step',
+      parentTaskId: null,
+      activeTasks: [
+        { taskId: 'req_open_1', goal: '需求', kind: 'requirement', status: 'open', parentTaskId: null, updatedAt: 300 }
+      ]
+    }) === undefined,
+    'existing taskId dispatch should not trigger parentHint'
+  )
+  assert(
+    buildDispatchParentHint({
+      isNewTask: true,
+      taskId: 'req_open_2',
+      kind: 'requirement',
+      parentTaskId: null,
+      activeTasks: [
+        { taskId: 'req_open_1', goal: '需求', kind: 'requirement', status: 'open', parentTaskId: null, updatedAt: 300 }
+      ]
+    }) === undefined,
+    'requirement kind should not trigger parentHint'
+  )
+
+  // 13.6 buildWorkerIdleText：有 parentTaskId 提示续派透传；无 parentTaskId 的 research/design 提示补建 requirement
+  const idleWithParent = buildWorkerIdleText(
+    { taskId: 't_r1', goal: '调研', stage: 'research', parentTaskId: 'req_123', targetFiles: [] },
+    'sess_1',
+    'end_turn',
+    undefined,
+    'ok'
+  )
+  assert(
+    idleWithParent.includes('续派下游阶段请继续传 parentTaskId=req_123'),
+    `idle text with parentTaskId should remind carrying parentTaskId, got: ${idleWithParent}`
+  )
+
+  const idleResearchNoParent = buildWorkerIdleText(
+    { taskId: 't_r2', goal: '调研', stage: 'research', parentTaskId: null, targetFiles: [] },
+    'sess_2',
+    'end_turn',
+    undefined,
+    'ok'
+  )
+  assert(
+    idleResearchNoParent.includes('mir_task(action="create", kind="requirement")'),
+    `idle research text without parentTaskId should remind creating requirement, got: ${idleResearchNoParent}`
+  )
+
   console.log('✓ assistant-tasks-selftest passed all assertions!')
 }
 

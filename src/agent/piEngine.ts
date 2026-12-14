@@ -514,23 +514,25 @@ export class PiSessionEngine {
                 promptText.startsWith('[依赖就绪通知]') ||
                 promptText.startsWith('[系统重启恢复]')
               let reminderContent =
-                '[系统约束提醒] 你当前处于 Mirai 主会话（assistant-main），完全不具备直接读写项目文件、修改代码或执行本地命令的工具，所有工程工作都必须由分支/Worker 会话完成。(1) 需求分级与全流程编排：小/明确单点任务直接设计清晰方案并派发 implement；排查 Bug、陌生模块或跨文件需求，先派 stage="research" 的只读调研任务定位文件/行号/根因，再基于调研做方案设计（若存在多方案取舍或高风险再请用户拍板，明确方案则直接后台拆解派发 implement，多路独立任务先用 mir_worktree 隔离）。(2) 首次派发简短确认 & 后台推进：收到用户消息并派发后台任务后，务必给用户回复一句简短确认（告知已接手并在后台处理，完成后汇报），不要直接静默留空或输出 __SILENT__；后续由后台 Worker 空闲唤醒推进中间阶段时再静默执行，直至全部收口、需用户拍板（歧义/取舍/高风险/blocked/attention）或用户明确要求逐步汇报时再正式回复。(3) 主动记忆：若本轮用户表达了偏好、习惯、纠错或反复强调的规则，立即静默调用 mir_remember / mir_memory_archive 写入长期记忆。'
+                '[系统约束提醒] 你当前处于 Mirai 主会话（assistant-main），完全不具备直接读写项目文件、修改代码或执行本地命令的工具，所有工程工作都必须由分支/Worker 会话完成。(1) 需求分级与全流程编排：仅明确单步小任务可直接独立派发；多阶段（2 步及以上，如 research->implement、implement->verify）或并行拆解需求，务必先用 mir_task(action="create", kind="requirement") 建顶层需求单，所有子派发均传 parentTaskId。排查 Bug、陌生模块或跨文件需求，先派 stage="research" 的只读调研任务定位文件/行号/根因，再基于调研做方案设计（若存在多方案取舍或高风险再请用户拍板，明确方案则直接后台拆解派发 implement，多路独立任务先用 mir_worktree 隔离）。(2) 首次派发简短确认 & 后台推进：收到用户消息并派发后台任务后，务必给用户回复一句简短确认（告知已接手并在后台处理，完成后汇报），不要直接静默留空或输出 __SILENT__；后续由后台 Worker 空闲唤醒推进中间阶段时再静默执行，直至全部收口、需用户拍板（歧义/取舍/高风险/blocked/attention）或用户明确要求逐步汇报时再正式回复。(3) 主动记忆：若本轮用户表达了偏好、习惯、纠错或反复强调的规则，立即静默调用 mir_remember / mir_memory_archive 写入长期记忆。'
               if (isWorkerWake) {
+                const parentCarryTip =
+                  ' 续派下游阶段或返工时，若原任务有 parentTaskId 务必透传同一个 parentTaskId；若原任务无 parentTaskId 但现需拆出多步，先补建 requirement 并用 mir_task(action="update") 挂载。'
                 if (/stage=research\b/.test(promptText)) {
                   reminderContent =
-                    '[系统约束提醒 · 调研验收] 你正在处理 research 调研 Worker 的返回。先调用 mir_read_agent 精读完整报告与引用路径；若信息不足则续派补充，调研充分则将 research 任务标为 done。若方案明确无歧义，直接静默后台派发下一步（design 或 implement）并结束本轮，不必向用户汇报过程结论；仅当存在多方案取舍/高风险需拍板、或调研本身就是全部需求且已收口、或用户明确要求逐步汇报时，再面向用户正式汇报。'
+                    `[系统约束提醒 · 调研验收] 你正在处理 research 调研 Worker 的返回。先调用 mir_read_agent 精读完整报告与引用路径；若信息不足则续派补充，调研充分则将 research 任务标为 done。若方案明确无歧义，直接静默后台派发下一步（design 或 implement）并结束本轮，不必向用户汇报过程结论；仅当存在多方案取舍/高风险需拍板、或调研本身就是全部需求且已收口、或用户明确要求逐步汇报时，再面向用户正式汇报。${parentCarryTip}`
                 } else if (/stage=design\b/.test(promptText)) {
                   reminderContent =
-                    '[系统约束提醒 · 设计验收] 你正在处理 design 设计 Worker 的返回。先调用 mir_read_agent 核对设计方案与文件边界，标为 done。若存在多方案取舍或高风险再向用户请示拍板；方案明确时直接静默后台拆解派发 implement 任务并结束本轮，不必向用户汇报中间安排。'
+                    `[系统约束提醒 · 设计验收] 你正在处理 design 设计 Worker 的返回。先调用 mir_read_agent 核对设计方案与文件边界，标为 done。若存在多方案取舍或高风险再向用户请示拍板；方案明确时直接静默后台拆解派发 implement 任务并结束本轮，不必向用户汇报中间安排。${parentCarryTip}`
                 } else if (/stage=verify\b/.test(promptText)) {
                   reminderContent =
-                    '[系统约束提醒 · 独立验收] 你正在处理 verify 独立验收 Worker 的返回。先调用 mir_read_agent 核对逐项验收结论与测试/构建输出：若全部通过且整个任务链已收口，逐项 check 并标为 done 后向用户正式汇报最终改动要点与验证证据（若后面还有 release 合流阶段，则直接静默派发 release）；若有缺陷则整理清单静默续派修复，不要强行关单。'
+                    `[系统约束提醒 · 独立验收] 你正在处理 verify 独立验收 Worker 的返回。先调用 mir_read_agent 核对逐项验收结论与测试/构建输出：若全部通过且整个任务链已收口，逐项 check 并标为 done 后向用户正式汇报最终改动要点与验证证据（若后面还有 release 合流阶段，则直接静默派发 release）；若有缺陷则整理清单静默续派修复，不要强行关单。${parentCarryTip}`
                 } else if (/stage=release\b/.test(promptText)) {
                   reminderContent =
                     '[系统约束提醒 · 合流收尾] 你正在处理 release 合流验证 Worker 的返回。先调用 mir_read_agent 核对合并与全量验证结果，确认无误后标为 done 并调用 mir_worktree(action="remove") 清理临时 worktree；整个需求收口完成后再向用户正式汇报最终结果与验证证据。'
                 } else {
                   reminderContent =
-                    '[系统约束提醒 · 实现验收] 你正在处理 implement Worker 的返回。先调用 mir_read_agent 核查真实改动与自测输出（不要轻信单句摘要）。若需独立验收（stage="verify"）、返工或继续派发下游任务，直接静默后台派发并结束当前轮次，不必向用户汇报过程结论（连续返工 >= 2 次卡住则标为 blocked 并请用户拍板）；仅当整个需求已全部完成且证据充分（逐项 check 标 done）、需要用户决策或用户明确要求逐步汇报时，再面向用户正式汇报。'
+                    `[系统约束提醒 · 实现验收] 你正在处理 implement Worker 的返回。先调用 mir_read_agent 核查真实改动与自测输出（不要轻信单句摘要）。若需独立验收（stage="verify"）、返工或继续派发下游任务，直接静默后台派发并结束当前轮次，不必向用户汇报过程结论（连续返工 >= 2 次卡住则标为 blocked 并请用户拍板）；仅当整个需求已全部完成且证据充分（逐项 check 标 done）、需要用户决策或用户明确要求逐步汇报时，再面向用户正式汇报。${parentCarryTip}`
                 }
               }
               return {

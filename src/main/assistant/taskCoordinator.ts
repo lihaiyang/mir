@@ -730,7 +730,7 @@ async function onAcpEvent(event: AcpEvent): Promise<void> {
   }
 }
 
-function buildWorkerIdleText(
+export function buildWorkerIdleText(
   task: Pick<AssistantTaskView, 'taskId' | 'goal' | 'acceptance' | 'stage' | 'parentTaskId' | 'targetFiles'>,
   sessionId: string,
   stopReason: string | undefined,
@@ -775,6 +775,13 @@ function buildWorkerIdleText(
   } else {
     lines.push(
       '- 【实现阶段（implement）收口引导】：对照 acceptance 与 targetFiles 核查 Worker 真实产出与自测证据。若改动涉及多文件/核心逻辑/未充分自测，建议直接静默新派一个只读独立验收任务（stage="verify"）做交叉审查与回归测试；若有遗漏或失败，直接静默续派当前 Worker 返工（连续返工 >= 2 次仍卡住时标为 blocked 并向用户呈报拍板）；若属明确小改动且自测证据充分且整个需求已收口，逐项 check 后标为 done 再面向用户正式汇报最终结果与验证证据（若还有并行/下游任务未完成则保持静默推进）。'
+    )
+  }
+  if (task.parentTaskId) {
+    lines.push(`- 【父子任务归口】：续派下游阶段请继续传 parentTaskId=${task.parentTaskId}，保持任务树归口。`)
+  } else if (stage === 'research' || stage === 'design') {
+    lines.push(
+      `- 【父子任务归口】：当前 ${stage} 任务尚未挂载 parentTaskId；若后续需要拆解下游实现/验收阶段，请先用 mir_task(action="create", kind="requirement") 补建顶层需求单，再用 mir_task(action="update", taskId="${task.taskId}", parentTaskId=...) 归口后继续派发。`
     )
   }
   lines.push(
@@ -946,11 +953,51 @@ export interface DispatchTaskParams {
   queueToken?: string
 }
 
+export interface DispatchParentHintInput {
+  isNewTask: boolean
+  taskId: string
+  kind?: AssistantTaskKind
+  parentTaskId?: string | null
+  activeTasks: ReadonlyArray<Pick<AssistantTask, 'taskId' | 'goal' | 'kind' | 'status' | 'parentTaskId' | 'updatedAt'>>
+}
+
+export function buildDispatchParentHint(input: DispatchParentHintInput): string | undefined {
+  if (!input.isNewTask) return undefined
+  if (input.parentTaskId?.trim()) return undefined
+  if (input.kind === 'requirement') return undefined
+
+  const activeReqs = input.activeTasks
+    .filter((t) => !isTerminalStatus(t.status) && t.kind === 'requirement' && t.taskId !== input.taskId)
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+
+  const orphanPeers = input.activeTasks.filter(
+    (t) => !isTerminalStatus(t.status) && t.kind !== 'requirement' && !t.parentTaskId
+  )
+  const hasCurrentInOrphans = orphanPeers.some((t) => t.taskId === input.taskId)
+  const orphanCount = hasCurrentInOrphans ? orphanPeers.length : orphanPeers.length + 1
+
+  const hints: string[] = []
+  if (activeReqs.length > 0) {
+    const reqSummary = activeReqs
+      .slice(0, 2)
+      .map((r) => `${r.taskId}（${r.goal.slice(0, 36)}${r.goal.length > 36 ? '…' : ''}）`)
+      .join('、')
+    hints.push(`当前存在未终态顶层需求单：${reqSummary}`)
+  }
+  if (orphanCount >= 2) {
+    hints.push(`当前热存共有 ${orphanCount} 个未终态且无 parentTaskId 的平级活跃任务`)
+  }
+  if (hints.length === 0) return undefined
+
+  return `【父子归口提示】${hints.join('；')}。若本次任务属于某个多阶段需求或并行拆解的一环，请调用 mir_task(action="update", taskId="${input.taskId}", parentTaskId="<requirementTaskId>") 归口（若尚未建需求单可先 mir_task(action="create", kind="requirement")；确属独立单点小任务可忽略）。`
+}
+
 export async function dispatchAssistantTask(params: DispatchTaskParams): Promise<{
   ok: boolean
   dispatched?: boolean
   code?: string
   message: string
+  parentHint?: string
   task?: AssistantTaskView
   sessionId?: string
   requestId?: string
@@ -964,6 +1011,7 @@ export async function dispatchAssistantTask(params: DispatchTaskParams): Promise
   }
 
   // 1. 获取或新建任务
+  const isNewTask = !params.taskId?.trim()
   let taskId = params.taskId?.trim() || ''
   if (!taskId) {
     const goal = params.goal?.trim() || promptText.slice(0, 140)
@@ -1121,13 +1169,22 @@ export async function dispatchAssistantTask(params: DispatchTaskParams): Promise
   })
 
   // 5. 普通派发保持静默，不再弹出桌面 Toast 或广播远程通道（仅异常/告警才提醒用户）
+  const parentHint = buildDispatchParentHint({
+    isNewTask,
+    taskId,
+    kind: updated.kind,
+    parentTaskId: updated.parentTaskId,
+    activeTasks: s.allTasks()
+  })
+  const baseMessage = `已异步派发任务 ${taskId}（stage=${updated.stage ?? 'implement'}）至 ${targetAgentId}（会话 ${targetSessionId}）。若本轮是收到用户新消息后的首次派发，请简短回复用户已开始后台处理后再结束轮次；若本轮是后台 Worker 唤醒后的中间阶段续派且无需用户决策，请保持静默直接结束当前轮次等待系统唤醒。`
   return {
     ok: true,
     dispatched: true,
     task: s.toView(updated),
     sessionId: targetSessionId,
     requestId,
-    message: `已异步派发任务 ${taskId}（stage=${updated.stage ?? 'implement'}）至 ${targetAgentId}（会话 ${targetSessionId}）。若本轮是收到用户新消息后的首次派发，请简短回复用户已开始后台处理后再结束轮次；若本轮是后台 Worker 唤醒后的中间阶段续派且无需用户决策，请保持静默直接结束当前轮次等待系统唤醒。`
+    ...(parentHint ? { parentHint } : {}),
+    message: parentHint ? `${baseMessage}\n${parentHint}` : baseMessage
   }
 }
 
