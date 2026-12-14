@@ -11,6 +11,8 @@ import type {
   RemoteConfig,
   RemoteEvent,
   RemoteStateSnapshot,
+  TelegramBotConfigInput,
+  TelegramBotStatusView,
   WebTunnelStatusView,
   WechatClawCredsInput,
   WechatClawStatusView
@@ -26,9 +28,11 @@ import {
   initRemoteGateway,
   installCloudflaredBin,
   logoutQqBot,
+  logoutTelegramBot,
   logoutWechatClaw,
   rotateWebTunnelToken,
   saveFeishuBotConfig,
+  saveTelegramBotConfig,
   saveWechatClawConfig,
   setRemoteConfig,
   setRemoteEventSink,
@@ -36,10 +40,13 @@ import {
   startFeishuBot,
   startFeishuOAuthQr,
   startQqBotLogin,
+  startTelegramBot,
+  startTelegramQrPairing,
   startWebTunnel,
   startWechatClaw,
   startWechatClawQrLogin,
   stopFeishuBot,
+  stopTelegramBot,
   stopWebTunnel,
   stopWechatClaw,
   switchRemoteSession
@@ -90,6 +97,17 @@ export function registerRemoteIpc(): void {
   ipcMain.handle('remote:wechat-start', (): Promise<WechatClawStatusView> => startWechatClaw())
   ipcMain.handle('remote:wechat-stop', (): WechatClawStatusView => stopWechatClaw())
   ipcMain.handle('remote:wechat-logout', (): Promise<WechatClawStatusView> => logoutWechatClaw())
+  ipcMain.handle(
+    'remote:telegram-save',
+    (_e, input: TelegramBotConfigInput): Promise<TelegramBotStatusView> => saveTelegramBotConfig(input)
+  )
+  ipcMain.handle(
+    'remote:telegram-qr-pair',
+    (_e, token?: string): Promise<TelegramBotStatusView> => startTelegramQrPairing(token)
+  )
+  ipcMain.handle('remote:telegram-start', (): Promise<TelegramBotStatusView> => startTelegramBot())
+  ipcMain.handle('remote:telegram-stop', (): TelegramBotStatusView => stopTelegramBot())
+  ipcMain.handle('remote:telegram-logout', (): Promise<TelegramBotStatusView> => logoutTelegramBot())
   ipcMain.handle('remote:ensure-session', (): Promise<string> => ensureRemoteSession())
   ipcMain.handle('remote:new-session', (): Promise<string> => createNewRemoteSession())
   ipcMain.handle('remote:switch-session', (_e, sessionId: string): Promise<string> =>

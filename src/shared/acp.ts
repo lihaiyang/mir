@@ -311,13 +311,13 @@ export interface AcpSubmitInputResult {
 
 export type AcpPromptSource = 'user' | 'assistant-wake' | 'worker-dispatch' | 'remote' | 'system'
 
-export type AcpInputChannel = 'desktop' | 'qq' | 'feishu' | 'wechat' | 'web' | 'system'
+export type AcpInputChannel = 'desktop' | 'qq' | 'feishu' | 'wechat' | 'telegram' | 'web' | 'system'
 
 export interface AcpPromptMeta {
   source?: AcpPromptSource
   /** 输入来源渠道（桌面 / QQ / 飞书 / 微信 / Web / 系统） */
   channel?: AcpInputChannel
-  /** 渠道展示标签（如 'QQ' / '飞书' / '微信' / 'Web'） */
+  /** 渠道展示标签（如 'QQ' / '飞书' / '微信' / 'Telegram' / 'Web'） */
   channelLabel?: string
   /** 展示给用户的原始输入文本（若发往模型的文本注入了信道提示等元信息，排队展示与回放优先使用该字段） */
   displayText?: string

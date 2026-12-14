@@ -23,6 +23,8 @@ import {
   type RemoteConfig,
   type RemoteEvent,
   type RemoteStateSnapshot,
+  type TelegramBotConfigInput,
+  type TelegramBotStatusView,
   type WebTunnelStatusView,
   type WechatClawCredsInput,
   type WechatClawStatusView
@@ -55,22 +57,24 @@ import {
   type TurnActivity
 } from './turnFilter'
 import { WebConsoleService } from './webConsole'
+import { TelegramBotService, type TelegramBotCreds, type TelegramInboundMessage } from './telegramBot'
 import { WechatClawService, type WechatClawCreds, type WechatInboundMessage } from './wechatClaw'
 
 const STORE_CONFIG_KEY = 'remote.config'
 const STORE_QQ_CREDS_KEY = 'remote.qqCreds'
 const STORE_FEISHU_CREDS_KEY = 'remote.feishuCreds'
 const STORE_WECHAT_CREDS_KEY = 'remote.wechatCreds'
+const STORE_TELEGRAM_CREDS_KEY = 'remote.telegramCreds'
 const STORE_BINDING_KEY = 'remote.binding'
 const STORE_WEB_TOKEN_KEY = 'remote.webToken'
 
 type RemoteEventSink = (event: RemoteEvent) => void
 
-type RemoteChannelTag = 'QQ' | '飞书' | '微信' | 'Web'
+type RemoteChannelTag = 'QQ' | '飞书' | '微信' | 'Telegram' | 'Web'
 
 interface RemoteChannelAdapter {
   tag: RemoteChannelTag
-  channel: Extract<AcpInputChannel, 'qq' | 'feishu' | 'wechat' | 'web'>
+  channel: Extract<AcpInputChannel, 'qq' | 'feishu' | 'wechat' | 'telegram' | 'web'>
   reply: (text: string) => Promise<void>
   beginTyping?: () => void
   stopTyping?: () => void
@@ -285,6 +289,21 @@ const wechatClaw = new WechatClawService({
   }
 })
 
+const telegramBot = new TelegramBotService({
+  loadCreds: () => (getStore().get(STORE_TELEGRAM_CREDS_KEY) as TelegramBotCreds | undefined) ?? null,
+  saveCreds: (creds) => {
+    if (creds) getStore().set(STORE_TELEGRAM_CREDS_KEY, creds)
+    else getStore().delete(STORE_TELEGRAM_CREDS_KEY)
+  },
+  isGlobalOwnerOnly: () => loadConfig().ownerOnly,
+  onStatusChange: (status) => {
+    emitRemoteEvent({ type: 'telegram-status', status })
+  },
+  onInboundMessage: async (msg) => {
+    await handleTelegramInbound(msg)
+  }
+})
+
 const webConsole = new WebConsoleService({
   loadToken: () => String(getStore().get(STORE_WEB_TOKEN_KEY) || ''),
   saveToken: (token) => {
@@ -438,6 +457,7 @@ function channelTagToLogChannel(channel: RemoteChannelTag): RemoteLogChannel {
   if (channel === 'QQ') return 'qq'
   if (channel === '飞书') return 'feishu'
   if (channel === '微信') return 'wechat'
+  if (channel === 'Telegram') return 'telegram'
   return 'web'
 }
 
@@ -460,6 +480,7 @@ function broadcastToAllChannels(text: string): void {
   void qqBot.sendText(clean).catch((err) => logRemoteSendWarn('QQ', err))
   void feishuBot.sendText(clean).catch((err) => logRemoteSendWarn('飞书', err))
   void wechatClaw.sendText(clean).catch((err) => logRemoteSendWarn('微信', err))
+  void telegramBot.sendText(clean).catch((err) => logRemoteSendWarn('Telegram', err))
   webConsole.broadcast({ type: 'notice', text: clean })
 }
 
@@ -542,6 +563,7 @@ async function handleRemoteInbound(rawText: string, channel: RemoteChannelAdapte
     if (qqBot.statusView().ready) channels.push('QQ')
     if (feishuBot.statusView().ready) channels.push('飞书')
     if (wechatClaw.statusView().ready) channels.push('微信Claw')
+    if (telegramBot.statusView().ready) channels.push('Telegram')
     if (webConsole.statusView().running) channels.push('Web')
     await channel.reply(
       [
@@ -684,6 +706,17 @@ async function handleWechatInbound(msg: WechatInboundMessage): Promise<void> {
   })
 }
 
+async function handleTelegramInbound(msg: TelegramInboundMessage): Promise<void> {
+  await handleRemoteInbound(msg.text, {
+    tag: 'Telegram',
+    channel: 'telegram',
+    reply: (text) => telegramBot.sendText(text, msg.peer),
+    beginTyping: () => {
+      void telegramBot.sendTyping(msg.peer.chatId)
+    }
+  })
+}
+
 async function handleWebInbound(text: string): Promise<void> {
   await handleRemoteInbound(text, {
     tag: 'Web',
@@ -786,6 +819,7 @@ function onAcpEvent(event: AcpEvent): void {
       void qqBot.sendText(errText).catch((err) => logRemoteSendWarn('QQ', err))
       void feishuBot.sendText(errText).catch((err) => logRemoteSendWarn('飞书', err))
       void wechatClaw.sendText(errText).catch((err) => logRemoteSendWarn('微信', err))
+      void telegramBot.sendText(errText).catch((err) => logRemoteSendWarn('Telegram', err))
     } else {
       const cleanedReply = stripExplicitSilentMarkerLines(reply)
       if (!cleanedReply.trim()) {
@@ -798,6 +832,7 @@ function onAcpEvent(event: AcpEvent): void {
       void qqBot.sendText(imReply).catch((err) => logRemoteSendWarn('QQ', err))
       void feishuBot.sendText(imReply).catch((err) => logRemoteSendWarn('飞书', err))
       void wechatClaw.sendText(imReply).catch((err) => logRemoteSendWarn('微信', err))
+      void telegramBot.sendText(imReply).catch((err) => logRemoteSendWarn('Telegram', err))
     }
     return
   }
@@ -808,6 +843,7 @@ function onAcpEvent(event: AcpEvent): void {
     void qqBot.sendText(promptText).catch((err) => logRemoteSendWarn('QQ', err))
     void feishuBot.sendText(promptText).catch((err) => logRemoteSendWarn('飞书', err))
     void wechatClaw.sendText(promptText).catch((err) => logRemoteSendWarn('微信', err))
+    void telegramBot.sendText(promptText).catch((err) => logRemoteSendWarn('Telegram', err))
     return
   }
 
@@ -832,6 +868,7 @@ export function initRemoteGateway(): void {
       void qqBot.autoStart()
       void feishuBot.autoStart()
       void wechatClaw.autoStart()
+      void telegramBot.autoStart()
     }, 1500).unref?.()
   }
 }
@@ -843,6 +880,7 @@ export function shutdownRemoteGateway(): void {
   qqBot.shutdown()
   feishuBot.shutdown()
   wechatClaw.shutdown()
+  telegramBot.shutdown()
 }
 
 export function getRemoteState(): RemoteStateSnapshot {
@@ -851,6 +889,7 @@ export function getRemoteState(): RemoteStateSnapshot {
     qq: qqBot.statusView(),
     feishu: feishuBot.statusView(),
     wechat: wechatClaw.statusView(),
+    telegram: telegramBot.statusView(),
     web: webConsole.statusView()
   }
 }
@@ -916,6 +955,26 @@ export function stopWechatClaw(): WechatClawStatusView {
 
 export function logoutWechatClaw(): Promise<WechatClawStatusView> {
   return wechatClaw.logout()
+}
+
+export function saveTelegramBotConfig(input: TelegramBotConfigInput): Promise<TelegramBotStatusView> {
+  return telegramBot.saveConfig(input)
+}
+
+export function startTelegramQrPairing(token?: string): Promise<TelegramBotStatusView> {
+  return telegramBot.startQrPairing(token)
+}
+
+export function startTelegramBot(): Promise<TelegramBotStatusView> {
+  return telegramBot.start()
+}
+
+export function stopTelegramBot(): TelegramBotStatusView {
+  return telegramBot.stop()
+}
+
+export function logoutTelegramBot(): Promise<TelegramBotStatusView> {
+  return telegramBot.logout()
 }
 
 export function ensureRemoteSession(): Promise<string> {

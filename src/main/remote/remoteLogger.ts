@@ -13,7 +13,7 @@ const LOG_FILE_NAME = 'remote-gateway.log'
 const MAX_LOG_BYTES = 1024 * 1024 // 1 MB
 const KEEP_TAIL_BYTES = 256 * 1024 // 轮转时保留末尾 256 KB
 
-export type RemoteLogChannel = 'qq' | 'feishu' | 'wechat' | 'web' | 'gateway'
+export type RemoteLogChannel = 'qq' | 'feishu' | 'wechat' | 'telegram' | 'web' | 'gateway'
 export type RemoteLogMode = 'passive' | 'proactive' | 'wakeup' | 'inbound' | 'system'
 
 export interface RemoteLogEntry {

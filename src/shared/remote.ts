@@ -121,6 +121,44 @@ export interface WechatClawStatusView {
   qrUrl: string
 }
 
+export type TelegramPhase =
+  | 'idle'
+  | 'qr_loading'
+  | 'qr_waiting'
+  | 'connecting'
+  | 'connected'
+  | 'reconnecting'
+  | 'error'
+
+export interface TelegramBotConfigInput {
+  enabled?: boolean
+  token?: string
+  allowFrom?: string[]
+  ownerOnly?: boolean
+}
+
+export interface TelegramBotStatusView {
+  enabled: boolean
+  configured: boolean
+  loggedIn: boolean
+  ready: boolean
+  phase: TelegramPhase
+  botUsername: string
+  botName: string
+  boundChatId: string
+  boundUserId: string
+  boundUsername: string
+  allowFrom: string[]
+  ownerOnly: boolean
+  qrDataUrl: string
+  deepLink: string
+  pairingExpiresAt: number
+  startedAt: string
+  lastError: string
+  lastMessageAt: number
+  message: string
+}
+
 export type RemoteSessionStartPolicy = 'latest' | 'new'
 
 export interface RemoteConfig {
@@ -155,6 +193,7 @@ export interface RemoteStateSnapshot {
   qq: QqBotStatusView
   feishu: FeishuBotStatusView
   wechat: WechatClawStatusView
+  telegram: TelegramBotStatusView
   web: WebTunnelStatusView
 }
 
@@ -182,5 +221,6 @@ export type RemoteEvent =
   | { type: 'feishu-status'; status: FeishuBotStatusView }
   | { type: 'feishu-oauth-result'; result: FeishuOAuthResult }
   | { type: 'wechat-status'; status: WechatClawStatusView }
+  | { type: 'telegram-status'; status: TelegramBotStatusView }
   | { type: 'web-status'; status: WebTunnelStatusView }
   | { type: 'config-updated'; config: RemoteConfig }

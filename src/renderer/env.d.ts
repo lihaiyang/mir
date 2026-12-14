@@ -304,6 +304,11 @@ interface ElectronAPI {
   remoteWechatStart: () => Promise<import('@shared/remote').WechatClawStatusView>
   remoteWechatStop: () => Promise<import('@shared/remote').WechatClawStatusView>
   remoteWechatLogout: () => Promise<import('@shared/remote').WechatClawStatusView>
+  remoteTelegramSave: (input: import('@shared/remote').TelegramBotConfigInput) => Promise<import('@shared/remote').TelegramBotStatusView>
+  remoteTelegramQrPair: (token?: string) => Promise<import('@shared/remote').TelegramBotStatusView>
+  remoteTelegramStart: () => Promise<import('@shared/remote').TelegramBotStatusView>
+  remoteTelegramStop: () => Promise<import('@shared/remote').TelegramBotStatusView>
+  remoteTelegramLogout: () => Promise<import('@shared/remote').TelegramBotStatusView>
   remoteEnsureSession: () => Promise<string>
   remoteNewSession: () => Promise<string>
   remoteSwitchSession: (sessionId: string) => Promise<string>

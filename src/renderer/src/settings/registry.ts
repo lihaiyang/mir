@@ -1372,6 +1372,16 @@ export const SETTINGS_REGISTRY: SettingRegistryItem[] = [
     keywords: ['wechat', 'weixin', 'claw', 'ilink', 'bot', 'token', 'wx', '微信', '扫码', '机器人']
   },
   {
+    id: 'connect.remote.telegram',
+    route: 'connect.remote',
+    groupKey: 'settingsV2.groups.connect',
+    routeTitleKey: 'settingsV2.nav.remote',
+    titleKey: 'remote.telegramTitle',
+    descKey: 'remote.telegramDesc',
+    control: 'link',
+    keywords: ['telegram', 'tg', 'bot', 'botfather', 'token', 'qrcode', 'deeplink', '电报', '纸飞机', '扫码', '机器人']
+  },
+  {
     id: 'connect.remote.policy',
     route: 'connect.remote',
     groupKey: 'settingsV2.groups.connect',
