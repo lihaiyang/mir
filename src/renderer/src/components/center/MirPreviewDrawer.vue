@@ -1,7 +1,7 @@
 <template>
   <Transition name="mir-preview-curtain">
     <section
-      v-if="previewStore.open && item"
+      v-if="previewStore.open"
       ref="sheetEl"
       class="mir-preview-sheet"
       :style="sheetStyle"
@@ -10,180 +10,230 @@
     >
       <!-- 顶部轻量工具栏：历史前后切换 + 当前预览项下拉 + 视图模式 + 一键升舱 + 关闭 -->
       <header class="mir-preview-bar">
-        <div class="mir-preview-bar-left">
-          <div class="mir-preview-nav">
-            <button
-              type="button"
-              class="mir-preview-icon-btn"
-              :disabled="!previewStore.canGoPrev"
-              :title="t('mirPreview.prev', '上一个预览')"
-              :aria-label="t('mirPreview.prev', '上一个预览')"
-              @click="previewStore.goPrev()"
-            >
-              <Icon name="chevron-left" :size="13" />
-            </button>
-            <button
-              type="button"
-              class="mir-preview-icon-btn"
-              :disabled="!previewStore.canGoNext"
-              :title="t('mirPreview.next', '下一个预览')"
-              :aria-label="t('mirPreview.next', '下一个预览')"
-              @click="previewStore.goNext()"
-            >
-              <Icon name="chevron-right" :size="13" />
-            </button>
-          </div>
+        <template v-if="item">
+          <div class="mir-preview-bar-left">
+            <div class="mir-preview-nav">
+              <button
+                type="button"
+                class="mir-preview-icon-btn"
+                :disabled="!previewStore.canGoPrev"
+                :title="t('mirPreview.prev', '上一个预览')"
+                :aria-label="t('mirPreview.prev', '上一个预览')"
+                @click="previewStore.goPrev()"
+              >
+                <Icon name="chevron-left" :size="13" />
+              </button>
+              <button
+                type="button"
+                class="mir-preview-icon-btn"
+                :disabled="!previewStore.canGoNext"
+                :title="t('mirPreview.next', '下一个预览')"
+                :aria-label="t('mirPreview.next', '下一个预览')"
+                @click="previewStore.goNext()"
+              >
+                <Icon name="chevron-right" :size="13" />
+              </button>
+            </div>
 
-          <!-- 当前项下拉选择器（替代传统厚重标签栏） -->
-          <div class="mir-preview-picker-wrap">
-            <button
-              type="button"
-              class="mir-preview-picker"
-              :class="{ 'is-open': pickerOpen }"
-              :title="itemTooltip"
-              @click="pickerOpen = !pickerOpen"
-            >
-              <Icon :name="itemIcon" :size="13" class="mir-preview-picker-icon" />
-              <span class="mir-preview-picker-title">{{ item.title }}</span>
-              <span v-if="itemBadge" class="mir-preview-badge">{{ itemBadge }}</span>
-              <span v-if="previewStore.items.length > 1" class="mir-preview-count">
-                {{ previewStore.activeIndex + 1 }}/{{ previewStore.items.length }}
-              </span>
-              <Icon name="chevron-down" :size="11" class="mir-preview-picker-caret" />
-            </button>
+            <!-- 当前项下拉选择器（替代传统厚重标签栏） -->
+            <div class="mir-preview-picker-wrap">
+              <button
+                type="button"
+                class="mir-preview-picker"
+                :class="{ 'is-open': pickerOpen }"
+                :title="itemTooltip"
+                @click="pickerOpen = !pickerOpen"
+              >
+                <Icon :name="itemIcon" :size="13" class="mir-preview-picker-icon" />
+                <span class="mir-preview-picker-title">{{ item.title }}</span>
+                <span v-if="itemBadge" class="mir-preview-badge">{{ itemBadge }}</span>
+                <span v-if="previewStore.items.length > 1" class="mir-preview-count">
+                  {{ previewStore.activeIndex + 1 }}/{{ previewStore.items.length }}
+                </span>
+                <Icon name="chevron-down" :size="11" class="mir-preview-picker-caret" />
+              </button>
 
-            <div v-if="pickerOpen" class="mir-preview-dropdown" role="menu">
-              <div class="mir-preview-dropdown-head">
-                <span>{{ t('mirPreview.recentItems', '本轮预览列表') }} ({{ previewStore.items.length }})</span>
-                <button
-                  type="button"
-                  class="mir-preview-clear-btn"
-                  @click="onClearAll"
-                >
-                  {{ t('mirPreview.clearAll', '清空') }}
-                </button>
-              </div>
-              <div class="mir-preview-dropdown-list">
-                <div
-                  v-for="(entry, idx) in previewStore.items"
-                  :key="entry.id"
-                  role="menuitem"
-                  tabindex="0"
-                  class="mir-preview-dropdown-item"
-                  :class="{ active: idx === previewStore.activeIndex }"
-                  @click="pickItem(idx)"
-                  @keydown.enter="pickItem(idx)"
-                >
-                  <Icon :name="entry.kind === 'web' ? 'globe' : 'file-text'" :size="12" />
-                  <span class="mir-preview-dropdown-title" :title="entry.filePath || entry.url">
-                    {{ entry.title }}
-                  </span>
+              <div v-if="pickerOpen" class="mir-preview-dropdown" role="menu">
+                <div class="mir-preview-dropdown-head">
+                  <span>{{ t('mirPreview.recentItems', '本轮预览列表') }} ({{ previewStore.items.length }})</span>
                   <button
                     type="button"
-                    class="mir-preview-dropdown-remove"
-                    :title="t('mirPreview.removeItem', '从列表移除')"
-                    @click.stop="previewStore.removeItem(entry.id)"
+                    class="mir-preview-clear-btn"
+                    @click="onClearAll"
                   >
-                    <Icon name="x" :size="11" />
+                    {{ t('mirPreview.clearAll', '清空') }}
                   </button>
+                </div>
+                <div class="mir-preview-dropdown-list">
+                  <div
+                    v-for="(entry, idx) in previewStore.items"
+                    :key="entry.id"
+                    role="menuitem"
+                    tabindex="0"
+                    class="mir-preview-dropdown-item"
+                    :class="{ active: idx === previewStore.activeIndex }"
+                    @click="pickItem(idx)"
+                    @keydown.enter="pickItem(idx)"
+                  >
+                    <Icon :name="entry.kind === 'web' ? 'globe' : 'file-text'" :size="12" />
+                    <span class="mir-preview-dropdown-title" :title="entry.filePath || entry.url">
+                      {{ entry.title }}
+                    </span>
+                    <button
+                      type="button"
+                      class="mir-preview-dropdown-remove"
+                      :title="t('mirPreview.removeItem', '从列表移除')"
+                      @click.stop="previewStore.removeItem(entry.id)"
+                    >
+                      <Icon name="x" :size="11" />
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>
+
+            <!-- 源码/预览模式切换（HTML / SVG / Markdown 支持一键切换） -->
+            <div v-if="supportsModeToggle" class="mir-preview-seg" role="group">
+              <button
+                type="button"
+                class="mir-preview-seg-btn"
+                :class="{ active: viewMode === 'preview' }"
+                @click="viewMode = 'preview'"
+              >
+                {{ t('docPreview.preview', '预览') }}
+              </button>
+              <button
+                type="button"
+                class="mir-preview-seg-btn"
+                :class="{ active: viewMode === 'source' }"
+                @click="viewMode = 'source'"
+              >
+                {{ t('docPreview.source', '源码') }}
+              </button>
+            </div>
           </div>
 
-          <!-- 源码/预览模式切换（HTML / SVG / Markdown 支持一键切换） -->
-          <div v-if="supportsModeToggle" class="mir-preview-seg" role="group">
+          <div class="mir-preview-bar-right">
             <button
               type="button"
-              class="mir-preview-seg-btn"
-              :class="{ active: viewMode === 'preview' }"
-              @click="viewMode = 'preview'"
+              class="mir-preview-icon-btn"
+              :title="t('mirPreview.reload', '刷新')"
+              :aria-label="t('mirPreview.reload', '刷新')"
+              @click="reloadCurrent"
             >
-              {{ t('docPreview.preview', '预览') }}
+              <Icon name="refresh" :size="13" />
             </button>
+
+            <button
+              v-if="item.kind === 'file' && item.filePath"
+              type="button"
+              class="mir-preview-icon-btn"
+              :title="t('docPreview.revealInFinder', '在访达中显示')"
+              :aria-label="t('docPreview.revealInFinder', '在访达中显示')"
+              @click="onRevealInFinder"
+            >
+              <Icon name="folder-open" :size="13" />
+            </button>
+
+            <!-- 升舱按钮：文件回所属项目编辑器 / 网页去完整内置浏览器 -->
+            <button
+              v-if="item.kind === 'file' && item.filePath && matchedProject"
+              type="button"
+              class="mir-preview-upgrade-btn"
+              :title="t('mirPreview.openInProjectTitle', { name: matchedProject.name })"
+              @click="openInProject"
+            >
+              <Icon name="external-link" :size="12" />
+              <span>{{ t('mirPreview.openInProject', { name: matchedProject.name }) }}</span>
+            </button>
+
+            <button
+              v-else-if="item.kind === 'file' && item.filePath"
+              type="button"
+              class="mir-preview-upgrade-btn"
+              :title="t('docPreview.openExternal', '用系统默认应用打开')"
+              @click="openExternalFile"
+            >
+              <Icon name="external-link" :size="12" />
+              <span>{{ t('mirPreview.openExternalShort', '系统打开') }}</span>
+            </button>
+
+            <button
+              v-else-if="item.kind === 'web' && item.url"
+              type="button"
+              class="mir-preview-upgrade-btn"
+              :title="t('mirPreview.openInBrowserTitle', '在内置浏览器中打开以获得完整多标签/书签体验')"
+              @click="openInBuiltInBrowser"
+            >
+              <Icon name="external-link" :size="12" />
+              <span>{{ t('mirPreview.openInBrowser', '在浏览器中打开') }}</span>
+            </button>
+
             <button
               type="button"
-              class="mir-preview-seg-btn"
-              :class="{ active: viewMode === 'source' }"
-              @click="viewMode = 'source'"
+              class="mir-preview-icon-btn mir-preview-close-btn"
+              :title="t('mirPreview.close', '收起预览 (Esc)')"
+              :aria-label="t('mirPreview.close', '收起预览 (Esc)')"
+              @click="previewStore.close()"
             >
-              {{ t('docPreview.source', '源码') }}
+              <Icon name="x" :size="14" />
             </button>
           </div>
-        </div>
+        </template>
 
-        <div class="mir-preview-bar-right">
-          <button
-            type="button"
-            class="mir-preview-icon-btn"
-            :title="t('mirPreview.reload', '刷新')"
-            :aria-label="t('mirPreview.reload', '刷新')"
-            @click="reloadCurrent"
-          >
-            <Icon name="refresh" :size="13" />
-          </button>
-
-          <button
-            v-if="item.kind === 'file' && item.filePath"
-            type="button"
-            class="mir-preview-icon-btn"
-            :title="t('docPreview.revealInFinder', '在访达中显示')"
-            :aria-label="t('docPreview.revealInFinder', '在访达中显示')"
-            @click="onRevealInFinder"
-          >
-            <Icon name="folder-open" :size="13" />
-          </button>
-
-          <!-- 升舱按钮：文件回所属项目编辑器 / 网页去完整内置浏览器 -->
-          <button
-            v-if="item.kind === 'file' && item.filePath && matchedProject"
-            type="button"
-            class="mir-preview-upgrade-btn"
-            :title="t('mirPreview.openInProjectTitle', { name: matchedProject.name })"
-            @click="openInProject"
-          >
-            <Icon name="external-link" :size="12" />
-            <span>{{ t('mirPreview.openInProject', { name: matchedProject.name }) }}</span>
-          </button>
-
-          <button
-            v-else-if="item.kind === 'file' && item.filePath"
-            type="button"
-            class="mir-preview-upgrade-btn"
-            :title="t('docPreview.openExternal', '用系统默认应用打开')"
-            @click="openExternalFile"
-          >
-            <Icon name="external-link" :size="12" />
-            <span>{{ t('mirPreview.openExternalShort', '系统打开') }}</span>
-          </button>
-
-          <button
-            v-else-if="item.kind === 'web' && item.url"
-            type="button"
-            class="mir-preview-upgrade-btn"
-            :title="t('mirPreview.openInBrowserTitle', '在内置浏览器中打开以获得完整多标签/书签体验')"
-            @click="openInBuiltInBrowser"
-          >
-            <Icon name="external-link" :size="12" />
-            <span>{{ t('mirPreview.openInBrowser', '在浏览器中打开') }}</span>
-          </button>
-
-          <button
-            type="button"
-            class="mir-preview-icon-btn mir-preview-close-btn"
-            :title="t('mirPreview.close', '收起预览 (Esc)')"
-            :aria-label="t('mirPreview.close', '收起预览 (Esc)')"
-            @click="previewStore.close()"
-          >
-            <Icon name="x" :size="14" />
-          </button>
-        </div>
+        <template v-else>
+          <div class="mir-preview-bar-left">
+            <span class="mir-preview-empty-header">
+              <Icon name="layout" :size="13" class="mir-preview-picker-icon" />
+              <span>{{ t('mirPreview.toolbarBtn', '预览') }}</span>
+            </span>
+          </div>
+          <div class="mir-preview-bar-right">
+            <button
+              type="button"
+              class="mir-preview-icon-btn mir-preview-close-btn"
+              :title="t('mirPreview.close', '收起预览 (Esc)')"
+              :aria-label="t('mirPreview.close', '收起预览 (Esc)')"
+              @click="previewStore.close()"
+            >
+              <Icon name="x" :size="14" />
+            </button>
+          </div>
+        </template>
       </header>
 
       <!-- 预览正文舞台 -->
       <div class="mir-preview-body" @click="pickerOpen = false">
+        <!-- 0. 空态引导 -->
+        <div v-if="!item" class="mir-preview-empty">
+          <div class="mir-preview-empty-icon">
+            <Icon name="eye" :size="24" />
+          </div>
+          <div class="mir-preview-empty-title">
+            {{ t('mirPreview.emptyTitle', '暂无预览内容') }}
+          </div>
+          <p class="mir-preview-empty-desc">
+            {{ t('mirPreview.emptyDesc', '在对话中点击文件芯片或网页链接即可在此就地预览，也可在下方直接输入网页地址。') }}
+          </p>
+          <form class="mir-preview-empty-form" @submit.prevent="openEmptyUrl">
+            <input
+              v-model="emptyUrlInput"
+              type="text"
+              class="mir-preview-empty-input"
+              :placeholder="t('mirPreview.emptyUrlPlaceholder', '输入本地服务（如 http://localhost:5173）或网页链接...')"
+            />
+            <button
+              type="submit"
+              class="mir-preview-empty-submit"
+              :disabled="!emptyUrlInput.trim()"
+            >
+              {{ t('mirPreview.emptyOpenBtn', '打开') }}
+            </button>
+          </form>
+        </div>
+
         <!-- 1. 网页预览（带轻地址条 + webview，复用 persist:browser 登录态） -->
-        <div v-if="item.kind === 'web' && item.url" class="mir-preview-web">
+        <div v-else-if="item.kind === 'web' && item.url" class="mir-preview-web">
           <div class="mir-preview-web-bar">
             <button
               type="button"
@@ -368,6 +418,7 @@ const textContent = ref('')
 const imageError = ref('')
 
 // Web preview state
+const emptyUrlInput = ref('')
 const webUrlDraft = ref('')
 const activeWebSrc = ref('')
 const webViewKey = ref(0)
@@ -595,6 +646,17 @@ function openExternalWeb() {
   const url = webUrlDraft.value.trim() || item.value?.url
   if (!url) return
   void window.electronAPI.openExternal(url)
+}
+
+function openEmptyUrl() {
+  let raw = emptyUrlInput.value.trim()
+  if (!raw) return
+  if (!/^https?:\/\//i.test(raw)) {
+    const isLocal = /^(localhost|127\.0\.0\.1|0\.0\.0\.0)(:|\/|$)/i.test(raw)
+    raw = `${isLocal ? 'http' : 'https'}://${raw}`
+  }
+  emptyUrlInput.value = ''
+  previewStore.openWeb(raw)
 }
 
 function webGoBack() {
@@ -1011,6 +1073,112 @@ onUnmounted(() => {
   flex-direction: column;
   overflow: hidden;
   background: var(--bg-primary);
+}
+
+.mir-preview-empty-header {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 4px;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.mir-preview-empty {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 28px 24px;
+  text-align: center;
+  background: var(--bg-primary);
+}
+
+.mir-preview-empty-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 12px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  margin-bottom: 2px;
+}
+
+.mir-preview-empty-title {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.mir-preview-empty-desc {
+  margin: 0;
+  max-width: 420px;
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+
+.mir-preview-empty-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  max-width: 460px;
+  margin-top: 6px;
+}
+
+.mir-preview-empty-input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  outline: none;
+  transition: border-color var(--transition-fast) ease, background var(--transition-fast) ease;
+}
+
+.mir-preview-empty-input::placeholder {
+  color: var(--text-faint);
+}
+
+.mir-preview-empty-input:focus {
+  border-color: var(--accent);
+  background: var(--bg-primary);
+}
+
+.mir-preview-empty-submit {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: var(--radius-xs);
+  border: 1px solid transparent;
+  background: var(--accent);
+  color: var(--text-on-accent, #ffffff);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: opacity var(--transition-fast) ease;
+}
+
+.mir-preview-empty-submit:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.mir-preview-empty-submit:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .mir-preview-web {
