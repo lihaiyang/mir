@@ -1082,7 +1082,7 @@ const TOOLS: ToolDescriptor[] = [
   {
     name: 'mir_task_dispatch',
     description:
-      '【推荐】异步派发任务给专业 Worker ACP 会话（不阻塞当前对话）。支持指定 stage（research/design/implement/verify/release）、parentTaskId 与 targetFiles 文件边界；执行前自动做工作区/忙碌状态/依赖 queueToken 预检，发送后立即返回并由后台监听 Worker 结束（prompt-end）自动唤醒 Mirai 主会话按阶段验收。同仓库多个可独立拆分的任务默认并行派发（先用 mir_worktree 创建独立 worktree 目录作为 cwd，再锁定互不重叠的 targetFiles）。',
+      '【推荐】异步派发任务给专业 Worker ACP 会话（不阻塞当前对话）。支持指定 stage（research/design/implement/verify/release）、parentTaskId 与 targetFiles 文件边界；执行前自动做工作区/忙碌状态/依赖 queueToken 预检，发送后立即返回并由后台监听 Worker 结束（prompt-end）自动唤醒 Mirai 主会话按阶段验收。凡涉及多阶段（2 步及以上）或多路并行 worktree 的需求，应先用 mir_task(action="create", kind="requirement") 创建顶层需求单，再在各次 mir_task_dispatch 传入 parentTaskId；仅单步独立小任务可不传。同仓库多个可独立拆分的任务默认并行派发（先用 mir_worktree 创建独立 worktree 目录作为 cwd，再锁定互不重叠的 targetFiles）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1099,7 +1099,11 @@ const TOOLS: ToolDescriptor[] = [
           enum: ['research', 'design', 'implement', 'verify', 'release'],
           description: '未传 taskId 时的任务阶段（默认 implement）'
         },
-        parentTaskId: { type: 'string', description: '未传 taskId 时关联的父任务 ID' },
+        parentTaskId: {
+          type: 'string',
+          description:
+            '未传 taskId 时关联的父任务 ID（多阶段或多路并行需求应先建 kind="requirement" 顶层需求单并传入其 taskId；单步独立小任务可不传）'
+        },
         relatedTaskIds: {
           type: 'array',
           items: { type: 'string' },
