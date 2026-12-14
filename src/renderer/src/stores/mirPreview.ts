@@ -169,8 +169,7 @@ export const useMirPreviewStore = defineStore('mirPreview', () => {
   }
 
   function reopen(): void {
-    if (items.value.length === 0) return
-    if (activeIndex.value < 0 || activeIndex.value >= items.value.length) {
+    if (items.value.length > 0 && (activeIndex.value < 0 || activeIndex.value >= items.value.length)) {
       activeIndex.value = items.value.length - 1
     }
     open.value = true

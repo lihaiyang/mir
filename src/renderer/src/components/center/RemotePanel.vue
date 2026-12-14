@@ -75,7 +75,6 @@
         </button>
 
         <button
-          v-if="mirPreviewStore.items.length > 0"
           type="button"
           class="mir-tool-btn"
           :class="{ 'mir-tool-btn--primary': mirPreviewStore.open }"
@@ -86,7 +85,7 @@
             <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
             <path d="M2 7.5h12" />
           </svg>
-          <span>{{ t('mirPreview.toolbarBtn', '预览') }} ({{ mirPreviewStore.items.length }})</span>
+          <span>{{ t('mirPreview.toolbarBtn', '预览') }}<template v-if="mirPreviewStore.items.length > 0"> ({{ mirPreviewStore.items.length }})</template></span>
         </button>
       </div>
 
@@ -968,6 +967,12 @@ function toggleMirPreview(): void {
   if (mirPreviewStore.open) {
     mirPreviewStore.close()
   } else {
+    if (schedulesStore.isEditingView) {
+      schedulesStore.closeEditor()
+    }
+    if (remoteStore.selectedTask) {
+      remoteStore.selectTask(null)
+    }
     mirPreviewStore.reopen()
   }
 }
