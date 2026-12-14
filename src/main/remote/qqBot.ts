@@ -8,8 +8,11 @@
  * 4. 使用 @tencent-connect/qqbot-nodejs 建立 WebSocket 长连接
  */
 import { createDecipheriv, randomBytes } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import QRCode from 'qrcode'
-import { QQBot, contentSanitizer, mentionGate, messageFilter } from '@tencent-connect/qqbot-nodejs'
+import { QQBot, UploadDailyLimitExceededError, contentSanitizer, mentionGate, messageFilter } from '@tencent-connect/qqbot-nodejs'
 import type { QqBotStatusView, RemoteLoginState } from '../../shared/remote'
 import { isExplicitSilentMarkerText } from '../../shared/silentTurn'
 import { writeRemoteGatewayLog } from './remoteLogger'
@@ -60,11 +63,140 @@ export interface QqPeer {
   msgReceivedAt?: number
 }
 
+export interface RemoteInboundAttachment {
+  kind: 'image' | 'file' | 'voice' | 'video'
+  name: string
+  mimeType: string
+  localPath: string
+  size: number
+  base64?: string
+  asrText?: string
+}
+
+export type QqOutboundMediaType = 'image' | 'file' | 'video' | 'voice' | 'auto'
+
+export interface QqSendMediaInput {
+  filePath: string
+  mediaType?: QqOutboundMediaType
+  caption?: string
+}
+
+export interface QqSendMediaResult {
+  ok: true
+  mediaType: Exclude<QqOutboundMediaType, 'auto'>
+  fileName: string
+  size: number
+  filePath: string
+  captionSent: boolean
+}
+
 export interface QqInboundMessage {
   text: string
   peer: QqPeer
   senderOpenid: string
   messageId: string
+  attachments?: RemoteInboundAttachment[]
+}
+
+const INBOUND_MAX_BYTES = 50 * 1024 * 1024 // 50MB
+const INBOUND_IMAGE_BASE64_MAX_BYTES = 10 * 1024 * 1024 // 10MB
+const INBOUND_DOWNLOAD_TIMEOUT_MS = 30_000
+const OUTBOUND_LIMITS_BYTES: Record<Exclude<QqOutboundMediaType, 'auto'>, number> = {
+  image: 30 * 1024 * 1024,
+  file: 100 * 1024 * 1024,
+  video: 100 * 1024 * 1024,
+  voice: 20 * 1024 * 1024
+}
+
+const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp'])
+const VIDEO_EXTS = new Set(['.mp4', '.mov'])
+const VOICE_EXTS = new Set(['.amr', '.wav', '.mp3', '.silk'])
+
+export function detectQqMediaType(filePath: string, requested: QqOutboundMediaType = 'auto'): Exclude<QqOutboundMediaType, 'auto'> {
+  if (requested && requested !== 'auto') return requested
+  const ext = path.extname(filePath).toLowerCase()
+  if (IMAGE_EXTS.has(ext)) return 'image'
+  if (VIDEO_EXTS.has(ext)) return 'video'
+  if (VOICE_EXTS.has(ext)) return 'voice'
+  return 'file'
+}
+
+export function sanitizeMediaFileName(rawName: string, fallbackExt = ''): string {
+  const base = path.basename(String(rawName || '').trim() || 'attachment')
+  const cleaned = base
+    .replace(/[\x00-\x1f\x7f\\/:*?"<>|]/g, '_')
+    .replace(/^\.+/, '')
+    .trim()
+  const safe = cleaned || 'attachment'
+  const truncated = safe.length > 120 ? safe.slice(0, 120) : safe
+  if (fallbackExt && !path.extname(truncated)) {
+    return `${truncated}${fallbackExt}`
+  }
+  return truncated
+}
+
+export function normalizeAttachmentUrl(rawUrl: string): string {
+  const trimmed = String(rawUrl || '').trim()
+  if (!trimmed) return ''
+  if (trimmed.startsWith('//')) return `https:${trimmed}`
+  return trimmed
+}
+
+function inferAttachmentKind(contentType: string, fileName: string, isVoice = false): RemoteInboundAttachment['kind'] {
+  if (isVoice) return 'voice'
+  const mime = contentType.toLowerCase()
+  if (mime.startsWith('image/')) return 'image'
+  if (mime.startsWith('video/')) return 'video'
+  if (mime.startsWith('audio/') || mime.includes('voice') || mime.includes('silk') || mime.includes('amr')) return 'voice'
+  const ext = path.extname(fileName).toLowerCase()
+  if (IMAGE_EXTS.has(ext)) return 'image'
+  if (VIDEO_EXTS.has(ext)) return 'video'
+  if (VOICE_EXTS.has(ext)) return 'voice'
+  return 'file'
+}
+
+function extFromMimeType(mimeType: string): string {
+  const mime = mimeType.toLowerCase().split(';')[0].trim()
+  if (mime === 'image/png') return '.png'
+  if (mime === 'image/jpeg' || mime === 'image/jpg') return '.jpg'
+  if (mime === 'image/gif') return '.gif'
+  if (mime === 'image/webp') return '.webp'
+  if (mime === 'image/bmp') return '.bmp'
+  if (mime === 'video/mp4') return '.mp4'
+  if (mime === 'video/quicktime') return '.mov'
+  if (mime === 'audio/wav' || mime === 'audio/x-wav') return '.wav'
+  if (mime === 'audio/mpeg' || mime === 'audio/mp3') return '.mp3'
+  if (mime === 'audio/amr') return '.amr'
+  if (mime === 'application/pdf') return '.pdf'
+  if (mime === 'text/plain') return '.txt'
+  return ''
+}
+
+function getQqInboundMediaDir(): string {
+  const dir = path.join(os.homedir(), '.mir', 'assistant-workspace', '.remote-media', 'qq')
+  if (!existsSync(dir)) {
+    mkdirSync(dir, { recursive: true })
+  }
+  return dir
+}
+
+function formatQqMediaSendError(err: unknown): string {
+  if (err instanceof UploadDailyLimitExceededError) {
+    return `QQ 文件上传已达到每日上限（${err.message}）`
+  }
+  const meta = extractQqApiErrorMeta(err)
+  const combined = `${meta.bizMessage ?? ''} ${meta.message}`.toLowerCase()
+  if (
+    meta.bizCode === 11255 ||
+    meta.bizCode === 304045 ||
+    combined.includes('file permission') ||
+    combined.includes('无权限') ||
+    combined.includes('没有权限') ||
+    combined.includes('not authorized')
+  ) {
+    return `QQ 机器人暂无发送该类型文件/媒体的权限（${meta.bizCode ?? meta.httpStatus ?? '权限受限'}）：${meta.bizMessage || meta.message}`
+  }
+  return formatQqSendFailureError(err)
 }
 
 interface ActiveSession {
@@ -630,6 +762,81 @@ export class QqBotService {
     return this.statusView()
   }
 
+  private async downloadInboundAttachment(
+    raw: {
+      content_type?: string
+      url?: string
+      filename?: string
+      voice_wav_url?: string
+      asr_refer_text?: string
+      size?: number
+    },
+    messageId: string,
+    index: number
+  ): Promise<RemoteInboundAttachment | null> {
+    const isVoice = Boolean(raw.voice_wav_url || raw.asr_refer_text)
+    const rawUrl = normalizeAttachmentUrl(raw.voice_wav_url || raw.url || '')
+    if (!rawUrl || (!rawUrl.startsWith('https://') && !rawUrl.startsWith('http://'))) {
+      return null
+    }
+    if (typeof raw.size === 'number' && raw.size > INBOUND_MAX_BYTES) {
+      throw new Error(`附件体积超出 50MB 上限（${Math.round(raw.size / 1024 / 1024)}MB）`)
+    }
+
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), INBOUND_DOWNLOAD_TIMEOUT_MS)
+    let buf: Buffer
+    let headerMime = ''
+    try {
+      const res = await fetch(rawUrl, { method: 'GET', signal: controller.signal })
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status} ${res.statusText}`)
+      }
+      headerMime = res.headers.get('content-type') || ''
+      const contentLen = Number(res.headers.get('content-length') || 0)
+      if (contentLen > INBOUND_MAX_BYTES) {
+        throw new Error(`附件体积超出 50MB 上限（${Math.round(contentLen / 1024 / 1024)}MB）`)
+      }
+      const arr = await res.arrayBuffer()
+      buf = Buffer.from(arr)
+      if (buf.length > INBOUND_MAX_BYTES) {
+        throw new Error(`附件体积超出 50MB 上限（${Math.round(buf.length / 1024 / 1024)}MB）`)
+      }
+    } finally {
+      clearTimeout(timer)
+    }
+
+    const mimeType = (raw.content_type || headerMime || 'application/octet-stream').split(';')[0].trim()
+    const fallbackExt = extFromMimeType(mimeType)
+    const urlPathName = (() => {
+      try {
+        return path.basename(new URL(rawUrl).pathname)
+      } catch {
+        return ''
+      }
+    })()
+    const displayName = sanitizeMediaFileName(raw.filename || urlPathName || `attachment-${index + 1}`, fallbackExt)
+    const kind = inferAttachmentKind(mimeType, displayName, isVoice)
+    const uniquePrefix = `${Date.now()}-${(messageId || randomBytes(4).toString('hex')).replace(/[^a-zA-Z0-9_-]/g, '').slice(-12)}-${index}`
+    const localPath = path.join(getQqInboundMediaDir(), `${uniquePrefix}-${displayName}`)
+    writeFileSync(localPath, buf)
+
+    const att: RemoteInboundAttachment = {
+      kind,
+      name: displayName,
+      mimeType,
+      localPath,
+      size: buf.length
+    }
+    if (kind === 'image' && mimeType.startsWith('image/') && buf.length <= INBOUND_IMAGE_BASE64_MAX_BYTES) {
+      att.base64 = buf.toString('base64')
+    }
+    if (typeof raw.asr_refer_text === 'string' && raw.asr_refer_text.trim()) {
+      att.asrText = raw.asr_refer_text.trim()
+    }
+    return att
+  }
+
   private async handleMessage(
     session: ActiveSession,
     message: {
@@ -638,6 +845,25 @@ export class QqBotService {
       messageId?: string
       content?: string
       replyTarget?: { scope?: string; targetId?: string }
+      attachments?: Array<{
+        content_type?: string
+        url?: string
+        filename?: string
+        voice_wav_url?: string
+        asr_refer_text?: string
+        size?: number
+      }>
+      msgElements?: Array<{
+        content?: string
+        attachments?: Array<{
+          content_type?: string
+          url?: string
+          filename?: string
+          voice_wav_url?: string
+          asr_refer_text?: string
+          size?: number
+        }>
+      }>
     }
   ): Promise<void> {
     if (!message || message.senderIsBot) return
@@ -668,17 +894,51 @@ export class QqBotService {
     const peer: QqPeer = { scope, targetId, ...(id ? { msgId: id, msgReceivedAt: receivedAt } : {}) }
     this.peer = peer
 
+    const rawAttachments = [
+      ...(Array.isArray(message.attachments) ? message.attachments : []),
+      ...(Array.isArray(message.msgElements)
+        ? message.msgElements.flatMap((el) => (Array.isArray(el?.attachments) ? el.attachments : []))
+        : [])
+    ]
+
     const text = typeof message.content === 'string' ? message.content.trim() : ''
-    if (!text) {
+    if (!text && rawAttachments.length === 0) {
+      await this.sendText('目前仅支持文本消息。', peer)
+      return
+    }
+
+    const attachments: RemoteInboundAttachment[] = []
+    const failedNotes: string[] = []
+    for (let i = 0; i < rawAttachments.length; i += 1) {
+      try {
+        const downloaded = await this.downloadInboundAttachment(rawAttachments[i], id, i)
+        if (downloaded) attachments.push(downloaded)
+      } catch (err) {
+        const label = rawAttachments[i]?.filename || `附件 ${i + 1}`
+        failedNotes.push(`${label}: ${errorText(err)}`)
+        console.warn('[qq-bot] download inbound attachment failed:', label, errorText(err))
+      }
+    }
+
+    const effectiveText =
+      text ||
+      (attachments.length > 0
+        ? ''
+        : failedNotes.length > 0
+          ? `[附件下载失败]\n${failedNotes.join('\n')}`
+          : '')
+
+    if (!effectiveText && attachments.length === 0) {
       await this.sendText('目前仅支持文本消息。', peer)
       return
     }
 
     await this.opts.onInboundMessage({
-      text,
+      text: effectiveText,
       peer,
       senderOpenid,
-      messageId: id
+      messageId: id,
+      ...(attachments.length > 0 ? { attachments } : {})
     })
   }
 
@@ -778,6 +1038,144 @@ export class QqBotService {
       console.error('[qq-bot] wakeup fallback failed:', errorText(wakeupErr))
       return false
     }
+  }
+
+  hasActiveTarget(): boolean {
+    return Boolean(this.session && this.peer)
+  }
+
+  private buildReplyTarget(
+    peer: QqPeer,
+    activeMsgId?: string
+  ): { scope: 'c2c' | 'group'; targetId: string; msgId?: string } {
+    return activeMsgId
+      ? { scope: peer.scope, targetId: peer.targetId, msgId: activeMsgId }
+      : { scope: peer.scope, targetId: peer.targetId }
+  }
+
+  async sendMedia(input: QqSendMediaInput, targetPeer?: QqPeer): Promise<QqSendMediaResult> {
+    const session = this.session
+    if (!session) {
+      throw new Error('QQ 机器人未连接')
+    }
+    const peer = targetPeer ?? this.peer
+    if (!peer) {
+      throw new Error('QQ 机器人暂无活跃对话目标（请先在 QQ 中给机器人发一条消息）')
+    }
+
+    const filePath = path.resolve(String(input.filePath || '').trim())
+    if (!filePath || !existsSync(filePath)) {
+      throw new Error(`文件不存在：${input.filePath}`)
+    }
+    const stat = statSync(filePath)
+    if (!stat.isFile()) {
+      throw new Error(`目标路径不是普通文件：${filePath}`)
+    }
+
+    const mediaType = detectQqMediaType(filePath, input.mediaType ?? 'auto')
+    const maxBytes = OUTBOUND_LIMITS_BYTES[mediaType]
+    if (stat.size > maxBytes) {
+      const limitMb = Math.round(maxBytes / 1024 / 1024)
+      const actualMb = (stat.size / 1024 / 1024).toFixed(2)
+      throw new Error(`${mediaType} 文件大小 ${actualMb}MB 超过 QQ 上限 ${limitMb}MB`)
+    }
+
+    const fileName = path.basename(filePath)
+    const caption = typeof input.caption === 'string' ? input.caption.trim() : ''
+    const key = this.typingKey(peer)
+
+    return this.withTypingLock(key, async () => {
+      this.stopTypingLocked(key)
+      let activeMsgId = peer.msgId
+      const msgReceivedAt = peer.msgReceivedAt
+      let usePassive = false
+
+      if (activeMsgId) {
+        const check = this.canUsePassiveReply(activeMsgId, msgReceivedAt)
+        if (check.allowed) {
+          usePassive = true
+        } else {
+          this.clearExpiredPeerMsgId(activeMsgId)
+          activeMsgId = undefined
+        }
+      }
+
+      const sendOnce = async (msgId?: string): Promise<void> => {
+        const target = this.buildReplyTarget(peer, msgId)
+        const source = { localPath: filePath }
+        if (mediaType === 'image') {
+          await session.bot.sendImage(target, source, caption ? { content: caption } : undefined)
+        } else if (mediaType === 'file') {
+          await session.bot.sendFile(target, source, {
+            fileName,
+            ...(caption ? { content: caption } : {})
+          })
+        } else if (mediaType === 'video') {
+          await session.bot.sendVideo(target, source, caption ? { content: caption } : undefined)
+        } else {
+          await session.bot.sendVoice(target, source)
+        }
+      }
+
+      try {
+        try {
+          await sendOnce(usePassive ? activeMsgId : undefined)
+          if (usePassive && activeMsgId) {
+            this.recordPassiveReply(activeMsgId, msgReceivedAt)
+          }
+        } catch (err) {
+          if (usePassive && activeMsgId && isQqPassiveReplyExpiredOrLimitError(err)) {
+            this.clearExpiredPeerMsgId(activeMsgId)
+            activeMsgId = undefined
+            await sendOnce(undefined)
+          } else {
+            throw err
+          }
+        }
+
+        let captionSent = Boolean(caption && mediaType !== 'voice')
+        // voice 接口不支持 content 字段；若有 caption，补充发送一条文本说明
+        if (caption && mediaType === 'voice') {
+          const textTarget = this.buildReplyTarget(
+            peer,
+            activeMsgId && this.canUsePassiveReply(activeMsgId, msgReceivedAt).allowed ? activeMsgId : undefined
+          )
+          await session.bot.sendText(textTarget, caption)
+          if (textTarget.msgId) {
+            this.recordPassiveReply(textTarget.msgId, msgReceivedAt)
+          }
+          captionSent = true
+        }
+
+        writeRemoteGatewayLog({
+          channel: 'qq',
+          event: 'send_media_ok',
+          mode: usePassive && activeMsgId ? 'passive' : 'proactive',
+          note: `${mediaType}:${fileName}:${stat.size}`
+        })
+        this.markSendSuccess()
+        return {
+          ok: true,
+          mediaType,
+          fileName,
+          size: stat.size,
+          filePath,
+          captionSent
+        }
+      } catch (err) {
+        const readable = formatQqMediaSendError(err)
+        writeRemoteGatewayLog({
+          channel: 'qq',
+          event: 'send_media_failed',
+          mode: usePassive && activeMsgId ? 'passive' : 'proactive',
+          error: readable,
+          note: `${mediaType}:${fileName}:${stat.size}`
+        })
+        this.lastError = readable
+        this.emitStatus()
+        throw new Error(readable)
+      }
+    })
   }
 
   async sendText(text: string, targetPeer?: QqPeer): Promise<void> {

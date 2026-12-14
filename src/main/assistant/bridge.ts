@@ -9,10 +9,10 @@
  */
 import { app, BrowserWindow, clipboard, ipcMain, shell } from 'electron'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import type { McpServer } from '@agentclientprotocol/sdk'
 import type { AcpEvent, AcpSessionRole } from '../../shared/acp'
 import type { AssistantCommandRequest, AssistantCommandResult } from '../../shared/assistant'
@@ -62,6 +62,7 @@ import {
 import type { PluginMarketSource } from '../../shared/plugins'
 import {
   getRemoteState,
+  sendRemoteMedia,
   startFeishuBot,
   startTelegramBot,
   startWebTunnel,
@@ -71,6 +72,7 @@ import {
   stopWebTunnel,
   stopWechatClaw
 } from '../remote/gateway'
+import type { QqOutboundMediaType } from '../remote/qqBot'
 import { buildAugmentedNodePath, getActiveOutRoot, getHotRuntimeInfo, getMirVersion, resolveActiveOutPath } from '../hotRuntime'
 import {
   checkForUpdateNow,
@@ -204,8 +206,8 @@ const MAIN_ALLOWED_TOOL_ACTIONS = new Map<string, ReadonlySet<string>>([
   ['mir_schedule', new Set(['list', 'webhook_info'])],
   // 更新器只读；check 会下载、apply 会重启应用、set_auto_update 属配置修改。
   ['mir_updater', new Set(['status', 'list_releases'])],
-  // 远程控制只读；start_*/stop_* 属网络服务启停（含公网隧道）。
-  ['mir_remote_control', new Set(['status'])],
+  // 远程控制只读与媒体发送；start_*/stop_* 属网络服务启停（含公网隧道），保持禁用。
+  ['mir_remote_control', new Set(['status', 'send_media'])],
   // 窗口状态查询与安全重启整个应用；minimize/maximize/unmaximize/toggle_fullscreen/focus/reload 保持禁用。
   ['mir_window', new Set(['status', 'restart'])]
 ])
@@ -1481,7 +1483,7 @@ const TOOLS: ToolDescriptor[] = [
   {
     name: 'mir_remote_control',
     description:
-      '查看远程控制（QQ 机器人 / 飞书机器人 / 微信 Claw / Telegram / Web 隧道）当前状态，或启停手机 Web 控制台隧道、飞书机器人、微信 Claw、Telegram Bot。',
+      '查看远程控制（QQ 机器人 / 飞书机器人 / 微信 Claw / Telegram / Web 隧道）当前状态，向远程 IM（如 QQ）发送本地图片/文件/音视频（send_media），或启停手机 Web 控制台隧道、飞书机器人、微信 Claw、Telegram Bot。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1489,6 +1491,7 @@ const TOOLS: ToolDescriptor[] = [
           type: 'string',
           enum: [
             'status',
+            'send_media',
             'start_web',
             'stop_web',
             'start_feishu',
@@ -1498,6 +1501,24 @@ const TOOLS: ToolDescriptor[] = [
             'start_telegram',
             'stop_telegram'
           ]
+        },
+        channel: {
+          type: 'string',
+          enum: ['qq'],
+          description: 'action=send_media 时可选，目标通道，默认 qq'
+        },
+        filePath: {
+          type: 'string',
+          description: 'action=send_media 时必填，要发送的本地文件或图片绝对路径'
+        },
+        mediaType: {
+          type: 'string',
+          enum: ['auto', 'image', 'file', 'video', 'voice'],
+          description: 'action=send_media 时可选，媒体类型（默认 auto 按扩展名自动识别）'
+        },
+        caption: {
+          type: 'string',
+          description: 'action=send_media 时可选，附带发送的说明文字'
         }
       },
       required: ['action']
@@ -2577,6 +2598,34 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
       case 'mir_remote_control': {
         const action = strArg(args, 'action')
         if (action === 'status') return okText(getRemoteState())
+        if (action === 'send_media') {
+          const filePath = strArg(args, 'filePath')
+          if (!filePath || !isAbsolute(filePath)) {
+            return errText('action=send_media 需要传入本地文件绝对路径 filePath')
+          }
+          if (!existsSync(filePath) || !statSync(filePath).isFile()) {
+            return errText(`文件不存在或不是普通文件：${filePath}`)
+          }
+          const rawChannel = strArg(args, 'channel') || 'qq'
+          if (rawChannel !== 'qq') {
+            return errText(`暂不支持通道「${rawChannel}」，当前仅支持 qq`)
+          }
+          const rawMediaType = strArg(args, 'mediaType') || 'auto'
+          if (!['auto', 'image', 'file', 'video', 'voice'].includes(rawMediaType)) {
+            return errText(`无效的 mediaType：${rawMediaType}`)
+          }
+          const caption = strArg(args, 'caption') || undefined
+          const sent = await sendRemoteMedia({
+            channel: 'qq',
+            filePath,
+            mediaType: rawMediaType as QqOutboundMediaType,
+            caption
+          })
+          return okText({
+            ...sent,
+            message: `已通过 ${sent.channel.toUpperCase()} 发送 ${sent.mediaType}：${sent.fileName}`
+          })
+        }
         if (action === 'start_web') return okText(await startWebTunnel())
         if (action === 'stop_web') return okText(stopWebTunnel())
         if (action === 'start_feishu') return okText(await startFeishuBot())

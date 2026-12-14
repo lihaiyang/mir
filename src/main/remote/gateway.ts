@@ -11,7 +11,8 @@
 import { existsSync, mkdirSync, readdirSync, rmdirSync } from 'node:fs'
 import os from 'node:os'
 import { basename, join, resolve } from 'node:path'
-import type { AcpEvent, AcpInputChannel, AcpPermissionRequest } from '../../shared/acp'
+import { pathToFileURL } from 'node:url'
+import type { AcpEvent, AcpInputChannel, AcpPermissionRequest, AcpPromptBlock } from '../../shared/acp'
 import { stripExplicitSilentMarkerLines } from '../../shared/silentTurn'
 import {
   DEFAULT_REMOTE_CONFIG,
@@ -48,7 +49,14 @@ import {
 } from '../acp/sessionManager'
 import { FeishuBotService, type FeishuBotCreds, type FeishuInboundMessage } from './feishuBot'
 import { formatChannelAwarePrompt, formatImReplyWithDesktopQuote } from './imFormat'
-import { QqBotService, type QqBotCreds, type QqInboundMessage } from './qqBot'
+import {
+  QqBotService,
+  type QqBotCreds,
+  type QqInboundMessage,
+  type QqOutboundMediaType,
+  type QqSendMediaResult,
+  type RemoteInboundAttachment
+} from './qqBot'
 import { writeRemoteGatewayLog, type RemoteLogChannel } from './remoteLogger'
 import {
   isInternalWorkerCoordinationTurn,
@@ -522,121 +530,199 @@ function tryResolvePermissionFromText(text: string, channel?: RemoteChannelAdapt
   return true
 }
 
+function formatBytesHuman(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 1024) return `${Math.max(0, Math.round(bytes || 0))} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+}
+
+export function buildInboundAttachmentBlocks(params: {
+  rawText: string
+  attachments?: RemoteInboundAttachment[]
+  channel: Extract<AcpInputChannel, 'qq' | 'feishu' | 'wechat' | 'telegram' | 'web'>
+  supportsPromptImages: boolean
+}): {
+  blocks: AcpPromptBlock[]
+  displayText: string
+  hasAttachments: boolean
+} {
+  const trimmedText = params.rawText.trim()
+  const attachments = Array.isArray(params.attachments) ? params.attachments : []
+  if (attachments.length === 0) {
+    return {
+      blocks: [{ type: 'text', text: formatChannelAwarePrompt(trimmedText, params.channel) }],
+      displayText: trimmedText,
+      hasAttachments: false
+    }
+  }
+
+  const manifestLines = attachments.map((att, idx) => {
+    const parts = [
+      `${idx + 1}. [${att.kind}] ${att.name} (${att.mimeType}, ${formatBytesHuman(att.size)})`,
+      `本地路径: ${att.localPath}`
+    ]
+    if (att.asrText) {
+      parts.push(`语音识别(ASR): ${att.asrText}`)
+    }
+    return parts.join(' | ')
+  })
+
+  const baseBody = trimmedText || `[用户发送了 ${attachments.length} 个附件]`
+  const promptWithManifest = `${baseBody}\n\n[附件清单]\n${manifestLines.join('\n')}`
+  const llmPromptText = formatChannelAwarePrompt(promptWithManifest, params.channel)
+
+  const blocks: AcpPromptBlock[] = [{ type: 'text', text: llmPromptText }]
+  for (const att of attachments) {
+    if (att.kind === 'image' && att.base64 && params.supportsPromptImages) {
+      blocks.push({
+        type: 'image',
+        data: att.base64,
+        mimeType: att.mimeType,
+        name: att.name
+      })
+    } else if (att.kind !== 'image') {
+      blocks.push({
+        type: 'resource_link',
+        uri: pathToFileURL(att.localPath).href,
+        name: att.name,
+        mimeType: att.mimeType
+      })
+    }
+  }
+
+  const displayParts: string[] = []
+  if (trimmedText) displayParts.push(trimmedText)
+  displayParts.push(attachments.map((a) => `[${a.kind}:${a.name}]`).join(' '))
+
+  return {
+    blocks,
+    displayText: displayParts.join(' ').trim(),
+    hasAttachments: true
+  }
+}
+
 /**
  * 所有远程通道共用的入站消息路由与斜杠命令处理器。
  */
-async function handleRemoteInbound(rawText: string, channel: RemoteChannelAdapter): Promise<void> {
+async function handleRemoteInbound(
+  rawText: string,
+  channel: RemoteChannelAdapter,
+  attachments?: RemoteInboundAttachment[]
+): Promise<void> {
   const text = rawText.trim()
-  if (!text) return
+  const hasAttachments = Array.isArray(attachments) && attachments.length > 0
+  if (!text && !hasAttachments) return
 
   // 1. 优先检查是否有挂起的权限请求等待确认
-  if (tryResolvePermissionFromText(text, channel)) return
+  if (text && !hasAttachments && tryResolvePermissionFromText(text, channel)) return
 
   // 2. 统一斜杠指令
-  if (text === '/help' || text === '/?') {
-    await channel.reply(
-      [
-        '🤖 Mirai 远程控制指令：',
-        '/status - 查看当前会话、工作区与在线通道',
-        '/new - 新建支线会话',
-        '/clear - 重置并新建主会话',
-        '/stop - 中止当前执行',
-        '/cd <路径> - 切换工作区目录并新建会话',
-        '/agent <id> - 切换 Agent（默认 mir-harness）',
-        '直接发送文字即可与 mir-harness 对话。'
-      ].join('\n')
-    )
-    return
-  }
-
-  if (text === '/status') {
-    const cfg = loadConfig()
-    const cwd = activeBinding.cwd || '(待新建)'
-    const primaryId = activeBinding.primarySessionId || activeBinding.sessionId
-    const acpSessions = getAcpState().sessions
-    const primaryBusy = primaryId && isSessionPrompting(primaryId) ? '忙碌中（外部消息将排队等待本轮结束）' : '空闲'
-    const activeBranches = acpSessions.filter(
-      (s) => s.status === 'active' && s.sessionId !== primaryId && (s.role === 'assistant-branch' || s.role === 'worker')
-    )
-    const busyBranches = activeBranches.filter((s) => isSessionPrompting(s.sessionId))
-    const channels: string[] = []
-    if (qqBot.statusView().ready) channels.push('QQ')
-    if (feishuBot.statusView().ready) channels.push('飞书')
-    if (wechatClaw.statusView().ready) channels.push('微信Claw')
-    if (telegramBot.statusView().ready) channels.push('Telegram')
-    if (webConsole.statusView().running) channels.push('Web')
-    await channel.reply(
-      [
-        `📡 Agent：${activeBinding.agentId || cfg.defaultAgentId}`,
-        `📁 工作区：${cwd}`,
-        `💬 本体主会话：${primaryId ? `${primaryId.slice(0, 12)}（${primaryBusy}）` : '未创建（发消息自动创建）'}`,
-        `🔀 分身会话：${activeBranches.length} 个活跃（${busyBranches.length} 个执行中）`,
-        `🔗 在线通道：${channels.length ? channels.join(' / ') : '无'}`,
-        `⏳ 待确认权限：${pendingRemotePermissions.length}`
-      ].join('\n')
-    )
-    return
-  }
-
-  if (text === '/stop') {
-    const targetSessionId = activeBinding.primarySessionId || activeBinding.sessionId
-    if (!targetSessionId) {
-      await channel.reply('当前没有运行中的主会话。')
+  if (text && !hasAttachments) {
+    if (text === '/help' || text === '/?') {
+      await channel.reply(
+        [
+          '🤖 Mirai 远程控制指令：',
+          '/status - 查看当前会话、工作区与在线通道',
+          '/new - 新建支线会话',
+          '/clear - 重置并新建主会话',
+          '/stop - 中止当前执行',
+          '/cd <路径> - 切换工作区目录并新建会话',
+          '/agent <id> - 切换 Agent（默认 mir-harness）',
+          '直接发送文字、图片或文件即可与 mir-harness 对话。'
+        ].join('\n')
+      )
       return
     }
-    await cancelPrompt(targetSessionId)
-    channel.stopTyping?.()
-    await channel.reply('⏹ 已发送中止指令。')
-    return
-  }
 
-  if (text === '/new') {
-    const sessionId = await ensureActiveSession(true)
-    await channel.reply(
-      `✨ 已新建会话（${activeBinding.agentId} @ ${basename(activeBinding.cwd)}）\nID: ${sessionId.slice(0, 12)}`
-    )
-    return
-  }
-
-  if (text === '/clear') {
-    const cfg = loadConfig()
-    const targetAgent = activeBinding.agentId || cfg.defaultAgentId || 'mir-harness'
-    const cwd = getAssistantWorkspace()
-    const created = await createSession(targetAgent, cwd, { role: 'assistant-main' })
-    saveBinding({
-      sessionId: created.sessionId,
-      primarySessionId: created.sessionId,
-      agentId: created.agentId,
-      cwd: created.cwd
-    })
-    emitRemoteEvent({ type: 'qq-status', status: qqBot.statusView() })
-    await channel.reply(`🧹 已清空上下文并开启新主会话：${created.sessionId.slice(0, 12)}`)
-    return
-  }
-
-  if (text.startsWith('/cd ')) {
-    const targetDir = text.slice(4).trim()
-    if (!targetDir || !existsSync(targetDir)) {
-      await channel.reply(`❌ 目录不存在：${targetDir || '(空)'}`)
+    if (text === '/status') {
+      const cfg = loadConfig()
+      const cwd = activeBinding.cwd || '(待新建)'
+      const primaryId = activeBinding.primarySessionId || activeBinding.sessionId
+      const acpSessions = getAcpState().sessions
+      const primaryBusy = primaryId && isSessionPrompting(primaryId) ? '忙碌中（外部消息将排队等待本轮结束）' : '空闲'
+      const activeBranches = acpSessions.filter(
+        (s) => s.status === 'active' && s.sessionId !== primaryId && (s.role === 'assistant-branch' || s.role === 'worker')
+      )
+      const busyBranches = activeBranches.filter((s) => isSessionPrompting(s.sessionId))
+      const channels: string[] = []
+      if (qqBot.statusView().ready) channels.push('QQ')
+      if (feishuBot.statusView().ready) channels.push('飞书')
+      if (wechatClaw.statusView().ready) channels.push('微信Claw')
+      if (telegramBot.statusView().ready) channels.push('Telegram')
+      if (webConsole.statusView().running) channels.push('Web')
+      await channel.reply(
+        [
+          `📡 Agent：${activeBinding.agentId || cfg.defaultAgentId}`,
+          `📁 工作区：${cwd}`,
+          `💬 本体主会话：${primaryId ? `${primaryId.slice(0, 12)}（${primaryBusy}）` : '未创建（发消息自动创建）'}`,
+          `🔀 分身会话：${activeBranches.length} 个活跃（${busyBranches.length} 个执行中）`,
+          `🔗 在线通道：${channels.length ? channels.join(' / ') : '无'}`,
+          `⏳ 待确认权限：${pendingRemotePermissions.length}`
+        ].join('\n')
+      )
       return
     }
-    saveBinding({ ...activeBinding, cwd: targetDir, sessionId: '' })
-    await ensureActiveSession(true)
-    await channel.reply(`📁 已切换工作区到：${targetDir}，并创建新会话。`)
-    return
-  }
 
-  if (text.startsWith('/agent ')) {
-    const nextAgent = text.slice(7).trim()
-    const available = getAcpConfig().agents.map((a) => a.id)
-    if (!available.includes(nextAgent)) {
-      await channel.reply(`❌ 未找到 Agent「${nextAgent}」，可用：${available.join(', ')}`)
+    if (text === '/stop') {
+      const targetSessionId = activeBinding.primarySessionId || activeBinding.sessionId
+      if (!targetSessionId) {
+        await channel.reply('当前没有运行中的主会话。')
+        return
+      }
+      await cancelPrompt(targetSessionId)
+      channel.stopTyping?.()
+      await channel.reply('⏹ 已发送中止指令。')
       return
     }
-    saveBinding({ ...activeBinding, agentId: nextAgent, sessionId: '' })
-    await ensureActiveSession(true)
-    await channel.reply(`🤖 已切换到 Agent：${nextAgent}`)
-    return
+
+    if (text === '/new') {
+      const sessionId = await ensureActiveSession(true)
+      await channel.reply(
+        `✨ 已新建会话（${activeBinding.agentId} @ ${basename(activeBinding.cwd)}）\nID: ${sessionId.slice(0, 12)}`
+      )
+      return
+    }
+
+    if (text === '/clear') {
+      const cfg = loadConfig()
+      const targetAgent = activeBinding.agentId || cfg.defaultAgentId || 'mir-harness'
+      const cwd = getAssistantWorkspace()
+      const created = await createSession(targetAgent, cwd, { role: 'assistant-main' })
+      saveBinding({
+        sessionId: created.sessionId,
+        primarySessionId: created.sessionId,
+        agentId: created.agentId,
+        cwd: created.cwd
+      })
+      emitRemoteEvent({ type: 'qq-status', status: qqBot.statusView() })
+      await channel.reply(`🧹 已清空上下文并开启新主会话：${created.sessionId.slice(0, 12)}`)
+      return
+    }
+
+    if (text.startsWith('/cd ')) {
+      const targetDir = text.slice(4).trim()
+      if (!targetDir || !existsSync(targetDir)) {
+        await channel.reply(`❌ 目录不存在：${targetDir || '(空)'}`)
+        return
+      }
+      saveBinding({ ...activeBinding, cwd: targetDir, sessionId: '' })
+      await ensureActiveSession(true)
+      await channel.reply(`📁 已切换工作区到：${targetDir}，并创建新会话。`)
+      return
+    }
+
+    if (text.startsWith('/agent ')) {
+      const nextAgent = text.slice(7).trim()
+      const available = getAcpConfig().agents.map((a) => a.id)
+      if (!available.includes(nextAgent)) {
+        await channel.reply(`❌ 未找到 Agent「${nextAgent}」，可用：${available.join(', ')}`)
+        return
+      }
+      saveBinding({ ...activeBinding, agentId: nextAgent, sessionId: '' })
+      await ensureActiveSession(true)
+      await channel.reply(`🤖 已切换到 Agent：${nextAgent}`)
+      return
+    }
   }
 
   // 3. 普通对话：路由到全局唯一 Mir 主会话
@@ -644,18 +730,26 @@ async function handleRemoteInbound(rawText: string, channel: RemoteChannelAdapte
     const sessionId = await ensurePrimarySession()
     channel.beginTyping?.()
 
-    // 远程通道默认严格 FIFO 排队，绝不在半路强行插话/打断 Mir 本体当前轮次
-    // 注意：此处不要前置清空 bufferedText，由 onAcpEvent 的 prompt-start 负责在每轮真正开始时重置，
-    // 避免 defer 排队时截断上一轮正在流式输出的汇报。
-    // 仅对发往 LLM 的 prompt 注入轻量信道风格提示；原始展示文本与排队预览保持纯净。
-    const llmPromptText = formatChannelAwarePrompt(text, channel.channel)
-    const result = await submitInput(sessionId, [{ type: 'text', text: llmPromptText }], 'defer', undefined, {
+    const acpState = getAcpState()
+    const currentAgentId =
+      acpState.sessions.find((s) => s.sessionId === sessionId)?.agentId || activeBinding.agentId
+    const agentInfo = acpState.agents.find((a) => a.agentId === currentAgentId)
+    const supportsPromptImages = Boolean(agentInfo?.capabilities?.promptImages)
+
+    const built = buildInboundAttachmentBlocks({
+      rawText: text,
+      attachments,
+      channel: channel.channel,
+      supportsPromptImages
+    })
+
+    const result = await submitInput(sessionId, built.blocks, 'defer', undefined, {
       source: 'remote',
       channel: channel.channel,
       channelLabel: channel.tag,
-      displayText: text
+      displayText: built.displayText
     })
-    const displayTag = `[${channel.tag}] ${text}`
+    const displayTag = `[${channel.tag}] ${built.displayText}`
     if (result.disposition === 'started') {
       emitAcpEvent({
         type: 'session-update',
@@ -665,7 +759,7 @@ async function handleRemoteInbound(rawText: string, channel: RemoteChannelAdapte
           content: { type: 'text', text: displayTag }
         }
       })
-      webConsole.broadcast({ type: 'user', text: channel.tag === 'Web' ? text : displayTag })
+      webConsole.broadcast({ type: 'user', text: channel.tag === 'Web' ? built.displayText : displayTag })
     } else {
       const note = result.note ?? '已收到，Mirai 正在处理手头任务，完成后按顺序处理你的消息。'
       void channel.reply(`⏳ ${note}`).catch((err) => logRemoteSendWarn(channel.tag, err))
@@ -681,13 +775,17 @@ async function handleRemoteInbound(rawText: string, channel: RemoteChannelAdapte
 }
 
 async function handleQqInbound(msg: QqInboundMessage): Promise<void> {
-  await handleRemoteInbound(msg.text, {
-    tag: 'QQ',
-    channel: 'qq',
-    reply: (text) => qqBot.sendText(text, msg.peer),
-    beginTyping: () => qqBot.beginTyping(msg.peer),
-    stopTyping: () => qqBot.stopAllTyping()
-  })
+  await handleRemoteInbound(
+    msg.text,
+    {
+      tag: 'QQ',
+      channel: 'qq',
+      reply: (text) => qqBot.sendText(text, msg.peer),
+      beginTyping: () => qqBot.beginTyping(msg.peer),
+      stopTyping: () => qqBot.stopAllTyping()
+    },
+    msg.attachments
+  )
 }
 
 async function handleFeishuInbound(msg: FeishuInboundMessage): Promise<void> {
@@ -1092,4 +1190,32 @@ export function getCurrentViewingSessionId(): string | null {
 
 export function sendRemoteNotice(text: string): void {
   broadcastToAllChannels(text)
+}
+
+export async function sendRemoteMedia(params: {
+  channel?: 'qq'
+  filePath: string
+  mediaType?: QqOutboundMediaType
+  caption?: string
+}): Promise<{ channel: 'qq' } & QqSendMediaResult> {
+  const channel = params.channel ?? 'qq'
+  if (channel !== 'qq') {
+    throw new Error(`暂不支持通过通道「${channel}」发送媒体/文件，当前仅支持 qq`)
+  }
+  const status = qqBot.statusView()
+  if (!status.loggedIn) {
+    throw new Error('QQ 机器人未连接，无法发送图片/文件')
+  }
+  if (!qqBot.hasActiveTarget()) {
+    throw new Error('QQ 机器人暂无活跃对话目标，请先在 QQ 中向机器人发送一条消息')
+  }
+  const result = await qqBot.sendMedia({
+    filePath: params.filePath,
+    mediaType: params.mediaType,
+    caption: params.caption
+  })
+  return {
+    channel: 'qq',
+    ...result
+  }
 }
