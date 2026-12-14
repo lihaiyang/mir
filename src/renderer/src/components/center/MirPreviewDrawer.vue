@@ -204,7 +204,7 @@
 
       <!-- 多候选同名文件切换条（如 index.ts 匹配多个路径时） -->
       <div
-        v-if="item.kind === 'file' && item.candidates && item.candidates.length > 1"
+        v-if="item && item.kind === 'file' && item.candidates && item.candidates.length > 1"
         class="mir-preview-candidates"
       >
         <span class="mir-preview-candidates-label">
