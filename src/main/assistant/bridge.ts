@@ -63,9 +63,11 @@ import type { PluginMarketSource } from '../../shared/plugins'
 import {
   getRemoteState,
   startFeishuBot,
+  startTelegramBot,
   startWebTunnel,
   startWechatClaw,
   stopFeishuBot,
+  stopTelegramBot,
   stopWebTunnel,
   stopWechatClaw
 } from '../remote/gateway'
@@ -1479,13 +1481,23 @@ const TOOLS: ToolDescriptor[] = [
   {
     name: 'mir_remote_control',
     description:
-      '查看远程控制（QQ 机器人 / 飞书机器人 / 微信 Claw / Web 隧道）当前状态，或启停手机 Web 控制台隧道、飞书机器人、微信 Claw。',
+      '查看远程控制（QQ 机器人 / 飞书机器人 / 微信 Claw / Telegram / Web 隧道）当前状态，或启停手机 Web 控制台隧道、飞书机器人、微信 Claw、Telegram Bot。',
     inputSchema: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
-          enum: ['status', 'start_web', 'stop_web', 'start_feishu', 'stop_feishu', 'start_wechat', 'stop_wechat']
+          enum: [
+            'status',
+            'start_web',
+            'stop_web',
+            'start_feishu',
+            'stop_feishu',
+            'start_wechat',
+            'stop_wechat',
+            'start_telegram',
+            'stop_telegram'
+          ]
         }
       },
       required: ['action']
@@ -2571,6 +2583,8 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
         if (action === 'stop_feishu') return okText(stopFeishuBot())
         if (action === 'start_wechat') return okText(await startWechatClaw())
         if (action === 'stop_wechat') return okText(stopWechatClaw())
+        if (action === 'start_telegram') return okText(await startTelegramBot())
+        if (action === 'stop_telegram') return okText(stopTelegramBot())
         return errText(`未知远程控制操作：${action}`)
       }
       case 'mir_schedule': {

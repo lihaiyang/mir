@@ -73,6 +73,8 @@ import type {
   RemoteConfig,
   RemoteEvent,
   RemoteStateSnapshot,
+  TelegramBotConfigInput,
+  TelegramBotStatusView,
   WebTunnelStatusView,
   WechatClawCredsInput,
   WechatClawStatusView
@@ -484,6 +486,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   remoteWechatStart: (): Promise<WechatClawStatusView> => ipcRenderer.invoke('remote:wechat-start'),
   remoteWechatStop: (): Promise<WechatClawStatusView> => ipcRenderer.invoke('remote:wechat-stop'),
   remoteWechatLogout: (): Promise<WechatClawStatusView> => ipcRenderer.invoke('remote:wechat-logout'),
+  remoteTelegramSave: (input: TelegramBotConfigInput): Promise<TelegramBotStatusView> =>
+    ipcRenderer.invoke('remote:telegram-save', input),
+  remoteTelegramQrPair: (token?: string): Promise<TelegramBotStatusView> =>
+    ipcRenderer.invoke('remote:telegram-qr-pair', token),
+  remoteTelegramStart: (): Promise<TelegramBotStatusView> => ipcRenderer.invoke('remote:telegram-start'),
+  remoteTelegramStop: (): Promise<TelegramBotStatusView> => ipcRenderer.invoke('remote:telegram-stop'),
+  remoteTelegramLogout: (): Promise<TelegramBotStatusView> => ipcRenderer.invoke('remote:telegram-logout'),
   remoteEnsureSession: (): Promise<string> => ipcRenderer.invoke('remote:ensure-session'),
   remoteNewSession: (): Promise<string> => ipcRenderer.invoke('remote:new-session'),
   remoteSwitchSession: (sessionId: string): Promise<string> =>

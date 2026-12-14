@@ -38,17 +38,18 @@ import {
   type QqBotStatusView,
   type RemoteConfig,
   type RemoteSessionStartPolicy,
+  type TelegramBotStatusView,
   type WebTunnelStatusView,
   type WechatClawStatusView
 } from '@shared/remote'
 import type { StatusPillKind } from '../ui/SettingStatusPill.vue'
 
-export type RemoteChannelKey = 'web' | 'qq' | 'feishu' | 'wechat'
+export type RemoteChannelKey = 'web' | 'qq' | 'feishu' | 'wechat' | 'telegram'
 
 /** 会话启动策略（与 @shared/remote 的 `RemoteSessionStartPolicy` 等价，供策略卡分段控件使用）。 */
 export type RemoteSessionPolicy = RemoteSessionStartPolicy
 
-export const REMOTE_CHANNEL_KEYS: RemoteChannelKey[] = ['web', 'qq', 'feishu', 'wechat']
+export const REMOTE_CHANNEL_KEYS: RemoteChannelKey[] = ['web', 'qq', 'feishu', 'wechat', 'telegram']
 
 /** 通道卡片上「主操作」的语义（决定点击后调用哪个动作）。 */
 export type RemoteCardAction = 'start' | 'stop' | 'login' | 'logout' | 'scan' | 'configure'
@@ -139,6 +140,30 @@ function emptyWechatStatus(): WechatClawStatusView {
   }
 }
 
+function emptyTelegramStatus(): TelegramBotStatusView {
+  return {
+    enabled: false,
+    configured: false,
+    loggedIn: false,
+    ready: false,
+    phase: 'idle',
+    botUsername: '',
+    botName: '',
+    boundChatId: '',
+    boundUserId: '',
+    boundUsername: '',
+    allowFrom: [],
+    ownerOnly: true,
+    qrDataUrl: '',
+    deepLink: '',
+    pairingExpiresAt: 0,
+    startedAt: '',
+    lastError: '',
+    lastMessageAt: 0,
+    message: ''
+  }
+}
+
 function parseAllowFrom(raw: string): string[] {
   return raw
     .split(/[\n,，]+/)
@@ -160,6 +185,7 @@ export function useRemoteControl() {
   const qq = ref<QqBotStatusView>(emptyQqStatus())
   const feishu = ref<FeishuBotStatusView>(emptyFeishuStatus())
   const wechat = ref<WechatClawStatusView>(emptyWechatStatus())
+  const telegram = ref<TelegramBotStatusView>(emptyTelegramStatus())
   const agentChoices = ref<AcpAgentConfig[]>([...DEFAULT_ACP_AGENTS])
 
   /** 首次 `remoteGetState()` 已返回（页面据此自动选中第一个在线通道）。 */
@@ -183,6 +209,9 @@ export function useRemoteControl() {
   const feishuLocalError = ref('')
   const wechatManualOpen = ref(false)
   const wechatFormError = ref('')
+  const telegramFormError = ref('')
+  const telegramLinkCopied = ref(false)
+  const telegramCmdCopied = ref(false)
 
   const feishuForm = reactive<{
     domain: FeishuDomain
@@ -203,6 +232,12 @@ export function useRemoteControl() {
     baseUrl: 'https://ilinkai.weixin.qq.com',
     botType: '3',
     allowFromText: ''
+  })
+
+  const telegramForm = reactive({
+    token: '',
+    allowFromText: '',
+    ownerOnly: true
   })
 
   /* ── 定时器（已复制反馈）与事件订阅句柄 ──────────────────────────────── */
@@ -240,17 +275,24 @@ export function useRemoteControl() {
     wechatForm.allowFromText = status.allowFrom.join(', ')
   }
 
+  function syncTelegramForm(status: TelegramBotStatusView): void {
+    telegramForm.allowFromText = status.allowFrom.join(', ')
+    telegramForm.ownerOnly = status.ownerOnly
+  }
+
   function applySnapshot(snap: {
     config: RemoteConfig
     qq: QqBotStatusView
     feishu: FeishuBotStatusView
     wechat: WechatClawStatusView
+    telegram: TelegramBotStatusView
     web: WebTunnelStatusView
   }): void {
     config.value = snap.config
     qq.value = snap.qq
     feishu.value = snap.feishu
     wechat.value = snap.wechat
+    telegram.value = snap.telegram
     web.value = snap.web
   }
 
@@ -310,6 +352,24 @@ export function useRemoteControl() {
     }
     if (wechat.value.phase === 'error') return { status: 'error', label: t('remote.statusError') }
     if (wechat.value.loggedIn && !wechat.value.enabled) {
+      return { status: 'idle', label: t('remote.statusPaused') }
+    }
+    return { status: 'idle', label: t('remote.statusIdle') }
+  })
+
+  const telegramState = computed<{ status: StatusPillKind; label: string }>(() => {
+    if (telegram.value.ready) return { status: 'online', label: t('remote.statusOnline') }
+    if (telegram.value.phase === 'qr_waiting' || telegram.value.phase === 'qr_loading') {
+      return { status: 'warning', label: t('remote.statusWaitingScan') }
+    }
+    if (telegram.value.phase === 'connecting') {
+      return { status: 'connecting', label: t('remote.statusConnecting') }
+    }
+    if (telegram.value.phase === 'reconnecting') {
+      return { status: 'warning', label: t('remote.statusReconnecting') }
+    }
+    if (telegram.value.phase === 'error') return { status: 'error', label: t('remote.statusError') }
+    if (telegram.value.loggedIn && !telegram.value.enabled) {
       return { status: 'idle', label: t('remote.statusPaused') }
     }
     return { status: 'idle', label: t('remote.statusIdle') }
@@ -590,6 +650,98 @@ export function useRemoteControl() {
     }
   }
 
+  /* ── 动作：Telegram ──────────────────────────────────────────────────── */
+
+  async function startTelegramQr(): Promise<void> {
+    busy.value = true
+    telegramFormError.value = ''
+    try {
+      const token = telegramForm.token.trim()
+      telegram.value = await window.electronAPI.remoteTelegramQrPair(token || undefined)
+    } catch (err) {
+      telegramFormError.value = errorMessage(err)
+    } finally {
+      busy.value = false
+    }
+  }
+
+  async function saveTelegramConfig(): Promise<void> {
+    busy.value = true
+    telegramFormError.value = ''
+    try {
+      const token = telegramForm.token.trim()
+      telegram.value = await window.electronAPI.remoteTelegramSave({
+        token: token || undefined,
+        allowFrom: parseAllowFrom(telegramForm.allowFromText),
+        ownerOnly: telegramForm.ownerOnly
+      })
+      telegramForm.token = ''
+      syncTelegramForm(telegram.value)
+    } catch (err) {
+      telegramFormError.value = errorMessage(err)
+    } finally {
+      busy.value = false
+    }
+  }
+
+  async function startTelegram(): Promise<void> {
+    busy.value = true
+    telegramFormError.value = ''
+    try {
+      telegram.value = await window.electronAPI.remoteTelegramStart()
+    } catch (err) {
+      telegramFormError.value = errorMessage(err)
+    } finally {
+      busy.value = false
+    }
+  }
+
+  async function stopTelegram(): Promise<void> {
+    busy.value = true
+    telegramFormError.value = ''
+    try {
+      telegram.value = await window.electronAPI.remoteTelegramStop()
+    } finally {
+      busy.value = false
+    }
+  }
+
+  async function logoutTelegram(): Promise<void> {
+    busy.value = true
+    telegramFormError.value = ''
+    try {
+      telegram.value = await window.electronAPI.remoteTelegramLogout()
+      telegramForm.token = ''
+      syncTelegramForm(telegram.value)
+    } finally {
+      busy.value = false
+    }
+  }
+
+  async function copyTelegramLink(): Promise<void> {
+    if (!telegram.value.deepLink) return
+    await navigator.clipboard.writeText(telegram.value.deepLink)
+    flash(telegramLinkCopied, 1600)
+  }
+
+  function openTelegramDeepLink(): void {
+    if (!telegram.value.deepLink) return
+    void window.electronAPI.openExternal(telegram.value.deepLink)
+  }
+
+  function openBotFather(): void {
+    void window.electronAPI.openExternal('https://t.me/BotFather')
+  }
+
+  async function copyNewBotCommand(): Promise<void> {
+    await navigator.clipboard.writeText('/newbot')
+    flash(telegramCmdCopied, 1600)
+  }
+
+  function openProxySettings(): void {
+    window.dispatchEvent(new CustomEvent('mir-settings-section', { detail: 'system' }))
+  }
+
   /* ── 动作：策略 ──────────────────────────────────────────────────────── */
 
   function openStartupPageSettings(): void {
@@ -613,6 +765,7 @@ export function useRemoteControl() {
   const qqOnline = computed(() => qq.value.loggedIn && qq.value.ready)
   const feishuOnline = computed(() => feishu.value.ready)
   const wechatOnline = computed(() => wechat.value.ready)
+  const telegramOnline = computed(() => telegram.value.ready)
 
   function cardActionLabel(action: RemoteCardAction): string {
     switch (action) {
@@ -648,6 +801,14 @@ export function useRemoteControl() {
       else await stopFeishu()
       return
     }
+    if (key === 'telegram') {
+      if (action === 'stop') await stopTelegram()
+      else if (action === 'start') await startTelegram()
+      else if (action === 'scan' && (telegramForm.token.trim() || telegram.value.configured)) {
+        await startTelegramQr()
+      }
+      return
+    }
     if (action === 'stop') await stopWechat()
     else if (action === 'start') await startWechat()
     else await startWechatQr()
@@ -669,6 +830,14 @@ export function useRemoteControl() {
         : wechat.value.loggedIn
           ? 'start'
           : 'scan'
+    const telegramAction: RemoteCardAction =
+      telegram.value.ready || telegram.value.phase === 'connecting'
+        ? 'stop'
+        : telegram.value.loggedIn
+          ? 'start'
+          : telegram.value.configured
+            ? 'scan'
+            : 'configure'
 
     const cards: RemoteChannelCardView[] = [
       {
@@ -736,6 +905,23 @@ export function useRemoteControl() {
         action: wechatAction,
         actionLabel: cardActionLabel(wechatAction),
         actionDisabled: busy.value || wechat.value.phase === 'qr_loading'
+      },
+      {
+        key: 'telegram',
+        icon: 'send',
+        name: t('remote.telegramTitle'),
+        status: telegramState.value.status,
+        statusLabel: telegramState.value.label,
+        metrics: [
+          {
+            label: t('settingsV2.remote.metricAccount'),
+            value: telegram.value.botUsername ? `@${telegram.value.botUsername}` : '—'
+          },
+          { label: t('settingsV2.remote.metricOnline'), value: onlineCount(telegramOnline.value) }
+        ],
+        action: telegramAction,
+        actionLabel: cardActionLabel(telegramAction),
+        actionDisabled: busy.value || telegram.value.phase === 'qr_loading'
       }
     ]
     return cards
@@ -746,6 +932,7 @@ export function useRemoteControl() {
     if (qqOnline.value) return 'qq'
     if (feishuOnline.value) return 'feishu'
     if (wechatOnline.value) return 'wechat'
+    if (telegramOnline.value) return 'telegram'
     return null
   }
 
@@ -760,6 +947,7 @@ export function useRemoteControl() {
       applySnapshot(remoteSnap)
       syncFeishuForm(remoteSnap.feishu)
       syncWechatForm(remoteSnap.wechat)
+      syncTelegramForm(remoteSnap.telegram)
       if (acpCfg.agents?.length) {
         agentChoices.value = acpCfg.agents.filter((a) => a.enabled !== false)
       }
@@ -794,6 +982,8 @@ export function useRemoteControl() {
         }
       } else if (event.type === 'wechat-status') {
         wechat.value = event.status
+      } else if (event.type === 'telegram-status') {
+        telegram.value = event.status
       } else if (event.type === 'web-status') {
         web.value = event.status
       } else if (event.type === 'config-updated') {
@@ -818,6 +1008,7 @@ export function useRemoteControl() {
     qq,
     feishu,
     wechat,
+    telegram,
     agentChoices,
     loaded,
     busy,
@@ -834,13 +1025,18 @@ export function useRemoteControl() {
     feishuLocalError,
     wechatManualOpen,
     wechatFormError,
+    telegramFormError,
+    telegramLinkCopied,
+    telegramCmdCopied,
     feishuForm,
     wechatForm,
+    telegramForm,
     // 派生状态
     webState,
     qqState,
     feishuState,
     wechatState,
+    telegramState,
     cloudflaredStatusText,
     channelCards,
     firstOnlineChannel,
@@ -868,6 +1064,16 @@ export function useRemoteControl() {
     startWechat,
     stopWechat,
     logoutWechat,
+    startTelegramQr,
+    saveTelegramConfig,
+    startTelegram,
+    stopTelegram,
+    logoutTelegram,
+    copyTelegramLink,
+    openTelegramDeepLink,
+    openBotFather,
+    copyNewBotCommand,
+    openProxySettings,
     openStartupPageSettings,
     updateConfig
   }

@@ -1,21 +1,22 @@
 /**
- * IM 通道（QQ / 飞书 / 微信）回复与输入格式化纯函数。
+ * IM 通道（QQ / 飞书 / 微信 / Telegram）回复与输入格式化纯函数。
  *
  * 1. `formatImReplyWithDesktopQuote`：当某轮对话由桌面端用户发起且未混入远程输入时，
  *    在 IM 回复开头附加一行简短的桌面端提问引用，避免手机端只看到回答却不知道桌面端问了什么。
  *    桌面主面板与 Web 控制台不经过此处。
- * 2. `formatChannelAwarePrompt`：按消息来源信道（desktop / qq / feishu / weixin / wechat / web）
+ * 2. `formatChannelAwarePrompt`：按消息来源信道（desktop / qq / feishu / weixin / wechat / telegram / web）
  *    对发往 LLM 的 prompt 做轻量差异化提示注入（桌面端与 Web 端原样返回；IM 端附加简短克制的回复风格约束），
  *    仅用于发送给模型，不污染展示给用户的原始消息记录或斜杠指令解析。
  */
 
-export type RemoteSourceChannel = 'desktop' | 'qq' | 'feishu' | 'weixin' | 'wechat' | 'web'
+export type RemoteSourceChannel = 'desktop' | 'qq' | 'feishu' | 'weixin' | 'wechat' | 'telegram' | 'web'
 
 const IM_CHANNEL_DISPLAY_NAME: Partial<Record<RemoteSourceChannel, string>> = {
   qq: 'QQ',
   feishu: '飞书',
   weixin: '微信',
-  wechat: '微信'
+  wechat: '微信',
+  telegram: 'Telegram'
 }
 
 /**

@@ -32,7 +32,8 @@
     <RemoteWebPanel v-if="active === 'web'" />
     <RemoteQqPanel v-else-if="active === 'qq'" />
     <RemoteFeishuPanel v-else-if="active === 'feishu'" />
-    <RemoteWechatPanel v-else />
+    <RemoteWechatPanel v-else-if="active === 'wechat'" />
+    <RemoteTelegramPanel v-else />
 
     <RemotePolicyCard v-model:open="policyOpen" />
     <RemoteCommandsCard v-model:open="commandsOpen" />
@@ -51,6 +52,7 @@ import RemoteFeishuPanel from './RemoteFeishuPanel.vue'
 import RemoteNotice from './RemoteNotice.vue'
 import RemotePolicyCard from './RemotePolicyCard.vue'
 import RemoteQqPanel from './RemoteQqPanel.vue'
+import RemoteTelegramPanel from './RemoteTelegramPanel.vue'
 import RemoteWebPanel from './RemoteWebPanel.vue'
 import RemoteWechatPanel from './RemoteWechatPanel.vue'
 import {

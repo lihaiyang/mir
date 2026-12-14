@@ -1708,9 +1708,11 @@ export const useAcpStore = defineStore('acp', () => {
           ? '飞书'
           : delivered.channel === 'wechat'
             ? '微信'
-            : delivered.channel === 'web'
-              ? 'Web'
-              : '')
+            : delivered.channel === 'telegram'
+              ? 'Telegram'
+              : delivered.channel === 'web'
+                ? 'Web'
+                : '')
     return label ? (raw ? `[${label}] ${raw}` : `[${label}]`) : raw
   }
 

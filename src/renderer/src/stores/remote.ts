@@ -8,6 +8,7 @@ import {
   type QqBotStatusView,
   type RemoteConfig,
   type RemoteSessionStartPolicy,
+  type TelegramBotStatusView,
   type WebTunnelStatusView,
   type WechatClawStatusView
 } from '@shared/remote'
@@ -80,6 +81,27 @@ export const useRemoteStore = defineStore('remote', () => {
     message: '',
     qr: '',
     qrUrl: ''
+  })
+  const telegramStatus = ref<TelegramBotStatusView>({
+    enabled: false,
+    configured: false,
+    loggedIn: false,
+    ready: false,
+    phase: 'idle',
+    botUsername: '',
+    botName: '',
+    boundChatId: '',
+    boundUserId: '',
+    boundUsername: '',
+    allowFrom: [],
+    ownerOnly: true,
+    qrDataUrl: '',
+    deepLink: '',
+    pairingExpiresAt: 0,
+    startedAt: '',
+    lastError: '',
+    lastMessageAt: 0,
+    message: ''
   })
   const webStatus = ref<WebTunnelStatusView>({
     running: false,
@@ -330,6 +352,7 @@ export const useRemoteStore = defineStore('remote', () => {
         qqStatus.value = snap.qq
         feishuStatus.value = snap.feishu
         wechatStatus.value = snap.wechat
+        telegramStatus.value = snap.telegram
         webStatus.value = snap.web
         const fastSid = snap.qq.activeSessionId || snap.qq.primarySessionId
         if (fastSid && (active.value || mounted.value)) {
@@ -358,6 +381,8 @@ export const useRemoteStore = defineStore('remote', () => {
         feishuStatus.value = event.status
       } else if (event.type === 'wechat-status') {
         wechatStatus.value = event.status
+      } else if (event.type === 'telegram-status') {
+        telegramStatus.value = event.status
       } else if (event.type === 'web-status') {
         webStatus.value = event.status
       } else if (event.type === 'config-updated') {
@@ -580,6 +605,7 @@ export const useRemoteStore = defineStore('remote', () => {
     qqStatus,
     feishuStatus,
     wechatStatus,
+    telegramStatus,
     webStatus,
     remoteTab,
     init,
