@@ -285,7 +285,10 @@
                   :live-text="sessionBadgeLiveText(remoteStore.primaryEntry.sessionId)"
                   :title="sessionBadgeTitle(remoteStore.primaryEntry.sessionId)"
                 />
-                <span class="session-title">Mirai 主会话</span>
+                <span class="main-session-brand">
+                  <Icon name="sparkles" :size="12" class="main-session-icon" />
+                  <span class="session-title session-title--main">Mirai 主会话</span>
+                </span>
                 <span class="sidebar-section-badge">常驻</span>
               </div>
               <div class="session-meta">
@@ -929,6 +932,7 @@ import { useRemoteStore } from '../../stores/remote'
 import { useSchedulesStore, type ScheduleJob, type ScheduleKind } from '../../stores/schedules'
 import { useSettingsStore, type StatusStyle } from '../../stores/settings'
 import { startDragShield, endDragShield } from '../../utils/dragShield'
+import Icon from '../ui/Icon.vue'
 import StatusBadge from '../ui/StatusBadge.vue'
 import AcpChatTab from './AcpChatTab.vue'
 import AssistantTaskDetail from './AssistantTaskDetail.vue'
@@ -2251,17 +2255,121 @@ onUnmounted(() => {
 }
 
 .session-item--main {
+  position: relative;
+  overflow: hidden;
   flex-direction: column;
   align-items: stretch;
   gap: 3px;
-  padding: 7px 8px;
-  border-color: var(--border-subtle);
-  background: var(--bg-elevated);
+  padding: 8px 10px 8px 12px;
+  border-color: color-mix(in srgb, var(--accent) 24%, var(--border-subtle));
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent) 8%, var(--bg-elevated)) 0%,
+    color-mix(in srgb, var(--accent) 3%, var(--bg-elevated)) 100%
+  );
+  box-shadow:
+    0 1px 2px color-mix(in srgb, var(--bg-sunken) 45%, transparent),
+    inset 0 1px 0 color-mix(in srgb, var(--text-primary) 5%, transparent);
+  transition:
+    background var(--transition-fast) ease,
+    border-color var(--transition-fast) ease,
+    box-shadow var(--transition-fast) ease;
+}
+
+.session-item--main::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  border-radius: var(--radius-sm) 0 0 var(--radius-sm);
+  background: linear-gradient(180deg, var(--accent-strong) 0%, var(--accent) 100%);
+  pointer-events: none;
+}
+
+.session-item--main:hover {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border-color));
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent) 12%, var(--bg-elevated)) 0%,
+    color-mix(in srgb, var(--accent) 5%, var(--bg-hover)) 100%
+  );
+  box-shadow: var(--shadow-1);
+}
+
+.session-item--main.active {
+  border-color: color-mix(in srgb, var(--accent-strong) 62%, var(--accent));
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent) 18%, var(--bg-elevated)) 0%,
+    color-mix(in srgb, var(--accent) 9%, var(--bg-elevated)) 100%
+  );
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent),
+    var(--shadow-1);
+}
+
+.session-item--main.active:hover {
+  border-color: var(--accent-strong);
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent) 21%, var(--bg-elevated)) 0%,
+    color-mix(in srgb, var(--accent) 11%, var(--bg-elevated)) 100%
+  );
+}
+
+.session-item--main:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--accent-ring);
+}
+
+.session-item-top--main {
+  align-items: center;
+}
+
+.main-session-brand {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.main-session-icon {
+  color: var(--accent-strong);
+  flex-shrink: 0;
+  opacity: 0.92;
+}
+
+.session-item--main.active .main-session-icon {
+  opacity: 1;
+}
+
+.session-title--main {
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: block;
+  -webkit-line-clamp: unset;
 }
 
 .session-item-top--main .sidebar-section-badge {
   margin-left: auto;
   flex-shrink: 0;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  border: 1px solid color-mix(in srgb, var(--accent-strong) 28%, transparent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent-strong);
+}
+
+.session-item--main.active .sidebar-section-badge {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  border-color: color-mix(in srgb, var(--accent-strong) 45%, transparent);
 }
 
 .session-item:hover {
@@ -2434,6 +2542,11 @@ onUnmounted(() => {
 .ss--narrow .session-item {
   padding-left: 4px;
   padding-right: 4px;
+}
+
+.ss--narrow .session-item--main {
+  padding-left: 8px;
+  padding-right: 6px;
 }
 
 .ss--narrow .session-item-top {
