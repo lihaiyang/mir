@@ -826,7 +826,6 @@
           v-else-if="remoteStore.sessionId"
           :tab="remoteStore.remoteTab"
           hide-header-actions
-          enable-in-place-preview
         />
 
         <div v-else class="remote-empty">
@@ -842,6 +841,8 @@
           </div>
         </div>
       </div>
+
+      <MirPreviewDrawer />
     </div>
 
     <!-- Mirai 长期记忆编辑弹窗 -->
@@ -936,6 +937,7 @@ import StatusBadge from '../ui/StatusBadge.vue'
 import AcpChatTab from './AcpChatTab.vue'
 import AssistantTaskDetail from './AssistantTaskDetail.vue'
 import AssistantSchedulesPanel from './AssistantSchedulesPanel.vue'
+import MirPreviewDrawer from './MirPreviewDrawer.vue'
 
 interface BrowserTargetInfo {
   targetId: number
@@ -967,12 +969,6 @@ function toggleMirPreview(): void {
   if (mirPreviewStore.open) {
     mirPreviewStore.close()
   } else {
-    if (schedulesStore.isEditingView) {
-      schedulesStore.closeEditor()
-    }
-    if (remoteStore.selectedTask) {
-      remoteStore.selectTask(null)
-    }
     mirPreviewStore.reopen()
   }
 }
@@ -2030,6 +2026,7 @@ onUnmounted(() => {
 }
 
 .remote-body {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
