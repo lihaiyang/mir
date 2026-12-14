@@ -1,6 +1,15 @@
 <template>
   <div class="file-tab">
     <DocumentPreview v-if="isDocPreview" :file-path="filePath" />
+    <div v-else-if="loadError" class="file-tab-error">
+      <div class="file-tab-error-title">
+        {{ loadErrorIsNotFound ? t('mirPreview.fileNotFoundTitle', '文件不存在') : t('docPreview.failedTitle', '文档预览失败') }}
+      </div>
+      <div class="file-tab-error-desc">{{ loadError }}</div>
+      <button type="button" class="file-tab-error-retry" @click="reloadFile">
+        {{ t('mirPreview.reload', '刷新') }}
+      </button>
+    </div>
     <template v-else>
       <div class="editor-split" :class="{ 'show-preview': hasSplitPreview }">
         <div ref="monacoEl" class="monaco-container" />
@@ -48,6 +57,8 @@ const modified = ref(false)
 const showPreview = ref(true)
 const previewContent = ref('')
 const previewReloadKey = ref(0)
+const loadError = ref('')
+const loadErrorIsNotFound = ref(false)
 
 const filePath = props.tab.filePath || ''
 const fileName = filePath.split('/').pop() || filePath
@@ -72,23 +83,41 @@ let cleanContent = ''
 // internal enum is fragile — we track it ourselves instead.)
 let currentWordWrap: 'off' | 'on' | 'wordWrapColumn' | 'bounded' = 'on'
 
-onMounted(async () => {
-  if (!filePath) return
-  if (isDocPreview.value) {
-    try { useRecentStore().touchFile(filePath, props.tab.projectId) } catch { /* ignore */ }
-    return
-  }
+async function loadAndInitFile() {
+  if (!filePath || isDocPreview.value) return
+  loadError.value = ''
+  loadErrorIsNotFound.value = false
   try {
     const encoding = props.tab.encoding || fileMetaStore.get(filePath)?.encoding
     const { content, encoding: detectedEncoding } = await window.electronAPI.readFile(filePath, encoding)
     if (!props.tab.encoding && detectedEncoding) {
       tabStore.updateTab(props.tab.projectId, props.tab.id, { encoding: detectedEncoding })
     }
+    await nextTick()
     initEditor(content)
     try { useRecentStore().touchFile(filePath, props.tab.projectId) } catch { /* ignore */ }
   } catch (e) {
+    const rawMsg = e instanceof Error ? e.message : String(e)
+    const isNotFound = /\bENOENT\b|no such file or directory/i.test(rawMsg)
+    loadErrorIsNotFound.value = isNotFound
+    loadError.value = isNotFound
+      ? t('mirPreview.fileNotFoundDesc', { path: filePath })
+      : rawMsg
     console.error('Failed to open file', filePath, e)
   }
+}
+
+function reloadFile() {
+  void loadAndInitFile()
+}
+
+onMounted(async () => {
+  if (!filePath) return
+  if (isDocPreview.value) {
+    try { useRecentStore().touchFile(filePath, props.tab.projectId) } catch { /* ignore */ }
+    return
+  }
+  await loadAndInitFile()
   window.addEventListener('editor-save', onEditorSave)
   window.addEventListener('editor-find', onEditorFind)
   window.addEventListener('mir-file-written', onExternalFileWritten)
@@ -379,5 +408,42 @@ onBeforeUnmount(() => {
 .preview-toggle-btn:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
+}
+.file-tab-error {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  text-align: center;
+  color: var(--text-secondary);
+}
+.file-tab-error-title {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.file-tab-error-desc {
+  max-width: 480px;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  word-break: break-word;
+}
+.file-tab-error-retry {
+  margin-top: 4px;
+  height: 26px;
+  padding: 0 12px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+.file-tab-error-retry:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
 }
 </style>

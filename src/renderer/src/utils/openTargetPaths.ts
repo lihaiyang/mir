@@ -107,6 +107,164 @@ export function resolveTargetPath(raw: string, projectPath?: string | null): str
 }
 
 /**
+ * 从上下文文件引用列表中提取去重后的目录前缀（按出现顺序保留相对目录 / 绝对目录）。
+ * 例如 `src/main/remote/telegramBot.ts` -> `src/main/remote`；
+ * `/Users/alice/repo/src/main/remote/telegramBot.ts` -> `/Users/alice/repo/src/main/remote`。
+ * 单段裸文件名（如 `gateway.ts`）无目录前缀，跳过。
+ */
+export function extractContextDirPrefixes(contextPaths?: string[]): string[] {
+  if (!contextPaths?.length) return []
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const raw of contextPaths) {
+    const { path: stripped } = splitLineSuffix(raw)
+    const normalized = normalizeTargetPath(stripped)
+    if (!normalized) continue
+    const clean = normalized.replace(/^\.\//, '').replace(/\/+$/, '')
+    const slashIdx = clean.lastIndexOf('/')
+    if (slashIdx <= 0) continue
+    const dir = clean.slice(0, slashIdx)
+    if (!dir || dir === '.' || dir === '~') continue
+    const key = dir.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(dir)
+  }
+  return out
+}
+
+/**
+ * 从上下文路径中提取可能是「已知项目绝对根目录」或绝对目录的路径，用于优先探测。
+ * 若 contextPath 是绝对路径且包含已知项目根目录，则优先返回该项目；
+ * 也可直接返回绝对目录前缀本身用于直连拼接。
+ */
+export function extractContextAbsoluteDirs(contextPaths?: string[]): string[] {
+  if (!contextPaths?.length) return []
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const raw of contextPaths) {
+    const { path: stripped } = splitLineSuffix(raw)
+    const normalized = normalizeTargetPath(stripped)
+    if (!normalized || !isAbsolutePath(normalized)) continue
+    const clean = normalized.replace(/\/+$/, '')
+    const slashIdx = clean.lastIndexOf('/')
+    if (slashIdx <= 0) continue
+    const dir = clean.slice(0, slashIdx)
+    if (!dir) continue
+    const key = dir.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(dir)
+  }
+  return out
+}
+
+/**
+ * 结合上下文目录前缀与相对路径，生成优先探测的相对/绝对组合路径列表（去重）。
+ * 例如 contextPaths = ['src/main/remote/telegramBot.ts']，rawPath = 'gateway.ts'：
+ * 返回 ['src/main/remote/gateway.ts']。
+ * 若 rawPath 本身已是绝对路径或 `~/...`，返回空数组（无需前缀组合）。
+ */
+export function buildContextPrefixedPaths(rawPath: string, contextPaths?: string[]): string[] {
+  const { path: stripped } = splitLineSuffix(rawPath)
+  const normalized = normalizeTargetPath(stripped)
+  if (!normalized || !isRelativeTargetPath(normalized)) return []
+  const cleanTarget = normalized.replace(/^\.\//, '')
+  const dirs = extractContextDirPrefixes(contextPaths)
+  if (!dirs.length) return []
+
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const dir of dirs) {
+    // 若 target 已经与 dir 尾部重合或包含完整路径且等于 dir/basename，仍去重
+    const joined = normalizeSlashes(`${dir}/${cleanTarget}`)
+    const key = joined.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(joined)
+  }
+  return out
+}
+
+/**
+ * 针对 `searchFiles` 返回的相对路径列表，按裸文件名或路径后缀精确匹配，并按：
+ * 「命中上下文目录前缀 > 路径更浅（段数更少） > 字典序」排序，返回去重后的绝对路径数组。
+ */
+export function matchAndRankSearchedFiles(
+  rawTarget: string,
+  rootPath: string,
+  relFiles: string[],
+  contextPaths?: string[]
+): string[] {
+  const { path: stripped } = splitLineSuffix(rawTarget)
+  const normalizedTarget = normalizeTargetPath(stripped).replace(/^\.\//, '')
+  if (!normalizedTarget || !relFiles.length) return []
+
+  const cleanRoot = trimProjectRoot(rootPath)
+  if (!cleanRoot) return []
+
+  const targetLower = normalizedTarget.toLowerCase()
+  const contextDirs = extractContextDirPrefixes(contextPaths).map((d) => d.toLowerCase())
+
+  interface RankedHit {
+    absPath: string
+    contextScore: number
+    depth: number
+    relLower: string
+  }
+
+  const hits: RankedHit[] = []
+  const seenAbs = new Set<string>()
+
+  for (const rawRel of relFiles) {
+    const rel = normalizeSlashes(rawRel).replace(/^\.\//, '').replace(/^\/+/, '')
+    if (!rel) continue
+    const relLower = rel.toLowerCase()
+    const matched = relLower === targetLower || relLower.endsWith(`/${targetLower}`)
+    if (!matched) continue
+
+    const absPath = normalizeSlashes(`${cleanRoot}/${rel}`)
+    const absKey = absPath.toLowerCase()
+    if (seenAbs.has(absKey)) continue
+    seenAbs.add(absKey)
+
+    const slashIdx = relLower.lastIndexOf('/')
+    const relDirLower = slashIdx >= 0 ? relLower.slice(0, slashIdx) : ''
+    // 判断是否命中上下文目录前缀（支持相对目录或绝对目录尾部包含 relDir）
+    let contextScore = 0
+    if (contextDirs.length > 0 && relDirLower) {
+      for (const ctxDir of contextDirs) {
+        if (
+          ctxDir === relDirLower ||
+          ctxDir.endsWith(`/${relDirLower}`) ||
+          relDirLower.startsWith(`${ctxDir}/`)
+        ) {
+          contextScore = 2
+          break
+        }
+        // 次优：同一上层目录下
+        const topCtx = ctxDir.split('/')[0]
+        const topRel = relDirLower.split('/')[0]
+        if (topCtx && topRel && topCtx === topRel) {
+          contextScore = Math.max(contextScore, 1)
+        }
+      }
+    }
+
+    const depth = rel.split('/').length
+    hits.push({ absPath, contextScore, depth, relLower })
+  }
+
+  hits.sort((a, b) => {
+    if (a.contextScore !== b.contextScore) return b.contextScore - a.contextScore
+    if (a.depth !== b.depth) return a.depth - b.depth
+    return a.relLower.localeCompare(b.relLower)
+  })
+
+  return hits.map((h) => h.absPath)
+}
+
+/**
  * 为相对路径收集候选解析路径（按优先级去重）：
  * 1. `remoteCwd`（如当前会话 cwd）
  * 2. 当前活跃普通项目 `activeProject?.path`（非虚拟）

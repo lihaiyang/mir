@@ -202,6 +202,29 @@
         </template>
       </header>
 
+      <!-- 多候选同名文件切换条（如 index.ts 匹配多个路径时） -->
+      <div
+        v-if="item.kind === 'file' && item.candidates && item.candidates.length > 1"
+        class="mir-preview-candidates"
+      >
+        <span class="mir-preview-candidates-label">
+          {{ t('mirPreview.candidatesLabel', '同名文件') }}
+        </span>
+        <div class="mir-preview-candidates-list">
+          <button
+            v-for="cand in item.candidates"
+            :key="cand"
+            type="button"
+            class="mir-preview-candidate-chip"
+            :class="{ active: isSameCandidate(cand, item.filePath) }"
+            :title="cand"
+            @click="switchCandidate(cand)"
+          >
+            {{ formatCandidateLabel(cand) }}
+          </button>
+        </div>
+      </div>
+
       <!-- 预览正文舞台 -->
       <div class="mir-preview-body" @click="pickerOpen = false">
         <!-- 0. 空态引导 -->
@@ -332,6 +355,15 @@
               {{ t('mirPreview.fileNotFoundTitle', '文件不存在') }}
             </div>
             <div class="mir-preview-state-desc">{{ textError }}</div>
+            <button
+              v-if="textErrorIsNotFound"
+              type="button"
+              class="btn-secondary mir-preview-quick-search-btn"
+              @click="triggerQuickSearch"
+            >
+              <Icon name="search" :size="12" />
+              <span>{{ t('mirPreview.quickSearchFile', '快速搜索文件') }}</span>
+            </button>
           </div>
           <MarkdownPreview v-else :content="textContent" />
         </div>
@@ -345,6 +377,15 @@
               {{ t('mirPreview.fileNotFoundTitle', '文件不存在') }}
             </div>
             <div class="mir-preview-state-desc">{{ textError }}</div>
+            <button
+              v-if="textErrorIsNotFound"
+              type="button"
+              class="btn-secondary mir-preview-quick-search-btn"
+              @click="triggerQuickSearch"
+            >
+              <Icon name="search" :size="12" />
+              <span>{{ t('mirPreview.quickSearchFile', '快速搜索文件') }}</span>
+            </button>
           </div>
           <div ref="codeScrollEl" v-else class="mir-preview-code-scroll">
             <table class="mir-preview-code-table">
@@ -389,11 +430,13 @@ import { useMirPreviewStore } from '../../stores/mirPreview'
 import { useBrowserStore, PINNED_BROWSER_PROJECT_ID } from '../../stores/browser'
 import { getDocumentPreviewKind, isSourceWithPreviewDocument } from '../../utils/docPreview'
 import {
+  comparablePath,
   findOwnedProjectForPath,
   openFileInProjectTab,
   revealInFinder
 } from '../../utils/openTarget'
 import { activateView } from '../../utils/viewNavigation'
+import { getRegistry } from '../../composables/useCommandPalette'
 import { startDragShield, endDragShield } from '../../utils/dragShield'
 
 const RASTER_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.avif', '.ico'])
@@ -618,6 +661,43 @@ function onRevealInFinder() {
   if (item.value?.filePath) {
     revealInFinder(item.value.filePath)
   }
+}
+
+function isSameCandidate(a: string, b?: string): boolean {
+  if (!b) return false
+  return comparablePath(a) === comparablePath(b)
+}
+
+function formatCandidateLabel(absPath: string): string {
+  const owned = findOwnedProjectForPath(absPath)
+  if (owned?.path) {
+    const root = owned.path.replace(/\\/g, '/').replace(/\/+$/, '')
+    const norm = absPath.replace(/\\/g, '/')
+    if (norm.startsWith(`${root}/`)) {
+      return norm.slice(root.length + 1)
+    }
+  }
+  const parts = absPath.replace(/\\/g, '/').split('/').filter(Boolean)
+  if (parts.length <= 3) return absPath
+  return parts.slice(-3).join('/')
+}
+
+function switchCandidate(nextPath: string) {
+  const current = item.value
+  if (!current || isSameCandidate(nextPath, current.filePath)) return
+  previewStore.openFile(nextPath, current.line, {
+    rawPath: current.rawPath,
+    candidates: current.candidates
+  })
+}
+
+function triggerQuickSearch() {
+  const cmd = getRegistry().find((c) => c.id === 'mir.quickOpen')
+  if (cmd) {
+    cmd.run()
+    return
+  }
+  window.dispatchEvent(new CustomEvent('mir:quick-open'))
 }
 
 function openInProject() {
@@ -1062,6 +1142,83 @@ onUnmounted(() => {
 }
 
 .mir-preview-upgrade-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+.mir-preview-candidates {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border-hairline);
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.mir-preview-candidates-label {
+  font-size: 11px;
+  color: var(--text-faint);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.mir-preview-candidates-list {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.mir-preview-candidates-list::-webkit-scrollbar {
+  display: none;
+}
+
+.mir-preview-candidate-chip {
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-family: 'SF Mono', 'Monaco', 'Menlo', monospace;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.mir-preview-candidate-chip:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.mir-preview-candidate-chip.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+
+.mir-preview-quick-search-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 4px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.mir-preview-quick-search-btn:hover {
   background: var(--bg-hover);
   border-color: var(--border-strong);
 }

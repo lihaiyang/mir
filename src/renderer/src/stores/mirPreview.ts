@@ -12,6 +12,10 @@ export interface MirPreviewItem {
   filePath?: string
   /** Optional 1-based line number for source files. */
   line?: number
+  /** Original raw path text before resolution (useful for error state / quick search). */
+  rawPath?: string
+  /** Disambiguated candidate absolute paths when multiple matches exist. */
+  candidates?: string[]
   /** Validated http(s) URL when kind === 'web'. */
   url?: string
   /** Epoch ms when last opened/activated. */
@@ -94,14 +98,34 @@ export const useMirPreviewStore = defineStore('mirPreview', () => {
     return entry
   }
 
-  function openFile(filePath: string, line?: number, title?: string): MirPreviewItem {
+  function openFile(
+    filePath: string,
+    line?: number,
+    titleOrOptions?:
+      | string
+      | {
+          title?: string
+          rawPath?: string
+          candidates?: string[]
+        }
+  ): MirPreviewItem {
     const cleanPath = filePath.trim()
+    const opts =
+      typeof titleOrOptions === 'string'
+        ? { title: titleOrOptions }
+        : (titleOrOptions ?? {})
+    const candidates =
+      opts.candidates && opts.candidates.length > 0
+        ? Array.from(new Set(opts.candidates.map((c) => c.trim()).filter(Boolean)))
+        : undefined
     return upsertAndActivate({
       id: makeFileKey(cleanPath),
       kind: 'file',
-      title: title?.trim() || basename(cleanPath),
+      title: opts.title?.trim() || basename(cleanPath),
       filePath: cleanPath,
       ...(line && line > 0 ? { line } : {}),
+      ...(opts.rawPath ? { rawPath: opts.rawPath } : {}),
+      ...(candidates && candidates.length > 1 ? { candidates } : {}),
       openedAt: Date.now()
     })
   }
