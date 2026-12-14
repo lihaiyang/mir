@@ -1,11 +1,12 @@
 import { app, ipcMain, BrowserWindow, protocol, shell, dialog } from 'electron'
-import { join, resolve, isAbsolute } from 'path'
+import { join, resolve, isAbsolute, dirname, delimiter } from 'path'
 import { pathToFileURL } from 'url'
 import { createRequire } from 'module'
 import { existsSync, readdirSync, readFileSync, statSync, mkdirSync, cpSync, rmSync, writeFileSync, renameSync } from 'fs'
 import { execFile } from 'child_process'
 import { promisify } from 'util'
 import { getStore } from './store'
+import { getShellPath, buildAugmentedPathEnv, resolveExecutable } from '../shared/commandPath'
 import { dispatchAssistantTask, ingestExternalEvent } from './assistant/taskCoordinator'
 import { evalTargetJs, listBrowserTargets } from './assistant/browserInspector'
 import { getRemoteState } from './remote/gateway'
@@ -1284,25 +1285,33 @@ async function prepareInstalledPlugin(pluginDir: string, manifest: PluginManifes
   const hasDeps = findPackageJsonDeps(pkg, needsBuild)
   const hasNodeModules = existsSync(join(pluginDir, 'node_modules'))
 
-  if (hasDeps && !hasNodeModules) {
-    const npmArgs = needsBuild
-      ? ['install', '--no-audit', '--no-fund']
-      : ['install', '--omit=dev', '--no-audit', '--no-fund']
-    console.log(`[plugins] Installing dependencies for ${manifest.id}: npm ${npmArgs.join(' ')}`)
-    await execAsync(NPM_BIN, npmArgs, {
-      cwd: pluginDir,
-      timeout: NPM_INSTALL_TIMEOUT_MS,
-      maxBuffer: 10 * 1024 * 1024
-    })
-  }
+  if ((hasDeps && !hasNodeModules) || needsBuild) {
+    const { npmBin, env, shell: useShell } = resolveNpmExecution()
 
-  if (needsBuild) {
-    console.log(`[plugins] Building plugin ${manifest.id}: npm run build`)
-    await execAsync(NPM_BIN, ['run', 'build'], {
-      cwd: pluginDir,
-      timeout: NPM_BUILD_TIMEOUT_MS,
-      maxBuffer: 10 * 1024 * 1024
-    })
+    if (hasDeps && !hasNodeModules) {
+      const npmArgs = needsBuild
+        ? ['install', '--no-audit', '--no-fund']
+        : ['install', '--omit=dev', '--no-audit', '--no-fund']
+      console.log(`[plugins] Installing dependencies for ${manifest.id}: npm ${npmArgs.join(' ')}`)
+      await execAsync(npmBin, npmArgs, {
+        cwd: pluginDir,
+        env,
+        shell: useShell,
+        timeout: NPM_INSTALL_TIMEOUT_MS,
+        maxBuffer: 10 * 1024 * 1024
+      })
+    }
+
+    if (needsBuild) {
+      console.log(`[plugins] Building plugin ${manifest.id}: npm run build`)
+      await execAsync(npmBin, ['run', 'build'], {
+        cwd: pluginDir,
+        env,
+        shell: useShell,
+        timeout: NPM_BUILD_TIMEOUT_MS,
+        maxBuffer: 10 * 1024 * 1024
+      })
+    }
   }
 }
 
@@ -1400,12 +1409,66 @@ export interface NormalizedGitRepoUrl {
   inferredSubPath?: string
 }
 
-export const GIT_NON_INTERACTIVE_ENV: NodeJS.ProcessEnv = {
-  ...process.env,
-  GIT_TERMINAL_PROMPT: '0',
-  GIT_SSH_COMMAND:
-    process.env.GIT_SSH_COMMAND ||
-    'ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new'
+export function buildPluginExecEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...baseEnv }
+  const pathParts: string[] = []
+  const basePath = baseEnv.PATH ?? baseEnv.Path ?? ''
+  if (basePath) pathParts.push(basePath)
+  const shellPath = getShellPath()
+  if (shellPath) pathParts.push(shellPath)
+  if (pathParts.length > 0) {
+    env.PATH = pathParts.join(delimiter)
+  }
+  const augmented = buildAugmentedPathEnv(env)
+  if (augmented) {
+    env.PATH = augmented
+    if (process.platform === 'win32' && 'Path' in env) {
+      env.Path = augmented
+    }
+  }
+  return env
+}
+
+export function resolveNpmExecution(baseEnv: NodeJS.ProcessEnv = process.env): {
+  npmBin: string
+  env: NodeJS.ProcessEnv
+  shell: boolean
+} {
+  const env = buildPluginExecEnv(baseEnv)
+  const resolvedNpm = resolveExecutable(NPM_BIN, env)
+  if (!resolvedNpm) {
+    throw new Error(
+      `未找到 ${NPM_BIN} 可执行文件，无法安装插件依赖或构建插件。请确认已安装 Node.js / npm 并将其所在目录加入 PATH（如 Homebrew、nvm、fnm 或 Volta）。`
+    )
+  }
+  const npmDir = dirname(resolvedNpm)
+  const currentPath = env.PATH ?? env.Path ?? ''
+  const pathEntries = currentPath.split(delimiter).filter(Boolean)
+  const isWin = process.platform === 'win32'
+  const filtered = pathEntries.filter((dir) =>
+    isWin ? dir.toLowerCase() !== npmDir.toLowerCase() : dir !== npmDir
+  )
+  const nextPath = [npmDir, ...filtered].join(delimiter)
+  env.PATH = nextPath
+  if (isWin && 'Path' in env) {
+    env.Path = nextPath
+  }
+  return {
+    npmBin: resolvedNpm,
+    env,
+    shell: isWin && /\.(cmd|bat)$/i.test(resolvedNpm)
+  }
+}
+
+export function buildGitNonInteractiveEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env = buildPluginExecEnv(baseEnv)
+  return {
+    ...env,
+    GIT_TERMINAL_PROMPT: '0',
+    GIT_SSH_COMMAND:
+      env.GIT_SSH_COMMAND ||
+      'ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new'
+  }
 }
 
 function stripWebRepoSuffix(pathPart: string): {
@@ -1442,6 +1505,24 @@ function stripWebRepoSuffix(pathPart: string): {
   }
 
   return { cleanPath }
+}
+
+function sanitizeBranchCandidate(raw: string | null): string | undefined {
+  if (!raw) return undefined
+  const trimmed = raw.trim()
+  if (!trimmed) return undefined
+  if (/[\s~^:?*[\\\x00-\x1f\x7f]/.test(trimmed)) return undefined
+  if (trimmed.includes('..') || trimmed.includes('@{') || trimmed.includes('//')) return undefined
+  if (
+    trimmed.startsWith('/') ||
+    trimmed.endsWith('/') ||
+    trimmed.startsWith('.') ||
+    trimmed.endsWith('.') ||
+    trimmed.endsWith('.lock')
+  ) {
+    return undefined
+  }
+  return trimmed
 }
 
 export function normalizeGitRepoUrl(rawInput: string): NormalizedGitRepoUrl {
@@ -1511,6 +1592,31 @@ export function normalizeGitRepoUrl(rawInput: string): NormalizedGitRepoUrl {
   }
   if (!parsed.hostname) {
     throw new Error(`Invalid Git repository URL (missing hostname): "${rawInput.trim()}"`)
+  }
+
+  // Generic Git hosting web URL with /code/repo-detail/<owner>/<repo>[/file/list|file/blob/...|commits|merge-requests][?ref=...]
+  if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+    const repoDetailMatch = parsed.pathname.match(/^\/code\/repo-detail\/([^/]+)\/([^/]+)(?:\/(.*))?$/)
+    if (repoDetailMatch) {
+      let owner = decodeURIComponent(repoDetailMatch[1])
+      if (owner.startsWith('~')) {
+        owner = `~${owner.slice(1).toLowerCase()}`
+      }
+      const repo = decodeURIComponent(repoDetailMatch[2]).replace(/\.git$/i, '')
+      if (!owner || !repo) {
+        throw new Error(`Invalid Git repository URL (missing owner/repo): "${rawInput.trim()}"`)
+      }
+      const hostnameLower = parsed.hostname.toLowerCase()
+      const restDomain = hostnameLower.startsWith('dev.') ? hostnameLower.slice(4) : ''
+      const sshHost = restDomain && restDomain.includes('.') ? `git.${restDomain}` : hostnameLower
+      const inferredBranch = sanitizeBranchCandidate(
+        parsed.searchParams.get('ref') || parsed.searchParams.get('branch')
+      )
+      return {
+        repoUrl: `ssh://git@${sshHost}/${owner}/${repo}.git`,
+        ...(inferredBranch ? { inferredBranch } : {})
+      }
+    }
   }
 
   // Strip query & hash
@@ -1623,9 +1729,11 @@ export async function installPluginFromGit(
       cloneArgs.push('--branch', effectiveBranch)
     }
     cloneArgs.push(normalized.repoUrl, tmpDir)
-    await execAsync('git', cloneArgs, {
+    const gitEnv = buildGitNonInteractiveEnv()
+    const gitBin = resolveExecutable('git', gitEnv) ?? 'git'
+    await execAsync(gitBin, cloneArgs, {
       timeout: 120_000,
-      env: GIT_NON_INTERACTIVE_ENV
+      env: gitEnv
     })
 
     // Resolve the plugin directory inside the cloned repo

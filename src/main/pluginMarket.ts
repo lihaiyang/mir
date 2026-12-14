@@ -32,14 +32,15 @@ import {
   materializeBuiltinThemeToTempDir
 } from './builtinMarketThemes'
 import {
+  buildGitNonInteractiveEnv,
   discoverPlugins,
   formatGitInstallError,
-  GIT_NON_INTERACTIVE_ENV,
   installPluginFromDir,
   installPluginFromGit,
   normalizeGitRepoUrl,
   syncPluginMcpConfig
 } from './plugins'
+import { resolveExecutable } from '../shared/commandPath'
 import { getStore } from './store'
 import { buildProxyEnv } from '../shared/proxy'
 import { getCurrentProxyConfig } from './proxy'
@@ -358,9 +359,11 @@ async function fetchFromGitSource(rawUrl: string): Promise<PluginMarketEntry[]> 
     }
     cloneArgs.push(gitUrl, tmpDir)
     try {
-      await execAsync('git', cloneArgs, {
+      const gitEnv = buildProxyEnv(getCurrentProxyConfig(), buildGitNonInteractiveEnv())
+      const gitBin = resolveExecutable('git', gitEnv) ?? 'git'
+      await execAsync(gitBin, cloneArgs, {
         timeout: 20_000,
-        env: buildProxyEnv(getCurrentProxyConfig(), GIT_NON_INTERACTIVE_ENV)
+        env: gitEnv
       })
     } catch (err: unknown) {
       throw new Error(formatGitInstallError(err, gitUrl, inferredBranch))
@@ -418,6 +421,7 @@ async function loadEntriesForSource(source: PluginMarketSource, forceRefresh: bo
     /^ssh:\/\//i.test(url) ||
     /^git:\/\//i.test(url) ||
     /^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:.+/.test(url) ||
+    /^https?:\/\/[^/]+\/code\/repo-detail\/[^/]+\/[^/]+/i.test(url) ||
     /^https?:\/\/.+\.git(?:[?#].*)?$/i.test(url)
   if (isExplicitGitSource) {
     entries = await fetchFromGitSource(url)

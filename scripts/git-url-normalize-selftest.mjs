@@ -9,9 +9,9 @@
 import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, chmodSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, delimiter, dirname } from 'node:path'
 import assert from 'node:assert'
 
 const require = createRequire(import.meta.url)
@@ -56,7 +56,12 @@ module.exports = {
     `--alias:electron=${stub}`
   ], { cwd: repoRoot, stdio: 'pipe' })
 
-  const { normalizeGitRepoUrl, formatGitInstallError } = require(outfile)
+  const {
+    normalizeGitRepoUrl,
+    formatGitInstallError,
+    buildPluginExecEnv,
+    resolveNpmExecution
+  } = require(outfile)
 
   check('SCP-style SSH with .git', () => {
     assert.deepStrictEqual(normalizeGitRepoUrl('git@github.com:user/repo.git'), {
@@ -137,6 +142,43 @@ module.exports = {
     assert.deepStrictEqual(normalizeGitRepoUrl('git://git.example.com/org/repo.git/'), {
       repoUrl: 'git://git.example.com/org/repo.git'
     })
+  })
+
+  check('dev.example.com personal repo with /file/list and uppercase ~owner', () => {
+    assert.deepStrictEqual(
+      normalizeGitRepoUrl('https://dev.example.com/code/repo-detail/~EXAMPLEUSER/my-plugin/file/list'),
+      {
+        repoUrl: 'ssh://git@git.example.com/~exampleuser/my-plugin.git'
+      }
+    )
+  })
+
+  check('dev.example.com org repo with /commits?ref=main', () => {
+    assert.deepStrictEqual(
+      normalizeGitRepoUrl('https://dev.example.com/code/repo-detail/org-team/my-plugin/commits?ref=main'),
+      {
+        repoUrl: 'ssh://git@git.example.com/org-team/my-plugin.git',
+        inferredBranch: 'main'
+      }
+    )
+  })
+
+  check('code.example.com bare repo url with ~user preserves sshHost', () => {
+    assert.deepStrictEqual(
+      normalizeGitRepoUrl('https://code.example.com/code/repo-detail/~user/repo'),
+      {
+        repoUrl: 'ssh://git@code.example.com/~user/repo.git'
+      }
+    )
+  })
+
+  check('dev.example.com ignores invalid ref query param', () => {
+    assert.deepStrictEqual(
+      normalizeGitRepoUrl('https://dev.example.com/code/repo-detail/org/repo/merge-requests?ref=bad..branch'),
+      {
+        repoUrl: 'ssh://git@git.example.com/org/repo.git'
+      }
+    )
   })
 
   check('rejects empty string', () => {
@@ -240,6 +282,27 @@ module.exports = {
     assert.ok(!formatted.includes('Command failed:'))
     assert.ok(formatted.startsWith('fatal: unexpected error:'))
     assert.ok(formatted.length <= 220)
+  })
+
+  check('buildPluginExecEnv augments minimal PATH with well-known dirs', () => {
+    const env = buildPluginExecEnv({ PATH: '/usr/bin' })
+    const parts = (env.PATH || '').split(delimiter).filter(Boolean)
+    assert.ok(parts.includes('/usr/bin'))
+    assert.ok(parts.length >= 1)
+  })
+
+  check('resolveNpmExecution finds npm in custom dir under minimal PATH and prepends npm dir', () => {
+    const fakeBinDir = join(work, 'fake-node-bin')
+    mkdirSync(fakeBinDir, { recursive: true })
+    const isWin = process.platform === 'win32'
+    const fakeNpmPath = join(fakeBinDir, isWin ? 'npm.cmd' : 'npm')
+    writeFileSync(fakeNpmPath, isWin ? '@echo off\r\necho ok\r\n' : '#!/bin/sh\necho ok\n')
+    if (!isWin) chmodSync(fakeNpmPath, 0o755)
+
+    const result = resolveNpmExecution({ PATH: `${fakeBinDir}${delimiter}/usr/bin` })
+    assert.strictEqual(result.npmBin, fakeNpmPath)
+    assert.strictEqual((result.env.PATH || '').split(delimiter)[0], dirname(fakeNpmPath))
+    assert.strictEqual(result.shell, isWin)
   })
 
   console.log(`\nAll ${checks} checks passed.`)
