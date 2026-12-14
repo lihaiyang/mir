@@ -134,6 +134,48 @@
         :style="{ width: layout.remoteSidebarWidth + 'px' }"
         aria-label="Mirai 会话侧边栏"
       >
+        <!-- 顶部常驻：Mirai 主会话 -->
+        <div class="sidebar-primary-pin">
+          <div
+            v-if="remoteStore.primaryEntry"
+            role="button"
+            tabindex="0"
+            class="session-item session-item--main"
+            :class="{ active: !schedulesStore.isEditingView && !remoteStore.selectedTaskId && remoteStore.primaryEntry.sessionId === remoteStore.sessionId }"
+            :style="sessionRowStyle(remoteStore.primaryEntry.sessionId)"
+            @click="pickHistory(remoteStore.primaryEntry.sessionId)"
+            @keydown.enter="pickHistory(remoteStore.primaryEntry.sessionId)"
+          >
+            <div class="session-item-top session-item-top--main">
+              <StatusBadge
+                kind="session"
+                :status="sessionRunState(remoteStore.primaryEntry.sessionId)"
+                :live-text="sessionBadgeLiveText(remoteStore.primaryEntry.sessionId)"
+                :title="sessionBadgeTitle(remoteStore.primaryEntry.sessionId)"
+              />
+              <span class="main-session-brand">
+                <Icon name="sparkles" :size="12" class="main-session-icon" />
+                <span class="session-title session-title--main">Mirai 主会话</span>
+              </span>
+              <span class="sidebar-section-badge">常驻</span>
+            </div>
+            <div class="session-meta">
+              <span class="history-cwd" :title="remoteStore.primaryEntry.cwd">{{ shortCwd(remoteStore.primaryEntry.cwd) }}</span>
+              <span>{{ formatTime(remoteStore.primaryEntry.lastActiveAt) }}</span>
+            </div>
+          </div>
+          <div v-else class="sidebar-empty-inline">
+            <button
+              type="button"
+              class="mir-tool-btn mir-tool-btn--primary"
+              :disabled="remoteStore.opening"
+              @click="remoteStore.backToPrimary()"
+            >
+              启动主会话
+            </button>
+          </div>
+        </div>
+
         <div class="sidebar-head" :class="{ 'sidebar-head--searching': searchExpanded && sectionTab !== 'schedules' }">
           <template v-if="headShowsTabs">
             <div class="sidebar-tabs">
@@ -266,48 +308,6 @@
         </div>
 
         <div class="sidebar-scroll">
-          <!-- 主会话分区 -->
-          <div v-if="historyTab === 'active'" class="sidebar-section">
-            <div
-              v-if="remoteStore.primaryEntry"
-              role="button"
-              tabindex="0"
-              class="session-item session-item--main"
-              :class="{ active: !schedulesStore.isEditingView && !remoteStore.selectedTaskId && remoteStore.primaryEntry.sessionId === remoteStore.sessionId }"
-              :style="sessionRowStyle(remoteStore.primaryEntry.sessionId)"
-              @click="pickHistory(remoteStore.primaryEntry.sessionId)"
-              @keydown.enter="pickHistory(remoteStore.primaryEntry.sessionId)"
-            >
-              <div class="session-item-top session-item-top--main">
-                <StatusBadge
-                  kind="session"
-                  :status="sessionRunState(remoteStore.primaryEntry.sessionId)"
-                  :live-text="sessionBadgeLiveText(remoteStore.primaryEntry.sessionId)"
-                  :title="sessionBadgeTitle(remoteStore.primaryEntry.sessionId)"
-                />
-                <span class="main-session-brand">
-                  <Icon name="sparkles" :size="12" class="main-session-icon" />
-                  <span class="session-title session-title--main">Mirai 主会话</span>
-                </span>
-                <span class="sidebar-section-badge">常驻</span>
-              </div>
-              <div class="session-meta">
-                <span class="history-cwd" :title="remoteStore.primaryEntry.cwd">{{ shortCwd(remoteStore.primaryEntry.cwd) }}</span>
-                <span>{{ formatTime(remoteStore.primaryEntry.lastActiveAt) }}</span>
-              </div>
-            </div>
-            <div v-else class="sidebar-empty-inline">
-              <button
-                type="button"
-                class="mir-tool-btn mir-tool-btn--primary"
-                :disabled="remoteStore.opening"
-                @click="remoteStore.backToPrimary()"
-              >
-                启动主会话
-              </button>
-            </div>
-          </div>
-
           <!-- 分支会话 / 任务 Tab 分区 -->
           <div class="sidebar-section">
             <div class="sidebar-section-head sidebar-section-head--tabs">
@@ -2068,14 +2068,20 @@ onUnmounted(() => {
   height: 56px;
 }
 
+.sidebar-primary-pin {
+  flex-shrink: 0;
+  padding: 6px 6px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
 .sidebar-head {
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  min-height: var(--pane-header-height);
-  padding: 6px 10px;
+  min-height: 36px;
+  padding: 5px 10px;
   border-bottom: 1px solid var(--border-subtle);
 }
 
