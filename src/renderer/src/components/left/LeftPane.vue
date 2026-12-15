@@ -371,7 +371,7 @@ const mirWorkspaceTabCount = computed(() =>
   tabStore.getProjectTabs(MIR_WORKSPACE_PROJECT_ID).length
 )
 
-/** Mirai 入口行角标：主会话 + 分支会话 + 由 Mirai 派发的 worker 会话的未读总数 */
+/** Mirai 入口行角标：**只算 Mirai 主会话**（assistant-main）的未读；分支 / worker 会话不进这个数字 */
 const miraiUnreadCount = computed(() => acpUnreadStore.totalForMirai())
 
 function showMiraiMenu(e: MouseEvent): void {
@@ -721,8 +721,9 @@ function itemSubtitle(item: OrderedItem): string {
 /**
  * 左栏行的未读数字。
  * - webpage / browser：浏览器页与浏览器项目的既有未读（通知 / 标题计数）；
- * - project：该项目目录（cwd）下所有 ACP 会话的未读轮次之和（来自主进程未读表，
- *   后台会话、别的项目里起的 mir-harness / worker 会话都能算到）。
+ * - project：该项目目录（cwd）下**符合统一口径**的 ACP 会话未读轮次之和（来自主进程
+ *   未读表，经 `shared/acpUnread.ts` 的 `isUnreadCountable` 过滤：Mirai 派发的后台
+ *   会话（origin='assistant'）、TTL 过期、已归档的都不算）。
  */
 function unreadOf(item: OrderedItem): number {
   if (item.type === 'webpage') {

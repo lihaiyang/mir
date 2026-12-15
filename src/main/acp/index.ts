@@ -71,6 +71,7 @@ import {
   getUnreadSnapshot,
   markAllRead,
   markRead,
+  setUnreadHistoryReader,
   setUnreadMetaResolver
 } from './unread'
 import { getPendingPermissions, respondPermission as settlePermission } from './handlers/permission'
@@ -158,14 +159,20 @@ function handleAcpEventForUnread(event: AcpEvent): void {
   bumpUnread(turn, {}, { sessionAlive: Boolean(getSessionDetail(turn.sessionId)) })
 }
 
-/** 未读表只存 sessionId，展示要用的 cwd / agentId / role 现查（内存会话 → 历史 → 放弃） */
+/** 未读表只存 sessionId，展示要用的 cwd / agentId / role / origin 现查（内存会话 → 历史 → 放弃） */
 function resolveUnreadMeta(
   sessionId: string
-): { cwd?: string; agentId?: string; role?: AcpHistoryEntry['role'] } | undefined {
+):
+  | { cwd?: string; agentId?: string; role?: AcpHistoryEntry['role']; origin?: AcpHistoryEntry['origin'] }
+  | undefined {
   const detail = getSessionDetail(sessionId)
-  if (detail) return { cwd: detail.cwd, agentId: detail.agentId, role: detail.role }
+  if (detail) {
+    return { cwd: detail.cwd, agentId: detail.agentId, role: detail.role, origin: detail.origin }
+  }
   const entry = getHistory().find((item) => item.sessionId === sessionId)
-  if (entry) return { cwd: entry.cwd, agentId: entry.agentId, role: entry.role }
+  if (entry) {
+    return { cwd: entry.cwd, agentId: entry.agentId, role: entry.role, origin: entry.origin }
+  }
   return undefined
 }
 
@@ -190,6 +197,8 @@ export function registerAcpIpc(): void {
   disposeMonitorListener = addAgentMonitorListener(broadcastAgentMonitor)
   // 未读表：事件桥（prompt-end / session-removed）+ 广播 + 会话元信息解析器
   setUnreadMetaResolver(resolveUnreadMeta)
+  // 启动回填 / 裁剪要用到历史全量（老数据缺 origin 时从这里补）
+  setUnreadHistoryReader(getHistory)
   disposeUnreadListener?.()
   disposeUnreadListener = addUnreadListener(broadcastUnread)
   disposeUnreadEventBridge?.()

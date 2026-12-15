@@ -260,7 +260,7 @@ export interface AcpHistoryEntry {
 /**
  * 一条会话的未读记录（**按轮次**计数：一轮对话结束记 1，不是按消息 chunk / 按条）。
  *
- * `cwd` / `agentId` / `role` 一并落库，是为了让左栏能直接按项目聚合，
+ * `cwd` / `agentId` / `role` / `origin` 一并落库，是为了让左栏能直接按项目聚合，
  * 而不必在渲染器里再和 `acp-history`（每 Agent 上限 100 条）做 join。
  */
 export interface AcpUnreadEntry {
@@ -273,6 +273,12 @@ export interface AcpUnreadEntry {
   cwd: string
   agentId?: string
   role?: AcpSessionRole
+  /**
+   * 会话创建来源（`'user' | 'assistant'`）。左栏口径过滤靠它区分「用户手动开的会话」
+   * 与「Mirai 派发的后台会话」—— `role` 区分不了（两者都是 `assistant-branch`）。
+   * 可选：老数据没有这个字段，聚合时按「缺失即放行」处理，启动时从历史回填。
+   */
+  origin?: AcpSessionOrigin
 }
 
 /** 主进程广播给所有窗口的未读快照（多窗口天然一致） */

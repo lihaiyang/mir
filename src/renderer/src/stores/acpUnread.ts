@@ -12,8 +12,28 @@
  */
 import { defineStore } from 'pinia'
 import { computed, reactive, ref } from 'vue'
-import type { AcpUnreadEntry, AcpUnreadSnapshot } from '@shared/acp'
-import { totalUnreadForCwd, unreadBadgeLabel } from '@shared/acpUnread'
+import type { AcpHistoryEntry, AcpUnreadEntry, AcpUnreadSnapshot } from '@shared/acp'
+import {
+  isUnreadCountable,
+  normalizeCwdKey,
+  totalUnreadForMiraiRow,
+  unreadBadgeLabel,
+  type UnreadScopeOptions
+} from '@shared/acpUnread'
+
+/**
+ * 口径过滤需要的外部上下文（由 `App.vue` 在 `init()` 时注入）：
+ * - `history`：拿 `archived` / 存在性（即 `acpStore.history`）；
+ * - `projectCwds`：左栏真实（非 virtual）项目的 cwd（即 `projectStore.projects`）。
+ *
+ * 为什么用注入而不是直接 import 那两个 store：避免 pinia 循环依赖（`acp` / `projects`
+ * 两条 store 链比本模块重得多，静态 import 会把 vue-i18n 等一大堆东西拖进离线自测），
+ * 同时让「拿不到上下文」时能干净地退化成「只看 entry 自带字段」。
+ */
+export interface AcpUnreadScopeSource {
+  history?: () => readonly AcpHistoryEntry[] | undefined
+  projectCwds?: () => readonly string[] | undefined
+}
 
 export const useAcpUnreadStore = defineStore('acpUnread', () => {
   /** sessionId → 未读轮次数（0 的会话不入表） */
@@ -24,6 +44,8 @@ export const useAcpUnreadStore = defineStore('acpUnread', () => {
 
   let initialized = false
   let offBroadcast: (() => void) | null = null
+  /** 口径过滤的外部上下文（拿不到时退化为只看 entry 自带字段，见 `scopeOptions`） */
+  let scopeSource: AcpUnreadScopeSource | null = null
 
   /**
    * 「当前用户正看着」的会话集合：聊天 tab 可见且滚到底 / Mirai 会话栏选中的会话。
@@ -56,9 +78,10 @@ export const useAcpUnreadStore = defineStore('acpUnread', () => {
     updatedAt.value = snapshot.updatedAt || Date.now()
   }
 
-  async function init(): Promise<void> {
+  async function init(scope?: AcpUnreadScopeSource): Promise<void> {
     if (initialized) return
     initialized = true
+    if (scope) scopeSource = scope
     offBroadcast = window.electronAPI.onAcpUnread((snapshot) => applySnapshot(snapshot))
     window.addEventListener('focus', onWindowFocus)
     const snapshot = await window.electronAPI.acpGetUnread().catch(() => null)
@@ -71,6 +94,7 @@ export const useAcpUnreadStore = defineStore('acpUnread', () => {
     window.removeEventListener('focus', onWindowFocus)
     readable.clear()
     pendingAck.clear()
+    scopeSource = null
     initialized = false
   }
 
@@ -84,38 +108,89 @@ export const useAcpUnreadStore = defineStore('acpUnread', () => {
     return unreadBadgeLabel(count)
   }
 
+  /**
+   * 当前口径过滤的上下文（三处聚合共用同一份，保证同一口径）：
+   * - `now` 每次求值取一次，TTL（24h）过期的不再计入；
+   * - `history` 拿不到（或还没加载完，数组为空）→ **跳过** archived / 存在性判定，
+   *   退化成「只看 entry 自带字段」：join 失败宁可多显示一个角标，也不能误杀未读；
+   * - `projectCwds` 拿不到 → 跳过「归属项目行」判定（同上）。
+   *
+   * 注意：在 `computed` 里调用 `scopeSource.history()` / `projectCwds()` 时读的是 pinia 的
+   * ref，所以历史 / 项目列表一变，角标会自动重算。
+   */
+  function scopeOptions(): UnreadScopeOptions {
+    const opts: UnreadScopeOptions = { now: Date.now() }
+    let history: readonly AcpHistoryEntry[] | undefined
+    try {
+      history = scopeSource?.history?.()
+    } catch {
+      history = undefined
+    }
+    if (history && history.length > 0) {
+      const archived = new Set<string>()
+      const known = new Set<string>()
+      for (const row of history) {
+        if (!row || typeof row.sessionId !== 'string' || !row.sessionId) continue
+        known.add(row.sessionId)
+        if (row.archived === true) archived.add(row.sessionId)
+      }
+      opts.archivedIds = archived
+      opts.knownIds = known
+    }
+    let projectCwds: readonly string[] | undefined
+    try {
+      projectCwds = scopeSource?.projectCwds?.()
+    } catch {
+      projectCwds = undefined
+    }
+    if (projectCwds) opts.projectCwds = projectCwds
+    return opts
+  }
+
   /** 全部会话未读之和（折叠态黄点 / 应用 Dock 角标） */
   const total = computed(() => {
+    const opts = scopeOptions()
     let sum = 0
-    for (const value of Object.values(counts)) sum += Math.max(0, value || 0)
+    for (const entry of Object.values(entries)) {
+      // 统一口径：Mirai 派发的后台会话（origin='assistant'）不计、TTL 过期不计、
+      // cwd 不命中任何项目行（如 git worktree 临时目录里的会话）不计 ——
+      // 否则 Dock 角标 / 折叠黄点会出现一个「左栏里找不到归属」的数字。
+      if (!isUnreadCountable(entry, opts)) continue
+      sum += Math.max(0, entry.count || 0)
+    }
     return sum
   })
 
   /**
    * 某个项目（cwd）下所有会话的未读之和：左栏项目行用。
-   * 两侧都过 `normalizeCwdKey`（主进程落库的 cwd 已 `path.resolve` 过）。
+   * 两侧都过 `normalizeCwdKey`（主进程落库的 cwd 已 `path.resolve` 过），
+   * 并接入与 `total` 完全相同的过滤谓词（`origin='assistant'` / TTL / 归档都不算）。
    */
   function totalForCwd(cwd: string | undefined | null): number {
     if (!cwd) return 0
-    return totalUnreadForCwd(Object.values(entries), cwd)
-  }
-
-  /**
-   * Mirai 固定入口行角标：**只算 Mirai 主会话 + 分支会话**（`assistant-main` /
-   * `assistant-branch`），即「Mirai 自己那几条对话」。
-   *
-   * 取舍（N6）：`worker` 会话不并入这里 —— 它是 Mirai 派发给某个项目干活的会话，
-   * cwd 就是那个项目，未读已经显示在对应**项目行**上；再并进 Mirai 入口行会让同一个数字
-   * 在左栏出现两次，也会让入口行变成「全局未读汇总」而与项目行语义打架。
-   * 想一次看总量的地方是折叠态黄点与 Dock 角标（都用 `total`）。
-   */
-  function totalForMirai(): number {
+    const key = normalizeCwdKey(cwd)
+    if (!key) return 0
+    const opts = scopeOptions()
     let sum = 0
     for (const entry of Object.values(entries)) {
-      if (entry.role !== 'assistant-main' && entry.role !== 'assistant-branch') continue
+      if (normalizeCwdKey(entry.cwd) !== key) continue
+      if (!isUnreadCountable(entry, opts)) continue
       sum += Math.max(0, entry.count || 0)
     }
     return sum
+  }
+
+  /**
+   * Mirai 固定入口行角标：**只算 Mirai 主会话**（`role === 'assistant-main'`）。
+   *
+   * 用户口径（本轮修正）：「mirai 只显示主会话的未读就行了」。之前把 `assistant-branch`
+   * 也计进来，而分支会话（尤其是 Mirai 派发的后台分支）没有可点开的 tab 去触发清零，
+   * 于是左栏长期挂着一个看不出来源的数字。分支 / worker 会话现在都不进这个数字：
+   * worker 归它 cwd 对应的项目行，分支会话看 Mirai 面板里的单条角标。
+   * 想一次看总量的地方是折叠态黄点与 Dock 角标（都用 `total`）。
+   */
+  function totalForMirai(): number {
+    return totalUnreadForMiraiRow(Object.values(entries), scopeOptions())
   }
 
   /**

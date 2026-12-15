@@ -21,7 +21,7 @@
  */
 import { resolve } from 'node:path'
 import { getStore } from '../store'
-import type { AcpUnreadEntry, AcpUnreadSnapshot } from '../../shared/acp'
+import type { AcpHistoryEntry, AcpUnreadEntry, AcpUnreadSnapshot } from '../../shared/acp'
 import {
   applyUnreadBump,
   normalizeCwdKey,
@@ -38,9 +38,14 @@ const SAVE_DEBOUNCE_MS = 1500
 
 type UnreadListener = (snapshot: AcpUnreadSnapshot) => void
 type MetaResolver = (sessionId: string) => AcpUnreadSessionMeta | undefined
+/** 「历史全量」读取器（由 `acp/index.ts` 注入，用于启动回填 / 裁剪） */
+type HistoryReader = () => readonly AcpHistoryEntry[]
 
 let cache: AcpUnreadState | null = null
 let metaResolver: MetaResolver | null = null
+let historyReader: HistoryReader | null = null
+/** 启动回填是否已真正跑过（拿不到 history 时保持 false，下次 load 再试） */
+let hydrated = false
 let saveTimer: ReturnType<typeof setTimeout> | null = null
 let dirty = false
 const listeners = new Set<UnreadListener>()
@@ -52,6 +57,14 @@ const listeners = new Set<UnreadListener>()
  */
 export function setUnreadMetaResolver(resolver: MetaResolver | null): void {
   metaResolver = resolver
+}
+
+/**
+ * 注入「历史全量」读取器（`acp/index.ts` 在注册 IPC 时挂上，与 metaResolver 同处）。
+ * 同样用注入而不是直接 import `history`，保持本模块可离线单测。
+ */
+export function setUnreadHistoryReader(reader: HistoryReader | null): void {
+  historyReader = reader
 }
 
 export function addUnreadListener(listener: UnreadListener): () => void {
@@ -91,11 +104,74 @@ function normalizeEntry(sessionId: string, raw: unknown): AcpUnreadEntry | null 
   if (typeof record.role === 'string' && record.role) {
     entry.role = record.role as AcpUnreadEntry['role']
   }
+  if (record.origin === 'user' || record.origin === 'assistant') entry.origin = record.origin
   return entry
 }
 
+/**
+ * 启动回填 + 裁剪（幂等，异常安全）。
+ *
+ * - **回填**：老版本落库的条目可能缺 `role` / `origin` / `cwd`，从 history 补齐。
+ *   `origin` 是口径过滤的关键字段（`'assistant'` = Mirai 派发的后台会话，不计入角标），
+ *   缺了就只能默认放行，幽灵未读会活下来 —— 所以启动时必须补一次；
+ * - **裁剪**：history 里已经不存在的会话直接删掉（与 `history.ts` 的 `pruneUnread` 同源，
+ *   但启动即执行，不用等到下次历史被改写）；
+ * - **不**在这里按 `origin === 'assistant'` 删数据：过滤是聚合层的事
+ *   （见 `shared/acpUnread.ts` 的 `isUnreadCountable`），这里删了就再也回不去，
+ *   而且会引入 taskStore 依赖；
+ * - 拿不到 history（读取器未注入 / 抛错）时**一条都不动**，绝不因此丢数据。
+ */
+function hydrateAndPrune(): void {
+  if (!cache || hydrated) return
+  let history: readonly AcpHistoryEntry[] | null = null
+  try {
+    const rows = historyReader?.()
+    if (Array.isArray(rows)) history = rows
+  } catch (err) {
+    console.warn('[acp] 读取历史失败，跳过未读表回填/裁剪:', err)
+  }
+  if (!history) return
+  hydrated = true
+
+  const byId = new Map<string, AcpHistoryEntry>()
+  for (const row of history) {
+    if (row && typeof row.sessionId === 'string' && row.sessionId) byId.set(row.sessionId, row)
+  }
+
+  const next: AcpUnreadState = {}
+  let changed = false
+  for (const [sessionId, entry] of Object.entries(cache)) {
+    const row = byId.get(sessionId)
+    // 历史里已经不存在（被 trim / 清空过）→ 这条未读永远点不到，直接裁掉
+    if (!row) {
+      changed = true
+      continue
+    }
+    const merged: AcpUnreadEntry = { ...entry }
+    if (!merged.role && row.role) {
+      merged.role = row.role
+      changed = true
+    }
+    if (!merged.origin && row.origin) {
+      merged.origin = row.origin
+      changed = true
+    }
+    if (!normalizeCwdKey(merged.cwd) && row.cwd) {
+      merged.cwd = cwdKey(row.cwd)
+      changed = true
+    }
+    next[sessionId] = merged
+  }
+  if (!changed) return
+  save(next)
+}
+
 function load(): AcpUnreadState {
-  if (cache) return cache
+  if (cache) {
+    // 上一次 load 时还没拿到 history（读取器未注入）→ 这次补跑
+    hydrateAndPrune()
+    return cache
+  }
   const raw: unknown = getStore().get(STORE_KEY)
   const state: AcpUnreadState = {}
   if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) {
@@ -105,6 +181,7 @@ function load(): AcpUnreadState {
     }
   }
   cache = state
+  hydrateAndPrune()
   return cache
 }
 
@@ -151,6 +228,8 @@ export function flushUnread(): void {
 /** 快照：条目按最近一轮结束时间降序，附带 total（折叠态黄点 / Dock 角标用） */
 export function getUnreadSnapshot(): AcpUnreadSnapshot {
   const entries = Object.values(load()).sort((a, b) => b.lastTurnEndAt - a.lastTurnEndAt)
+  // ⚠️ 这里的 total 是「未读表里有多少轮」的裸汇总（落库口径）。左栏角标用的是
+  // 渲染器侧按 `isUnreadCountable` 过滤后的数字（项目归属只有渲染器知道），两者不是一回事。
   return { entries, total: totalUnread(entries), updatedAt: Date.now() }
 }
 
@@ -178,7 +257,8 @@ function resolveMeta(sessionId: string, meta: AcpUnreadSessionMeta): AcpUnreadSe
   return {
     cwd: meta.cwd ?? resolved.cwd,
     agentId: meta.agentId ?? resolved.agentId,
-    role: meta.role ?? resolved.role
+    role: meta.role ?? resolved.role,
+    origin: meta.origin ?? resolved.origin
   }
 }
 
@@ -202,7 +282,11 @@ export function bumpUnread(
   const resolved = resolveMeta(turn.sessionId, meta)
   const normalizedCwd = cwdKey(resolved.cwd)
   // 同样遵守 N1：cwd 归一后为空就整个键都不传，让 applyUnreadBump 回退到上一条记录
-  const metaForApply: AcpUnreadSessionMeta = { agentId: resolved.agentId, role: resolved.role }
+  const metaForApply: AcpUnreadSessionMeta = {
+    agentId: resolved.agentId,
+    role: resolved.role,
+    origin: resolved.origin
+  }
   if (normalizedCwd) metaForApply.cwd = normalizedCwd
   const next = applyUnreadBump(state, turn, metaForApply)
   if (!next) return false

@@ -430,6 +430,13 @@
                           >
                             {{ branchAgentBadge(entry) }}
                           </span>
+                          <span
+                            v-if="unreadOfSession(entry.sessionId) > 0"
+                            class="session-unread-badge"
+                            :title="t('leftPane.sessionUnread', { count: unreadOfSession(entry.sessionId) })"
+                          >
+                            {{ acpUnreadStore.labelOf(unreadOfSession(entry.sessionId)) }}
+                          </span>
                         </div>
                         <div class="session-meta">
                           <span class="history-cwd" :title="entry.cwd">{{ shortCwd(entry.cwd) }}</span>
@@ -518,6 +525,13 @@
                         :title="`执行 Agent：${entry.agentId}`"
                       >
                         {{ branchAgentBadge(entry) }}
+                      </span>
+                      <span
+                        v-if="unreadOfSession(entry.sessionId) > 0"
+                        class="session-unread-badge"
+                        :title="t('leftPane.sessionUnread', { count: unreadOfSession(entry.sessionId) })"
+                      >
+                        {{ acpUnreadStore.labelOf(unreadOfSession(entry.sessionId)) }}
                       </span>
                     </div>
                     <div class="session-meta">
@@ -937,6 +951,14 @@ function toggleMirPreview(): void {
   } else {
     mirPreviewStore.reopen()
   }
+}
+
+/**
+ * 单条分支会话的未读轮次数（仅作次级提示）：只读主进程未读表的裸计数，
+ * **不**参与左栏任何汇总数字（Mirai 入口行只算主会话未读）。
+ */
+function unreadOfSession(sessionId: string | undefined | null): number {
+  return acpUnreadStore.countOf(sessionId)
 }
 
 watch(
@@ -2568,6 +2590,28 @@ onUnmounted(() => {
   border-radius: var(--radius-xs);
   background: var(--bg-hover);
   color: var(--text-secondary);
+}
+
+/**
+ * 单条分支会话的未读小角标（次级提示）：只在这个会话确实有未读时出现，
+ * **不汇总进左栏任何数字**（左栏 Mirai 行只算主会话未读，见 stores/acpUnread.ts）。
+ * 没有它的话，「用户手动开的分支会话」的未读在左栏里无处可寻。
+ */
+.session-unread-badge {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  background: var(--text-danger, #f53f3f);
+  color: var(--text-on-accent);
+  font-size: var(--text-3xs);
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
 }
 
 .switch-error-banner {

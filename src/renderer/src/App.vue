@@ -210,7 +210,12 @@ onMounted(async () => {
   // are mirrored onto the matching chat tab.
   void acpStore.init()
   // 左栏会话未读角标：拉一次快照 + 订阅主进程广播（未读表在主进程，多窗口一致）
-  void acpUnreadStore.init()
+  // 口径过滤要 join 历史（archived / 存在性）与左栏真实项目列表（cwd 归属），
+  // 用 getter 注入：computed 里读到的是 pinia ref，历史 / 项目一变角标会自动重算。
+  void acpUnreadStore.init({
+    history: () => acpStore.history,
+    projectCwds: () => projectStore.projects.filter((p) => !p.virtual).map((p) => p.path)
+  })
   initAssistantBridge()
 
   watch(() => settingsStore.settings.language, (lang) => {

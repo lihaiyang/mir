@@ -18,7 +18,7 @@
  * 1. 跨 MIR 实例：dev 版与正式版的数据目录是隔离的，没有跨实例 IPC，无法互相感知；
  * 2. 外部 CLI 直接起的 mir-harness 进程：MIR 不托管该进程，拿不到它的 ACP 事件。
  */
-import type { AcpEvent, AcpSessionRole, AcpUnreadEntry } from './acp'
+import type { AcpEvent, AcpSessionOrigin, AcpSessionRole, AcpUnreadEntry } from './acp'
 
 /** 角标数字上限：超过就显示 `99+`（与浏览器 / 网页行一致，避免左栏行宽被撑开） */
 export const UNREAD_BADGE_MAX = 99
@@ -38,11 +38,17 @@ export interface AcpUnreadTurnInput {
   stopReason?: string
 }
 
-/** 未读记录的会话元信息（cwd / agentId / role，用于左栏按项目聚合） */
+/** 未读记录的会话元信息（cwd / agentId / role / origin，用于左栏按项目聚合与口径过滤） */
 export interface AcpUnreadSessionMeta {
   cwd?: string
   agentId?: string
   role?: AcpSessionRole
+  /**
+   * 会话创建来源。口径过滤的关键字段：`'assistant'` = Mirai 派发的后台会话
+   * （`role` 区分不了「用户手动开的项目会话」与「Mirai 派发的后台会话」，两者都是
+   * `assistant-branch`，只有 origin 能区分）。
+   */
+  origin?: AcpSessionOrigin
 }
 
 export type AcpUnreadState = Record<string, AcpUnreadEntry>
@@ -141,6 +147,10 @@ export function applyUnreadBump(
   const cwd = normalizeCwdKey(meta.cwd) || normalizeCwdKey(previous?.cwd)
   const agentId = meta.agentId ?? previous?.agentId
   const role = meta.role ?? previous?.role
+  // origin 同样遵守 N1 回退：本轮查不到（解析器一时失联 / 占位会话还没落库）时
+  // **不能**把已有条目的 origin 抹掉，否则 Mirai 派发的后台会话会退化成「origin 缺失」
+  // 而被默认放行，幽灵未读又回来了。
+  const origin = meta.origin ?? previous?.origin
   const entry: AcpUnreadEntry = {
     sessionId,
     count,
@@ -149,6 +159,7 @@ export function applyUnreadBump(
   }
   if (agentId) entry.agentId = agentId
   if (role) entry.role = role
+  if (origin) entry.origin = origin
   return { ...state, [sessionId]: entry }
 }
 
@@ -211,6 +222,160 @@ export function totalUnreadForCwd(
 export function totalUnread(entries: readonly AcpUnreadEntry[]): number {
   let total = 0
   for (const entry of entries) total += Math.max(0, entry.count || 0)
+  return total
+}
+
+/* -------------------------------------------------------------------------- */
+/* 未读口径过滤（左栏角标「该不该算」的唯一判定点）                            */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * 未读记录的有效期：超过这个时间没有新一轮结束的记录不再计入任何角标。
+ *
+ * 为什么需要：未读表是落库的，一条「用户根本点不到」的后台会话未读会跨重启长期滞留
+ * （清不掉、也看不见），角标就永远挂在那儿。24h 之后仍然没人看的未读按过期处理。
+ */
+export const UNREAD_TTL_MS = 24 * 60 * 60 * 1000
+
+/** 口径过滤的输入（时间与 join 结果都由调用方传入，便于离线断言） */
+export interface UnreadScopeOptions {
+  /** 当前时间（ms）。TTL 判定用它，不用 `Date.now()`，方便离线断言 */
+  now: number
+  /** 历史里已归档（`archived === true`）的 sessionId 集合；不传则跳过归档判定 */
+  archivedIds?: Iterable<string>
+  /** 历史里仍然存在的 sessionId 集合；不传则跳过存在性判定 */
+  knownIds?: Iterable<string>
+  /**
+   * 左栏真实（非 virtual）项目的 cwd 集合；不传则跳过「归属项目行」判定。
+   * 传了以后：cwd 不命中任何项目行的条目（如 git worktree 临时目录里的会话）
+   * 不计入全局 total，避免 Dock 角标 / 折叠黄点出现「无归属数字」。
+   */
+  projectCwds?: Iterable<string>
+}
+
+function toStringSet(values?: Iterable<string>): Set<string> | null {
+  if (!values) return null
+  const set = new Set<string>()
+  for (const value of values) {
+    if (typeof value === 'string' && value) set.add(value)
+  }
+  return set
+}
+
+/**
+ * 一条未读记录是否应该计入左栏角标（**唯一口径**，三处聚合共用同一份判定）。
+ *
+ * 判定顺序（全部通过才计入）：
+ * 1. `count <= 0` / 无 sessionId → 不计；
+ * 2. `lastTurnEndAt` 超过 `UNREAD_TTL_MS`（24h）→ 不计；
+ * 3. 历史里已归档（`archived === true`）或已不存在 → 不计；
+ * 4. `role === 'assistant-main'`（Mirai 主会话 / 本体）→ **计**。
+ *    无论 origin、也无论 cwd 是否属于某个项目行 —— 主会话的 cwd 是 assistant workspace，
+ *    本来就不是左栏项目，按项目归属过滤会把它误杀。
+ * 5. `origin === 'assistant'`（Mirai 派发的后台会话，含 assistant-branch / worker）→ **不计**
+ *    （含全局 total）。用户明确要求「Mirai 行只显示主会话的未读」，这类后台派发轮次
+ *    用户既看不到内容、又没有可点开的 tab 去清零，只会变成清不掉的幽灵角标。
+ *    ⚠️ 老数据可能没有 origin 字段 → **缺失时默认放行**（宁多勿漏，不误杀真实未读），
+ *    由主进程启动时的 `hydrateAndPrune()` 从 history 回填补齐；
+ * 6. 项目行归属：cwd 必须精确命中某个真实（非 virtual）项目，否则不计。
+ */
+export function isUnreadCountable(
+  entry: AcpUnreadEntry | null | undefined,
+  opts: UnreadScopeOptions
+): boolean {
+  if (!entry || typeof entry.sessionId !== 'string' || !entry.sessionId) return false
+  if (Math.max(0, entry.count || 0) <= 0) return false
+
+  const now = Number.isFinite(opts?.now) ? (opts.now as number) : Date.now()
+  const at = Number.isFinite(entry.lastTurnEndAt) ? entry.lastTurnEndAt : 0
+  // lastTurnEndAt 缺失（0）时不按过期处理：宁可多显示一个角标，也不默默吞掉通知
+  if (at > 0 && now - at > UNREAD_TTL_MS) return false
+
+  const archived = toStringSet(opts?.archivedIds)
+  if (archived?.has(entry.sessionId)) return false
+  const known = toStringSet(opts?.knownIds)
+  if (known && !known.has(entry.sessionId)) return false
+
+  // Mirai 主会话（本体）：一律计入 Mirai 入口行
+  if (entry.role === 'assistant-main') return true
+
+  // Mirai 派发的后台会话：一律不计（origin 缺失时默认放行，见上面的说明）
+  if (entry.origin === 'assistant') return false
+
+  // 项目行归属：必须精确命中某个真实项目
+  const projectCwds = toStringSet(opts?.projectCwds)
+  if (projectCwds) {
+    const key = normalizeCwdKey(entry.cwd)
+    if (!key) return false
+    let hit = false
+    for (const cwd of projectCwds) {
+      if (normalizeCwdKey(cwd) === key) {
+        hit = true
+        break
+      }
+    }
+    if (!hit) return false
+  }
+
+  return true
+}
+
+/**
+ * 按统一口径过滤后的未读轮次之和（全局 total / 折叠黄点 / Dock 角标用）。
+ *
+ * 与 `totalUnread()` 的区别：后者是「表里有多少轮」的裸汇总（落库快照用），
+ * 这里才是「左栏该显示多少」的口径汇总。
+ */
+export function totalUnreadInScope(
+  entries: readonly AcpUnreadEntry[],
+  opts: UnreadScopeOptions
+): number {
+  let total = 0
+  for (const entry of entries) {
+    if (!isUnreadCountable(entry, opts)) continue
+    total += Math.max(0, entry.count || 0)
+  }
+  return total
+}
+
+/**
+ * 按统一口径过滤后、某个 cwd 下的未读轮次之和（左栏项目行用）。
+ *
+ * 两侧都过 `normalizeCwdKey`；`opts.projectCwds` 不传时也会把目标 cwd 当作唯一项目。
+ */
+export function totalUnreadForCwdInScope(
+  entries: readonly AcpUnreadEntry[],
+  cwd: string | undefined | null,
+  opts: UnreadScopeOptions
+): number {
+  const key = normalizeCwdKey(cwd)
+  if (!key) return 0
+  let total = 0
+  for (const entry of entries) {
+    if (normalizeCwdKey(entry.cwd) !== key) continue
+    if (!isUnreadCountable(entry, opts)) continue
+    total += Math.max(0, entry.count || 0)
+  }
+  return total
+}
+
+/**
+ * Mirai 入口行的未读之和：**只算 Mirai 主会话**（`role === 'assistant-main'`）。
+ *
+ * 用户口径（2026-12）：「mirai 只显示主会话的未读就行了」。分支会话（无论是用户手动开的
+ * 还是 Mirai 派发的）与 worker 会话都不再并进这个数字 —— 前者没有可清零的 tab，
+ * 后者归它 cwd 对应的项目行。
+ */
+export function totalUnreadForMiraiRow(
+  entries: readonly AcpUnreadEntry[],
+  opts: UnreadScopeOptions
+): number {
+  let total = 0
+  for (const entry of entries) {
+    if (entry.role !== 'assistant-main') continue
+    if (!isUnreadCountable(entry, opts)) continue
+    total += Math.max(0, entry.count || 0)
+  }
   return total
 }
 

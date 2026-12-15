@@ -10,20 +10,29 @@
  *        error 计 → stopReason='cancelled' 不计 → assistant-wake 后台噪声不计；
  *      - applyUnreadBump：一轮记 1、封顶、**新 cwd 为空时回退上一条记录的 cwd（N1）**；
  *      - pruneUnreadState / normalizeCwdKey / totalUnreadForCwd / unreadBadgeLabel；
+ *      - **统一口径** isUnreadCountable：origin=assistant 不计 / origin 缺失默认放行 /
+ *        TTL 24h 过期不计 / 已归档不计 / cwd 无归属项目行不计；
+ *      - totalUnreadInScope / totalUnreadForCwdInScope / totalUnreadForMiraiRow；
  *      - shouldClearUnreadOnSessionRemoved（N8：只有 'closed' 才清）。
  *   2. 主进程层（esbuild 打包 src/main/acp/unread.ts + electron-store stub）：
  *      - 去抖落盘（N4）：bump 后 store 还没写 → flushUnread 才写，且幂等；
  *      - 解析器失联后 cwd 不被抹成 ''（N1 的主进程级复现）；
  *      - 会话已移除时迟到的 prompt-end 不新建记录（N7 竞态）；
+ *      - 启动回填 hydrateAndPrune：老数据缺 origin/role/cwd 从 history 补齐、历史里已不存在的
+ *        被裁掉；拿不到 history 时一条不动（不丢数据）；
  *      - markRead / markAllRead(cwd) / markAllRead() / forgetUnreadSession / pruneUnread；
  *      - 换一份 bundle 重新加载后未读仍在（重启不丢）。
  *   3. history 链路（行为级）：`history.upsertHistory()` → `history.save()` → `pruneUnread`
  *      真的裁掉了历史里已经不存在的会话未读（不是 grep 源码）。
  *   4. 渲染器 store 层（esbuild 打包 stores/acpUnread.ts + pinia）：
  *      - N5 乐观清零失败后 focus 能重发（pendingAck）；
- *      - N6 totalForMirai 只算 assistant-main / assistant-branch；
+ *      - N6 totalForMirai **只算主会话**（assistant-main），分支会话（origin=user/assistant）
+ *        与 worker 一律不计；
+ *      - 注入 scope 后：origin=assistant 不计项目行 / 不计全局 total、无归属 cwd 不计 total、
+ *        TTL 过期不计、已归档不计；
  *      - totalForCwd 按 cwd 聚合、labelOf 复用 unreadBadgeLabel。
- *   5. 源码结构守卫：事件桥只消费 prompt-end、广播 / IPC / 左栏 UI / 清零触发点齐全。
+ *   5. 源码结构守卫：事件桥只消费 prompt-end、广播 / IPC / 左栏 UI / 清零触发点齐全，
+ *      且 AcpUnreadEntry 带 origin、resolveUnreadMeta 回传 origin、load() 后跑 hydrateAndPrune。
  *
  * 运行：node scripts/acp-unread-selftest.mjs（或 npm run acp-unread:selftest）
  */
@@ -143,16 +152,21 @@ try {
   const pure = bundle('src/shared/acpUnread.ts', join(work, 'acpUnread.cjs'))
   const {
     applyUnreadBump,
+    isUnreadCountable,
     normalizeCwdKey,
     pruneUnreadState,
     shouldClearUnreadOnSessionRemoved,
     shouldCountUnreadTurn,
     totalUnread,
     totalUnreadForCwd,
+    totalUnreadForCwdInScope,
+    totalUnreadForMiraiRow,
+    totalUnreadInScope,
     unreadBadgeLabel,
     unreadTurnFromEvent,
     UNREAD_BADGE_MAX,
-    UNREAD_COUNT_MAX
+    UNREAD_COUNT_MAX,
+    UNREAD_TTL_MS
   } = pure
 
   check('unreadTurnFromEvent: prompt-end 才计入，session-update 一律 null（防「按 chunk 计未读」）', () => {
@@ -346,6 +360,80 @@ try {
     assert.equal(totalUnread(entries), 17)
   })
 
+  check('isUnreadCountable：origin=assistant（Mirai 派发的后台会话）一律不计，origin 缺失默认放行', () => {
+    const base = { sessionId: 'a', count: 1, lastTurnEndAt: 1000, cwd: '/repo/app' }
+    const opts = { now: 1000, projectCwds: ['/repo/app'] }
+    // Mirai 派发的后台会话：分支与 worker 都不计（用户看不到内容、也没有可清零的 tab）
+    assert.equal(isUnreadCountable({ ...base, role: 'assistant-branch', origin: 'assistant' }, opts), false)
+    assert.equal(isUnreadCountable({ ...base, role: 'worker', origin: 'assistant' }, opts), false)
+    // 用户手动开的会话（origin=user）照常计
+    assert.equal(isUnreadCountable({ ...base, role: 'worker', origin: 'user' }, opts), true)
+    assert.equal(isUnreadCountable({ ...base, role: 'assistant-branch', origin: 'user' }, opts), true)
+    // 老数据没有 origin → **缺失时默认放行**（不误杀真实未读），靠启动回填补齐
+    assert.equal(isUnreadCountable({ ...base, role: 'worker' }, opts), true)
+    assert.equal(isUnreadCountable({ ...base, role: 'assistant-branch' }, opts), true)
+    // Mirai 主会话：无论 origin、也无论 cwd 是否属于项目行，都计入 Mirai 行
+    const main = { ...base, cwd: '/home/u/.mir/assistant-workspace', role: 'assistant-main' }
+    assert.equal(isUnreadCountable(main, opts), true)
+    assert.equal(isUnreadCountable({ ...main, origin: 'assistant' }, opts), true)
+    // 脏数据：空 sessionId / count<=0 / null
+    assert.equal(isUnreadCountable({ ...base, sessionId: '' }, opts), false)
+    assert.equal(isUnreadCountable({ ...base, count: 0 }, opts), false)
+    assert.equal(isUnreadCountable(null, opts), false)
+    assert.equal(isUnreadCountable(undefined, opts), false)
+  })
+
+  check('isUnreadCountable：TTL（24h）过期 / 已归档 / 历史里已不存在 → 不计', () => {
+    const now = 10 * UNREAD_TTL_MS
+    const entry = { sessionId: 'a', count: 2, lastTurnEndAt: now - 60_000, cwd: '/repo/app', role: 'worker' }
+    assert.equal(UNREAD_TTL_MS, 24 * 60 * 60 * 1000)
+    assert.equal(isUnreadCountable(entry, { now }), true)
+    // 边界：正好等于 TTL 仍算有效，多 1ms 就算过期
+    assert.equal(isUnreadCountable({ ...entry, lastTurnEndAt: now - UNREAD_TTL_MS }, { now }), true)
+    assert.equal(isUnreadCountable({ ...entry, lastTurnEndAt: now - UNREAD_TTL_MS - 1 }, { now }), false)
+    // lastTurnEndAt 缺失（0）不按过期处理：宁可多显示也不吞通知
+    assert.equal(isUnreadCountable({ ...entry, lastTurnEndAt: 0 }, { now }), true)
+    // 时钟回拨 / 数据来自未来也不按过期处理
+    assert.equal(isUnreadCountable({ ...entry, lastTurnEndAt: now + 60_000 }, { now }), true)
+    // 已归档
+    assert.equal(isUnreadCountable(entry, { now, archivedIds: new Set(['a']) }), false)
+    assert.equal(isUnreadCountable(entry, { now, archivedIds: new Set(['other']) }), true)
+    // 历史里已不存在
+    assert.equal(isUnreadCountable(entry, { now, knownIds: new Set(['other']) }), false)
+    assert.equal(isUnreadCountable(entry, { now, knownIds: new Set(['a']) }), true)
+  })
+
+  check('统一口径聚合：cwd 不命中任何项目行（worktree 会话）不计入全局 total，主会话照常计', () => {
+    const entries = [
+      { sessionId: 'p', count: 3, lastTurnEndAt: 1000, cwd: '/repo/app', role: 'worker', origin: 'user' },
+      { sessionId: 'wt', count: 6, lastTurnEndAt: 1000, cwd: '/w/worktree/tmp-1', role: 'worker', origin: 'user' },
+      { sessionId: 'main', count: 2, lastTurnEndAt: 1000, cwd: '/home/u/.mir/assistant-workspace', role: 'assistant-main' }
+    ]
+    const opts = { now: 1000, projectCwds: ['/repo/app/'] }
+    // 6 条无归属 → 不进 total；主会话 2 条照常进（它是 Mirai 行的数字）
+    assert.equal(totalUnreadInScope(entries, opts), 5)
+    // 不传 projectCwds → 跳过归属判定（退化成只看 entry 自带字段）
+    assert.equal(totalUnreadInScope(entries, { now: 1000 }), 11)
+    // 项目行聚合：只算命中该 cwd 且过口径的
+    assert.equal(totalUnreadForCwdInScope(entries, '/repo/app', opts), 3)
+    assert.equal(totalUnreadForCwdInScope(entries, '/w/worktree/tmp-1', opts), 0)
+    assert.equal(totalUnreadForCwdInScope(entries, '', opts), 0)
+  })
+
+  check('totalUnreadForMiraiRow：只算 assistant-main（分支会话 origin=user/assistant 都不计）', () => {
+    const entries = [
+      { sessionId: 'm', count: 2, lastTurnEndAt: 1000, cwd: '/home/u/.mir/assistant-workspace', role: 'assistant-main' },
+      { sessionId: 'b1', count: 1, lastTurnEndAt: 1000, cwd: '/home/u/.mir/assistant-workspace', role: 'assistant-branch', origin: 'user' },
+      { sessionId: 'b2', count: 4, lastTurnEndAt: 1000, cwd: '/home/u/.mir/workspaces/mir-1', role: 'assistant-branch', origin: 'assistant' },
+      { sessionId: 'w', count: 5, lastTurnEndAt: 1000, cwd: '/repo/app', role: 'worker', origin: 'assistant' }
+    ]
+    assert.equal(totalUnreadForMiraiRow(entries, { now: 1000 }), 2)
+    // TTL / 归档同样作用于 Mirai 行
+    assert.equal(totalUnreadForMiraiRow(entries, { now: 1000 + UNREAD_TTL_MS + 1 }), 0)
+    assert.equal(totalUnreadForMiraiRow(entries, { now: 1000, archivedIds: new Set(['m']) }), 0)
+    assert.equal(totalUnreadForMiraiRow(entries, { now: 1000, knownIds: new Set(['b1']) }), 0)
+  })
+
   check('unreadBadgeLabel: >99 截断成 99+，<=0 返回空串', () => {
     assert.equal(UNREAD_BADGE_MAX, 99)
     assert.equal(unreadBadgeLabel(0), '')
@@ -513,6 +601,65 @@ try {
     assert.equal(snapshot.total, 3)
   })
 
+  check('主进程：启动回填 hydrateAndPrune — 老数据缺 origin/role/cwd 从 history 补齐，历史里已不存在的被裁掉', () => {
+    globalThis.__MIR_UNREAD_STORE__.clear()
+    globalThis.__MIR_UNREAD_STORE__.set('acp-unread', {
+      // 老数据（v0.3.126 及以前）：只有 count / lastTurnEndAt / cwd，没有 origin 与 role
+      old1: { count: 1, lastTurnEndAt: 10, cwd: '/repo/app' },
+      old2: { count: 2, lastTurnEndAt: 10, cwd: '' },
+      gone: { count: 1, lastTurnEndAt: 10, cwd: '/repo/app' }
+    })
+    const m = bundle(unreadModPath, mainUnreadOut('unreadHydrate.cjs'), storeAliases)
+    // 历史：old1 是 Mirai 派发的后台分支，old2 是主会话；gone 已经不在历史里（被 trim 过）
+    m.setUnreadHistoryReader(() => [
+      { agentId: 'mir-harness', sessionId: 'old1', cwd: '/repo/app', role: 'assistant-branch', origin: 'assistant', createdAt: 1, lastActiveAt: 2 },
+      { agentId: 'mir-harness', sessionId: 'old2', cwd: '/home/u/.mir/assistant-workspace', role: 'assistant-main', createdAt: 1, lastActiveAt: 2 }
+    ])
+    const snapshot = m.getUnreadSnapshot()
+    const byId = new Map(snapshot.entries.map((e) => [e.sessionId, e]))
+    assert.deepEqual([...byId.keys()].sort(), ['old1', 'old2'], '历史里已不存在的 gone 必须被裁掉')
+    assert.equal(byId.get('old1').origin, 'assistant', 'origin 必须从 history 回填')
+    assert.equal(byId.get('old1').role, 'assistant-branch')
+    assert.equal(byId.get('old2').cwd, '/home/u/.mir/assistant-workspace', '空 cwd 必须从 history 回填')
+    assert.equal(byId.get('old2').role, 'assistant-main')
+    // 回填后按新口径过滤：old1（origin=assistant）不计，old2（主会话）计
+    assert.equal(isUnreadCountable(byId.get('old1'), { now: 20 }), false)
+    assert.equal(isUnreadCountable(byId.get('old2'), { now: 20 }), true)
+    // 回填 / 裁剪结果要真的落盘（否则下次启动又变回老数据）
+    m.flushUnread()
+    const persisted = globalThis.__MIR_UNREAD_STORE__.get('acp-unread')
+    assert.equal(persisted.old1.origin, 'assistant')
+    assert.equal('gone' in persisted, false)
+    // 幂等：再读一次快照不会把条目改坏
+    const again = m.getUnreadSnapshot()
+    assert.equal(again.entries.length, 2)
+    assert.equal(again.entries.find((e) => e.sessionId === 'old1').count, 1)
+  })
+
+  check('主进程：拿不到 history（未注入 / 抛错）时一条不动（不丢数据），注入后下次 load 能补跑', () => {
+    globalThis.__MIR_UNREAD_STORE__.clear()
+    globalThis.__MIR_UNREAD_STORE__.set('acp-unread', {
+      a: { count: 2, lastTurnEndAt: 10, cwd: '/repo/app' },
+      b: { count: 1, lastTurnEndAt: 10, cwd: '/repo/other' }
+    })
+    const m = bundle(unreadModPath, mainUnreadOut('unreadNoHistory.cjs'), storeAliases)
+    // 未注入 history：不裁剪、不回填，但数据原样保留
+    assert.equal(m.getUnreadSnapshot().entries.length, 2)
+    // 注入一个会抛错的 reader：同样不丢数据
+    m.setUnreadHistoryReader(() => {
+      throw new Error('history unavailable')
+    })
+    assert.equal(m.getUnreadSnapshot().entries.length, 2)
+    // 注入正常 reader（只认得 a）→ 这次 load 会补跑：裁掉 b、回填 a 的 origin
+    m.setUnreadHistoryReader(() => [
+      { agentId: 'mir-harness', sessionId: 'a', cwd: '/repo/app', role: 'worker', origin: 'user', createdAt: 1, lastActiveAt: 2 }
+    ])
+    const entries = m.getUnreadSnapshot().entries
+    assert.deepEqual(entries.map((e) => e.sessionId), ['a'])
+    assert.equal(entries[0].origin, 'user')
+    assert.equal(entries[0].count, 2)
+  })
+
   /* ================= 3. history.save() → pruneUnread（行为级） ================= */
   check('history 链路：history.save() 之后历史里已不存在的会话未读被真裁掉（行为级，非 grep）', () => {
     globalThis.__MIR_UNREAD_STORE__.clear()
@@ -560,12 +707,13 @@ try {
   ])
   const { createPinia, setActivePinia } = require('pinia')
 
-  const entryOf = (sessionId, count, cwd, role) => ({
+  const entryOf = (sessionId, count, cwd, role, origin, lastTurnEndAt = Date.now()) => ({
     sessionId,
     count,
-    lastTurnEndAt: 1,
+    lastTurnEndAt,
     cwd,
     ...(role ? { role } : {}),
+    ...(origin ? { origin } : {}),
     agentId: 'mir-harness'
   })
   const snapshotOf = (entries) => ({
@@ -573,32 +721,133 @@ try {
     total: entries.reduce((n, e) => n + e.count, 0),
     updatedAt: 1
   })
-
-  await checkAsync('渲染器 store：totalForMirai 只算主会话 + 分支会话，worker 归项目行（N6）', async () => {
-    setActivePinia(createPinia())
-    const snap = snapshotOf([
-      entryOf('m', 2, '/home/u/.mir/assistant-workspace', 'assistant-main'),
-      entryOf('br', 1, '/home/u/.mir/workspaces/mir-1', 'assistant-branch'),
-      entryOf('w', 5, '/repo/app', 'worker')
-    ])
-    globalThis.window = makeWindow({
+  /** 把 entries 当历史行喂给口径过滤（archived / 存在性） */
+  const historyOf = (entries) =>
+    entries.map((e) => ({
+      agentId: 'mir-harness',
+      sessionId: e.sessionId,
+      cwd: e.cwd,
+      ...(e.role ? { role: e.role } : {}),
+      ...(e.origin ? { origin: e.origin } : {}),
+      createdAt: 1,
+      lastActiveAt: 2
+    }))
+  const windowWith = (snap) =>
+    makeWindow({
       onAcpUnread: () => () => {},
       acpGetUnread: async () => snap,
       acpMarkRead: async () => snap,
       acpMarkAllRead: async () => snap
     })
+
+  await checkAsync('渲染器 store：totalForMirai 只算主会话未读，分支（origin=user/assistant）与 worker 都不计（N6）', async () => {
+    setActivePinia(createPinia())
+    const snap = snapshotOf([
+      entryOf('m', 2, '/home/u/.mir/assistant-workspace', 'assistant-main'),
+      entryOf('br', 1, '/home/u/.mir/workspaces/mir-1', 'assistant-branch', 'user'),
+      entryOf('br2', 3, '/home/u/.mir/workspaces/mir-2', 'assistant-branch', 'assistant'),
+      entryOf('w', 5, '/repo/app', 'worker')
+    ])
+    globalThis.window = windowWith(snap)
     const store = useAcpUnreadStore()
+    // 不注入 scope → 退化为「只看 entry 自带字段」（不做项目归属 / 归档判定），
+    // 但 origin=assistant 这条判定不靠 join，照常生效
     await store.init()
+    // 2（主会话）+ 1（origin=user 的分支）+ 5（worker）= 8；br2（origin=assistant）不计
     assert.equal(store.total, 8)
-    // N6：worker(5) 不进 Mirai 入口行
-    assert.equal(store.totalForMirai(), 3)
+    // N6（新口径）：Mirai 行**只算主会话**，分支会话一律不再计入
+    assert.equal(store.totalForMirai(), 2)
     // worker 归它 cwd 对应的项目行
     assert.equal(store.totalForCwd('/repo/app/'), 5)
     assert.equal(store.totalForCwd('/home/u/.mir/assistant-workspace'), 2)
+    // 分支会话的裸计数仍可读（Mirai 面板单条角标用），只是不进任何汇总数字
+    assert.equal(store.countOf('br2'), 3)
     // N9：角标文案只有一处实现
     assert.equal(store.labelOf(store.total), '8')
     assert.equal(store.labelOf(150), '99+')
     assert.equal(store.labelOf(0), '')
+    store.dispose()
+  })
+
+  await checkAsync('渲染器 store（注入 scope）：origin=assistant 不计项目行与全局 total，无归属 cwd 不进 total', async () => {
+    setActivePinia(createPinia())
+    const now = Date.now()
+    const entries = [
+      // 用户手动开的项目会话：计
+      entryOf('u1', 2, '/repo/app', 'worker', 'user', now),
+      // Mirai 派发的后台分支（cwd 恰好是项目目录）：项目行 / 全局都不计
+      entryOf('a1', 3, '/repo/app', 'assistant-branch', 'assistant', now),
+      // Mirai 派发的后台分支（cwd 是 worktree 目录）：同样不计
+      entryOf('a2', 6, '/w/worktree/tmp-1', 'assistant-branch', 'assistant', now),
+      // 用户手动开的 worktree 会话：左栏没有任何行能显示它 → 不进全局 total
+      entryOf('u2', 4, '/w/worktree/tmp-2', 'worker', 'user', now),
+      // Mirai 主会话：进 Mirai 行，也进全局 total
+      entryOf('m', 1, '/home/u/.mir/assistant-workspace', 'assistant-main', undefined, now)
+    ]
+    const snap = snapshotOf(entries)
+    globalThis.window = windowWith(snap)
+    const store = useAcpUnreadStore()
+    await store.init({
+      history: () => historyOf(entries),
+      projectCwds: () => ['/repo/app/']
+    })
+    assert.equal(store.totalForCwd('/repo/app'), 2, 'origin=assistant 的后台分支不得计入项目行')
+    assert.equal(store.totalForCwd('/w/worktree/tmp-1'), 0)
+    assert.equal(store.total, 3, '只有 u1(2) + 主会话(1)：origin=assistant 与无归属 cwd 都不进全局 total')
+    assert.equal(store.totalForMirai(), 1)
+    assert.equal(store.countOf('a1'), 3, '裸计数仍可读（面板单条角标）')
+    store.dispose()
+  })
+
+  await checkAsync('渲染器 store（注入 scope）：TTL 过期 / 已归档 / 历史里已不存在 的未读不再计入', async () => {
+    setActivePinia(createPinia())
+    const now = Date.now()
+    const entries = [
+      entryOf('fresh', 2, '/repo/app', 'worker', 'user', now - 60_000),
+      entryOf('stale', 5, '/repo/app', 'worker', 'user', now - UNREAD_TTL_MS - 60_000),
+      entryOf('archived', 7, '/repo/app', 'worker', 'user', now)
+    ]
+    const snap = snapshotOf(entries)
+    globalThis.window = windowWith(snap)
+    const store = useAcpUnreadStore()
+    await store.init({
+      // archived 在历史里标了 archived=true；幽灵（不在历史里）也一并验
+      history: () => [
+        ...historyOf(entries).map((h) => (h.sessionId === 'archived' ? { ...h, archived: true } : h)),
+        { agentId: 'mir-harness', sessionId: 'only-in-history', cwd: '/repo/app', createdAt: 1, lastActiveAt: 2 }
+      ],
+      projectCwds: () => ['/repo/app']
+    })
+    assert.equal(store.totalForCwd('/repo/app'), 2, '只有 fresh(2) 计入')
+    assert.equal(store.total, 2)
+    store.dispose()
+
+    // 历史里已不存在的会话（幽灵）不计
+    setActivePinia(createPinia())
+    const ghost = [entryOf('ghost', 4, '/repo/app', 'worker', 'user', now)]
+    globalThis.window = windowWith(snapshotOf(ghost))
+    const store2 = useAcpUnreadStore()
+    await store2.init({
+      history: () => [
+        { agentId: 'mir-harness', sessionId: 'someone-else', cwd: '/repo/app', createdAt: 1, lastActiveAt: 2 }
+      ],
+      projectCwds: () => ['/repo/app']
+    })
+    assert.equal(store2.totalForCwd('/repo/app'), 0)
+    assert.equal(store2.total, 0)
+    assert.equal(store2.countOf('ghost'), 4, '裸计数仍在（等主进程裁剪）')
+    store2.dispose()
+  })
+
+  await checkAsync('渲染器 store：history 未加载（空数组）时退化为只看 entry 自带字段，不误杀未读', async () => {
+    setActivePinia(createPinia())
+    const now = Date.now()
+    const entries = [entryOf('s1', 3, '/repo/app', 'worker', 'user', now)]
+    globalThis.window = windowWith(snapshotOf(entries))
+    const store = useAcpUnreadStore()
+    await store.init({ history: () => [], projectCwds: () => ['/repo/app'] })
+    assert.equal(store.total, 3, 'history 为空时不能把未读当成「历史里已不存在」而全部抹掉')
+    assert.equal(store.totalForCwd('/repo/app'), 3)
     store.dispose()
   })
 
@@ -719,6 +968,48 @@ try {
     for (const line of emits) assert.match(line, /reason: '/, `缺少 reason：${line}`)
     // 事件桥按 reason 决定要不要清未读
     assert.match(read('src/main/acp/index.ts'), /if \(shouldClearUnreadOnSessionRemoved\(event\.reason\)\) forgetUnreadSession/)
+  })
+
+  check('守卫：未读口径 — AcpUnreadEntry 带 origin、resolveUnreadMeta 回传 origin、load() 后跑 hydrateAndPrune', () => {
+    const acp = read('src/shared/acp.ts')
+    const iface = acp.slice(
+      acp.indexOf('export interface AcpUnreadEntry'),
+      acp.indexOf('export interface AcpUnreadSnapshot')
+    )
+    assert.match(iface, /origin\?: AcpSessionOrigin/, 'AcpUnreadEntry 必须带 origin（口径过滤靠它区分用户/派发会话）')
+
+    const index = read('src/main/acp/index.ts')
+    const resolver = index.slice(index.indexOf('function resolveUnreadMeta'), index.indexOf('function requireAgentId'))
+    assert.match(resolver, /origin: detail\.origin/, 'resolveUnreadMeta 必须回传内存会话的 origin')
+    assert.match(resolver, /origin: entry\.origin/, 'resolveUnreadMeta 必须回传历史的 origin')
+    assert.match(index, /setUnreadHistoryReader\(getHistory\)/, '启动回填必须注入历史读取器')
+
+    const mod = read('src/main/acp/unread.ts')
+    assert.match(mod, /function hydrateAndPrune\(\)/)
+    const loadFn = mod.slice(mod.indexOf('function load(): AcpUnreadState'), mod.indexOf(' * 记一笔变更'))
+    assert.match(loadFn, /hydrateAndPrune\(\)/, 'load() 里必须真的调用 hydrateAndPrune（不是只定义不调用）')
+    assert.match(mod, /if \(!record\.origin|record\.origin === 'user'/, 'normalizeEntry 必须保留 origin')
+    // 启动回填不得按 origin 删数据（过滤是聚合层的事）
+    const hydrateFn = mod.slice(mod.indexOf('function hydrateAndPrune'), mod.indexOf('function load(): AcpUnreadState'))
+    assert.equal(/origin === 'assistant'/.test(stripComments(hydrateFn)), false, 'hydrateAndPrune 不能按 origin 删数据')
+    // 回填不得覆盖已有值（只补缺失）
+    assert.match(hydrateFn, /if \(!merged\.origin && row\.origin\)/)
+
+    const shared = read('src/shared/acpUnread.ts')
+    assert.match(shared, /export const UNREAD_TTL_MS = 24 \* 60 \* 60 \* 1000/)
+    assert.match(shared, /export function isUnreadCountable\(/)
+    assert.match(shared, /export function totalUnreadForMiraiRow\(/)
+
+    // 三处聚合共用同一份判定（唯一口径）
+    const store = read('src/renderer/src/stores/acpUnread.ts')
+    assert.match(store, /totalUnreadForMiraiRow\(Object\.values\(entries\), scopeOptions\(\)\)/)
+    const isCountableCalls = store.match(/isUnreadCountable\(entry, opts\)/g) ?? []
+    assert.ok(isCountableCalls.length >= 2, `total 与 totalForCwd 都要接入同一过滤谓词（当前 ${isCountableCalls.length} 处）`)
+    // 渲染器 store 不得静态 import 其它 pinia store（pinia 循环依赖 / 离线自测会被拖进 vue-i18n）
+    assert.equal(/from '\.\/(?:acp|projects)'/.test(stripComments(store)), false, 'acpUnread store 不能静态 import acp/projects store')
+    // App.vue 必须把上下文注入进去（否则退化成只看 entry 自带字段，口径只生效一半）
+    assert.match(read('src/renderer/src/App.vue'), /acpUnreadStore\.init\(\{/)
+    assert.match(read('src/renderer/src/App.vue'), /projectCwds: \(\) => projectStore\.projects/)
   })
 
   check('守卫：shared/acpUnread.ts 不 import node:path / electron（渲染进程也要用）', () => {
