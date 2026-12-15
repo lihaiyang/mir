@@ -254,6 +254,36 @@ export interface AcpHistoryEntry {
 }
 
 /* -------------------------------------------------------------------------- */
+/* 左栏会话未读角标                                                            */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * 一条会话的未读记录（**按轮次**计数：一轮对话结束记 1，不是按消息 chunk / 按条）。
+ *
+ * `cwd` / `agentId` / `role` 一并落库，是为了让左栏能直接按项目聚合，
+ * 而不必在渲染器里再和 `acp-history`（每 Agent 上限 100 条）做 join。
+ */
+export interface AcpUnreadEntry {
+  sessionId: string
+  /** 未读轮次数（≥1；清零即删除整条记录，不留 count=0 的僵尸项） */
+  count: number
+  /** 最近一次计入未读的 turn 结束时间（ms） */
+  lastTurnEndAt: number
+  /** 会话工作目录（已归一化，见 shared/acpUnread.ts 的 normalizeCwdKey） */
+  cwd: string
+  agentId?: string
+  role?: AcpSessionRole
+}
+
+/** 主进程广播给所有窗口的未读快照（多窗口天然一致） */
+export interface AcpUnreadSnapshot {
+  entries: AcpUnreadEntry[]
+  /** 全部未读轮次之和（折叠态黄点 / 应用 Dock 角标用） */
+  total: number
+  updatedAt: number
+}
+
+/* -------------------------------------------------------------------------- */
 /* Agent Registry                                                              */
 /* -------------------------------------------------------------------------- */
 
@@ -487,11 +517,22 @@ export interface AcpTrafficEntry {
   payload: unknown
 }
 
+/**
+ * `session-removed` 的成因：只有 `'closed'` 是「用户真的关掉了这个会话」。
+ * - `'closed'`：`closeSession()`；
+ * - `'load-failed'`：`loadSession()` / `resumeSession()` 失败后回滚占位会话；
+ * - `'agent-disconnected'`：`disconnectAgent()` 把该 Agent 的所有内存会话一起丢弃。
+ *
+ * 区分它是为了让「未读角标」只在真关闭时清零：断连 / 加载失败时历史里的会话还在，
+ * 未读必须保留，否则手动断开一次 Agent 会把所有角标一起抹掉。
+ */
+export type AcpSessionRemoveReason = 'closed' | 'load-failed' | 'agent-disconnected'
+
 export type AcpEvent =
   | { type: 'agent-status'; info: AcpAgentRuntimeInfo }
   | { type: 'session-created'; session: AcpSessionDetail }
   | { type: 'session-updated'; sessionId: string; patch: Partial<AcpSessionDetail> }
-  | { type: 'session-removed'; sessionId: string }
+  | { type: 'session-removed'; sessionId: string; reason?: AcpSessionRemoveReason }
   | { type: 'session-update'; sessionId: string; update: SessionUpdate }
   | { type: 'permission-request'; request: AcpPermissionRequest }
   | { type: 'permission-resolved'; requestId: string; optionId: string | null }

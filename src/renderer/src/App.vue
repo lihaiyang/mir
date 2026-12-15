@@ -63,6 +63,7 @@ import { useWorkspaceStore } from './stores/workspaces'
 import { useRecentStore } from './stores/recent'
 import { useFileMetaStore } from './stores/fileMeta'
 import { useAcpStore } from './stores/acp'
+import { useAcpUnreadStore } from './stores/acpUnread'
 import { useRemoteStore } from './stores/remote'
 
 import TitleBar from './components/TitleBar.vue'
@@ -109,6 +110,7 @@ const workspaceStore = useWorkspaceStore()
 const recentStore = useRecentStore()
 const fileMetaStore = useFileMetaStore()
 const acpStore = useAcpStore()
+const acpUnreadStore = useAcpUnreadStore()
 const remoteStore = useRemoteStore()
 const browserDownloadsStore = useBrowserDownloadsStore()
 
@@ -136,6 +138,8 @@ const totalDockBadge = computed(() => {
   }
   total += browserStore.totalUnreadCount
   total += calcGlobalViewsDockBadge(getAllGlobalViews())
+  // 会话未读（Mirai 主会话 / 分支会话 / 各项目的 mir-harness 会话）同样计入 Dock 角标
+  total += acpUnreadStore.total
   return total
 })
 
@@ -205,6 +209,8 @@ onMounted(async () => {
   // live state. Runs after the tab store loaded because session title updates
   // are mirrored onto the matching chat tab.
   void acpStore.init()
+  // 左栏会话未读角标：拉一次快照 + 订阅主进程广播（未读表在主进程，多窗口一致）
+  void acpUnreadStore.init()
   initAssistantBridge()
 
   watch(() => settingsStore.settings.language, (lang) => {

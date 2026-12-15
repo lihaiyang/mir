@@ -63,6 +63,7 @@
     "pinToTop": "Pin to Top",
     "unpin": "Unpin",
     "unreadNotifications": "{count} unread notifications",
+    "sessionUnread": "{count} unread session turns",
     "homeProject": "Home",
     "mirWorkspace": "Mirai Workspace"
   },
@@ -516,7 +517,8 @@
   "contextMenu": {
     "removeFromList": "Remove from list",
     "copyUrl": "Copy URL",
-    "markAsRead": "Mark as Read"
+    "markAsRead": "Mark as Read",
+    "markAllAsRead": "Mark All as Read"
   },
   "docPreview": {
     "emptyContent": "Document has no displayable content",

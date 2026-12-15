@@ -902,6 +902,7 @@ import {
 } from '@shared/statusColors'
 import { HISTORY_TAIL_ITEMS, useAcpStore, type ChatItem } from '../../stores/acp'
 import { useLayoutStore } from '../../stores/layout'
+import { useAcpUnreadStore } from '../../stores/acpUnread'
 import { useMirPreviewStore } from '../../stores/mirPreview'
 import { useRemoteStore } from '../../stores/remote'
 import { useSchedulesStore, type ScheduleJob, type ScheduleKind } from '../../stores/schedules'
@@ -923,6 +924,7 @@ const TASK_ARCHIVE_GRACE_MS = 2 * 60 * 60 * 1000
 
 const { t, locale } = useI18n()
 const acpStore = useAcpStore()
+const acpUnreadStore = useAcpUnreadStore()
 const layout = useLayoutStore()
 const mirPreviewStore = useMirPreviewStore()
 const remoteStore = useRemoteStore()
@@ -944,6 +946,19 @@ watch(
       mirPreviewStore.close()
     }
   }
+)
+
+/**
+ * 会话未读清零条件之二：在 Mirai 会话栏切到某个会话、且 Mirai 面板处于激活态。
+ * 覆盖 pickHistory / backToPrimary / newSession 等所有切换路径（它们都会改 sessionId）。
+ * 聊天区自身滚到底的清零由 AcpChatTab 负责。
+ */
+watch(
+  () => [remoteStore.sessionId, remoteStore.active] as const,
+  ([sessionId, active]) => {
+    if (active && sessionId) void acpUnreadStore.markRead(sessionId)
+  },
+  { immediate: true }
 )
 const sidebarOpen = ref(localStorage.getItem(SIDEBAR_STORAGE_KEY) !== 'false')
 const resizingSidebar = ref(false)

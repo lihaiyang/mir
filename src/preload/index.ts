@@ -45,6 +45,7 @@ import type {
   AcpSubmitInputResult,
   AcpTokenStatsSummary,
   AcpTrafficEntry,
+  AcpUnreadSnapshot,
   AcpUsageState,
   AcpAgentRuntimeInfo,
   AcpAuthMethod,
@@ -455,6 +456,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
     const listener = (_e: Electron.IpcRendererEvent, event: AcpEvent) => cb(event)
     ipcRenderer.on('acp:event', listener)
     return () => ipcRenderer.removeListener('acp:event', listener)
+  },
+
+  // 左栏会话未读数字角标（未读表在主进程，见 src/main/acp/unread.ts）
+  acpGetUnread: (): Promise<AcpUnreadSnapshot> => ipcRenderer.invoke('acp:get-unread'),
+  acpMarkRead: (sessionId: string): Promise<AcpUnreadSnapshot> =>
+    ipcRenderer.invoke('acp:mark-read', sessionId),
+  acpMarkAllRead: (cwd?: string): Promise<AcpUnreadSnapshot> =>
+    ipcRenderer.invoke('acp:mark-all-read', cwd),
+  onAcpUnread: (cb: (snapshot: AcpUnreadSnapshot) => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, snapshot: AcpUnreadSnapshot) => cb(snapshot)
+    ipcRenderer.on('acp:unread', listener)
+    return () => ipcRenderer.removeListener('acp:unread', listener)
   },
 
   // -------------------------------------------------------------------------

@@ -17,6 +17,7 @@
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { getStore } from '../store'
+import { pruneUnread } from './unread'
 import type { AcpHistoryEntry, AcpRemoteSession, AcpSessionOrigin, AcpSessionRole } from '../../shared/acp'
 
 const STORE_KEY = 'acp-history'
@@ -118,6 +119,11 @@ function save(entries: AcpHistoryEntry[]): void {
   )
   cache = normalized
   getStore().set(STORE_KEY, normalized)
+  // 历史裁剪后顺手裁掉「历史里已经不存在」的会话未读记录，避免左栏残留幽灵角标。
+  // 安全性：凡是产生过 prompt-end 的会话，创建/加载时就 upsertHistory 过，且裁剪按
+  // lastActiveAt 降序保留最新的，刚结束一轮的会话不会被裁掉；确实被裁掉的旧会话本就
+  // 不在任何会话列表里。
+  pruneUnread(normalized.map((entry) => entry.sessionId))
 }
 
 /** 全部历史，按最近活跃降序 */

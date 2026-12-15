@@ -29,6 +29,7 @@ import type {
   AcpSubmitInputResult,
   AcpTokenStatsSummary,
   AcpTrafficEntry,
+  AcpUnreadSnapshot,
   AcpUsageMeta,
   AcpUsageState,
   AgentMonitorEntry,
@@ -37,6 +38,7 @@ import type {
   AgentRetryNowResult,
   SessionConfigOption
 } from '../../shared/acp'
+import { shouldClearUnreadOnSessionRemoved, unreadTurnFromEvent } from '../../shared/acpUnread'
 import type { HarnessConfigSnapshot } from '../../shared/harness'
 import type { HarnessModelDiscoveryResult } from '../../shared/harnessModels'
 import { discoverHarnessModels } from '../../shared/harnessModels'
@@ -60,7 +62,17 @@ import { clearTokenStats, flushTokenStats, getTokenStatsSummary } from './tokenS
 import { getAcpConfig, restoreDefaultAgents, setAcpConfig } from './config'
 import { readHarnessConfig, saveHarnessConfig } from './harnessConfig'
 import { getTraffic } from './connection'
-import { setAcpEventSink } from './events'
+import { addAcpEventListener, setAcpEventSink } from './events'
+import {
+  addUnreadListener,
+  bumpUnread,
+  flushUnread,
+  forgetUnreadSession,
+  getUnreadSnapshot,
+  markAllRead,
+  markRead,
+  setUnreadMetaResolver
+} from './unread'
 import { getPendingPermissions, respondPermission as settlePermission } from './handlers/permission'
 import { getRegistry } from './registry'
 import {
@@ -76,6 +88,7 @@ import {
   getAgentMonitorSnapshot,
   getAgents,
   getHistory,
+  getSessionDetail,
   getState,
   listSessions,
   loadSession,
@@ -97,6 +110,8 @@ import {
 
 let registered = false
 let disposeMonitorListener: (() => void) | null = null
+let disposeUnreadListener: (() => void) | null = null
+let disposeUnreadEventBridge: (() => void) | null = null
 
 /** 把事件推给所有窗口；窗口销毁 / 关闭中直接跳过 */
 function broadcast(event: AcpEvent): void {
@@ -113,6 +128,45 @@ function broadcastAgentMonitor(snapshot: AgentMonitorEntry[]): void {
     if (contents.isDestroyed()) continue
     contents.send('acp:agent-monitor', snapshot)
   }
+}
+
+/** 未读快照同样用「遍历所有窗口」广播，多窗口天然一致 */
+function broadcastUnread(snapshot: AcpUnreadSnapshot): void {
+  for (const window of BrowserWindow.getAllWindows()) {
+    const contents = window.webContents
+    if (contents.isDestroyed()) continue
+    contents.send('acp:unread', snapshot)
+  }
+}
+
+/**
+ * 未读计数的事件桥：只消费 `prompt-end`（一轮结束）与 `session-removed`（会话没了）。
+ * `unreadTurnFromEvent` 对其他事件（尤其是 `session-update`）一律返回 null，
+ * 这是「不按 chunk 计未读」这条硬约束的落点。
+ */
+function handleAcpEventForUnread(event: AcpEvent): void {
+  if (event.type === 'session-removed') {
+    // 只有「用户真的关掉了这个会话」才清未读；`disconnectAgent` 断开 Agent 时
+    // 会一次性丢弃全部内存会话，但历史里的会话还在，未读必须保留。
+    if (shouldClearUnreadOnSessionRemoved(event.reason)) forgetUnreadSession(event.sessionId)
+    return
+  }
+  const turn = unreadTurnFromEvent(event)
+  if (!turn) return
+  // 竞态兜底：会话已从内存里消失（刚被关掉 / Agent 刚断连）后迟到的 prompt-end，
+  // 不新建未读记录，避免留下清不掉的幽灵角标。
+  bumpUnread(turn, {}, { sessionAlive: Boolean(getSessionDetail(turn.sessionId)) })
+}
+
+/** 未读表只存 sessionId，展示要用的 cwd / agentId / role 现查（内存会话 → 历史 → 放弃） */
+function resolveUnreadMeta(
+  sessionId: string
+): { cwd?: string; agentId?: string; role?: AcpHistoryEntry['role'] } | undefined {
+  const detail = getSessionDetail(sessionId)
+  if (detail) return { cwd: detail.cwd, agentId: detail.agentId, role: detail.role }
+  const entry = getHistory().find((item) => item.sessionId === sessionId)
+  if (entry) return { cwd: entry.cwd, agentId: entry.agentId, role: entry.role }
+  return undefined
 }
 
 function requireAgentId(params: { agentId?: string } | undefined): string {
@@ -134,6 +188,12 @@ export function registerAcpIpc(): void {
   setAcpEventSink(broadcast)
   disposeMonitorListener?.()
   disposeMonitorListener = addAgentMonitorListener(broadcastAgentMonitor)
+  // 未读表：事件桥（prompt-end / session-removed）+ 广播 + 会话元信息解析器
+  setUnreadMetaResolver(resolveUnreadMeta)
+  disposeUnreadListener?.()
+  disposeUnreadListener = addUnreadListener(broadcastUnread)
+  disposeUnreadEventBridge?.()
+  disposeUnreadEventBridge = addAcpEventListener(handleAcpEventForUnread)
 
   /* ---------------------------- 配置 / 状态 ---------------------------- */
 
@@ -457,6 +517,19 @@ export function registerAcpIpc(): void {
 
   ipcMain.handle('acp:get-traffic', (): AcpTrafficEntry[] => getTraffic())
 
+  /* ------------------------- 左栏会话未读数字角标 ------------------------- */
+
+  // 未读表在主进程（后台会话的 prompt-end 渲染器根本收不到），这里只读写快照
+  ipcMain.handle('acp:get-unread', (): AcpUnreadSnapshot => getUnreadSnapshot())
+  ipcMain.handle('acp:mark-read', (_event, sessionId: string): AcpUnreadSnapshot => {
+    if (typeof sessionId === 'string' && sessionId) markRead(sessionId)
+    return getUnreadSnapshot()
+  })
+  ipcMain.handle('acp:mark-all-read', (_event, cwd?: string): AcpUnreadSnapshot => {
+    markAllRead(typeof cwd === 'string' && cwd ? cwd : undefined)
+    return getUnreadSnapshot()
+  })
+
   /* -------------------------- 聊天消息持久化 -------------------------- */
 
   ipcMain.handle(
@@ -534,7 +607,14 @@ export function shutdownAcp(): void {
   setAcpEventSink(null)
   disposeMonitorListener?.()
   disposeMonitorListener = null
+  disposeUnreadListener?.()
+  disposeUnreadListener = null
+  disposeUnreadEventBridge?.()
+  disposeUnreadEventBridge = null
+  setUnreadMetaResolver(null)
   // token 统计是去抖落盘（1s），退出前必须同步刷一次，避免丢掉最后一个窗口内的用量
   flushTokenStats()
+  // 会话未读同样是去抖落盘，退出前刷一次，避免丢掉最后一个去抖窗口内的未读
+  flushUnread()
   shutdownAcpState()
 }

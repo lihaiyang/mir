@@ -289,6 +289,11 @@ interface ElectronAPI {
   acpAgentRetryNow: (sessionId: string) => Promise<import('@shared/acp').AgentRetryNowResult>
   onAcpAgentMonitor: (cb: (entries: import('@shared/acp').AgentMonitorEntry[]) => void) => () => void
   onAcpEvent: (cb: (event: import('@shared/acp').AcpEvent) => void) => () => void
+  /** 左栏会话未读数字角标：快照拉取 / 单个清零 / 按 cwd（或全部）清零 / 主进程广播订阅 */
+  acpGetUnread: () => Promise<import('@shared/acp').AcpUnreadSnapshot>
+  acpMarkRead: (sessionId: string) => Promise<import('@shared/acp').AcpUnreadSnapshot>
+  acpMarkAllRead: (cwd?: string) => Promise<import('@shared/acp').AcpUnreadSnapshot>
+  onAcpUnread: (cb: (snapshot: import('@shared/acp').AcpUnreadSnapshot) => void) => () => void
 
   // Userscripts（油猴脚本）— see src/shared/userscripts.ts
   userscriptsList: () => Promise<import('@shared/userscripts').UserScriptSummary[]>

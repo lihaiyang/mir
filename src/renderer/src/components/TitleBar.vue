@@ -102,6 +102,7 @@ import { useProjectStore } from '../stores/projects'
 import { useTabStore, type TreeNode } from '../stores/tabs'
 import { useWebPageStore, standaloneNavBus } from '../stores/webPages'
 import { useBrowserStore } from '../stores/browser'
+import { useAcpUnreadStore } from '../stores/acpUnread'
 import { useRemoteStore } from '../stores/remote'
 import { getActiveGlobalViewId } from '../plugins/registries'
 import { startDragShield } from '../utils/dragShield'
@@ -114,6 +115,7 @@ const projectStore = useProjectStore()
 const tabStore = useTabStore()
 const webPageStore = useWebPageStore()
 const browserStore = useBrowserStore()
+const acpUnreadStore = useAcpUnreadStore()
 const remoteStore = useRemoteStore()
 const activeGlobalViewId = computed(() => getActiveGlobalViewId())
 
@@ -158,9 +160,14 @@ const firstRowSplitters = computed(() => {
 
 const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || navigator.userAgent)
 
+/**
+ * 左栏折叠时按钮上的黄点：网页 / 浏览器未读 **或** 会话未读（Mirai 主会话、分支会话、
+ * 各项目里的 mir-harness 会话）任一非零就亮，避免折叠态把会话新消息藏掉。
+ */
 const hasUnreadWebPage = computed(() =>
   webPageStore.webPages.some(w => w.unreadCount > 0 || w.hasNotification) ||
-  browserStore.totalUnreadCount > 0
+  browserStore.totalUnreadCount > 0 ||
+  acpUnreadStore.total > 0
 )
 
 function toggleLeftSidebar() {

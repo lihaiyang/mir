@@ -326,6 +326,7 @@ import SessionHeader from './acp/SessionHeader.vue'
 import LiveStepDuration from './acp/LiveStepDuration.vue'
 import { ACP_VIEW_ENTERED_AT_KEY } from './acp/useSmoothReveal'
 import { useAcpStore, type ChatItem, type NoticeChatItem } from '../../stores/acp'
+import { useAcpUnreadStore } from '../../stores/acpUnread'
 import { useProjectStore } from '../../stores/projects'
 import { useTabStore } from '../../stores/tabs'
 import { useRemoteStore, REMOTE_PROJECT_ID } from '../../stores/remote'
@@ -343,6 +344,7 @@ const props = defineProps<{ tab: Tab; hideHeaderActions?: boolean }>()
 
 const { t, locale } = useI18n()
 const acpStore = useAcpStore()
+const acpUnreadStore = useAcpUnreadStore()
 const projectStore = useProjectStore()
 const tabStore = useTabStore()
 const remoteStore = useRemoteStore()
@@ -1296,6 +1298,35 @@ function handleVisibilityChange(visible: boolean): void {
 
 watch(isViewVisible, (visible) => {
   handleVisibilityChange(visible)
+})
+
+/**
+ * 会话未读清零条件之一：**滚到底（stick，阈值 80px）+ 该 tab 可见**。
+ *
+ * 这里把「当前可读」登记给 acpUnread store：登记为 true 的瞬间就清零一次，
+ * 之后只要还盯着底部，新一轮结束也不会再累计（count 变化会再次触发清零），
+ * 窗口重新获得焦点时 store 也会对登记过的会话兜底清一次。
+ */
+watch(
+  () => (isViewVisible.value && stick.value ? sessionId.value : ''),
+  (readableId, previousId) => {
+    // 换会话 / 滚走时先把上一个会话注销，否则窗口 focus 会误清一个已经没人看的会话
+    if (previousId && previousId !== readableId) acpUnreadStore.setReadable(previousId, false)
+    if (readableId) acpUnreadStore.setReadable(readableId, true)
+  },
+  { immediate: true }
+)
+
+// 可读状态下又来了新一轮：立刻清掉（用户正看着，不该留红点）
+watch(
+  () => (isViewVisible.value && stick.value ? acpUnreadStore.countOf(sessionId.value) : 0),
+  (count) => {
+    if (count > 0) void acpUnreadStore.markRead(sessionId.value)
+  }
+)
+
+onUnmounted(() => {
+  acpUnreadStore.setReadable(sessionId.value, false)
 })
 
 /**

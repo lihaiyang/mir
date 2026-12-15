@@ -23,6 +23,7 @@
       :title="remoteTooltip"
       @click="openRemoteSession"
       @keydown.enter="openRemoteSession"
+      @contextmenu="showMiraiMenu"
     >
       <span class="mir-avatar-wrap">
         <svg
@@ -43,6 +44,12 @@
         </svg>
       </span>
       <span class="remote-name">Mirai</span>
+      <!-- 会话未读：与「打开的 tab 数」蓝 pill 区分，一律用红色（同 .item-unread 样式） -->
+      <span
+        v-if="miraiUnreadCount > 0"
+        class="item-unread remote-unread"
+        :title="t('leftPane.sessionUnread', { count: miraiUnreadCount })"
+      >{{ acpUnreadStore.labelOf(miraiUnreadCount) }}</span>
       <button
         class="left-remote-action"
         :class="{ active: projectStore.activeProjectId === MIR_WORKSPACE_PROJECT_ID }"
@@ -283,14 +290,16 @@ import { useBrowserStore, type BrowserProject, PINNED_BROWSER_PROJECT_ID } from 
 import { useRemoteStore } from '../../stores/remote'
 import { useTabStore } from '../../stores/tabs'
 import { useAcpStore } from '../../stores/acp'
+import { useAcpUnreadStore } from '../../stores/acpUnread'
 import { useSettingsStore } from '../../stores/settings'
-import { useContextMenu } from '../../composables/useContextMenu'
+import { useContextMenu, type MenuItemDef } from '../../composables/useContextMenu'
 import { openSettings } from '../../composables/useGlobalActions'
 import {
   getAllGlobalViews,
   getActiveGlobalViewId
 } from '../../plugins/registries'
 import { activateView } from '../../utils/viewNavigation'
+import { unreadBadgeLabel } from '@shared/acpUnread'
 import AgentCommandsModal from './AgentCommandsModal.vue'
 import Icon from '../ui/Icon.vue'
 
@@ -302,6 +311,7 @@ const browserStore = useBrowserStore()
 const tabStore = useTabStore()
 const remoteStore = useRemoteStore()
 const acpStore = useAcpStore()
+const acpUnreadStore = useAcpUnreadStore()
 const settingsStore = useSettingsStore()
 const { show: showMenu } = useContextMenu()
 
@@ -341,6 +351,25 @@ function openGlobalView(id: string): void {
 const mirWorkspaceTabCount = computed(() =>
   tabStore.getProjectTabs(MIR_WORKSPACE_PROJECT_ID).length
 )
+
+/** Mirai 入口行角标：主会话 + 分支会话 + 由 Mirai 派发的 worker 会话的未读总数 */
+const miraiUnreadCount = computed(() => acpUnreadStore.totalForMirai())
+
+function showMiraiMenu(e: MouseEvent): void {
+  // 该入口行有会话未读时才给「全部已读」（清空整张未读表）
+  const items: MenuItemDef[] = []
+  if (miraiUnreadCount.value > 0) {
+    items.push({
+      label: t('contextMenu.markAllAsRead'),
+      icon: 'check',
+      action: () => { void acpUnreadStore.markAllRead() }
+    })
+    items.push({ separator: true })
+  }
+  items.push({ label: t('leftPane.mirWorkspace'), icon: 'layers', action: () => { void openMirWorkspace() } })
+  items.push({ label: t('common.open'), icon: 'sparkles', action: () => openRemoteSession() })
+  showMenu(e, items)
+}
 
 const mirWorkspaceBadgeText = computed(() =>
   mirWorkspaceTabCount.value > 99 ? '99+' : String(mirWorkspaceTabCount.value)
@@ -670,7 +699,12 @@ function itemSubtitle(item: OrderedItem): string {
   return (item.data as WebPage).url
 }
 
-/** Unread notification count for web pages and browser projects. */
+/**
+ * 左栏行的未读数字。
+ * - webpage / browser：浏览器页与浏览器项目的既有未读（通知 / 标题计数）；
+ * - project：该项目目录（cwd）下所有 ACP 会话的未读轮次之和（来自主进程未读表，
+ *   后台会话、别的项目里起的 mir-harness / worker 会话都能算到）。
+ */
 function unreadOf(item: OrderedItem): number {
   if (item.type === 'webpage') {
     return Math.max(0, (item.data as WebPage).unreadCount || 0)
@@ -683,16 +717,25 @@ function unreadOf(item: OrderedItem): number {
     }
     return total
   }
+  if (item.type === 'project') {
+    const p = item.data as Project
+    // 虚拟项目（Mirai 工作区）没有真实目录，会话未读统一在 Mirai 入口行体现
+    if (p.virtual) return 0
+    return acpUnreadStore.totalForCwd(p.path)
+  }
   return 0
 }
 
-/** Badge text, clamped like other chat apps so the row never grows. */
+/**
+ * 角标文案（>99 → `99+`，0 → 空串）。与 Mirai 入口行、浏览器/网页行共用
+ * `shared/acpUnread.ts` 的同一份实现，避免两套 `99+` 规则各自漂移。
+ */
 function unreadLabel(item: OrderedItem): string {
-  const n = unreadOf(item)
-  return n > 99 ? '99+' : String(n)
+  return unreadBadgeLabel(unreadOf(item))
 }
 
 function unreadTitle(item: OrderedItem): string {
+  if (item.type === 'project') return t('leftPane.sessionUnread', { count: unreadOf(item) })
   return t('leftPane.unreadNotifications', { count: unreadOf(item) })
 }
 
@@ -1010,6 +1053,14 @@ function showItemMenu(e: MouseEvent, row: DisplayItem) {
     const project = item.data as Project
     showMenu(e, [
       { label: t('leftPane.newAgentSession'), icon: 'robot', action: () => { void startAgentForProject(project) } },
+      // 该行有会话未读时才出现「全部已读」（清掉该项目 cwd 下所有会话的未读）
+      ...(unreadOf(item) > 0
+        ? [{
+            label: t('contextMenu.markAllAsRead'),
+            icon: 'check',
+            action: () => { void acpUnreadStore.markAllRead(project.path) }
+          }]
+        : []),
       { label: t('common.rename'), icon: 'file-text', action: () => startEdit(item) },
       { label: pinLabel(item), icon: 'pin', action: () => projectStore.togglePin(item.orderKey) },
       { label: t('leftPane.agentCommands'), icon: 'terminal', action: () => { agentProject.value = project } },
@@ -1538,6 +1589,13 @@ function cancelEdit() { editing.value = false }
 }
 .left-remote-wrap.active .remote-name {
   font-weight: 600;
+}
+/* 会话未读 pill：复用 .item-unread 的红底白字样式，只压一下尺寸让它与 Mirai 行对齐 */
+.remote-unread {
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  font-size: var(--text-4xs);
 }
 .left-remote-action {
   position: relative;

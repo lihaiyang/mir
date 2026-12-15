@@ -1006,7 +1006,7 @@ export async function loadSession(
     return target
   } catch (error) {
     sessions.delete(sessionId)
-    emitAcpEvent({ type: 'session-removed', sessionId })
+    emitAcpEvent({ type: 'session-removed', sessionId, reason: 'load-failed' })
     emitStatus(runtime)
     throw error
   }
@@ -1063,7 +1063,7 @@ export async function resumeSession(
     return detail
   } catch (error) {
     sessions.delete(sessionId)
-    emitAcpEvent({ type: 'session-removed', sessionId })
+    emitAcpEvent({ type: 'session-removed', sessionId, reason: 'load-failed' })
     emitStatus(runtime)
     throw error
   }
@@ -1098,7 +1098,7 @@ export async function closeSession(sessionId: string): Promise<void> {
   session.retryInfo = undefined
   session.currentTool = undefined
   sessions.delete(sessionId)
-  emitAcpEvent({ type: 'session-removed', sessionId })
+  emitAcpEvent({ type: 'session-removed', sessionId, reason: 'closed' })
   scheduleAgentMonitorBroadcast(true)
   if (runtime) emitStatus(runtime)
 }
@@ -1117,7 +1117,7 @@ export async function disconnectAgent(agentId: string): Promise<void> {
     session.retryInfo = undefined
     session.currentTool = undefined
     sessions.delete(sessionId)
-    emitAcpEvent({ type: 'session-removed', sessionId })
+    emitAcpEvent({ type: 'session-removed', sessionId, reason: 'agent-disconnected' })
   }
   scheduleAgentMonitorBroadcast(true)
 
