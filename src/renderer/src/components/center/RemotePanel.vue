@@ -900,7 +900,7 @@ import {
   scheduleBadgeColorVars,
   taskStatusColorVars
 } from '@shared/statusColors'
-import { useAcpStore, type ChatItem } from '../../stores/acp'
+import { HISTORY_TAIL_ITEMS, useAcpStore, type ChatItem } from '../../stores/acp'
 import { useLayoutStore } from '../../stores/layout'
 import { useMirPreviewStore } from '../../stores/mirPreview'
 import { useRemoteStore } from '../../stores/remote'
@@ -1568,7 +1568,10 @@ async function pickHistory(sessionId: string): Promise<void> {
     // 若 Agent 不支持 session/load 或尚未连接，回退读取本地持久化历史并在主区域只读预览
     const entry = remoteStore.history.find((h) => h.sessionId === sessionId)
     if (entry) {
-      const saved = await window.electronAPI.acpLoadChatItems(entry.sessionId).catch(() => null)
+      // 只取尾部窗口（与 AcpChatTab 的本地快照预加载保持一致），更早历史走「加载更早消息」按需翻页
+      const saved = await window.electronAPI
+        .acpLoadChatItemsWindow(entry.sessionId, { tail: HISTORY_TAIL_ITEMS })
+        .catch(() => null)
       if (saved && saved.items.length > 0) {
         const existing = acpStore.sessions[entry.sessionId]
         if (!existing) {
@@ -1592,6 +1595,7 @@ async function pickHistory(sessionId: string): Promise<void> {
               ...(item as unknown as ChatItem),
               replay: true
             })),
+            historyHeadCount: saved.from,
             pendingPermissions: [],
             promptInFlight: false,
             queuedInputs: 0,

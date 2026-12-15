@@ -395,6 +395,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     items: AcpPersistedChatItem[]
     usage?: AcpUsageState
     metrics?: AcpSessionMetrics
+    preserveHeadCount?: number
   }): Promise<void> => ipcRenderer.invoke('acp:save-chat-items', params),
   acpLoadChatItems: (sessionId: string): Promise<{
     sessionId: string
@@ -407,6 +408,27 @@ contextBridge.exposeInMainWorld('electronAPI', {
     usage?: AcpUsageState
     metrics?: AcpSessionMetrics
   } | null> => ipcRenderer.invoke('acp:load-chat-items', sessionId),
+  /**
+   * 只取本地聊天快照的一个窗口（尾部 N 条 / [from,to) 区间）以及整份快照的完整性度量，
+   * 避免把 8900+ 条全量读进渲染进程内存。
+   */
+  acpLoadChatItemsWindow: (
+    sessionId: string,
+    options?: { tail?: number; from?: number; to?: number }
+  ): Promise<{
+    sessionId: string
+    agentId: string
+    agentName: string
+    title?: string
+    cwd?: string
+    updatedAt: number
+    items: AcpPersistedChatItem[]
+    usage?: AcpUsageState
+    metrics?: AcpSessionMetrics
+    total: number
+    from: number
+    completeness: { messageCount: number; toolCount: number; totalChars: number }
+  } | null> => ipcRenderer.invoke('acp:load-chat-items-window', sessionId, options),
   acpDeleteChatItems: (sessionId: string): Promise<void> =>
     ipcRenderer.invoke('acp:delete-chat-items', sessionId),
   acpSearchChats: (query: string): Promise<AcpChatSearchResult[]> =>

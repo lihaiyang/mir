@@ -336,7 +336,18 @@ function scheduleStandalonePrewarm(delayMs: number) {
   }, delayMs)
 }
 
-watch(() => webPageStore.webPages, (pages) => {
+/**
+ * 独立网页列表的浅层特征串（id + url + title）。
+ * 原先对该数组做 `deep: true` 监听：任何网页对象的任意字段变化（lastObservedTitle /
+ * unreadCount / hasNotification 等高频字段）都会触发整段回调。此处只监听回调真正读到的三个
+ * 字段，触发语义等价，避免无意义的深层遍历与重复回调。
+ */
+const webPagesSignature = computed(() =>
+  JSON.stringify(webPageStore.webPages.map(wp => [wp.id, wp.url, wp.title]))
+)
+
+watch(webPagesSignature, () => {
+  const pages = webPageStore.webPages
   let changed = false
   const next = { ...standaloneTabCache.value }
   const alive = new Set<string>()
@@ -389,7 +400,7 @@ watch(() => webPageStore.webPages, (pages) => {
       standalonePrewarmStarted ? STANDALONE_PREWARM_INTERVAL_MS : STANDALONE_PREWARM_INITIAL_DELAY_MS
     )
   }
-}, { immediate: true, deep: true })
+}, { immediate: true })
 
 watch(selectedWebPage, (wp) => {
   if (wp) {
