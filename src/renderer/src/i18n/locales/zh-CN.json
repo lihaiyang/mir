@@ -584,7 +584,8 @@
     "newTerminal": "新建终端",
     "toggleFiles": "显示文件树",
     "toggleGit": "显示 Git 面板",
-    "togglePanelIcons": "切换面板图标"
+    "togglePanelIcons": "切换面板图标",
+    "resources": "打开进程与存储"
   },
   "quickOpen": {
     "placeholder": "按文件名搜索（支持 文件名:行号）...",
@@ -1838,7 +1839,8 @@
         "plugins": "插件与市场",
         "userscripts": "油猴脚本",
         "remote": "远程控制",
-        "system": "系统与数据"
+        "system": "系统与数据",
+        "resources": "进程与存储"
       },
       "common": {
         "modified": "已修改",
@@ -2001,7 +2003,169 @@
         "aiUsageDesc": "查看所有会话累计消耗的 Token 与耗时。",
         "pluginsDesc": "已安装插件、插件市场与历史版本回滚。",
         "userscriptsDesc": "安装、编辑与备份浏览器油猴脚本。",
-        "remoteDesc": "QQ / 飞书 / 微信 Claw 机器人与手机 Web 控制台。"
+        "remoteDesc": "QQ / 飞书 / 微信 Claw 机器人与手机 Web 控制台。",
+        "resourcesDesc": "查看各进程的 CPU / 内存占用与全部落盘位置的实际体积。"
+      },
+      "resources": {
+        "title": "进程与存储",
+        "subtitle": "查看 MIR 各个进程的 CPU / 内存占用，以及全部落盘位置的实际体积。本页只读，不提供删除操作。",
+        "refresh": "重新统计存储",
+        "readonlyHint": "第一版只读：不提供任何删除或清理操作。",
+        "autoRefreshHint": "进程数据每 2 秒自动刷新一次，存储体积只在进入本页或点击刷新时统计。",
+        "unnamedProcess": "{kind} pid {pid}",
+        "mainWindow": "主窗口",
+        "sampleInfo": "上次采样 {time} · 耗时 {ms} ms",
+        "descendantsUnsupported": "当前平台无法枚举子进程，只显示 Chromium 进程。",
+        "kpi": {
+          "processes": "进程总数",
+          "memory": "内存合计",
+          "cpu": "CPU 合计",
+          "storage": "落盘合计"
+        },
+        "kind": {
+          "browser": "主进程",
+          "gpu": "GPU",
+          "utility": "实用进程",
+          "renderer": "渲染进程",
+          "agent": "ACP 智能体",
+          "terminal": "终端",
+          "child": "子进程",
+          "other": "其它"
+        },
+        "processSection": "进程",
+        "processSubtitle": "Chromium 进程来自 Electron 进程指标，智能体 / 终端 / 子进程来自主进程的 pid 登记表与一次 ps 扫描。",
+        "column": {
+          "name": "名称",
+          "kind": "类型",
+          "pid": "PID",
+          "cpu": "CPU",
+          "memory": "内存"
+        },
+        "expand": "展开关联对象",
+        "collapse": "收起",
+        "assoc": {
+          "mainWindow": "主窗口 renderer",
+          "webview": "网页标签",
+          "window": "窗口",
+          "session": "会话",
+          "terminal": "终端",
+          "belongsTo": "归属于 PID {pid}",
+          "sessions": "{count} 个会话",
+          "cwd": "工作目录"
+        },
+        "memorySource": {
+          "workingSet": "工作集",
+          "private": "私有内存",
+          "rss": "常驻 RSS"
+        },
+        "storageSection": "存储",
+        "storageSubtitle": "路径全部在运行时推导（userData / 家目录 / tmp），本页不显示也无法修改硬编码路径。",
+        "storage": {
+          "total": "合计",
+          "scanning": "正在统计 {done}/{total} …",
+          "scanInfo": "上次统计 {time} · 耗时 {ms} ms",
+          "partial": "部分目录超过统计时限，当前数字是已统计到的部分结果。",
+          "partialBadge": "统计中",
+          "cached": "（缓存）",
+          "reveal": "在访达中显示",
+          "revealUnavailable": "路径不存在",
+          "topEntries": "占用最大的 {count} 项",
+          "group": {
+            "app": "应用数据",
+            "assistant": "助手数据",
+            "chromium": "浏览器缓存",
+            "other": "其它"
+          },
+          "root": {
+            "userData": "userData",
+            "mir": "~/.mir",
+            "harness": "~/.mir-harness",
+            "pi": "~/.pi",
+            "tmp": "临时目录"
+          },
+          "ownership": {
+            "userData": "用户数据",
+            "cache": "纯缓存",
+            "runtime": "运行依赖",
+            "pluginUnknown": "未识别（可能来自插件）"
+          },
+          "column": {
+            "name": "位置",
+            "ownership": "归属",
+            "size": "体积",
+            "files": "文件数"
+          },
+          "item": {
+            "mirState": "应用状态 mir-state.json",
+            "mirStateTmp": "状态写入残留 tmp-*",
+            "acpChats": "聊天记录 acp-chats",
+            "acpTokenStats": "Token 统计 acp-token-stats.json",
+            "plugins": "已安装插件 plugins",
+            "pluginData": "插件私有数据 plugin-data",
+            "userscripts": "油猴脚本 userscripts",
+            "updateCache": "更新下载缓存 update-cache",
+            "hotUpdates": "热更新 hot-updates",
+            "remoteGatewayLog": "远程网关日志",
+            "harnessConfig": "MIR Harness 配置",
+            "assistantTasks": "Mirai 任务账本",
+            "assistantSchedules": "定时任务",
+            "assistantMemory": "长期记忆",
+            "assistantMemoryArchive": "记忆归档",
+            "assistantWorkspace": "助手工作区",
+            "mirWorkspaces": "托管工作区 workspaces",
+            "screenshots": "截图 screenshots",
+            "ingressConfig": "Ingress 发现文件",
+            "harnessSessions": "Harness 会话",
+            "browserPartitions": "浏览器分区 Partitions",
+            "httpCache": "HTTP 缓存 Cache",
+            "codeCache": "编译缓存 Code Cache",
+            "serviceWorker": "Service Worker",
+            "indexedDb": "IndexedDB",
+            "localStorage": "Local Storage",
+            "sessionStorage": "Session Storage",
+            "webStorage": "WebStorage",
+            "gpuCache": "GPU 缓存",
+            "sharedDictionary": "共享字典",
+            "cloudflaredBin": "cloudflared 二进制",
+            "piAgentData": "Pi 内核数据",
+            "worktrees": "临时 worktree"
+          },
+          "purpose": {
+            "mirState": "窗口/标签/布局/浏览器历史等全部本地状态（electron-store）",
+            "mirStateTmp": "原子写中断留下的临时文件（正常退出不会存在）",
+            "acpChats": "每个 ACP 会话的聊天快照，一个会话一个 JSON",
+            "acpTokenStats": "按日期/会话/模型聚合的 Token 与耗时",
+            "plugins": "插件本体与历史版本，单个插件可有多个版本目录",
+            "pluginData": "各插件自己的持久化目录",
+            "userscripts": "脚本源码与历史备份",
+            "updateCache": "安装包差分下载与解压缓存，可安全重建",
+            "hotUpdates": "当前生效的增量包与 core/vendor 缓存",
+            "remoteGatewayLog": "远程通道脱敏日志（超过 1 MB 自动轮转）",
+            "harnessConfig": "内置智能体的模型与密钥配置",
+            "assistantTasks": "任务状态机、事件日志与 outbox 投递队列",
+            "assistantSchedules": "定时任务与 Webhook 定义",
+            "assistantMemory": "Mirai 跨会话核心记忆",
+            "assistantMemoryArchive": "按主题归档的长篇记忆",
+            "assistantWorkspace": "Mirai 主会话的全局工作目录（含 ingress 缓存）",
+            "mirWorkspaces": "远程/移动端会话创建的临时工作区",
+            "screenshots": "页面与窗口截图，无自动清理",
+            "ingressConfig": "本地回调发现信息",
+            "harnessSessions": "内置智能体的每会话落盘记录",
+            "browserPartitions": "内嵌浏览器的缓存与站点数据（体量最大）",
+            "httpCache": "渲染进程 HTTP 缓存",
+            "codeCache": "V8 字节码缓存",
+            "serviceWorker": "离线脚本与缓存",
+            "indexedDb": "页面级数据库",
+            "localStorage": "页面级本地存储",
+            "sessionStorage": "会话级存储",
+            "webStorage": "Web Storage 汇总目录",
+            "gpuCache": "着色器与 GPU 管线缓存",
+            "sharedDictionary": "压缩字典缓存",
+            "cloudflaredBin": "内网穿透用的可执行文件，删除后可重新下载",
+            "piAgentData": "Pi Coding Agent 自身的会话、认证与依赖",
+            "worktrees": "任务隔离工作树（/tmp 下，随系统清理）"
+          }
+        }
       },
       "system": {
         "subtitle": "版本与热更新、配置备份迁移，以及分域安全重置。",

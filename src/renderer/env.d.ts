@@ -412,6 +412,21 @@ interface ElectronAPI {
   onBrowserDownloadEvent: (
     cb: (event: import('@shared/browserDownloads').BrowserDownloadEvent) => void
   ) => () => void
+
+  // 进程与存储管理器（只读）
+  resourcesSnapshot: () => Promise<import('@shared/resources').ResourcesSnapshot>
+  resourcesSubscribe: () => Promise<{ ok: boolean }>
+  resourcesUnsubscribe: () => Promise<{ ok: boolean }>
+  resourcesPushTabLabels: (
+    labels: Record<string, import('@shared/resources').TabLabelEntry>
+  ) => Promise<{ ok: boolean }>
+  resourcesStorageScan: (force?: boolean) => Promise<import('@shared/resources').StorageScanResult>
+  onResourcesEvent: (
+    cb: (snapshot: import('@shared/resources').ResourcesSnapshot) => void
+  ) => () => void
+  onResourcesStorageProgress: (
+    cb: (progress: import('@shared/resources').StorageProgress) => void
+  ) => () => void
 }
 
 interface PathMentionEntry {

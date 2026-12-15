@@ -22,6 +22,7 @@ export type SettingsRoute =
   | 'extensions.userscripts'
   | 'connect.remote'
   | 'system'
+  | 'system.resources'
 
 const VALID_SETTINGS_ROUTES = new Set<SettingsRoute>([
   'overview',
@@ -38,7 +39,8 @@ const VALID_SETTINGS_ROUTES = new Set<SettingsRoute>([
   'extensions.plugins',
   'extensions.userscripts',
   'connect.remote',
-  'system'
+  'system',
+  'system.resources'
 ])
 
 /** Map legacy section identifiers (from `mir-settings-section` CustomEvent or MCP tools) to new SettingsRoute. */
@@ -72,7 +74,11 @@ export function resolveSettingsRoute(raw?: string | null): SettingsRoute {
     userscripts: 'extensions.userscripts',
     remote: 'connect.remote',
     system: 'system',
-    updates: 'system'
+    updates: 'system',
+    resources: 'system.resources',
+    processes: 'system.resources',
+    storage: 'system.resources',
+    'system.resources': 'system.resources'
   }
   return legacyMap[lower] ?? 'overview'
 }

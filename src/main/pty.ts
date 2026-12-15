@@ -268,3 +268,26 @@ export function killAllPtyProcesses(): void {
     closePtyProcess(id)
   }
 }
+
+/**
+ * 只读快照：内置终端的 `tab.id → OS pid` 登记表（供「进程与存储管理器」归属展示）。
+ *
+ * - `id` 就是渲染进程传进来的 tab.id（见 center/TerminalTab.vue 的 ptyCreate(props.tab.id, ...)）；
+ * - `proc.process` 是当前前台程序名（zsh / node / …），拿不到就返回空串；
+ * - 绝不创建/销毁任何会话：本函数只读取 `sessions` Map。
+ */
+export function listPtySessions(): Array<{ id: string; pid: number; process: string }> {
+  const out: Array<{ id: string; pid: number; process: string }> = []
+  for (const [id, session] of sessions.entries()) {
+    const pid = session?.proc?.pid
+    if (typeof pid !== 'number' || !Number.isFinite(pid) || pid <= 0) continue
+    let proc = ''
+    try {
+      proc = session.proc.process || ''
+    } catch {
+      // 进程已退出时 node-pty 读取属性可能抛错，忽略即可
+    }
+    out.push({ id, pid, process: proc })
+  }
+  return out
+}

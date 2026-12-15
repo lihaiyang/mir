@@ -23,6 +23,9 @@ import type {
   SearchReplaceResult
 } from '@shared/search'
 import type { UpdaterEvent } from '../main/updater'
+import type { ResourcesSnapshot } from '../main/resources/monitor'
+import type { StorageProgress, StorageScanResult } from '../main/resources/storage'
+import type { TabLabelEntry } from '@shared/resources'
 import type {
   AcpChatSearchResult,
   AcpConfig,
@@ -645,5 +648,24 @@ contextBridge.exposeInMainWorld('electronAPI', {
     const listener = (_e: Electron.IpcRendererEvent, event: BrowserDownloadEvent) => cb(event)
     ipcRenderer.on('browser-download:event', listener)
     return () => ipcRenderer.removeListener('browser-download:event', listener)
+  },
+
+  // 进程与存储管理器（只读）
+  resourcesSnapshot: (): Promise<ResourcesSnapshot> => ipcRenderer.invoke('resources:snapshot'),
+  resourcesSubscribe: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('resources:subscribe'),
+  resourcesUnsubscribe: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('resources:unsubscribe'),
+  resourcesPushTabLabels: (labels: Record<string, TabLabelEntry>): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('resources:tab-labels', labels),
+  resourcesStorageScan: (force?: boolean): Promise<StorageScanResult> =>
+    ipcRenderer.invoke('resources:storage-scan', Boolean(force)),
+  onResourcesEvent: (cb: (snapshot: ResourcesSnapshot) => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, snapshot: ResourcesSnapshot) => cb(snapshot)
+    ipcRenderer.on('resources:event', listener)
+    return () => ipcRenderer.removeListener('resources:event', listener)
+  },
+  onResourcesStorageProgress: (cb: (progress: StorageProgress) => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, progress: StorageProgress) => cb(progress)
+    ipcRenderer.on('resources:storage-progress', listener)
+    return () => ipcRenderer.removeListener('resources:storage-progress', listener)
   }
 })

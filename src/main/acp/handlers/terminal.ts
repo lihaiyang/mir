@@ -171,3 +171,24 @@ export function disposeAllTerminals(): void {
   }
   terminals.clear()
 }
+
+/**
+ * 只读快照：ACP 反向终端（Agent 请求 IDE 执行命令创建的终端）的 `terminalId → OS pid`。
+ * 供「进程与存储管理器」把这类子进程归属到具体的 agent 终端。
+ *
+ * 只读 `terminals` Map，不做任何 kill / settle。**只返回仍在运行的终端**：已退出但还没
+ * release 的条目其 pid 已被系统回收，拿它去匹配进程会把无关进程错归给这个终端（PID 复用）。
+ * 判定口径与 `killTerminalProcess` / `AgentProcess.running()` 一致：
+ * `exitCode === null && signalCode === null`。
+ */
+export function listAcpTerminals(): Array<{ terminalId: string; pid: number }> {
+  const out: Array<{ terminalId: string; pid: number }> = []
+  for (const [terminalId, state] of terminals.entries()) {
+    const child = state?.child
+    const pid = child?.pid
+    if (typeof pid !== 'number' || !Number.isFinite(pid) || pid <= 0) continue
+    if (child.exitCode !== null || child.signalCode !== null) continue
+    out.push({ terminalId, pid })
+  }
+  return out
+}

@@ -44,6 +44,7 @@ import {
   LegacyAiUsageModule,
   LegacyPluginsModule,
   LegacyRemoteModule,
+  LegacySystemResourcesModule,
   LegacyUserscriptsModule
 } from './legacy'
 
@@ -130,6 +131,18 @@ const LEGACY_MODULES: SettingsModuleEntry[] = [
     groupKey: 'settingsV2.groups.connect',
     routeTitleKey: 'settingsV2.nav.remote',
     settingId: 'connect.remote'
+  },
+  {
+    // 进程与存储管理器（只读视图）。
+    // 注意：本 route 是 **新增**的 route，按文件头契约需要同步修改
+    // src/renderer/src/stores/ui.ts 的 SettingsRoute / VALID_SETTINGS_ROUTES，
+    // 否则导航永远解析不到它。
+    route: 'system.resources',
+    component: LegacySystemResourcesModule,
+    layout: 'page',
+    groupKey: 'settingsV2.groups.system',
+    routeTitleKey: 'settingsV2.nav.resources',
+    settingId: 'system.resources'
   }
 ]
 

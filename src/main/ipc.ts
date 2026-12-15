@@ -67,6 +67,7 @@ import {
 import { attachRegisteredTarget } from './assistant/browserInspector'
 import { registerUserscriptIpc } from './userscripts-ipc'
 import { registerBrowserDownloadIpc } from './browserDownloads'
+import { registerResourcesIpc } from './resources/ipc'
 import {
   listPluginsForRenderer,
   setPluginEnabled,
@@ -534,4 +535,7 @@ export function setupIpcHandlers(): void {
 
   // --- Browser Downloads ---
   registerBrowserDownloadIpc()
+
+  // --- 进程与存储管理器（只读视图） ---
+  registerResourcesIpc()
 }

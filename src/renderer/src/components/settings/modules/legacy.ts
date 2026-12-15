@@ -17,6 +17,7 @@ import TokenStatsSection from '../../TokenStatsSection.vue'
 import PluginManager from '../../PluginManager.vue'
 import UserscriptsSettingsSection from '../../UserscriptsSettingsSection.vue'
 import RemoteSettingsSection from '../../RemoteSettingsSection.vue'
+import SystemResourcesPage from '../pages/SystemResourcesPage.vue'
 
 interface LegacyPageModuleOptions {
   /** 同时作为 SettingPage 的 setting-id（搜索跳转高亮锚点） */
@@ -127,4 +128,21 @@ export const LegacyRemoteModule = legacyPageModule({
   groupKey: 'settingsV2.groups.connect',
   routeTitleKey: 'settingsV2.nav.remote',
   render: () => h(RemoteSettingsSection)
+})
+
+/* ── System & Data ─────────────────────────────────────────────────────── */
+
+/**
+ * 进程与存储管理器。
+ *
+ * 与其它 legacy 模块不同：这个页面**本身就带 SettingPage 外壳**（标题/副标题/面包屑/
+ * width="wide"/setting-id），所以这里直接渲染它，**不能**再套 legacyPageModule，
+ * 否则会出现双标题 + 双面包屑（见 modules/index.ts 文件头的 layout 契约）。
+ */
+export const LegacySystemResourcesModule = defineComponent({
+  name: 'LegacySettingsModule_system.resources',
+  setup() {
+    const uiStore = useUIStore()
+    return () => h(SystemResourcesPage, { compact: uiStore.settingsLivePreview })
+  }
 })

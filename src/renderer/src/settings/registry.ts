@@ -1471,6 +1471,37 @@ export const SETTINGS_REGISTRY: SettingRegistryItem[] = [
     control: 'link',
     keywords: ['export', 'import', 'backup', 'json', 'daochu', 'daoru', 'beifen', 'dc', 'dr', '导出', '导入', '备份', '迁移']
   },
+  {
+    id: 'system.resources',
+    route: 'system.resources',
+    groupKey: 'settingsV2.groups.system',
+    routeTitleKey: 'settingsV2.nav.resources',
+    titleKey: 'settingsV2.resources.title',
+    descKey: 'settingsV2.registry.resourcesDesc',
+    control: 'link',
+    keywords: [
+      'resources',
+      'process',
+      'memory',
+      'cpu',
+      'storage',
+      'disk',
+      'cache',
+      'userdata',
+      'jincheng',
+      'jc',
+      'cunchu',
+      'cc',
+      'neicun',
+      '进程',
+      '内存',
+      '存储',
+      '落盘',
+      '占用',
+      '体积',
+      '清理'
+    ]
+  },
   ...RESET_DOMAIN_ITEMS
 ]
 

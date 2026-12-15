@@ -2,10 +2,20 @@ import { execFile } from 'node:child_process'
 import { existsSync, lstatSync, mkdirSync, rmSync, symlinkSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
+import { WORKTREE_NAME_PREFIX, WORKTREE_PARENT_DIR } from '../../shared/resources'
 
 const execFileAsync = promisify(execFile)
 
-const WORKTREE_ROOT = '/tmp/mir-wt'
+/**
+ * worktree 根目录。
+ *
+ * 这里的两个值必须与存储清单（`shared/resources.ts` 的 `buildStorageSpecs`）完全一致，
+ * 否则「进程与存储」里的 worktree 条目就会永远统计不到（曾用 `os.tmpdir()` 做前缀聚合，
+ * 而 macOS 的 `os.tmpdir()` 是 `/var/folders/.../T`，与 worktree 实际落盘的 `/tmp` 不同）。
+ * 现统一从 `shared/resources.ts` 取，单一真相来源。
+ */
+const WORKTREE_ROOT = `${WORKTREE_PARENT_DIR}/${WORKTREE_NAME_PREFIX}`
+const WORKTREE_DIR_PREFIX = WORKTREE_NAME_PREFIX
 const SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/
 
 export interface ManagedWorktreeInfo {
@@ -38,7 +48,7 @@ function sanitizeSlug(raw: string): string {
 
 function worktreePathFor(repoPath: string, slug: string): string {
   const repoName = basename(resolve(repoPath)).replace(/[^a-zA-Z0-9._-]+/g, '-') || 'repo'
-  return join('/tmp', `mir-wt-${repoName}-${slug}`)
+  return join(WORKTREE_PARENT_DIR, `${WORKTREE_DIR_PREFIX}-${repoName}-${slug}`)
 }
 
 export async function listManagedWorktrees(repoPath: string): Promise<ManagedWorktreeInfo[]> {

@@ -27,6 +27,7 @@ if (process.env.ELECTRON_RENDERER_URL || app.getVersion().includes('-dev')) {
 import { setupIpcHandlers } from './ipc'
 import { clearMainWindowWebContentsIdIfCurrent, setMainWindowWebContentsId } from './assistant/tabTargets'
 import { killAllPtyProcesses } from './pty'
+import { stopResourceMonitor } from './resources/monitor'
 import { shutdownAcp } from './acp'
 import { warmupShellPath } from '../shared/commandPath'
 import { initScheduler, shutdownAssistantBridge, stopScheduler } from './assistant'
@@ -646,6 +647,8 @@ app.on('before-quit', (event) => {
   flushWindowState()
   // Kill every PTY child process so no shells outlive the app.
   killAllPtyProcesses()
+  // 停掉进程采样定时器（有人在看「进程与存储」时才会存在）
+  stopResourceMonitor()
   stopScheduler()
   shutdownAssistantBridge()
   shutdownRemote()

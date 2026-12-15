@@ -370,6 +370,13 @@ function registerBuiltinCommands() {
     run: () => { openSettings() }
   })
   registerCommand({
+    id: 'mir.resources',
+    label: t('commandPalette.resources'),
+    group: 'Preferences',
+    icon: 'cpu',
+    run: () => { openSettings('system.resources', 'system.resources') }
+  })
+  registerCommand({
     id: 'mir.plugins',
     label: t('plugins.manage'),
     group: 'Preferences',

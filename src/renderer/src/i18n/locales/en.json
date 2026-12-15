@@ -584,7 +584,8 @@
     "newTerminal": "New Terminal",
     "toggleFiles": "Show File Tree",
     "toggleGit": "Show Git Panel",
-    "togglePanelIcons": "Toggle Panel Icons"
+    "togglePanelIcons": "Toggle Panel Icons",
+    "resources": "Open Processes & Storage"
   },
   "quickOpen": {
     "placeholder": "Search files by name (supports file:line)...",
@@ -1838,7 +1839,8 @@
         "plugins": "Plugins & Market",
         "userscripts": "Userscripts",
         "remote": "Remote Control",
-        "system": "System & Data"
+        "system": "System & Data",
+        "resources": "Processes & Storage"
       },
       "common": {
         "modified": "Modified",
@@ -2001,7 +2003,169 @@
         "aiUsageDesc": "Inspect cumulative token usage and duration across sessions.",
         "pluginsDesc": "Installed plugins, plugin market and version rollback.",
         "userscriptsDesc": "Install, edit and back up browser userscripts.",
-        "remoteDesc": "QQ / Feishu / WeChat Claw bots and the mobile web console."
+        "remoteDesc": "QQ / Feishu / WeChat Claw bots and the mobile web console.",
+        "resourcesDesc": "Per-process CPU / memory usage and the real size of every on-disk location."
+      },
+      "resources": {
+        "title": "Processes & Storage",
+        "subtitle": "Inspect per-process CPU / memory usage and how much every on-disk location really takes. Read-only: nothing here deletes data.",
+        "refresh": "Rescan storage",
+        "readonlyHint": "First version is read-only: no delete or clean-up actions.",
+        "autoRefreshHint": "Process data refreshes automatically every 2 seconds; storage sizes are measured on entry or when you press refresh.",
+        "unnamedProcess": "{kind} pid {pid}",
+        "mainWindow": "Main window",
+        "sampleInfo": "Last sample {time} · took {ms} ms",
+        "descendantsUnsupported": "This platform cannot enumerate child processes, showing Chromium processes only.",
+        "kpi": {
+          "processes": "Processes",
+          "memory": "Total memory",
+          "cpu": "Total CPU",
+          "storage": "Total on disk"
+        },
+        "kind": {
+          "browser": "Main",
+          "gpu": "GPU",
+          "utility": "Utility",
+          "renderer": "Renderer",
+          "agent": "ACP agent",
+          "terminal": "Terminal",
+          "child": "Child",
+          "other": "Other"
+        },
+        "processSection": "Processes",
+        "processSubtitle": "Chromium processes come from Electron process metrics; agents / terminals / children come from main-process pid registries plus a single ps scan.",
+        "column": {
+          "name": "Name",
+          "kind": "Type",
+          "pid": "PID",
+          "cpu": "CPU",
+          "memory": "Memory"
+        },
+        "expand": "Show associations",
+        "collapse": "Collapse",
+        "assoc": {
+          "mainWindow": "Main window renderer",
+          "webview": "Web tab",
+          "window": "Window",
+          "session": "Sessions",
+          "terminal": "Terminal",
+          "belongsTo": "Belongs to PID {pid}",
+          "sessions": "{count} sessions",
+          "cwd": "Working dir"
+        },
+        "memorySource": {
+          "workingSet": "Working set",
+          "private": "Private",
+          "rss": "Resident RSS"
+        },
+        "storageSection": "Storage",
+        "storageSubtitle": "All paths are derived at runtime (userData / home / tmp); this page neither displays nor accepts hard-coded paths.",
+        "storage": {
+          "total": "Total",
+          "scanning": "Scanning {done}/{total} …",
+          "scanInfo": "Last scan {time} · took {ms} ms",
+          "partial": "Some directories exceeded the scan deadline; numbers are the partial result so far.",
+          "partialBadge": "scanning",
+          "cached": " (cached)",
+          "reveal": "Reveal in Finder",
+          "revealUnavailable": "Path does not exist",
+          "topEntries": "Top {count} largest",
+          "group": {
+            "app": "App data",
+            "assistant": "Assistant data",
+            "chromium": "Browser cache",
+            "other": "Other"
+          },
+          "root": {
+            "userData": "userData",
+            "mir": "~/.mir",
+            "harness": "~/.mir-harness",
+            "pi": "~/.pi",
+            "tmp": "Temp dir"
+          },
+          "ownership": {
+            "userData": "User data",
+            "cache": "Pure cache",
+            "runtime": "Runtime dependency",
+            "pluginUnknown": "Unrecognized (possibly a plugin)"
+          },
+          "column": {
+            "name": "Location",
+            "ownership": "Ownership",
+            "size": "Size",
+            "files": "Files"
+          },
+          "item": {
+            "mirState": "App state mir-state.json",
+            "mirStateTmp": "State tmp-* leftovers",
+            "acpChats": "Chat history acp-chats",
+            "acpTokenStats": "Token stats acp-token-stats.json",
+            "plugins": "Installed plugins",
+            "pluginData": "Plugin private data",
+            "userscripts": "Userscripts",
+            "updateCache": "Update download cache",
+            "hotUpdates": "Hot updates",
+            "remoteGatewayLog": "Remote gateway log",
+            "harnessConfig": "MIR Harness config",
+            "assistantTasks": "Mirai task ledger",
+            "assistantSchedules": "Schedules",
+            "assistantMemory": "Long-term memory",
+            "assistantMemoryArchive": "Memory archive",
+            "assistantWorkspace": "Assistant workspace",
+            "mirWorkspaces": "Managed workspaces",
+            "screenshots": "Screenshots",
+            "ingressConfig": "Ingress discovery file",
+            "harnessSessions": "Harness sessions",
+            "browserPartitions": "Browser partitions",
+            "httpCache": "HTTP cache",
+            "codeCache": "Code cache",
+            "serviceWorker": "Service Worker",
+            "indexedDb": "IndexedDB",
+            "localStorage": "Local Storage",
+            "sessionStorage": "Session Storage",
+            "webStorage": "WebStorage",
+            "gpuCache": "GPU cache",
+            "sharedDictionary": "Shared dictionary",
+            "cloudflaredBin": "cloudflared binary",
+            "piAgentData": "Pi engine data",
+            "worktrees": "Temporary worktrees"
+          },
+          "purpose": {
+            "mirState": "All local state: windows, tabs, layout, browser history (electron-store)",
+            "mirStateTmp": "Temp files left when an atomic write was interrupted",
+            "acpChats": "One JSON snapshot per ACP session",
+            "acpTokenStats": "Tokens and duration aggregated by date / session / model",
+            "plugins": "Plugin payloads and kept historical versions",
+            "pluginData": "Per-plugin persistence directories",
+            "userscripts": "Script sources and backups",
+            "updateCache": "Differential download / extraction cache, safe to rebuild",
+            "hotUpdates": "Active overlay bundle and core/vendor caches",
+            "remoteGatewayLog": "Redacted remote channel log (auto-rotates at 1 MB)",
+            "harnessConfig": "Model and key configuration for the built-in agent",
+            "assistantTasks": "Task state machine, event log and outbox queue",
+            "assistantSchedules": "Scheduled tasks and webhook definitions",
+            "assistantMemory": "Mirai cross-session core memory",
+            "assistantMemoryArchive": "Topic-archived long-form memories",
+            "assistantWorkspace": "Global working directory of the Mirai main session",
+            "mirWorkspaces": "Temporary workspaces created by remote / mobile sessions",
+            "screenshots": "Page and window captures, never auto-pruned",
+            "ingressConfig": "Local callback discovery info",
+            "harnessSessions": "Per-session records of the built-in agent",
+            "browserPartitions": "Embedded browser cache and site data (largest item)",
+            "httpCache": "Renderer HTTP cache",
+            "codeCache": "V8 bytecode cache",
+            "serviceWorker": "Offline scripts and caches",
+            "indexedDb": "Page-level databases",
+            "localStorage": "Page-level local storage",
+            "sessionStorage": "Session-scoped storage",
+            "webStorage": "Web Storage aggregate directory",
+            "gpuCache": "Shader and GPU pipeline cache",
+            "sharedDictionary": "Compression dictionary cache",
+            "cloudflaredBin": "Tunnel executable, re-downloaded when missing",
+            "piAgentData": "Pi Coding Agent own sessions, auth and dependencies",
+            "worktrees": "Task isolation worktrees under /tmp"
+          }
+        }
       },
       "system": {
         "subtitle": "Version and hot update, config backup and migration, and safe per-domain reset.",

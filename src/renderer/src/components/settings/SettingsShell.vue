@@ -398,6 +398,11 @@ const navGroups = computed<Array<{ titleKey: string; items: NavItem[] }>>(() => 
         labelKey: 'settingsV2.nav.system',
         icon: 'shield',
         dot: hasPendingUpdate.value ? 'danger' : undefined
+      },
+      {
+        route: 'system.resources',
+        labelKey: 'settingsV2.nav.resources',
+        icon: 'cpu'
       }
     ]
   }
