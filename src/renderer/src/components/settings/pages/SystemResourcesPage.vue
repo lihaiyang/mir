@@ -176,6 +176,187 @@
         </div>
       </div>
 
+      <!-- ── 清理缓存 ───────────────────────────────────────────────────
+           放在「存储」小节里，但**不进表格行内操作列**：行内只做「在访达中显示」，
+           语义单一；清理是整页级动作，要跟汇总数字 + 二段确认放一起。 -->
+      <div class="sr-clean">
+        <div class="sr-clean-head">
+          <div class="sr-clean-title">{{ t('settingsV2.resources.storage.clean.title') }}</div>
+          <div class="sr-clean-sub">{{ t('settingsV2.resources.storage.clean.subtitle') }}</div>
+        </div>
+
+        <!-- 安全项：一键清理 -->
+        <div class="sr-clean-row">
+          <span class="sr-clean-summary">
+            {{ cleanSummary.empty
+              ? t('settingsV2.resources.storage.clean.empty')
+              : t('settingsV2.resources.storage.clean.summary', {
+                count: safeCleanList.length,
+                size: formatBytes(safeCleanBytes)
+              }) }}
+          </span>
+
+          <div v-if="cleanConfirm === 'safe'" class="sr-confirm">
+            <span class="sr-confirm-text">
+              {{ t('settingsV2.resources.storage.clean.confirmText', {
+                count: safeCleanList.length,
+                size: formatBytes(safeCleanBytes)
+              }) }}
+            </span>
+            <button
+              type="button"
+              class="sr-btn sr-btn-danger"
+              :disabled="cleaning"
+              @click="confirmSafeClean"
+            >
+              {{ t('settingsV2.resources.storage.clean.confirm') }}
+            </button>
+            <button type="button" class="sr-btn" :disabled="cleaning" @click="cleanConfirm = null">
+              {{ t('settingsV2.resources.storage.clean.cancel') }}
+            </button>
+          </div>
+          <button
+            v-else
+            type="button"
+            class="sr-btn sr-btn-primary"
+            :disabled="cleanBusy || safeCleanList.length === 0"
+            @click="cleanConfirm = 'safe'"
+          >
+            <Icon name="trash" :size="13" />
+            <span>{{ safeActionLabel }}</span>
+          </button>
+        </div>
+
+        <!-- 清理结果 -->
+        <div
+          v-if="cleanMessage"
+          class="sr-note"
+          :class="cleanMessageError ? 'sr-note-warn' : 'sr-note-ok'"
+        >
+          <Icon :name="cleanMessageError ? 'alert-triangle' : 'check-circle'" :size="12" />
+          <span>{{ cleanMessage }}</span>
+        </div>
+
+        <div v-if="cleanFailures.length > 0" class="sr-clean-list">
+          <div class="sr-clean-list-title sr-clean-list-title-bad">
+            {{ t('settingsV2.resources.storage.clean.failedTitle') }}
+          </div>
+          <ul>
+            <li v-for="item in cleanFailures" :key="item.id">
+              <span class="sr-clean-list-name">{{ cleanTargetLabel(item.id) }}</span>
+              <span class="sr-clean-list-meta">{{ item.error }}</span>
+            </li>
+          </ul>
+        </div>
+
+        <div v-if="cleanSkippedGroups.length > 0" class="sr-clean-list">
+          <div class="sr-clean-list-title">
+            {{ t('settingsV2.resources.storage.clean.skippedTitle') }}
+          </div>
+          <ul>
+            <li v-for="skip in cleanSkippedGroups" :key="`${skip.id}|${skip.reasonKey}`">
+              <span class="sr-clean-list-name">{{ cleanTargetLabel(skip.id) }}</span>
+              <span class="sr-clean-list-meta">
+                {{ cleanSkipLabel(skip.reasonKey) }} · ×{{ skip.count }}
+              </span>
+            </li>
+          </ul>
+        </div>
+
+        <!-- 高级清理（谨慎项：必须逐项勾选） -->
+        <div class="sr-clean-advanced">
+          <button type="button" class="sr-clean-toggle" @click="cleanAdvancedOpen = !cleanAdvancedOpen">
+            <Icon :name="cleanAdvancedOpen ? 'chevron-down' : 'chevron-right'" :size="12" />
+            <span>{{ t('settingsV2.resources.storage.clean.advanced') }}</span>
+            <span v-if="advancedList.length > 0" class="sr-clean-toggle-meta">
+              {{ formatBytes(cleanSummary.confirmBytes) }}
+            </span>
+          </button>
+
+          <div v-if="cleanAdvancedOpen" class="sr-clean-advanced-body">
+            <div class="sr-note sr-note-warn">
+              <Icon name="alert-triangle" :size="12" />
+              <span>{{ t('settingsV2.resources.storage.clean.advancedHint') }}</span>
+            </div>
+
+            <div v-if="advancedList.length === 0" class="sr-empty">
+              {{ t('settingsV2.resources.storage.clean.advancedNone') }}
+            </div>
+            <template v-else>
+              <label
+                v-for="target in advancedList"
+                :key="target.id"
+                class="sr-clean-item"
+                :class="{ 'is-empty': target.estBytes <= 0 }"
+              >
+                <input
+                  type="checkbox"
+                  :checked="advancedChecked.has(target.id)"
+                  :disabled="cleanBusy || target.estBytes <= 0"
+                  @change="toggleAdvanced(target.id)"
+                />
+                <span class="sr-clean-item-main">
+                  <span class="sr-clean-item-name">
+                    {{ cleanTargetLabel(target.id) }}
+                    <span class="sr-irreversible">
+                      {{ t('settingsV2.resources.storage.clean.irreversible') }}
+                    </span>
+                  </span>
+                  <span class="sr-clean-item-note">{{ t(target.noteKey) }}</span>
+                </span>
+                <span class="sr-clean-item-size">{{ formatBytes(target.estBytes) }}</span>
+              </label>
+
+              <div class="sr-clean-row">
+                <span class="sr-clean-summary">
+                  {{ t('settingsV2.resources.storage.clean.advancedChecked', {
+                    count: advancedCheckedList.length,
+                    size: formatBytes(advancedCheckedBytes)
+                  }) }}
+                </span>
+                <div v-if="cleanConfirm === 'advanced'" class="sr-confirm">
+                  <span class="sr-confirm-text">
+                    {{ t('settingsV2.resources.storage.clean.advancedConfirmText', {
+                      count: advancedCheckedList.length,
+                      size: formatBytes(advancedCheckedBytes)
+                    }) }}
+                  </span>
+                  <button
+                    type="button"
+                    class="sr-btn sr-btn-danger"
+                    :disabled="cleaning"
+                    @click="confirmAdvancedClean"
+                  >
+                    {{ t('settingsV2.resources.storage.clean.confirm') }}
+                  </button>
+                  <button type="button" class="sr-btn" :disabled="cleaning" @click="cleanConfirm = null">
+                    {{ t('settingsV2.resources.storage.clean.cancel') }}
+                  </button>
+                </div>
+                <button
+                  v-else
+                  type="button"
+                  class="sr-btn sr-btn-danger-outline"
+                  :disabled="cleanBusy || !advancedCanClean"
+                  :title="advancedCanClean ? '' : t('settingsV2.resources.storage.clean.advancedNeedCheck')"
+                  @click="cleanConfirm = 'advanced'"
+                >
+                  <Icon name="trash" :size="13" />
+                  <span>
+                    {{ cleaning
+                      ? t('settingsV2.resources.storage.clean.running')
+                      : t('settingsV2.resources.storage.clean.advancedAction', {
+                        count: advancedCheckedList.length,
+                        size: formatBytes(advancedCheckedBytes)
+                      }) }}
+                  </span>
+                </button>
+              </div>
+            </template>
+          </div>
+        </div>
+      </div>
+
       <!-- Top N -->
       <div v-if="displayTotals.topEntries.length > 0" class="sr-top">
         <div class="sr-top-title">
@@ -270,6 +451,11 @@ import {
   formatExactBytes,
   formatPercent,
   sortProcessRows,
+  splitCacheCleanTargets,
+  summarizeCacheCleanTargets,
+  type CacheCleanItemResult,
+  type CacheCleanSkip,
+  type CacheCleanTarget,
   type ProcessAssociation,
   type ProcessKind,
   type ProcessRow,
@@ -511,6 +697,148 @@ async function loadStorage(force: boolean): Promise<void> {
 /** 「刷新」按钮：强制重算 */
 function refreshStorage(): void {
   void loadStorage(true)
+  void loadCleanTargets()
+}
+
+/* ── 清理缓存 ──────────────────────────────────────────────────────────── */
+
+const cleanTargets = ref<CacheCleanTarget[]>([])
+const cleanScanning = ref(false)
+const cleaning = ref(false)
+/** 二段确认：null = 未确认；'safe' / 'advanced' = 正在确认哪一栏 */
+const cleanConfirm = ref<'safe' | 'advanced' | null>(null)
+const cleanAdvancedOpen = ref(false)
+const advancedChecked = ref<Set<string>>(new Set())
+const cleanMessage = ref('')
+const cleanMessageError = ref(false)
+const cleanFailures = ref<CacheCleanItemResult[]>([])
+const cleanSkipped = ref<CacheCleanSkip[]>([])
+
+const cleanSplit = computed(() => splitCacheCleanTargets(cleanTargets.value))
+const cleanSummary = computed(() => summarizeCacheCleanTargets(cleanTargets.value))
+/** 安全项里只把「真的有东西可清」的算进 N：0 字节的不应该抬数字 */
+const safeCleanList = computed(() => cleanSplit.value.safe.filter((t) => t.estBytes > 0))
+const safeCleanBytes = computed(() => safeCleanList.value.reduce((sum, t) => sum + t.estBytes, 0))
+/** 谨慎项全部列出（包括 0 字节的，让用户看得见「这一项现在没东西」） */
+const advancedList = computed(() => cleanSplit.value.confirm)
+const advancedCheckedList = computed(() =>
+  advancedList.value.filter((t) => advancedChecked.value.has(t.id) && t.estBytes > 0)
+)
+const advancedCheckedBytes = computed(() =>
+  advancedCheckedList.value.reduce((sum, t) => sum + t.estBytes, 0)
+)
+const advancedCanClean = computed(() => advancedCheckedList.value.length > 0)
+const cleanBusy = computed(() => cleaning.value || cleanScanning.value)
+
+const safeActionLabel = computed(() => {
+  if (cleaning.value) return t('settingsV2.resources.storage.clean.running')
+  if (cleanScanning.value) return t('settingsV2.resources.storage.clean.scanning')
+  if (safeCleanList.value.length === 0) return t('settingsV2.resources.storage.clean.actionEmpty')
+  return t('settingsV2.resources.storage.clean.action', {
+    count: safeCleanList.value.length,
+    size: formatBytes(safeCleanBytes.value)
+  })
+})
+
+/** 把同名 skipped 聚合（一个目录里 50 个最近写入文件不该刷 50 行） */
+const cleanSkippedGroups = computed(() => {
+  const map = new Map<string, { id: string; reasonKey: string; count: number }>()
+  for (const skip of cleanSkipped.value) {
+    const key = `${skip.id}|${skip.reasonKey}`
+    const hit = map.get(key)
+    if (hit) hit.count += skip.count ?? 1
+    else map.set(key, { id: skip.id, reasonKey: skip.reasonKey, count: skip.count ?? 1 })
+  }
+  return [...map.values()]
+})
+
+function cleanTargetLabel(id: string): string {
+  return t(`settingsV2.resources.storage.clean.item.${id}`)
+}
+
+function cleanSkipLabel(reasonKey: string): string {
+  return t(`settingsV2.resources.storage.clean.skip.${reasonKey}`)
+}
+
+function toggleAdvanced(id: string): void {
+  const next = new Set(advancedChecked.value)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  advancedChecked.value = next
+}
+
+/**
+ * 拉可清理项。
+ *
+ * 主进程侧有 60s 缓存，进页面时与存储体积扫描并行（测量都过同一把全局并发闸，不会把 IO 打满）。
+ */
+async function loadCleanTargets(): Promise<void> {
+  if (cleanScanning.value) return
+  cleanScanning.value = true
+  try {
+    const res = await window.electronAPI.resourcesCacheTargets()
+    if (res && Array.isArray(res.targets)) cleanTargets.value = res.targets
+  } catch {
+    /* 拿不到可清理项：保留上一份（最多是旧数字），不影响其它功能 */
+  } finally {
+    cleanScanning.value = false
+  }
+}
+
+/**
+ * 执行清理。
+ *
+ * 顺序：调主进程 → 展示结果 → 清空勾选 → **重新扫一遍体积**（`loadStorage(true)`，
+ * 否则用户会对着旧数字以为没清掉）→ 重拉可清理项（把已清掉的项归零）。
+ */
+async function runClean(ids: string[]): Promise<void> {
+  if (cleaning.value || ids.length === 0) return
+  cleaning.value = true
+  cleanConfirm.value = null
+  cleanFailures.value = []
+  cleanSkipped.value = []
+  cleanMessage.value = ''
+  cleanMessageError.value = false
+  try {
+    const res = await window.electronAPI.resourcesCacheClean(ids)
+    if (res?.busy) {
+      cleanMessageError.value = true
+      cleanMessage.value = t('settingsV2.resources.storage.clean.busy')
+    } else if (res?.ok) {
+      cleanFailures.value = res.items.filter((item) => !item.ok)
+      cleanSkipped.value = res.skipped ?? []
+      cleanMessageError.value = false
+      cleanMessage.value =
+        res.freedBytes > 0
+          ? t('settingsV2.resources.storage.clean.message', { size: formatBytes(res.freedBytes) })
+          : t('settingsV2.resources.storage.clean.messageNothing')
+    } else {
+      cleanFailures.value = res?.items?.filter((item) => !item.ok) ?? []
+      cleanSkipped.value = res?.skipped ?? []
+      cleanMessageError.value = true
+      cleanMessage.value = `${t('settingsV2.resources.storage.clean.errorPrefix')}${
+        res?.error ?? ''
+      }`
+    }
+    advancedChecked.value = new Set()
+    await loadStorage(true)
+    await loadCleanTargets()
+  } catch (err) {
+    cleanMessageError.value = true
+    cleanMessage.value = `${t('settingsV2.resources.storage.clean.errorPrefix')}${
+      err instanceof Error ? err.message : String(err)
+    }`
+  } finally {
+    cleaning.value = false
+  }
+}
+
+function confirmSafeClean(): void {
+  void runClean(safeCleanList.value.map((target) => target.id))
+}
+
+function confirmAdvancedClean(): void {
+  void runClean(advancedCheckedList.value.map((target) => target.id))
 }
 
 /* ── 标签可读名上报（主进程用它给 renderer 进程命名） ───────────────────── */
@@ -585,6 +913,8 @@ onMounted(async () => {
 
   // 存储体积只在进入本页时统计一次（之后由缓存 60s + 手动刷新驱动）
   void loadStorage(false)
+  // 可清理项与体积扫描并行（两者过同一把全局并发闸）
+  void loadCleanTargets()
 })
 
 onBeforeUnmount(() => {
@@ -635,6 +965,170 @@ function clockTime(ts: number): string {
 .sr-btn-xs {
   padding: 3px 8px;
   font-size: var(--text-2xs);
+}
+.sr-btn-primary {
+  border-color: var(--accent);
+  color: var(--text-accent);
+}
+.sr-btn-danger {
+  background: var(--text-danger);
+  border-color: var(--text-danger);
+  color: #fff;
+}
+.sr-btn-danger:hover:not(:disabled) {
+  background: var(--text-danger);
+  border-color: var(--text-danger);
+  opacity: 0.9;
+}
+.sr-btn-danger-outline {
+  border-color: var(--text-danger);
+  color: var(--text-danger);
+}
+
+/* 清理缓存 */
+.sr-clean {
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-color);
+}
+.sr-clean-head {
+  margin-bottom: 10px;
+}
+.sr-clean-title {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.sr-clean-sub {
+  margin-top: 2px;
+  font-size: var(--text-2xs);
+  color: var(--text-faint);
+}
+.sr-clean-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.sr-clean-summary {
+  font-size: var(--text-2xs);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.sr-confirm {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.sr-confirm-text {
+  font-size: var(--text-xs);
+  color: var(--text-warning, var(--text-primary));
+}
+.sr-note-ok {
+  color: var(--text-accent);
+}
+.sr-clean-list {
+  margin-top: 8px;
+  font-size: var(--text-2xs);
+  color: var(--text-secondary);
+}
+.sr-clean-list-title {
+  color: var(--text-faint);
+  margin-bottom: 3px;
+}
+.sr-clean-list-title-bad {
+  color: var(--text-danger);
+}
+.sr-clean-list ul {
+  margin: 0;
+  padding-left: 16px;
+}
+.sr-clean-list li {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.sr-clean-list-name {
+  color: var(--text-primary);
+}
+.sr-clean-list-meta {
+  color: var(--text-faint);
+}
+.sr-clean-advanced {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border-color);
+}
+.sr-clean-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-2xs);
+  cursor: pointer;
+}
+.sr-clean-toggle-meta {
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+.sr-clean-advanced-body {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sr-clean-item {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: start;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  cursor: pointer;
+}
+.sr-clean-item.is-empty {
+  opacity: 0.55;
+  cursor: default;
+}
+.sr-clean-item-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.sr-clean-item-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-xs);
+  color: var(--text-primary);
+}
+.sr-clean-item-note {
+  font-size: var(--text-2xs);
+  color: var(--text-faint);
+}
+.sr-clean-item-size {
+  font-size: var(--text-2xs);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.sr-irreversible {
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--text-danger);
+  color: #fff;
+  font-size: var(--text-2xs);
+  white-space: nowrap;
 }
 
 /* KPI */

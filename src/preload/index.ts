@@ -25,6 +25,7 @@ import type {
 import type { UpdaterEvent } from '../main/updater'
 import type { ResourcesSnapshot } from '../main/resources/monitor'
 import type { StorageProgress, StorageScanResult } from '../main/resources/storage'
+import type { CacheCleanResult, CacheCleanTargetsResult } from '../shared/resources'
 import type { TabLabelEntry } from '@shared/resources'
 import type {
   AcpChatSearchResult,
@@ -671,6 +672,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('resources:tab-labels', labels),
   resourcesStorageScan: (force?: boolean): Promise<StorageScanResult> =>
     ipcRenderer.invoke('resources:storage-scan', Boolean(force)),
+  resourcesCacheTargets: (): Promise<CacheCleanTargetsResult> =>
+    ipcRenderer.invoke('resources:cache-targets'),
+  resourcesCacheClean: (ids: string[]): Promise<CacheCleanResult> =>
+    ipcRenderer.invoke('resources:cache-clean', ids),
   onResourcesEvent: (cb: (snapshot: ResourcesSnapshot) => void) => {
     const listener = (_e: Electron.IpcRendererEvent, snapshot: ResourcesSnapshot) => cb(snapshot)
     ipcRenderer.on('resources:event', listener)

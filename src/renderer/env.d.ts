@@ -426,6 +426,8 @@ interface ElectronAPI {
     labels: Record<string, import('@shared/resources').TabLabelEntry>
   ) => Promise<{ ok: boolean }>
   resourcesStorageScan: (force?: boolean) => Promise<import('@shared/resources').StorageScanResult>
+  resourcesCacheTargets: () => Promise<import('@shared/resources').CacheCleanTargetsResult>
+  resourcesCacheClean: (ids: string[]) => Promise<import('@shared/resources').CacheCleanResult>
   onResourcesEvent: (
     cb: (snapshot: import('@shared/resources').ResourcesSnapshot) => void
   ) => () => void

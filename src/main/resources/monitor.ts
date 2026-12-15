@@ -136,6 +136,20 @@ export function setTabLabels(payload: unknown): void {
   tabLabels = next
 }
 
+/**
+ * 渲染进程上报的终端 / 标签工作目录。
+ *
+ * 缓存清理里的「临时 worktree」占用保护要用它：一个终端 tab 的 cwd 如果就落在
+ * `/tmp/mir-wt-*` 里，那个目录就不能当「失效 worktree」删掉。
+ */
+export function getTabLabelWorkingDirs(): string[] {
+  const out: string[] = []
+  for (const label of Object.values(tabLabels)) {
+    if (label?.terminalCwd) out.push(label.terminalCwd)
+  }
+  return out
+}
+
 /* ------------------------------- webContents 索引 ------------------------------- */
 
 /**

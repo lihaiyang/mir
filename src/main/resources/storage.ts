@@ -62,7 +62,16 @@ function resolveRoots(): StorageRoots {
   const home = app.getPath('home')
   // worktree 的父目录用共享常量（与 worktree.ts 同源），**不能用 os.tmpdir()**：
   // macOS 上 os.tmpdir() 是 /var/folders/<...>/T，而 worktree 实际落在 /tmp 下。
-  return { userData, home, worktreeParent: WORKTREE_PARENT_DIR }
+  // temp 只被「缓存清理」用于扫安装/解压残留（例如 mir-plugin-git-*），体积表不用它。
+  return { userData, home, worktreeParent: WORKTREE_PARENT_DIR, temp: app.getPath('temp') }
+}
+
+/**
+ * 对外暴露 roots 推导（缓存清理与体积表**必须用同一套根**，否则
+ * 体积表说 0 B、清理却说有东西，或反之）。
+ */
+export function resolveStorageRoots(): StorageRoots {
+  return resolveRoots()
 }
 
 /* --------------------------- 并发受控的 mapLimit --------------------------- */
@@ -278,6 +287,17 @@ async function listTopLevel(dir: string): Promise<string[]> {
   } catch {
     return []
   }
+}
+
+/**
+ * 对外暴露单条目测量（缓存清理复用它，避免第二套走盘逻辑）：
+ * 同样走全局 dirGate / fileGate 与 ENTRY_DEADLINE_MS 时限，不会把 IO 打满。
+ */
+export async function measureStorageSpec(
+  spec: StorageSpec,
+  deadlineMs: number = ENTRY_DEADLINE_MS
+): Promise<StorageEntry> {
+  return measureSpec(spec, Date.now() + deadlineMs)
 }
 
 /* --------------------------------- 对外入口 -------------------------------- */

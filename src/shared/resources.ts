@@ -651,7 +651,26 @@ export interface StorageRoots {
    * 单独作为字段注入，一方面保证与 worktree.ts 同源，另一方面让自测可以指向临时目录而不是真 `/tmp`。
    */
   worktreeParent: string
+  /**
+   * 系统临时目录（`app.getPath('temp')`）。
+   *
+   * 只有**缓存清理**会用到它（安装/解压残留 `mir-plugin-git-*` / `mir-market-git-*` /
+   * `mir-builtin-theme-*` / `mir-update-*`）；存储体积表本身不基于它取条目，
+   * 因此可选缺省（自测注入假 roots 时不必强制给出）。
+   */
+  temp?: string
 }
+
+/** 可清理等级：`safe` = 可再生、随时可一键清理；`confirm` = 可再生但会丢可感知数据，必须逐项确认 */
+export type StorageCleanTier = 'safe' | 'confirm'
+export const STORAGE_CLEAN_TIERS: StorageCleanTier[] = ['safe', 'confirm']
+
+/**
+ * 清理机制：
+ * - `chromium` = **只能**走 session API（`clearCache` / `clearCodeCaches` / `clearStorageData`），绝不 rm 目录；
+ * - `fs` = 白名单路径的 fs 删除（每项都带占用保护）。
+ */
+export type StorageCleanMechanism = 'chromium' | 'fs'
 
 export interface StorageSpec {
   /** i18n key 后缀 + 稳定标识 */
@@ -665,6 +684,15 @@ export interface StorageSpec {
   /** 绝对路径（运行时由 StorageRoots 拼出；match==='prefix' 时是父目录） */
   path: string
   prefix?: string
+  /**
+   * 可清理等级（**缺省 = 不可清理**）。
+   *
+   * ⚠️ 只允许出现在 `ownership === 'cache'` 的条目上（selftest G4 栅断言），
+   * 因为 `userData` / `runtime` / `pluginUnknown` 一律是用户数据、运行依赖或未识别内容。
+   */
+  clean?: StorageCleanTier
+  /** 清理机制（仅有 `clean` 时有意义） */
+  mechanism?: StorageCleanMechanism
 }
 
 export interface StorageEntry extends StorageSpec {
@@ -719,13 +747,13 @@ export function buildStorageSpecs(roots: StorageRoots): StorageSpec[] {
   const specs: StorageSpec[] = [
     /* ── 应用数据（userData 下 MIR 自有） ─────────────────────────── */
     { id: 'mirState', group: 'app', ownership: 'userData', root: 'userData', match: 'path', path: joinPath(ud, 'mir-state.json') },
-    { id: 'mirStateTmp', group: 'app', ownership: 'cache', root: 'userData', match: 'prefix', path: ud, prefix: 'mir-state.json.tmp-' },
+    { id: 'mirStateTmp', group: 'app', ownership: 'cache', root: 'userData', match: 'prefix', path: ud, prefix: 'mir-state.json.tmp-', clean: 'safe', mechanism: 'fs' },
     { id: 'acpChats', group: 'app', ownership: 'userData', root: 'userData', match: 'path', path: joinPath(ud, 'acp-chats') },
     { id: 'acpTokenStats', group: 'app', ownership: 'userData', root: 'userData', match: 'path', path: joinPath(ud, 'acp-token-stats.json') },
     { id: 'plugins', group: 'app', ownership: 'userData', root: 'userData', match: 'path', path: joinPath(ud, 'plugins') },
     { id: 'pluginData', group: 'app', ownership: 'userData', root: 'userData', match: 'path', path: joinPath(ud, 'plugin-data') },
     { id: 'userscripts', group: 'app', ownership: 'userData', root: 'userData', match: 'path', path: joinPath(ud, 'userscripts') },
-    { id: 'updateCache', group: 'app', ownership: 'cache', root: 'userData', match: 'path', path: joinPath(ud, 'update-cache') },
+    { id: 'updateCache', group: 'app', ownership: 'cache', root: 'userData', match: 'path', path: joinPath(ud, 'update-cache'), clean: 'safe', mechanism: 'fs' },
     { id: 'hotUpdates', group: 'app', ownership: 'runtime', root: 'userData', match: 'path', path: joinPath(ud, 'hot-updates') },
     { id: 'remoteGatewayLog', group: 'app', ownership: 'cache', root: 'userData', match: 'path', path: joinPath(ud, 'remote-gateway.log') },
     { id: 'harnessConfig', group: 'app', ownership: 'userData', root: 'harness', match: 'path', path: joinPath(harness, 'config.json') },
@@ -737,21 +765,21 @@ export function buildStorageSpecs(roots: StorageRoots): StorageSpec[] {
     { id: 'assistantMemoryArchive', group: 'assistant', ownership: 'userData', root: 'mir', match: 'path', path: joinPath(mir, 'assistant-memory-archive') },
     { id: 'assistantWorkspace', group: 'assistant', ownership: 'userData', root: 'mir', match: 'path', path: joinPath(mir, 'assistant-workspace') },
     { id: 'mirWorkspaces', group: 'assistant', ownership: 'userData', root: 'mir', match: 'path', path: joinPath(mir, 'workspaces') },
-    { id: 'screenshots', group: 'assistant', ownership: 'cache', root: 'mir', match: 'path', path: joinPath(mir, 'screenshots') },
+    { id: 'screenshots', group: 'assistant', ownership: 'cache', root: 'mir', match: 'path', path: joinPath(mir, 'screenshots'), clean: 'confirm', mechanism: 'fs' },
     { id: 'ingressConfig', group: 'assistant', ownership: 'userData', root: 'mir', match: 'path', path: joinPath(mir, 'ingress.json') },
     { id: 'harnessSessions', group: 'assistant', ownership: 'userData', root: 'harness', match: 'path', path: joinPath(harness, 'sessions') },
 
     /* ── 浏览器缓存（Chromium 自管，落在 userData 下） ─────────────── */
     { id: 'browserPartitions', group: 'chromium', ownership: 'runtime', root: 'userData', match: 'path', path: joinPath(ud, 'Partitions') },
-    { id: 'httpCache', group: 'chromium', ownership: 'cache', root: 'userData', match: 'path', path: joinPath(ud, 'Cache') },
-    { id: 'codeCache', group: 'chromium', ownership: 'cache', root: 'userData', match: 'path', path: joinPath(ud, 'Code Cache') },
-    { id: 'serviceWorker', group: 'chromium', ownership: 'cache', root: 'userData', match: 'path', path: joinPath(ud, 'Service Worker') },
+    { id: 'httpCache', group: 'chromium', ownership: 'cache', root: 'userData', match: 'path', path: joinPath(ud, 'Cache'), clean: 'safe', mechanism: 'chromium' },
+    { id: 'codeCache', group: 'chromium', ownership: 'cache', root: 'userData', match: 'path', path: joinPath(ud, 'Code Cache'), clean: 'safe', mechanism: 'chromium' },
+    { id: 'serviceWorker', group: 'chromium', ownership: 'cache', root: 'userData', match: 'path', path: joinPath(ud, 'Service Worker'), clean: 'safe', mechanism: 'chromium' },
     { id: 'indexedDb', group: 'chromium', ownership: 'userData', root: 'userData', match: 'path', path: joinPath(ud, 'IndexedDB') },
     { id: 'localStorage', group: 'chromium', ownership: 'userData', root: 'userData', match: 'path', path: joinPath(ud, 'Local Storage') },
     { id: 'sessionStorage', group: 'chromium', ownership: 'userData', root: 'userData', match: 'path', path: joinPath(ud, 'Session Storage') },
     { id: 'webStorage', group: 'chromium', ownership: 'userData', root: 'userData', match: 'path', path: joinPath(ud, 'WebStorage') },
-    { id: 'gpuCache', group: 'chromium', ownership: 'cache', root: 'userData', match: 'path', path: joinPath(ud, 'GPUCache') },
-    { id: 'sharedDictionary', group: 'chromium', ownership: 'cache', root: 'userData', match: 'path', path: joinPath(ud, 'Shared Dictionary') },
+    { id: 'gpuCache', group: 'chromium', ownership: 'cache', root: 'userData', match: 'path', path: joinPath(ud, 'GPUCache'), clean: 'safe', mechanism: 'chromium' },
+    { id: 'sharedDictionary', group: 'chromium', ownership: 'cache', root: 'userData', match: 'path', path: joinPath(ud, 'Shared Dictionary'), clean: 'safe', mechanism: 'fs' },
 
     /* ── 其它根 ───────────────────────────────────────────────────── */
     { id: 'cloudflaredBin', group: 'other', ownership: 'cache', root: 'mir', match: 'path', path: joinPath(mir, 'bin') },
@@ -859,4 +887,344 @@ export function buildStorageGroups(
     .slice(0, Math.max(0, topN))
 
   return { entries: ordered, totals: { totalBytes, totalFiles, byGroup, byRoot, topEntries } }
+}
+
+/* -------------------------------------------------------------------------- */
+/* 缓存清理（纯契约 + 纯函数；主进程执行逻辑在 main/resources/cleaner.ts）        */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * 一个**可清理项**（由主进程 `scanCleanTargets()` 产出 → 渲染进程消费）。
+ *
+ * ⚠️ 本类型的 `id` 就是白名单：`cleanCache(ids)` 只接受本表（主进程侧 `CLEAN_TARGETS`）里的
+ * id，未知 id 直接整单拒绝 —— 没有任何「按路径拼字符串」的入口。
+ */
+export interface CacheCleanTarget {
+  id: string
+  tier: StorageCleanTier
+  mechanism: StorageCleanMechanism
+  /** 预计可释放字节数（= 真正会被删掉 / 清掉的那部分，不是目录总大小） */
+  estBytes: number
+  /** 预计涉及的条目数（目录类 = 文件数；会话类 = 子项数） */
+  itemCount: number
+  /** 说明文案的 i18n key（`settingsV2.resources.storage.clean.note.<id>`） */
+  noteKey: string
+  /** true = 占用保护命中，当前整项都不宜清理（例如更新正在下载） */
+  blocked?: boolean
+  /** 整项被阻塞时的原因码（对应 `settingsV2.resources.storage.clean.skip.<reason>`） */
+  blockedReasonKey?: string
+}
+
+/** `resources:cache-targets` 的返回体。 */
+export interface CacheCleanTargetsResult {
+  targets: CacheCleanTarget[]
+  scannedAt: number
+  scanMs: number
+}
+
+/** 单项清理结果。 */
+export interface CacheCleanItemResult {
+  id: string
+  ok: boolean
+  /** 本项实际释放的字节数（fs = 删除前测得的字节；chromium = 清理前后体积差） */
+  freedBytes: number
+  removedCount: number
+  skippedCount: number
+  error?: string
+}
+
+/** 被占用保护跳过的明细（用户能看到「为什么没清」）。 */
+export interface CacheCleanSkip {
+  id: string
+  /** 原因码：recent-write / download-in-progress / worktree-in-use / ... */
+  reasonKey: string
+  path?: string
+  count?: number
+}
+
+/** `resources:cache-clean` 的返回体。同一时刻只允许一个 clean 在执行。 */
+export interface CacheCleanResult {
+  ok: boolean
+  /** true = 已有一次清理在跑，本次请求被直接拒绝（不改任何文件） */
+  busy?: boolean
+  /** 整单失败原因（白名单校验失败 / 空请求 / 内部异常） */
+  error?: string
+  freedBytes: number
+  items: CacheCleanItemResult[]
+  skipped: CacheCleanSkip[]
+  ranAt: number
+  durationMs: number
+}
+
+/** 缺省（不写 clean）= 不可清理。 */
+export function isCleanableSpec(spec: StorageSpec): boolean {
+  return (
+    (spec.clean === 'safe' || spec.clean === 'confirm') &&
+    (spec.mechanism === 'chromium' || spec.mechanism === 'fs')
+  )
+}
+
+/** 把「可清理项」筛出来（渲染层 / selftest 离线可测的纯函数）。 */
+export function collectCleanableSpecs(specs: StorageSpec[]): StorageSpec[] {
+  return (specs ?? []).filter(isCleanableSpec)
+}
+
+/** 按等级拆分。渲染层的「安全项合计」与「高级清理」两栏都基于它。 */
+export function splitCacheCleanTargets(targets: CacheCleanTarget[]): {
+  safe: CacheCleanTarget[]
+  confirm: CacheCleanTarget[]
+} {
+  const safe: CacheCleanTarget[] = []
+  const confirm: CacheCleanTarget[] = []
+  for (const target of targets ?? []) {
+    if (target.tier === 'confirm') confirm.push(target)
+    else safe.push(target)
+  }
+  return { safe, confirm }
+}
+
+/** 可清理项汇总（空表也返回 0 值，不返回 undefined）。 */
+export function summarizeCacheCleanTargets(targets: CacheCleanTarget[]): {
+  totalCount: number
+  totalBytes: number
+  safeCount: number
+  safeBytes: number
+  confirmCount: number
+  confirmBytes: number
+  /** true = 所有项都 0 字节 / 被占用保护阻塞 → UI 显示「无缓存可清理」并禁用按钮 */
+  empty: boolean
+} {
+  let safeCount = 0
+  let safeBytes = 0
+  let confirmCount = 0
+  let confirmBytes = 0
+  for (const target of targets ?? []) {
+    const bytes = Number.isFinite(target.estBytes) && target.estBytes > 0 ? target.estBytes : 0
+    if (target.tier === 'confirm') {
+      confirmCount += 1
+      confirmBytes += bytes
+    } else {
+      safeCount += 1
+      safeBytes += bytes
+    }
+  }
+  const totalBytes = safeBytes + confirmBytes
+  return {
+    totalCount: safeCount + confirmCount,
+    totalBytes,
+    safeCount,
+    safeBytes,
+    confirmCount,
+    confirmBytes,
+    empty: totalBytes <= 0
+  }
+}
+
+/** id 里绝不允许出现的字符（路径分隔符 / 穿越 / 空白 / NUL） */
+const CLEAN_ID_FORBIDDEN_RE = /[\\/]|\.\.|\s|\0/
+
+/**
+ * 一次清理请求最多允许带多少个 id（渲染层最多 21 项，这里给 3 倍余量）。
+ * 超限**整单拒绝**：宁可让请求失败，也不能静默丢掉尾部的 id（那等于「用户以为清了、其实没清」）。
+ */
+const CLEAN_IDS_MAX_LENGTH = 64
+
+/**
+ * 清理请求的**白名单 + 防路径穿越**校验（纯函数，主进程与 selftest 共用）。
+ *
+ * - 非数组 / 空数组 → 全部拒绝；
+ * - 长度 > 64 → **整单拒绝**（不做 `slice`，slice 会静默丢掉第 65 项之后的 id 且不计入 rejected）；
+ * - 非字符串 / 空串 / 含 `/` `\` `..` 空白 → 拒绝；
+ * - 不在 `allowedIds` 白名单内 → 拒绝；
+ * - 重复 id 去重（保持入参顺序）。
+ *
+ * 返回 `rejected` 非空时，调用方必须**整单拒绝**（不做部分执行），
+ * 否则「拒绝了一个 id 但把其它 id 删了」会让用户以为整单被拒。
+ */
+export function normalizeCleanIds(
+  input: unknown,
+  allowedIds: string[]
+): { ids: string[]; rejected: string[] } {
+  const allowed = new Set(allowedIds ?? [])
+  const ids: string[] = []
+  const rejected: string[] = []
+  if (!Array.isArray(input)) {
+    return { ids: [], rejected: ['<not-an-array>'] }
+  }
+  if (input.length > CLEAN_IDS_MAX_LENGTH) {
+    return { ids: [], rejected: [`<too-many:${input.length}>`] }
+  }
+  for (const raw of input) {
+    if (typeof raw !== 'string' || !raw) {
+      rejected.push(`<invalid:${typeof raw}>`)
+      continue
+    }
+    if (CLEAN_ID_FORBIDDEN_RE.test(raw) || !allowed.has(raw)) {
+      rejected.push(raw)
+      continue
+    }
+    if (!ids.includes(raw)) ids.push(raw)
+  }
+  return { ids, rejected }
+}
+
+/** 归一化路径（Windows 分隔符 / 重复斜杠 / 末尾斜杠），不依赖 node:path。 */
+export function normalizeStoragePath(p: string): string {
+  return (p || '')
+    .replace(/\\/g, '/')
+    .replace(/\/{2,}/g, '/')
+    .replace(/\/+$/, '')
+}
+
+/**
+ * 硬禁名单：**绝不清理**的路径段（相对各 root 的尾段）。
+ *
+ * 覆盖用户数据 / 凭据 / 会话历史 / 插件本体 / Chromium 站点数据。
+ * selftest G4 栅会逐条断言：没有任何可清理项等于、包含或**位于**这些路径之内
+ * （例外见 {@link buildCleanAllowedPaths} 的白名单内嵌路径）。
+ */
+export const CLEAN_PROTECTED_SUFFIXES = [
+  // 应用状态与用户数据
+  'mir-state.json',
+  'acp-chats',
+  'acp-token-stats.json',
+  'assistant-tasks',
+  'assistant-schedules',
+  'plugin-data',
+  'userscripts',
+  'plugins',
+  'remote-gateway.log',
+  // ~/.mir 下的一切「用户/助手数据」
+  '.mir/assistant-memory.md',
+  '.mir/assistant-memory-archive',
+  '.mir/assistant-workspace',
+  '.mir/workspaces',
+  '.mir/ingress.json',
+  '.mir/mir-wiki',
+  '.mir/cloud-dev-projects',
+  '.mir/skills',
+  // 内置智能体
+  '.mir-harness/config.json',
+  '.mir-harness/sessions',
+  // pi
+  '.pi/agent/sessions',
+  '.pi/agent/auth.json',
+  '.pi/agent/mcp-auth.json',
+  // 热更新：生效链（active / previous）与状态文件
+  'hot-updates/active.json',
+  'hot-updates/boot-state.json',
+  // Chromium 站点数据（删了会掉登录态 / IndexedDB / 本地存储）
+  'Partitions/browser',
+  'IndexedDB',
+  'Local Storage',
+  'Session Storage',
+  'WebStorage',
+  'Cookies',
+  'Cookies-journal',
+  'DIPS',
+  'DIPS-wal',
+  'Trust Tokens',
+  'Trust Tokens-journal',
+  'Preferences',
+  'Local State',
+  'shared_proto_db',
+  'Network Persistent State',
+  'File System',
+  'blob_storage'
+]
+
+/**
+ * 白名单例外：这些路径**位于某个受保护目录之内**，但本身是纯缓存，允许清理。
+ *
+ * - `plugins/.versions`：插件历史版本归档（插件本体在 `plugins/<pluginId>`，绝不碰）；
+ * - `.mir/assistant-workspace/.ingress-cache`：ingress 发现缓存（30min 定时清理的同一目录）；
+ * - `Partitions/browser/` 下的 5 个纯缓存子目录 + Dawn 三个 shader 缓存。
+ */
+export const CLEAN_ALLOWED_INSIDE_SUFFIXES = [
+  'plugins/.versions',
+  '.mir/assistant-workspace/.ingress-cache',
+  'Partitions/browser/Cache',
+  'Partitions/browser/Code Cache',
+  'Partitions/browser/Service Worker',
+  'Partitions/browser/GPUCache',
+  'Partitions/browser/Shared Dictionary',
+  'Partitions/browser/DawnCache',
+  'Partitions/browser/DawnGraphiteCache',
+  'Partitions/browser/DawnWebGPUCache'
+]
+
+/** 把「后缀」拼成绝对路径（`.mir/xxx` 落在 home 下，其余落在 userData 下）。 */
+function resolveProtectedSuffix(suffix: string, roots: StorageRoots): string {
+  const segs = suffix.split('/')
+  if (segs[0] === '.mir') return joinPath(roots.home, ...segs)
+  if (segs[0] === '.mir-harness') return joinPath(roots.home, ...segs)
+  if (segs[0] === '.pi') return joinPath(roots.home, ...segs)
+  return joinPath(roots.userData, ...segs)
+}
+
+/** 硬禁路径的绝对路径清单。 */
+export function buildCleanProtectedPaths(roots: StorageRoots): string[] {
+  return CLEAN_PROTECTED_SUFFIXES.map((suffix) => resolveProtectedSuffix(suffix, roots))
+}
+
+/** 受保护目录内允许清理的绝对路径清单。 */
+export function buildCleanAllowedPaths(roots: StorageRoots): string[] {
+  return CLEAN_ALLOWED_INSIDE_SUFFIXES.map((suffix) => resolveProtectedSuffix(suffix, roots))
+}
+
+/** 相对路径里出现 `..` 段（`/a/../b`、`..`、`a/..` 都算）。 */
+const TRAVERSAL_SEGMENT_RE = /(^|\/)\.\.(\/|$)/
+
+/**
+ * 「这条路径绝对不能删吗？」
+ *
+ * 这是**第一道栅**（第二道是 cleaner 的 `unsafeDeleteReason()`）：凡是这里判 false 的，
+ * 才有可能被删。所以「不依赖第二层也该拦住」的东西必须在这里就拦住：
+ *
+ * 0. **含 `..` 段的路径一律受保护** —— 归一化（分隔符 / 重复斜杠）之后再查，
+ *    `plugins/.versions/../mir-cloud-dev` 这种「绕一圈落进受保护目录」的写法直接拦掉；
+ * 1. **roots 本身与其祖先**（`userData` / `home` / `~/.mir` 所在根 / `worktreeParent` / `temp`）——
+ *    删它就是删掉整个用户数据（`~/.mir` 是受保护后缀里的祖先关系，`/tmp` 这类
+ *    root 本身没有对应后缀，过去只靠第二层的 root-itself 守卫兜着）；
+ * 2. 就是受保护数据本身（`p === q`）；
+ * 3. 是受保护数据的**祖先**（`q` 以 `p + '/'` 开头 → 删 p 会连带删掉受保护数据，
+ *    典型翻车：把 `userData` / `~/.mir` 当成可清理目录）；
+ * 4. 落在受保护数据**内部**（`p` 以 `q + '/'` 开头）且不在白名单例外内。
+ *
+ * ⚠️ 白名单例外只在「不在受保护根之内」时生效：roots 本身永远不受例外放行。
+ */
+export function isProtectedCleanPath(target: string, roots: StorageRoots): boolean {
+  const p = normalizeStoragePath(target)
+  if (!p) return true
+  // 0. 含 `..` 段 → 直接受保护（先归一化再查，避免 `//` / `\` 混进来说不清）
+  if (TRAVERSAL_SEGMENT_RE.test(p)) return true
+  // 1. roots 本身与它们的祖先（只判「等于 / 是 root 的祖先」，不判「在 root 之内」——
+  //    否则所有可清理路径都在 root 之内，会把整张清理表判成受保护）
+  for (const root of [roots.userData, roots.home, roots.worktreeParent, roots.temp ?? '']) {
+    if (typeof root !== 'string' || root.length === 0) continue
+    const q = normalizeStoragePath(root)
+    if (!q) continue
+    if (p === q) return true
+    if (q.startsWith(`${p}/`)) return true
+  }
+  for (const allowed of buildCleanAllowedPaths(roots)) {
+    const a = normalizeStoragePath(allowed)
+    if (p === a || p.startsWith(`${a}/`)) return false
+  }
+  for (const prot of buildCleanProtectedPaths(roots)) {
+    const q = normalizeStoragePath(prot)
+    if (p === q) return true
+    if (q.startsWith(`${p}/`)) return true
+    if (p.startsWith(`${q}/`)) return true
+  }
+  return false
+}
+
+/** 路径是否在某个 root 之内（含等于）。 */
+export function isPathWithinRoots(target: string, roots: StorageRoots): boolean {
+  const p = normalizeStoragePath(target)
+  const list = [roots.userData, roots.home, roots.worktreeParent, roots.temp ?? '']
+    .filter((r) => typeof r === 'string' && r.length > 0)
+    .map(normalizeStoragePath)
+  return list.some((r) => p === r || p.startsWith(`${r}/`))
 }

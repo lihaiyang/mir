@@ -20,13 +20,19 @@
  *       `--api-key x` / `--password x` / `TOKEN=x` / `-u user:pass` 全部不许泄漏值（B3 回归闸）。
  *   S1  **storage.ts 采集器真模块**（N3）：TTL 命中与失效、partial→10s TTL、前缀聚合、
  *       符号链接跳过、并发上限、deadline→partial。把 CACHE_TTL_MS 改成 0 必须让本组变红。
+ *   S2  **cleaner.ts 清理器真模块**：白名单 / 路径穿越拒绝、chromium 类只调 session API 且
+ *       storages 不含 cookies/localstorage/indexdb/filesystem、chromium 目录一条都不许 rm、
+ *       mtime<60s 跳过、热更新 active/previous 不删、插件当前在用版本不删、保留最新 1 份、
+ *       freedBytes 统计、并发 busy。
  *
- * 另外还有三条硬约束栅：
+ * 另外还有四条硬约束栅：
  *   G1  全仓 `getAppMetrics(` 只能出现一次（进度条式的多点调用会把 CPU 测量窗口切碎）。
  *   G2  buildStorageSpecs 产出的每个路径都必须落在调用方注入的 roots 之下
  *       （防止有人写死 `/Users/xxx` 之类的绝对路径）。
  *   G3  worktree 扫描路径必须与 `src/main/assistant/worktree.ts` 的真实落盘根**同源**
  *       （曾经用 os.tmpdir() 做前缀聚合，macOS 上永远命中 0 个目录）。
+ *   G4  **可清理栅**：`clean` 字段只允许出现在 `ownership === 'cache'` 的条目上；
+ *       硬禁名单（用户数据 / 凭据 / 会话历史 / 站点数据）绝不得进入可清理集合。
  *
  * 做法：esbuild 把 shared/resources.ts / main/resources/monitor.ts / main/resources/storage.ts
  * 分别打包成 CJS，依赖的 electron / pty / acp / node:fs 用本脚本内联的假实现替换
@@ -43,7 +49,10 @@ import {
   writeFileSync,
   readdirSync,
   statSync,
-  symlinkSync
+  existsSync,
+  symlinkSync,
+  utimesSync,
+  renameSync
 } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -398,6 +407,197 @@ const storageSrc = stripComments(readFileSync(join(root, 'src/main/resources/sto
 check(
   'G3: storage.ts 的 resolveRoots 用 WORKTREE_PARENT_DIR（代码里没有 os.tmpdir()）',
   /worktreeParent:\s*WORKTREE_PARENT_DIR/.test(storageSrc) && !/\btmpdir\s*\(/.test(storageSrc)
+)
+
+/* ---------------------------- G4 可清理栅 ------------------------------- */
+console.log('\n[G4] 可清理栅：clean 只能出现在 cache 条目上 + 硬禁名单不得进可清理集合')
+
+const cleanable = specs.filter((s) => s.clean !== undefined)
+eq('G4: 带 clean 的条目精确 8 条', cleanable.length, 8)
+eq(
+  'G4: 可清理 id 全集（多了 / 少了都会红）',
+  cleanable.map((s) => s.id).sort(),
+  ['codeCache', 'gpuCache', 'httpCache', 'mirStateTmp', 'screenshots', 'serviceWorker', 'sharedDictionary', 'updateCache']
+)
+eq(
+  'G4: 硬禁：clean 只允许出现在 ownership === \'cache\' 的条目上',
+  cleanable.filter((s) => s.ownership !== 'cache').map((s) => s.id),
+  []
+)
+eq(
+  'G4: 带 clean 必须带 mechanism，不带 clean 不得带 mechanism',
+  [cleanable.every((s) => s.mechanism === 'chromium' || s.mechanism === 'fs'), specs.every((s) => s.clean !== undefined || s.mechanism === undefined)],
+  [true, true]
+)
+eq(
+  'G4: 清理机制分类（Chromium 会话 API vs fs）',
+  Object.fromEntries(cleanable.map((s) => [s.id, s.mechanism])),
+  {
+    mirStateTmp: 'fs',
+    updateCache: 'fs',
+    screenshots: 'fs',
+    httpCache: 'chromium',
+    codeCache: 'chromium',
+    serviceWorker: 'chromium',
+    gpuCache: 'chromium',
+    // Electron 44 的 clearStorageData 没有 shareddictionary storage → 只能走 fs
+    sharedDictionary: 'fs'
+  }
+)
+// 聚合型条目绝不能整体可清理（它们的 path 是父目录：/tmp、plugins、hot-updates 等）
+for (const id of ['worktrees', 'plugins', 'hotUpdates', 'browserPartitions', 'assistantWorkspace', 'pluginData', 'userscripts']) {
+  check(`G4: 聚合 / 父目录条目 ${id} 不可清理`, byId[id]?.clean === undefined, String(byId[id]?.clean))
+}
+
+// 硬禁 id：一个都不许出现在可清理集合里
+const FORBIDDEN_CLEAN_IDS = [
+  'mirState', 'acpChats', 'acpTokenStats', 'assistantTasks', 'assistantSchedules',
+  'pluginData', 'plugins', 'userscripts', 'remoteGatewayLog',
+  'assistantMemory', 'assistantMemoryArchive', 'assistantWorkspace', 'mirWorkspaces',
+  'ingressConfig', 'harnessConfig', 'harnessSessions',
+  'indexedDb', 'localStorage', 'sessionStorage', 'webStorage', 'browserPartitions',
+  'worktrees', 'hotUpdates', 'cloudflaredBin', 'piAgentData'
+]
+eq(
+  'G4: 硬禁 id 无一进入可清理集合',
+  cleanable.filter((s) => FORBIDDEN_CLEAN_IDS.includes(s.id)).map((s) => s.id),
+  []
+)
+
+// 硬禁路径：同一条纯函数（shared.isProtectedCleanPath）也用在主进程的删除守卫上
+const FORBIDDEN_CLEAN_PATHS = [
+  '/fake/userData/mir-state.json',
+  '/fake/userData/acp-chats',
+  '/fake/userData/acp-token-stats.json',
+  '/fake/userData/assistant-tasks',
+  '/fake/userData/assistant-schedules',
+  '/fake/userData/plugin-data',
+  '/fake/userData/userscripts',
+  '/fake/userData/plugins',
+  '/fake/userData/plugins/mir-cloud-dev',
+  '/fake/userData/IndexedDB',
+  '/fake/userData/Local Storage',
+  '/fake/userData/Session Storage',
+  '/fake/userData/WebStorage',
+  '/fake/userData/Cookies',
+  '/fake/userData/Cookies-journal',
+  '/fake/userData/DIPS',
+  '/fake/userData/Trust Tokens',
+  '/fake/userData/Preferences',
+  '/fake/userData/Local State',
+  '/fake/userData/shared_proto_db',
+  '/fake/userData/Network Persistent State',
+  '/fake/userData/Partitions/browser',
+  '/fake/userData/Partitions/browser/IndexedDB',
+  '/fake/userData/Partitions/browser/Local Storage',
+  '/fake/userData/Partitions/browser/Cookies',
+  '/fake/userData/hot-updates/active.json',
+  '/fake/userData/hot-updates/boot-state.json',
+  '/fake/home/.mir/assistant-memory.md',
+  '/fake/home/.mir/assistant-memory-archive',
+  '/fake/home/.mir/assistant-workspace',
+  '/fake/home/.mir/workspaces',
+  '/fake/home/.mir/ingress.json',
+  '/fake/home/.mir/mir-wiki',
+  '/fake/home/.mir/cloud-dev-projects',
+  '/fake/home/.mir-harness/config.json',
+  '/fake/home/.mir-harness/sessions',
+  '/fake/home/.pi/agent/sessions',
+  '/fake/home/.pi/agent/auth.json',
+  '/fake/home/.pi/agent/mcp-auth.json',
+  // 祖先也是禁的：删它就等于把上面的数据一起删了
+  '/fake/userData',
+  '/fake/home/.mir',
+  '/fake/home',
+  // roots 本身（包括没有对应受保护后缀的 worktreeParent=/tmp）：第一道栅自己就要拦住，
+  // 不能只靠 cleaner 里 `unsafeDeleteReason()` 的 root-itself 守卫
+  '/tmp'
+]
+for (const p of FORBIDDEN_CLEAN_PATHS) {
+  check(`G4: 硬禁路径受保护 ${p}`, shared.isProtectedCleanPath(p, ROOTS) === true)
+}
+
+// ── 纵深防御：roots 本身 + 含 `..` 的路径，第一道栅就拦住（不依赖第二层） ──
+eq(
+  'G4: roots 本身一律受保护（userData / home / ~/.mir 祖先 / worktreeParent）',
+  ['/fake/userData', '/fake/home', '/fake/home/.mir', '/tmp', '/fake'].map((p) =>
+    shared.isProtectedCleanPath(p, ROOTS)
+  ),
+  [true, true, true, true, true]
+)
+const ROOTS_WITH_TEMP = { ...ROOTS, temp: '/var/folders/xx/T' }
+eq(
+  'G4: temp root 本身受保护，但 temp 里的安装残留不被误判为受保护',
+  [
+    shared.isProtectedCleanPath('/var/folders/xx/T', ROOTS_WITH_TEMP),
+    shared.isProtectedCleanPath('/var/folders/xx/T/mir-update-0.3.125', ROOTS_WITH_TEMP),
+    // root 的祖先也算（删 /var/folders/xx 等于把 temp 一起删了）
+    shared.isProtectedCleanPath('/var/folders/xx', ROOTS_WITH_TEMP)
+  ],
+  [true, false, true]
+)
+eq(
+  'G4: 含 `..` 的路径一律受保护（含绕回白名单内的写法）',
+  [
+    '/fake/userData/plugins/.versions/../mir-cloud-dev/index.js',
+    '/fake/userData/Cache/../../plugins',
+    '/fake/home/.mir/screenshots/../assistant-memory.md',
+    '..',
+    '/fake/userData/..',
+    '/fake/userData/Cache/..',
+    // 归一化之后再判：重复斜杠 + 反斜杠都藏不住
+    '/fake/userData//Cache//..//mir-state.json',
+    '/fake/userData\\Cache\\..\\mir-state.json'
+  ].map((p) => shared.isProtectedCleanPath(p, ROOTS)),
+  [true, true, true, true, true, true, true, true]
+)
+check(
+  'G4: `..` 栅不会误伤正常路径（名字里带点但不是 `..` 段）',
+  [
+    shared.isProtectedCleanPath('/fake/userData/plugins/.versions/mir-cloud-dev/0.1.0-1', ROOTS),
+    shared.isProtectedCleanPath('/fake/userData/hot-updates/0.3.124/main', ROOTS),
+    shared.isProtectedCleanPath('/fake/home/.mir/screenshots/a..b.png', ROOTS)
+  ].every((v) => v === false)
+)
+// 反向：允许清理的（含「受保护目录内的白名单子目录」）不得被误判成受保护
+eq(
+  'G4: 白名单例外不被误判为受保护',
+  [
+    '/fake/userData/Cache',
+    '/fake/userData/Shared Dictionary',
+    '/fake/userData/plugins/.versions',
+    '/fake/userData/plugins/.versions/mir-cloud-dev/0.1.0-1',
+    '/fake/userData/Partitions/browser/Cache',
+    '/fake/userData/Partitions/browser/DawnCache',
+    '/fake/userData/hot-updates/core-cache/core-0.3.122.tar',
+    '/fake/userData/mir-state.json.tmp-abc',
+    '/fake/home/.mir/screenshots',
+    '/fake/home/.mir/assistant-workspace/.ingress-cache'
+  ].map((p) => shared.isProtectedCleanPath(p, ROOTS)),
+  [false, false, false, false, false, false, false, false, false, false]
+)
+eq(
+  'G4: 受保护目录内部的其它路径仍然受保护（如 plugins/<id>/.mir-version.json）',
+  [
+    shared.isProtectedCleanPath('/fake/userData/plugins/mir-cloud-dev/index.js', ROOTS),
+    shared.isProtectedCleanPath('/fake/userData/Partitions/browser/IndexedDB/leveldb/000.ldb', ROOTS)
+  ],
+  [true, true]
+)
+eq(
+  'G4: 可清理条目的「整体删除路径」都不在硬禁名单内',
+  cleanable.filter((s) => s.match === 'path' && shared.isProtectedCleanPath(s.path, ROOTS)).map((s) => s.id),
+  []
+)
+// 前缀聚合条目（mirStateTmp）的 path 是 userData 本身，绝不能按 path 整体删 —— 它靠 prefix 逐条删
+eq(
+  'G4: 前缀型可清理条目只靠 prefix 逐条删（path 指向父目录）',
+  [byId.mirStateTmp.match, byId.mirStateTmp.prefix, byId.mirStateTmp.path],
+  ['prefix', 'mir-state.json.tmp-', '/fake/userData']
+)
+check(
+  'G4: 前缀型可清理条目的命中项不在硬禁名单内',
+  shared.isProtectedCleanPath('/fake/userData/mir-state.json.tmp-abc', ROOTS) === false
 )
 
 // R5 未识别目录兜底
@@ -879,6 +1079,941 @@ storage.invalidateStorageCache()
 setAbsClock(12_000_200)
 eq('S1: invalidateStorageCache 后立即失效', (await storage.scanStorage({ roots: FAKE_ROOTS })).cached, false)
 setRealClock()
+
+/* ========================================================================== */
+/* 7. S2 缓存清理（cleaner.ts 真模块）—— 白名单 / chromium 不 rm / 占用保护 / busy */
+/* ========================================================================== */
+
+console.log('\n[S2] cleaner.ts 缓存清理（真模块 + 假 electron session + 计数 fs + 假 ACP 状态）')
+
+/* ── 7.1 造一棵可控的假目录树 ───────────────────────────────────────────── */
+const cRoot = join(work, 'cleanroot')
+const cUd = join(cRoot, 'userData')
+const cHome = join(cRoot, 'home')
+const cTmp = join(cRoot, 'temp')
+const cWt = join(cRoot, 'wtparent')
+const cPart = join(cUd, 'Partitions', 'browser')
+const cHot = join(cUd, 'hot-updates')
+
+const mkp = (p) => mkdirSync(p, { recursive: true })
+const wb = (p, n) => {
+  mkp(dirname(p))
+  writeFileSync(p, 'x'.repeat(n))
+}
+/** 把 mtime / atime 一起拨老：占用保护全靠 mtime，不能靠「创建顺序」碰运气 */
+const OLD = new Date(Date.now() - 2 * 3600 * 1000)
+const VERY_OLD = new Date(Date.now() - 3 * 24 * 3600 * 1000)
+const ageTo = (p, when) => utimesSync(p, when, when)
+const ageDeep = (p, when) => {
+  const st = statSync(p)
+  if (st.isDirectory()) {
+    for (const n of readdirSync(p)) ageDeep(join(p, n), when)
+    ageTo(p, when)
+  } else {
+    ageTo(p, when)
+  }
+}
+
+/* Chromium 默认会话缓存（chromium 机制的目标目录：只许走 session API） */
+wb(join(cUd, 'Cache', 'data_0'), 4096)
+wb(join(cUd, 'Cache', 'data_1'), 2048)
+wb(join(cUd, 'Code Cache', 'js', 'a'), 1024)
+wb(join(cUd, 'GPUCache', 'g'), 512)
+wb(join(cUd, 'Service Worker', 'CacheStorage', 'c'), 700)
+/* fs 机制的 GPU / 字典缓存 */
+wb(join(cUd, 'Shared Dictionary', 'dict'), 300)
+wb(join(cUd, 'DawnCache', 'd1'), 400)
+wb(join(cUd, 'DawnGraphiteCache', 'd2'), 410)
+wb(join(cUd, 'DawnWebGPUCache', 'd3'), 420)
+/* Chromium 站点数据：绝不能被清 */
+wb(join(cUd, 'IndexedDB', 'idb'), 999)
+wb(join(cUd, 'Local Storage', 'leveldb', 'x'), 888)
+wb(join(cUd, 'Cookies'), 777)
+wb(join(cUd, 'mir-state.json'), 1000)
+/* 内嵌浏览器分区 */
+wb(join(cPart, 'Cache', 'c0'), 8192)
+wb(join(cPart, 'Cache', 'c1'), 8192)
+wb(join(cPart, 'Code Cache', 'cc'), 4096)
+wb(join(cPart, 'Service Worker', 'sw'), 2048)
+wb(join(cPart, 'GPUCache', 'g'), 1024)
+wb(join(cPart, 'Shared Dictionary', 'd'), 600)
+wb(join(cPart, 'DawnCache', 'd'), 512)
+wb(join(cPart, 'IndexedDB', 'idb'), 1234)
+wb(join(cPart, 'Local Storage', 'ls'), 2345)
+wb(join(cPart, 'Cookies'), 3456)
+/* 状态写入残留：一个老（可删）一个新（60s 占用保护） */
+wb(join(cUd, 'mir-state.json.tmp-old'), 500)
+ageTo(join(cUd, 'mir-state.json.tmp-old'), OLD)
+wb(join(cUd, 'mir-state.json.tmp-new'), 600)
+/* 更新缓存：只删 MIR-*.zip(.blockmap)，updater.log 必须保留 */
+wb(join(cUd, 'update-cache', 'MIR-0.3.125.zip'), 3000)
+wb(join(cUd, 'update-cache', 'MIR-0.3.125.zip.blockmap'), 400)
+wb(join(cUd, 'update-cache', 'updater.log'), 200)
+ageDeep(join(cUd, 'update-cache'), OLD)
+/* 热更新：active=0.3.124 / previous=0.3.121 必须保留，0.3.120 是更老的 */
+wb(join(cHot, '0.3.120', 'main', 'index.js'), 1000)
+wb(join(cHot, '0.3.121', 'main', 'index.js'), 2000)
+wb(join(cHot, '0.3.124', 'main', 'index.js'), 3000)
+wb(join(cHot, 'core-cache', 'core-0.3.122.tar'), 1500)
+wb(join(cHot, 'core-cache', 'core-0.3.124.tar'), 1600)
+wb(join(cHot, 'vendor-cache', 'vendor-0.3.117.tar'), 1700)
+wb(join(cHot, 'vendor-cache', 'vendor-0.3.121.tar'), 1800)
+// ⚠️ outRoot 故意写成**大小写不一致**的路径（macOS 卷大小写不敏感，真实 active.json 里就出现过
+// `.../mir/hot-updates/0.3.124` 而 userData 是 `.../MIR/...`）。直接比整条字符串会把正在生效的
+// 版本当成「更老的」删掉 —— 这条夹具就是那道回归闸。
+writeFileSync(
+  join(cHot, 'active.json'),
+  JSON.stringify({
+    version: '0.3.124',
+    outRoot: join(cHot, '0.3.124').replace('/hot-updates/', '/HOT-UPDATES/'),
+    previousVersion: '0.3.121',
+    previousOutRoot: join(cHot, '0.3.121')
+  })
+)
+writeFileSync(join(cHot, 'boot-state.json'), '{}')
+/* 插件：本体 + 历史版本归档（每插件保留最新 1 份，孤儿全清） */
+wb(join(cUd, 'plugins', 'mir-cloud-dev', 'plugin.json'), 100)
+wb(join(cUd, 'plugins', 'mir-mail', 'plugin.json'), 100)
+wb(join(cUd, 'plugins', '.versions', 'mir-cloud-dev', '0.1.0-1797000000000', 'plugin.json'), 111)
+wb(join(cUd, 'plugins', '.versions', 'mir-cloud-dev', '0.1.0-1797000001000', 'plugin.json'), 222)
+wb(join(cUd, 'plugins', '.versions', 'mir-mail', '0.1.0-1797000000000', 'plugin.json'), 333)
+wb(join(cUd, 'plugins', '.versions', 'gone-plugin', '1.0.0-1797000000000', 'plugin.json'), 444)
+/* 截图（confirm）：目录本身保留，只清子项 */
+wb(join(cHome, '.mir', 'screenshots', 'shot1.png'), 5000)
+wb(join(cHome, '.mir', 'screenshots', 'shot2.png'), 6000)
+/* ingress 缓存：只删超过 24h 的；assistant-workspace 其它内容一个都不能动 */
+wb(join(cHome, '.mir', 'assistant-workspace', '.ingress-cache', 'old.json'), 700)
+wb(join(cHome, '.mir', 'assistant-workspace', '.ingress-cache', 'new.json'), 800)
+wb(join(cHome, '.mir', 'assistant-workspace', 'keep-me.md'), 900)
+ageTo(join(cHome, '.mir', 'assistant-workspace', '.ingress-cache', 'old.json'), VERY_OLD)
+/* 安装 / 解压残留：只删 1 小时前的 */
+wb(join(cTmp, 'mir-plugin-git-100', 'repo', 'f'), 1200)
+ageDeep(join(cTmp, 'mir-plugin-git-100'), OLD)
+wb(join(cTmp, 'mir-market-git-101', 'repo', 'f'), 1300)
+wb(join(cTmp, 'mir-update-0.3.125', 'MIR.zip'), 1400)
+ageDeep(join(cTmp, 'mir-update-0.3.125'), OLD)
+wb(join(cTmp, 'unrelated-tmp', 'f'), 1500)
+ageDeep(join(cTmp, 'unrelated-tmp'), OLD)
+/* worktree：失效 / 活跃 cwd 命中 / git 注册中 / 前缀不符 */
+wb(join(cWt, 'mir-wt-stale', 'README.md'), 2000)
+wb(join(cWt, 'mir-wt-inuse', 'README.md'), 2100)
+wb(join(cWt, 'mir-wt-registered', 'README.md'), 2200)
+wb(join(cWt, 'unrelated-dir', 'f'), 2300)
+const mainGitDir = join(cRoot, 'mainrepo', '.git', 'worktrees', 'mir-wt-registered')
+mkp(mainGitDir)
+writeFileSync(join(mainGitDir, 'gitdir'), `${join(cWt, 'mir-wt-registered', '.git')}\n`)
+writeFileSync(join(cWt, 'mir-wt-registered', '.git'), `gitdir: ${mainGitDir}\n`)
+
+/* ── 7.2 桩：假 electron session / 计数 fs / ACP 状态 / updater ─────────── */
+globalThis.__MIR_CLEAN_STUB = {
+  roots: { userData: cUd, home: cHome, worktreeParent: cWt, temp: cTmp },
+  acpCwds: [join(cWt, 'mir-wt-inuse')],
+  terminalCwds: [],
+  updaterBusy: false,
+  sessionCalls: [],
+  fromPartitionCalls: [],
+  rmCalls: [],
+  rmDelayMs: 0,
+  // 读盘失败注入表：{ 绝对路径: 'EMFILE' } 或 { 绝对路径: { readdir: 'EMFILE' } }
+  failOn: {}
+}
+const CSTUB = globalThis.__MIR_CLEAN_STUB
+const CROOTS = CSTUB.roots
+
+writeFileSync(
+  join(work, 'fs-clean-stub.cjs'),
+  `const real = require('node:fs')
+   const G = (globalThis.__MIR_CLEAN_STUB = globalThis.__MIR_CLEAN_STUB || {})
+   G.rmCalls = G.rmCalls || []
+   G.rmDelayMs = G.rmDelayMs || 0
+   G.failOn = G.failOn || {}
+   /**
+    * 注入「读盘失败」（EMFILE / EACCES …）：
+    * G.failOn[绝对路径] = 'EMFILE'（对该路径的 lstat/readdir/readFile 全部失败）
+    *                    = { readdir: 'EMFILE' }（只让指定操作失败）
+    */
+   function errFor (prop, p) {
+     const spec = (G.failOn || {})[String(p)]
+     if (!spec) return null
+     if (typeof spec === 'string') return spec
+     return spec[prop] || null
+   }
+   function failError (code, prop, p) {
+     const err = new Error(code + ': injected ' + prop + ' failure, ' + p)
+     err.code = code
+     return err
+   }
+   const guarded = new Set(['lstat', 'readdir', 'readFile'])
+   const promises = new Proxy(real.promises, {
+     get (target, prop) {
+       const fn = target[prop]
+       if (typeof fn !== 'function') return fn
+       if (prop === 'rm') {
+         return async (p, opts) => {
+           G.rmCalls.push(String(p))
+           if (G.rmDelayMs > 0) await new Promise((r) => setTimeout(r, G.rmDelayMs))
+           return fn.call(target, p, opts)
+         }
+       }
+       if (guarded.has(String(prop))) {
+         return async (p, ...rest) => {
+           const code = errFor(String(prop), p)
+           if (code) throw failError(code, String(prop), p)
+           return fn.call(target, p, ...rest)
+         }
+       }
+       return fn.bind(target)
+     }
+   })
+   module.exports = { promises, constants: real.constants }
+  `
+)
+writeFileSync(
+  join(work, 'electron-clean-stub.cjs'),
+  `const fs = require('node:fs')
+   const path = require('node:path')
+   const G = (globalThis.__MIR_CLEAN_STUB = globalThis.__MIR_CLEAN_STUB || {})
+   G.sessionCalls = G.sessionCalls || []
+   G.fromPartitionCalls = G.fromPartitionCalls || []
+   const UD = ${JSON.stringify(cUd)}
+   const PART = path.join(UD, 'Partitions', 'browser')
+   /** 模拟 Chromium：session API 会真的把对应缓存目录清空 */
+   function clearDir (dir) {
+     let names = []
+     try { names = fs.readdirSync(dir) } catch { return }
+     for (const n of names) {
+       try { fs.rmSync(path.join(dir, n), { recursive: true, force: true }) } catch {}
+     }
+   }
+   function makeSession (scope) {
+     const base = scope === 'browser' ? PART : UD
+     return {
+       async clearCache () {
+         G.sessionCalls.push({ scope, op: 'clearCache' })
+         clearDir(path.join(base, 'Cache'))
+       },
+       async clearCodeCaches (opts) {
+         G.sessionCalls.push({ scope, op: 'clearCodeCaches', opts })
+         clearDir(path.join(base, 'Code Cache'))
+       },
+       async clearStorageData (opts) {
+         const storages = (opts && opts.storages) || null
+         G.sessionCalls.push({ scope, op: 'clearStorageData', storages })
+         for (const s of storages || []) {
+           if (s === 'shadercache') clearDir(path.join(base, 'GPUCache'))
+           if (s === 'cachestorage' || s === 'serviceworkers') clearDir(path.join(base, 'Service Worker'))
+         }
+       }
+     }
+   }
+   const defaultSession = makeSession('default')
+   module.exports = {
+     app: {
+       getPath: (name) => {
+         const r = G.roots || {}
+         if (name === 'userData') return r.userData
+         if (name === 'home') return r.home
+         if (name === 'temp') return r.temp || ''
+         throw new Error('unexpected getPath: ' + name)
+       }
+     },
+     session: {
+       defaultSession,
+       fromPartition: (p) => { G.fromPartitionCalls.push(p); return makeSession('browser') }
+     }
+   }
+  `
+)
+writeFileSync(
+  join(work, 'clean-acp-stub.cjs'),
+  `module.exports = { getState: () => ({ sessions: (globalThis.__MIR_CLEAN_STUB.acpCwds || []).map((cwd) => ({ cwd })) }) }`
+)
+writeFileSync(
+  join(work, 'clean-updater-stub.cjs'),
+  `module.exports = { getUpdaterInfo: () => ({ busy: Boolean(globalThis.__MIR_CLEAN_STUB.updaterBusy) }) }`
+)
+writeFileSync(
+  join(work, 'clean-monitor-stub.cjs'),
+  `module.exports = { getTabLabelWorkingDirs: () => (globalThis.__MIR_CLEAN_STUB.terminalCwds || []) }`
+)
+writeFileSync(
+  join(work, 'clean-browser-downloads-stub.cjs'),
+  `module.exports = { BROWSER_PARTITION: 'persist:browser' }`
+)
+
+const fsCleanStubPath = join(work, 'fs-clean-stub.cjs')
+const electronCleanStubPath = join(work, 'electron-clean-stub.cjs')
+const cleaner = await bundle('src/main/resources/cleaner.ts', join(work, 'cleaner.cjs'), {
+  name: 'mir-cleaner-stub',
+  setup(build) {
+    build.onResolve({ filter: /.*/ }, (args) => {
+      // 桩文件自己 require 的 node:fs / node:path 必须 external，否则会被再次 alias 回桩（无限递归，
+      // 且 electron 桩会拿到只有 promises 的 fs-clean-stub，readdirSync/rmSync 直接 undefined）。
+      if (args.importer === fsCleanStubPath || args.importer === electronCleanStubPath) {
+        return { path: args.path, external: true }
+      }
+      const p = args.path
+      if (p === 'electron') return { path: join(work, 'electron-clean-stub.cjs') }
+      if (p === 'node:fs' || p === 'fs') return { path: fsCleanStubPath }
+      if (p === './monitor') return { path: join(work, 'clean-monitor-stub.cjs') }
+      if (/acp[\\/]sessionManager$/.test(p)) return { path: join(work, 'clean-acp-stub.cjs') }
+      if (/(^|[\\/])updater$/.test(p)) return { path: join(work, 'clean-updater-stub.cjs') }
+      if (/browserDownloads$/.test(p)) return { path: join(work, 'clean-browser-downloads-stub.cjs') }
+      return null
+    })
+  }
+})
+
+/* ── 7.3 可清理项扫描（= dry run） ──────────────────────────────────────── */
+cleaner.__resetCleanerForTest()
+const targetRes = await cleaner.scanCleanTargets({ roots: CROOTS })
+const tmap = Object.fromEntries(targetRes.targets.map((t) => [t.id, t]))
+
+eq('S2: 可清理项精确 21 条（17 安全 + 4 谨慎）', targetRes.targets.length, 21)
+eq(
+  'S2: 安全 / 谨慎分档',
+  [targetRes.targets.filter((t) => t.tier === 'safe').length, targetRes.targets.filter((t) => t.tier === 'confirm').length],
+  [17, 4]
+)
+check(
+  'S2: 每项都带 i18n noteKey（settingsV2.resources.storage.clean.note.<id>）',
+  targetRes.targets.every((t) => t.noteKey === `settingsV2.resources.storage.clean.note.${t.id}`)
+)
+check(
+  'S2: 可清理 id 无重复',
+  new Set(targetRes.targets.map((t) => t.id)).size === targetRes.targets.length
+)
+eq(
+  'S2: 谨慎项 id 全集',
+  targetRes.targets.filter((t) => t.tier === 'confirm').map((t) => t.id).sort(),
+  ['hotOldVersions', 'pluginOldVersions', 'screenshots', 'staleWorktrees']
+)
+eq(
+  'S2: Chromium 类 mechanism=chromium（只走 session API）',
+  [
+    tmap.httpCache.mechanism,
+    tmap.codeCache.mechanism,
+    tmap.gpuCache.mechanism,
+    tmap.serviceWorker.mechanism,
+    tmap.webviewHttpCache.mechanism,
+    tmap.webviewCodeCache.mechanism,
+    tmap.webviewServiceWorker.mechanism,
+    tmap.webviewGpuCache.mechanism
+  ],
+  Array(8).fill('chromium')
+)
+eq(
+  'S2: Electron 44 没有 shareddictionary storage → 共享字典 / Dawn 走 fs',
+  [tmap.sharedDictionary.mechanism, tmap.webviewSharedDictionary.mechanism, tmap.dawnCache.mechanism],
+  ['fs', 'fs', 'fs']
+)
+eq('S2: httpCache estBytes', tmap.httpCache.estBytes, 4096 + 2048)
+eq('S2: webviewHttpCache estBytes', tmap.webviewHttpCache.estBytes, 8192 * 2)
+eq('S2: mirStateTmp 只算 60s 前的（正在写的那份不计）', tmap.mirStateTmp.estBytes, 500)
+eq('S2: updateCache 只算 MIR-*.zip/.blockmap（不含 updater.log）', tmap.updateCache.estBytes, 3400)
+eq('S2: hotCoreVendorCache 每组保留最新 1 个 → 只算旧的', tmap.hotCoreVendorCache.estBytes, 1500 + 1700)
+eq('S2: installTmp 只算 1 小时前的', tmap.installTmp.estBytes, 1200 + 1400)
+eq('S2: ingressCacheExpired 只算超过 24h 的', tmap.ingressCacheExpired.estBytes, 700)
+eq('S2: pluginOldVersions = 旧归档 + 孤儿归档', tmap.pluginOldVersions.estBytes, 111 + 444)
+eq('S2: hotOldVersions 只算 active/previous 之外的更老版本', tmap.hotOldVersions.estBytes, 1000)
+eq('S2: staleWorktrees 只算失效且无活跃 cwd 命中的', tmap.staleWorktrees.estBytes, 2000)
+eq('S2: screenshots estBytes', tmap.screenshots.estBytes, 11000)
+
+const csum = shared.summarizeCacheCleanTargets(targetRes.targets)
+eq(
+  'S2: 汇总 safeBytes = 安全项之和',
+  csum.safeBytes,
+  targetRes.targets.filter((t) => t.tier === 'safe').reduce((n, t) => n + t.estBytes, 0)
+)
+check('S2: 汇总不为空（页面才会显示「清理 N 项」）', csum.empty === false)
+eq('S2: 空表汇总为空态', shared.summarizeCacheCleanTargets([]).empty, true)
+eq(
+  'S2: 按等级拆分纯函数',
+  shared.splitCacheCleanTargets(targetRes.targets).safe.map((t) => t.id).length,
+  17
+)
+
+/* ── 7.4 白名单 / 路径穿越：整单拒绝，一个文件都不动 ────────────────────── */
+console.log('\n[S2] 白名单校验 / 路径穿越')
+const badTraversal = await cleaner.cleanCache(['screenshots', '../../etc/passwd'], { roots: CROOTS })
+check('S2: 含路径穿越的 id → 整单拒绝', badTraversal.ok === false && /rejected/.test(String(badTraversal.error)), JSON.stringify(badTraversal))
+check('S2: 整单拒绝时截图一个都没被删', existsSync(join(cHome, '.mir', 'screenshots', 'shot1.png')))
+eq('S2: 整单拒绝时 freedBytes = 0', badTraversal.freedBytes, 0)
+const badUnknown = await cleaner.cleanCache(['not-a-target'], { roots: CROOTS })
+check('S2: 未知 id 拒绝', badUnknown.ok === false && /rejected/.test(String(badUnknown.error)))
+const badSlash = await cleaner.cleanCache(['plugins/.versions'], { roots: CROOTS })
+check('S2: 带 / 的伪 id 拒绝', badSlash.ok === false && /rejected/.test(String(badSlash.error)))
+const badEmpty = await cleaner.cleanCache([], { roots: CROOTS })
+check('S2: 空 id 列表拒绝', badEmpty.ok === false && /empty/.test(String(badEmpty.error)))
+const badType = await cleaner.cleanCache('screenshots', { roots: CROOTS })
+check('S2: 非数组入参拒绝', badType.ok === false)
+const badNum = await cleaner.cleanCache([123], { roots: CROOTS })
+check('S2: 非字符串 id 拒绝', badNum.ok === false && /rejected/.test(String(badNum.error)))
+
+/* ── 7.4b 超长入参：长度 > 64 整单拒绝（绝不允许 slice 静默丢尾） ──────── */
+// 回归背景：以前是 `input.slice(0, 64)` —— 70 项入参 → ids=['a'] / rejected=[]，
+// 第 65 项之后的 id 被默默丢掉，与「非法输入整单拒绝、不做部分执行」的承诺相矛盾。
+eq(
+  'S2: normalizeCleanIds 恰好 64 项（合法 id）照常通过',
+  [
+    shared.normalizeCleanIds(Array(64).fill('screenshots'), ['screenshots']).ids,
+    shared.normalizeCleanIds(Array(64).fill('screenshots'), ['screenshots']).rejected
+  ],
+  [['screenshots'], []]
+)
+const over65 = shared.normalizeCleanIds(Array(65).fill('screenshots'), ['screenshots'])
+eq(
+  'S2: normalizeCleanIds 65 项 → 整单拒绝（ids 为空 + rejected 非空）',
+  [over65.ids, over65.rejected.length > 0],
+  [[], true]
+)
+const mixed70 = shared.normalizeCleanIds(
+  ['screenshots', ...Array.from({ length: 69 }, (_, i) => `bogus-${i}`)],
+  ['screenshots']
+)
+eq(
+  'S2: normalizeCleanIds 70 项（含合法 id）→ 不部分执行，ids 也必须是空',
+  [mixed70.ids, mixed70.rejected.length > 0],
+  [[], true]
+)
+const tooManyIds = await cleaner.cleanCache(Array(65).fill('screenshots'), { roots: CROOTS })
+check(
+  'S2: cleanCache 入参 65 项 → 整单拒绝（ok=false + rejected）',
+  tooManyIds.ok === false && /rejected/.test(String(tooManyIds.error)),
+  JSON.stringify(tooManyIds)
+)
+check(
+  'S2: 超长入参整单拒绝时截图一个都没被删（不部分执行）',
+  existsSync(join(cHome, '.mir', 'screenshots', 'shot1.png')) &&
+    existsSync(join(cHome, '.mir', 'screenshots', 'shot2.png'))
+)
+eq('S2: 超长入参拒绝时 freedBytes = 0', tooManyIds.freedBytes, 0)
+
+/* ── 7.5 Chromium 默认会话：只调 session API，绝不 rm ───────────────────── */
+console.log('\n[S2] chromium 类：只调 session API')
+CSTUB.sessionCalls = []
+CSTUB.rmCalls = []
+const rDefault = await cleaner.cleanCache(['httpCache', 'codeCache', 'gpuCache', 'serviceWorker'], { roots: CROOTS })
+eq(
+  'S2: 默认会话 4 项各调 1 次 session API',
+  CSTUB.sessionCalls.map((c) => c.op),
+  ['clearCache', 'clearCodeCaches', 'clearStorageData', 'clearStorageData']
+)
+check('S2: 默认会话的调用都落在 defaultSession', CSTUB.sessionCalls.every((c) => c.scope === 'default'))
+eq('S2: chromium 类一次 fs.rm 都没调', CSTUB.rmCalls, [])
+eq('S2: 释放量 = 清理前后体积差', rDefault.freedBytes, 6144 + 1024 + 512 + 700)
+check('S2: 缓存目录已被 session API 清空', !existsSync(join(cUd, 'Cache', 'data_0')))
+eq(
+  'S2: 默认会话没碰任何站点数据',
+  [
+    existsSync(join(cUd, 'IndexedDB', 'idb')),
+    existsSync(join(cUd, 'Local Storage', 'leveldb', 'x')),
+    existsSync(join(cUd, 'Cookies')),
+    existsSync(join(cUd, 'mir-state.json'))
+  ],
+  [true, true, true, true]
+)
+
+/* ── 7.6 storages 白名单：绝不传 cookies / localstorage / indexdb / filesystem ── */
+const allStorages = CSTUB.sessionCalls.flatMap((c) => c.storages || [])
+check(
+  'S2: storages 参数不含 cookies/localstorage/indexdb/filesystem',
+  !allStorages.some((s) => ['cookies', 'localstorage', 'indexdb', 'indexeddb', 'filesystem', 'websql'].includes(s)),
+  JSON.stringify(allStorages)
+)
+eq(
+  'S2: storages 白名单全集',
+  [...new Set(allStorages)].sort(),
+  ['cachestorage', 'serviceworkers', 'shadercache']
+)
+eq(
+  'S2: cleaner 暴露的 storages 白名单与实测一致',
+  Object.values(cleaner.__CLEAR_STORAGES_FOR_TEST).flat().sort(),
+  ['cachestorage', 'serviceworkers', 'shadercache']
+)
+
+/* ── 7.7 内嵌浏览器分区（persist:browser） ──────────────────────────────── */
+CSTUB.sessionCalls = []
+CSTUB.fromPartitionCalls = []
+const rPart = await cleaner.cleanCache(['webviewHttpCache', 'webviewServiceWorker', 'webviewGpuCache'], { roots: CROOTS })
+check(
+  'S2: 内嵌浏览器走 session.fromPartition(persist:browser)',
+  CSTUB.sessionCalls.every((c) => c.scope === 'browser') &&
+    CSTUB.fromPartitionCalls.includes('persist:browser'),
+  JSON.stringify(CSTUB.fromPartitionCalls)
+)
+eq('S2: 分区释放量 = 清理前后体积差', rPart.freedBytes, 16384 + 2048 + 1024)
+eq(
+  'S2: 分区站点数据完好',
+  [
+    existsSync(join(cPart, 'IndexedDB', 'idb')),
+    existsSync(join(cPart, 'Local Storage', 'ls')),
+    existsSync(join(cPart, 'Cookies'))
+  ],
+  [true, true, true]
+)
+eq('S2: 分区 chromium 类仍然没有 fs.rm', CSTUB.rmCalls, [])
+
+/* ── 7.8 fs 类占用保护 ──────────────────────────────────────────────────── */
+console.log('\n[S2] fs 类占用保护（mtime / 下载中 / 保留最新 / 保留回滚链）')
+const rFs = await cleaner.cleanCache(
+  ['mirStateTmp', 'updateCache', 'hotCoreVendorCache', 'installTmp', 'ingressCacheExpired'],
+  { roots: CROOTS }
+)
+eq(
+  'S2: mirStateTmp 跳过最近写入的那份',
+  [existsSync(join(cUd, 'mir-state.json.tmp-old')), existsSync(join(cUd, 'mir-state.json.tmp-new'))],
+  [false, true]
+)
+check('S2: mir-state.json 本体从未被碰', existsSync(join(cUd, 'mir-state.json')))
+eq(
+  'S2: update-cache 只删 zip / blockmap，updater.log 保留',
+  [
+    existsSync(join(cUd, 'update-cache', 'MIR-0.3.125.zip')),
+    existsSync(join(cUd, 'update-cache', 'MIR-0.3.125.zip.blockmap')),
+    existsSync(join(cUd, 'update-cache', 'updater.log'))
+  ],
+  [false, false, true]
+)
+eq(
+  'S2: 热更新 core/vendor 每组保留最新 1 个',
+  [
+    existsSync(join(cHot, 'core-cache', 'core-0.3.122.tar')),
+    existsSync(join(cHot, 'core-cache', 'core-0.3.124.tar')),
+    existsSync(join(cHot, 'vendor-cache', 'vendor-0.3.117.tar')),
+    existsSync(join(cHot, 'vendor-cache', 'vendor-0.3.121.tar'))
+  ],
+  [false, true, false, true]
+)
+eq(
+  'S2: installTmp 只删 1 小时前的（新目录与非 mir 前缀目录不动）',
+  [
+    existsSync(join(cTmp, 'mir-plugin-git-100')),
+    existsSync(join(cTmp, 'mir-market-git-101')),
+    existsSync(join(cTmp, 'mir-update-0.3.125')),
+    existsSync(join(cTmp, 'unrelated-tmp'))
+  ],
+  [false, true, false, true]
+)
+eq(
+  'S2: ingress 只删过期的 .json（新文件与 assistant-workspace 其它内容不动）',
+  [
+    existsSync(join(cHome, '.mir', 'assistant-workspace', '.ingress-cache', 'old.json')),
+    existsSync(join(cHome, '.mir', 'assistant-workspace', '.ingress-cache', 'new.json')),
+    existsSync(join(cHome, '.mir', 'assistant-workspace', 'keep-me.md'))
+  ],
+  [false, true, true]
+)
+eq('S2: 这一轮 freedBytes = 各项删除字节之和', rFs.freedBytes, 500 + 3400 + 3200 + 2600 + 700)
+check(
+  'S2: 被保护跳过时留下 reasonKey',
+  rFs.skipped.some((s) => s.id === 'mirStateTmp' && s.reasonKey === 'recent-write') &&
+    rFs.skipped.some((s) => s.id === 'installTmp' && s.reasonKey === 'not-expired')
+)
+
+/* ── 7.9 updater 正在下载 → 整项跳过 ────────────────────────────────────── */
+wb(join(cUd, 'update-cache', 'MIR-0.3.126.zip'), 1000)
+ageTo(join(cUd, 'update-cache', 'MIR-0.3.126.zip'), OLD)
+CSTUB.updaterBusy = true
+const rBusyDl = await cleaner.cleanCache(['updateCache'], { roots: CROOTS })
+CSTUB.updaterBusy = false
+check(
+  'S2: 更新下载中 → 整项 blocked（download-in-progress）',
+  rBusyDl.skipped.some((s) => s.id === 'updateCache' && s.reasonKey === 'download-in-progress'),
+  JSON.stringify(rBusyDl.skipped)
+)
+eq('S2: blocked 时 freedBytes = 0', rBusyDl.freedBytes, 0)
+check('S2: blocked 时正在下载的包没被删', existsSync(join(cUd, 'update-cache', 'MIR-0.3.126.zip')))
+const rBusyScan = await cleaner.scanCleanTargets({ roots: CROOTS })
+CSTUB.updaterBusy = true
+const rBlockedTarget = await cleaner.scanCleanTargets({ roots: CROOTS })
+CSTUB.updaterBusy = false
+check(
+  'S2: 下载中时 scanCleanTargets 把该项标 blocked',
+  rBlockedTarget.targets.find((t) => t.id === 'updateCache')?.blocked === true,
+  JSON.stringify(rBlockedTarget.targets.find((t) => t.id === 'updateCache'))
+)
+check('S2: 不忙时 scanCleanTargets 不标 blocked', rBusyScan.targets.every((t) => !t.blocked))
+
+/* ── 7.10 谨慎项：截图 / 插件历史版本 / 热更新历史 / 失效 worktree ──────── */
+console.log('\n[S2] 谨慎项：保留最新 1 份 / 回滚链 / 活跃 cwd')
+const rShot = await cleaner.cleanCache(['screenshots'], { roots: CROOTS })
+eq('S2: screenshots 释放 11000', rShot.freedBytes, 11000)
+eq(
+  'S2: screenshots 目录本身保留但已清空',
+  [existsSync(join(cHome, '.mir', 'screenshots')), readdirSync(join(cHome, '.mir', 'screenshots')).length],
+  [true, 0]
+)
+
+const rPlug = await cleaner.cleanCache(['pluginOldVersions'], { roots: CROOTS })
+check(
+  'S2: 插件当前在用版本（plugins/<id> 本体）一个字节都没动',
+  existsSync(join(cUd, 'plugins', 'mir-cloud-dev', 'plugin.json')) &&
+    existsSync(join(cUd, 'plugins', 'mir-mail', 'plugin.json'))
+)
+eq(
+  'S2: 每插件保留最新 1 份（旧的删、新的留）',
+  [
+    existsSync(join(cUd, 'plugins', '.versions', 'mir-cloud-dev', '0.1.0-1797000000000')),
+    existsSync(join(cUd, 'plugins', '.versions', 'mir-cloud-dev', '0.1.0-1797000001000')),
+    existsSync(join(cUd, 'plugins', '.versions', 'mir-mail', '0.1.0-1797000000000'))
+  ],
+  [false, true, true]
+)
+eq(
+  'S2: 已卸载插件的孤儿归档被清掉',
+  existsSync(join(cUd, 'plugins', '.versions', 'gone-plugin', '1.0.0-1797000000000')),
+  false
+)
+eq('S2: pluginOldVersions freedBytes = 旧归档 111 + 孤儿 444', rPlug.freedBytes, 111 + 444)
+
+const rHotOld = await cleaner.cleanCache(['hotOldVersions'], { roots: CROOTS })
+eq(
+  'S2: 热更新 active + previous 两版都在（回滚链不破）',
+  [existsSync(join(cHot, '0.3.124')), existsSync(join(cHot, '0.3.121'))],
+  [true, true]
+)
+check('S2: 更老的热更新版本被删', !existsSync(join(cHot, '0.3.120')))
+check(
+  'S2: active.json / boot-state.json 保留',
+  existsSync(join(cHot, 'active.json')) && existsSync(join(cHot, 'boot-state.json'))
+)
+check(
+  'S2: core-cache / vendor-cache 不被 hotOldVersions 碰',
+  existsSync(join(cHot, 'core-cache', 'core-0.3.124.tar')) &&
+    existsSync(join(cHot, 'vendor-cache', 'vendor-0.3.121.tar'))
+)
+eq('S2: hotOldVersions freedBytes = 1000', rHotOld.freedBytes, 1000)
+
+const rWt = await cleaner.cleanCache(['staleWorktrees'], { roots: CROOTS })
+eq('S2: 失效且无活跃 cwd 的 worktree 被删', existsSync(join(cWt, 'mir-wt-stale')), false)
+eq('S2: 活跃 ACP 会话 cwd 命中的 worktree 保留', existsSync(join(cWt, 'mir-wt-inuse')), true)
+eq('S2: 仍被 git 注册的 worktree 保留', existsSync(join(cWt, 'mir-wt-registered')), true)
+eq('S2: 非 mir-wt 前缀的目录不碰', existsSync(join(cWt, 'unrelated-dir')), true)
+check(
+  'S2: worktree 跳过原因带 worktree-in-use / worktree-registered',
+  ['worktree-in-use', 'worktree-registered'].every((r) => rWt.skipped.some((s) => s.reasonKey === r)),
+  JSON.stringify(rWt.skipped)
+)
+
+/* ── 7.11 freedBytes 统计自洽 + 清理后重扫归零 ─────────────────────────── */
+console.log('\n[S2] freedBytes 统计 / 清理后重扫 / 并发 busy')
+const rCombo = await cleaner.cleanCache(['dawnCache', 'webviewDawnCache', 'webviewSharedDictionary'], { roots: CROOTS })
+eq(
+  'S2: freedBytes = items[].freedBytes 之和',
+  rCombo.items.reduce((n, item) => n + item.freedBytes, 0),
+  rCombo.freedBytes
+)
+eq(
+  'S2: Dawn / 共享字典（fs 类）按删除字节统计',
+  rCombo.freedBytes,
+  400 + 410 + 420 + 512 + 600
+)
+eq(
+  'S2: 还没清过的项仍在（重扫拿的是实时数字，不是旧的估算值）',
+  (await cleaner.scanCleanTargets({ roots: CROOTS })).targets.filter((t) => t.estBytes > 0).map((t) => t.id).sort(),
+  ['sharedDictionary', 'updateCache', 'webviewCodeCache']
+)
+await cleaner.cleanCache(['sharedDictionary', 'webviewCodeCache', 'updateCache'], { roots: CROOTS })
+const afterAll = await cleaner.scanCleanTargets({ roots: CROOTS })
+eq(
+  'S2: 全部清完后重扫全为 0',
+  afterAll.targets.filter((t) => t.estBytes > 0).map((t) => t.id),
+  []
+)
+eq('S2: 全清完后汇总进入「无缓存可清理」空态', shared.summarizeCacheCleanTargets(afterAll.targets).empty, true)
+
+/* ── 7.12 并发 busy ─────────────────────────────────────────────────────── */
+wb(join(cHome, '.mir', 'screenshots', 'late1.png'), 100)
+wb(join(cHome, '.mir', 'screenshots', 'late2.png'), 100)
+CSTUB.rmDelayMs = 30
+const pFirst = cleaner.cleanCache(['screenshots'], { roots: CROOTS })
+const pSecond = await cleaner.cleanCache(['staleWorktrees'], { roots: CROOTS })
+CSTUB.rmDelayMs = 0
+check('S2: 并发第二次调用返回 busy', pSecond.busy === true && pSecond.ok === false, JSON.stringify(pSecond))
+eq('S2: busy 时不改任何文件（freedBytes 0）', pSecond.freedBytes, 0)
+const firstRes = await pFirst
+check('S2: 第一次清理正常完成', firstRes.ok === true && firstRes.freedBytes === 200)
+check('S2: busy 之后标志复位（下次还能清）', (await cleaner.cleanCache(['ingressCacheExpired'], { roots: CROOTS })).ok === true)
+
+/* ── 7.12b 「读盘失败」≠「不存在」：hot / plugin 两个版本策略必须 blocked 且不删任何东西 ── */
+console.log('\n[S2] 读盘失败 → blocked（不把 active/previous 版本或插件归档当孤儿删掉）')
+const activeJsonPath = join(cHot, 'active.json')
+const activeJsonBackup = readFileSync(activeJsonPath, 'utf8')
+// 可观测的「本来会被试删的对象」：一个更老的热更版本目录
+wb(join(cHot, '0.3.118', 'main', 'index.js'), 900)
+const hotDirsIntact = () =>
+  [existsSync(join(cHot, '0.3.124')), existsSync(join(cHot, '0.3.121')), existsSync(join(cHot, '0.3.118'))]
+
+// (1) active.json 的 lstat 失败（EMFILE）：以前当成「没有 active.json」→ keep 空 → 连 active 都删
+CSTUB.failOn = { [activeJsonPath]: 'EMFILE' }
+const rHotFailStat = await cleaner.cleanCache(['hotOldVersions'], { roots: CROOTS })
+check(
+  'S2: hot-versions 的 active.json 读盘失败 → 整项 blocked（hot-scan-failed）',
+  rHotFailStat.skipped.some((s) => s.id === 'hotOldVersions' && s.reasonKey === 'hot-scan-failed'),
+  JSON.stringify(rHotFailStat.skipped)
+)
+eq('S2: hot-versions 读盘失败时 active / previous / 更老版本一个都没删', hotDirsIntact(), [true, true, true])
+eq('S2: hot-versions blocked 时 freedBytes = 0', rHotFailStat.freedBytes, 0)
+check(
+  'S2: blocked 项在 items 里也带 skippedCount',
+  rHotFailStat.items.every((i) => i.skippedCount >= 1 && i.removedCount === 0),
+  JSON.stringify(rHotFailStat.items)
+)
+
+// (2) hot-updates 目录 readdir 失败
+CSTUB.failOn = { [cHot]: 'EMFILE' }
+const rHotFailDir = await cleaner.cleanCache(['hotOldVersions'], { roots: CROOTS })
+check(
+  'S2: hot-versions 的目录 readdir 失败 → 整项 blocked（hot-scan-failed）',
+  rHotFailDir.skipped.some((s) => s.id === 'hotOldVersions' && s.reasonKey === 'hot-scan-failed'),
+  JSON.stringify(rHotFailDir.skipped)
+)
+eq('S2: hot-versions 目录读失败时一个都没删', hotDirsIntact(), [true, true, true])
+eq('S2: hot-versions 目录读失败时 freedBytes = 0', rHotFailDir.freedBytes, 0)
+
+// (3) active.json 存在但 readFile 失败（EACCES）→ 沿用 hot-active-unreadable
+CSTUB.failOn = { [activeJsonPath]: { readFile: 'EACCES' } }
+const rHotReadFileFail = await cleaner.cleanCache(['hotOldVersions'], { roots: CROOTS })
+check(
+  'S2: active.json readFile 失败 → 整项 blocked（hot-active-unreadable）',
+  rHotReadFileFail.skipped.some((s) => s.id === 'hotOldVersions' && s.reasonKey === 'hot-active-unreadable'),
+  JSON.stringify(rHotReadFileFail.skipped)
+)
+eq('S2: readFile 失败时一个都没删', hotDirsIntact(), [true, true, true])
+
+// (4) 扫描侧也要标 blocked（UI 才显示「暂时不可清理」而不是「可清 N KB」）
+const failScan = await cleaner.scanCleanTargets({ roots: CROOTS })
+const failTarget = failScan.targets.find((t) => t.id === 'hotOldVersions')
+check(
+  'S2: 读盘失败时 scanCleanTargets 标 blocked + blockedReasonKey，且 estBytes = 0',
+  failTarget?.blocked === true &&
+    failTarget.blockedReasonKey === 'hot-active-unreadable' &&
+    failTarget.estBytes === 0,
+  JSON.stringify(failTarget)
+)
+
+// (5) 读盘恢复后照常清理（blocked 不粘住）
+CSTUB.failOn = {}
+const rHotRecovered = await cleaner.cleanCache(['hotOldVersions'], { roots: CROOTS })
+eq('S2: 读盘恢复后 0.3.118 正常被清掉', existsSync(join(cHot, '0.3.118')), false)
+eq(
+  'S2: 读盘恢复后 active / previous 仍完好',
+  [existsSync(join(cHot, '0.3.124')), existsSync(join(cHot, '0.3.121'))],
+  [true, true]
+)
+eq('S2: 读盘恢复后 freedBytes = 900', rHotRecovered.freedBytes, 900)
+
+// (6) 反向：「真的不存在」不能被当成读盘失败（否则 hotOldVersions 永远清不动）
+renameSync(activeJsonPath, `${activeJsonPath}.bak`)
+const absentScan = await cleaner.scanCleanTargets({ roots: CROOTS })
+renameSync(`${activeJsonPath}.bak`, activeJsonPath)
+const absentTarget = absentScan.targets.find((t) => t.id === 'hotOldVersions')
+check(
+  'S2: active.json 真的不存在 → 不 blocked（与读盘失败区分开）',
+  absentTarget !== undefined &&
+    absentTarget.blocked !== true &&
+    absentTarget.blockedReasonKey === undefined,
+  JSON.stringify(absentTarget)
+)
+eq(
+  'S2: active.json 不存在时版本目录都算可清（keep 空集，2 项 5000 字节）',
+  [absentTarget?.itemCount, absentTarget?.estBytes],
+  [2, 3000 + 2000]
+)
+check(
+  'S2: dry run 之后文件一个都没动',
+  existsSync(join(cHot, '0.3.124')) && existsSync(join(cHot, '0.3.121')) && existsSync(activeJsonPath)
+)
+
+/* ── 7.12c outRoot 解析不出目录名 → blocked（不得退化成「无保护」） ──────── */
+wb(join(cHot, '0.3.117', 'main', 'index.js'), 700)
+writeFileSync(
+  activeJsonPath,
+  JSON.stringify({
+    version: '0.3.124',
+    // 多了一层：父目录是 hot-updates/0.3.124，不是 hot-updates → 解析不出目录名
+    outRoot: join(cHot, '0.3.124', 'main'),
+    previousVersion: '0.3.121',
+    previousOutRoot: join(cHot, '0.3.121')
+  })
+)
+const rHotUnresolved = await cleaner.cleanCache(['hotOldVersions'], { roots: CROOTS })
+check(
+  'S2: outRoot 解析不出目录名 → 整项 blocked（hot-outroot-unresolved）',
+  rHotUnresolved.skipped.some(
+    (s) => s.id === 'hotOldVersions' && s.reasonKey === 'hot-outroot-unresolved'
+  ),
+  JSON.stringify(rHotUnresolved.skipped)
+)
+eq(
+  'S2: outRoot 解析不出目录名时所有版本目录（含 active）一个都没删',
+  [
+    existsSync(join(cHot, '0.3.124')),
+    existsSync(join(cHot, '0.3.121')),
+    existsSync(join(cHot, '0.3.117'))
+  ],
+  [true, true, true]
+)
+eq('S2: outRoot 解析不出目录名时 freedBytes = 0', rHotUnresolved.freedBytes, 0)
+
+// previousOutRoot 解析不出（写成了相对路径）→ 同样 blocked
+writeFileSync(
+  activeJsonPath,
+  JSON.stringify({
+    version: '0.3.124',
+    outRoot: join(cHot, '0.3.124'),
+    previousVersion: '0.3.121',
+    previousOutRoot: 'hot-updates/0.3.121'
+  })
+)
+const prevUnresolvedScan = await cleaner.scanCleanTargets({ roots: CROOTS })
+const prevUnresolvedTarget = prevUnresolvedScan.targets.find((t) => t.id === 'hotOldVersions')
+check(
+  'S2: previousOutRoot 解析不出目录名 → 同样 blocked',
+  prevUnresolvedTarget?.blocked === true &&
+    prevUnresolvedTarget.blockedReasonKey === 'hot-outroot-unresolved',
+  JSON.stringify(prevUnresolvedTarget)
+)
+
+// outRoot 整个缺失（active.json 里没这个字段）→ 也算解析不出，不得当成「无保护」
+writeFileSync(activeJsonPath, JSON.stringify({ version: '0.3.124' }))
+const missingOutRootScan = await cleaner.scanCleanTargets({ roots: CROOTS })
+const missingOutRootTarget = missingOutRootScan.targets.find((t) => t.id === 'hotOldVersions')
+check(
+  'S2: active.json 缺 outRoot 字段 → blocked（不退化成无保护）',
+  missingOutRootTarget?.blocked === true &&
+    missingOutRootTarget.blockedReasonKey === 'hot-outroot-unresolved',
+  JSON.stringify(missingOutRootTarget)
+)
+
+// 还原真实 active.json → 0.3.117 能被正常清掉（证明 blocked 解除、不影响正常路径）
+writeFileSync(activeJsonPath, activeJsonBackup)
+const rHotFinal = await cleaner.cleanCache(['hotOldVersions'], { roots: CROOTS })
+eq(
+  'S2: 还原 active.json 后 0.3.117 正常被清掉（回滚链仍在）',
+  [existsSync(join(cHot, '0.3.117')), existsSync(join(cHot, '0.3.124')), existsSync(join(cHot, '0.3.121'))],
+  [false, true, true]
+)
+eq('S2: 还原后 freedBytes = 700', rHotFinal.freedBytes, 700)
+
+/* ── 7.12d plugin-versions 的读盘失败同样 blocked（不能把在用插件的归档当孤儿） ── */
+const pluginVersionsRoot = join(cUd, 'plugins', '.versions')
+const mailOldArchive = join(pluginVersionsRoot, 'mir-mail', '0.1.0-1797000000000')
+const mailNewArchive = join(pluginVersionsRoot, 'mir-mail', '0.2.0-1797000002000')
+const cloudArchive = join(pluginVersionsRoot, 'mir-cloud-dev', '0.1.0-1797000001000')
+wb(join(mailNewArchive, 'plugin.json'), 222)
+const pluginArchivesIntact = () =>
+  [existsSync(mailOldArchive), existsSync(mailNewArchive), existsSync(cloudArchive)]
+
+// (1) plugins 目录 readdir 失败 → installed 空集 → 以前全部归档都会被当孤儿删掉
+CSTUB.failOn = { [join(cUd, 'plugins')]: 'EMFILE' }
+const rPlugFail = await cleaner.cleanCache(['pluginOldVersions'], { roots: CROOTS })
+check(
+  'S2: plugin-versions 的 plugins 目录读盘失败 → 整项 blocked（plugin-scan-failed）',
+  rPlugFail.skipped.some((s) => s.id === 'pluginOldVersions' && s.reasonKey === 'plugin-scan-failed'),
+  JSON.stringify(rPlugFail.skipped)
+)
+eq('S2: 插件读盘失败时历史归档一个都没删', pluginArchivesIntact(), [true, true, true])
+eq('S2: 插件读盘失败时 freedBytes = 0', rPlugFail.freedBytes, 0)
+
+// (2) .versions 目录 readdir 失败
+CSTUB.failOn = { [pluginVersionsRoot]: 'EMFILE' }
+const rPlugVersionsFail = await cleaner.cleanCache(['pluginOldVersions'], { roots: CROOTS })
+check(
+  'S2: plugin-versions 的 .versions 目录 readdir 失败 → 整项 blocked',
+  rPlugVersionsFail.skipped.some(
+    (s) => s.id === 'pluginOldVersions' && s.reasonKey === 'plugin-scan-failed'
+  ),
+  JSON.stringify(rPlugVersionsFail.skipped)
+)
+eq('S2: .versions 读失败时一个都没删', pluginArchivesIntact(), [true, true, true])
+
+// (3) 单条归档目录 stat 失败 → 也算读盘失败
+CSTUB.failOn = { [mailOldArchive]: 'EMFILE' }
+const rPlugStatFail = await cleaner.cleanCache(['pluginOldVersions'], { roots: CROOTS })
+check(
+  'S2: plugin-versions 单条归档 stat 失败 → 整项 blocked',
+  rPlugStatFail.skipped.some((s) => s.id === 'pluginOldVersions' && s.reasonKey === 'plugin-scan-failed'),
+  JSON.stringify(rPlugStatFail.skipped)
+)
+eq('S2: 单条 stat 失败时一个都没删', pluginArchivesIntact(), [true, true, true])
+
+// (4) 恢复后正常：每插件保留最新 1 份（旧归档删、新归档留）
+CSTUB.failOn = {}
+const rPlugRecovered = await cleaner.cleanCache(['pluginOldVersions'], { roots: CROOTS })
+eq(
+  'S2: 读盘恢复后 mir-mail 旧归档被清、新归档与在用插件的最新归档保留',
+  pluginArchivesIntact(),
+  [false, true, true]
+)
+eq('S2: 读盘恢复后 pluginOldVersions freedBytes = 333', rPlugRecovered.freedBytes, 333)
+
+/* ── 7.13 路径栅：可清理路径 + 全程 rm 路径逐一过保护检查 ───────────────── */
+console.log('\n[S2] 路径栅（G4 的运行时版本）')
+const cleanPathList = cleaner.listCleanTargetPaths(CROOTS)
+check(
+  'S2: 整体可清理路径全部落在 roots 之内',
+  cleanPathList.every((p) => shared.isPathWithinRoots(p.path, CROOTS)),
+  JSON.stringify(cleanPathList.filter((p) => !shared.isPathWithinRoots(p.path, CROOTS)))
+)
+eq(
+  'S2: 整体可清理路径无一落在硬禁名单内',
+  cleanPathList.filter((p) => shared.isProtectedCleanPath(p.path, CROOTS)).map((p) => p.path),
+  []
+)
+check(
+  'S2: 没有任何可清理路径就是 root 本身（例如 /tmp 这种聚合根）',
+  !cleanPathList.some((p) => [CROOTS.userData, CROOTS.home, CROOTS.worktreeParent, CROOTS.temp].includes(p.path)),
+  JSON.stringify(cleanPathList.filter((p) => [CROOTS.userData, CROOTS.home, CROOTS.worktreeParent, CROOTS.temp].includes(p.path)))
+)
+eq('S2: 整体可清理路径无重复', new Set(cleanPathList.map((p) => p.path)).size, cleanPathList.length)
+
+const rmPaths = [...new Set(CSTUB.rmCalls)]
+check('S2: 整个 S2 过程确实删过东西（断言不是空跑）', rmPaths.length > 0, `rm 次数 ${rmPaths.length}`)
+eq(
+  'S2: 全程被 rm 的路径无一落在硬禁名单内',
+  rmPaths.filter((p) => shared.isProtectedCleanPath(p, CROOTS)),
+  []
+)
+check(
+  'S2: 全程被 rm 的路径都在 roots 之内',
+  rmPaths.every((p) => shared.isPathWithinRoots(p, CROOTS)),
+  JSON.stringify(rmPaths.filter((p) => !shared.isPathWithinRoots(p, CROOTS)))
+)
+check(
+  'S2: 全程没有 rm 过 root 本身',
+  !rmPaths.some((p) => [CROOTS.userData, CROOTS.home, CROOTS.worktreeParent, CROOTS.temp].includes(p)),
+  JSON.stringify(rmPaths)
+)
+const chromiumCacheDirs = ['Cache', 'Code Cache', 'Service Worker', 'GPUCache'].flatMap((n) => [
+  join(cUd, n),
+  join(cPart, n)
+])
+eq(
+  'S2: chromium 类缓存目录一条都没被 rm（只走 session API）',
+  rmPaths.filter((p) => chromiumCacheDirs.some((d) => p === d || p.startsWith(`${d}/`))),
+  []
+)
+// 源码级：清理后必须失效体积缓存，页面重扫才拿得到新数字
+const cleanerSrc = stripComments(readFileSync(join(root, 'src/main/resources/cleaner.ts'), 'utf8'))
+check(
+  'S2: cleanCache 的 finally 里调了 invalidateStorageCache()/invalidateCleanTargetCache()',
+  /finally\s*\{[\s\S]{0,400}invalidateStorageCache\(\)[\s\S]{0,200}invalidateCleanTargetCache\(\)/.test(
+    cleanerSrc
+  )
+)
+// 源码级：chromium 分支不得出现 rm
+const chromiumBody = cleanerSrc.slice(
+  cleanerSrc.indexOf('async function executeChromium'),
+  cleanerSrc.indexOf('async function executeFs')
+)
+check(
+  'S2: executeChromium 函数体内没有任何 fs.promises.rm 调用',
+  chromiumBody.length > 0 && !/fs\.promises\.rm/.test(chromiumBody) && !/\.rm\(/.test(chromiumBody),
+  `${chromiumBody.length} chars`
+)
+
 
 /* -------------------------------------------------------------------------- */
 
