@@ -1413,6 +1413,7 @@
     "taskShowSubtasksTitle": "当前仅展示顶层需求，点击显示全部子步骤",
     "taskTopLevelOnlyTitle": "当前显示全部任务，点击仅看顶层需求",
     "taskChildProgress": "{done}/{total} 步骤",
+    "taskChecklistProgress": "{done}/{total} 步骤",
     "taskChildRunningBranches": "{count} 分支运行中",
     "taskChildBlockedCount": "{count} 阻塞",
     "taskTreePipelineTitle": "阶段流水线与分支会话",

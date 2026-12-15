@@ -615,7 +615,7 @@
                           />
                           <span class="session-title" :title="task.goal">{{ task.goal }}</span>
                           <span v-if="task.stage && task.kind !== 'requirement'" class="task-stage-tag">{{ taskStageLabel(task.stage) }}</span>
-                          <span v-if="task.checklistProgress" class="task-progress-tag">{{ task.checklistProgress }}</span>
+                          <span v-if="task.checklistProgress" class="task-progress-tag">{{ taskChecklistProgressText(task) }}</span>
                         </div>
                         <div v-if="taskRollupSummary(task)" class="task-rollup-row">
                           <span
@@ -678,7 +678,7 @@
                       />
                       <span class="session-title" :title="task.goal">{{ task.goal }}</span>
                       <span v-if="task.stage && task.kind !== 'requirement'" class="task-stage-tag">{{ taskStageLabel(task.stage) }}</span>
-                      <span v-if="task.checklistProgress" class="task-progress-tag">{{ task.checklistProgress }}</span>
+                      <span v-if="task.checklistProgress" class="task-progress-tag">{{ taskChecklistProgressText(task) }}</span>
                     </div>
                     <div v-if="taskRollupSummary(task)" class="task-rollup-row">
                       <span
@@ -1861,6 +1861,20 @@ function taskStageLabel(stage: AssistantTaskStage | undefined): string {
     release: '合流'
   }
   return stage ? map[stage] ?? stage : ''
+}
+
+/**
+ * 行内 checklist 进度 chip 的文案。
+ *
+ * main 侧 `checklistProgressText` 只产出裸 `N/M`；而滚动汇总 pill（`taskChildProgress`）
+ * 一直写的是 `N/M 步骤` —— 两处并排出现时量纲不一致，这里统一成带「步骤」后缀的写法
+ * （经 i18n，zh/en 齐平）。裸串解析不成 `N/M` 时原样回退，不丢信息。
+ */
+function taskChecklistProgressText(task: AssistantTaskView): string {
+  const raw = task.checklistProgress ?? ''
+  const m = /^(\d+)\/(\d+)$/.exec(raw)
+  if (!m) return raw
+  return t('remote.taskChecklistProgress', { done: m[1], total: m[2] })
 }
 
 async function onTaskAction(
@@ -3075,24 +3089,21 @@ onUnmounted(() => {
 }
 
 /* -------------------------------------------------------------------------- */
-/* 任务行带「阶段 / 进度」标签时的降级（全宽度生效）                             */
+/* 任务行徽章的宽度修正（全宽度生效，只管宽度、不再隐藏状态文字）                */
 /*                                                                             */
-/* 任务行进阶：目标 + 阶段标签 + 进度 + 队列文案，标题本就没有余量。实测         */
-/* 480px 侧栏下「核查状态徽章在极窄侧栏下的紧凑度并补充单元测试覆盖矩阵」这种     */
-/* 324px 长标题，徽章只要带文字（含 88px 截断）就会把它顶成两行；268px 下         */
-/* 「已完成任务（实心圆 + 对勾）」只剩 16.65px 余量。因此这类行里状态**只保留     */
-/* 形状图标**（文字交给原生 title 与任务详情页），三档都不隐图标（bar 档同样）。  */
+/* 历史：这里曾有一条 `@container (max-width: 460px) .session-item-top:         */
+/* :has(.task-stage-tag) :deep(.sb-txt) { display: none }`，把带「阶段」标签的   */
+/* 任务行状态文字抹掉。但 `normalizeStage` 缺省返回 implement，所以**所有 step    */
+/* 任务行**都命中（含单步、无进度 chip 的行），只有需求单（无 stage 标签）留字 —— */
+/* 而需求单恰恰是最挤的一类（多一行 `.task-rollup-row`），判据选错了对象。现已     */
+/* 删除：状态文字在任务行默认显示，唯一的隐藏入口回归 StatusBadge.vue 自己的     */
+/* `@container (max-width: 200px) .sb-txt { display: none }`（极窄档，与会话/定时  */
+/* 行共用同一条断点）。宽度矩阵（侧栏 200/267/268/269/479/480 × 三档样式 × 两类   */
+/* 行）的逐格实测与取舍见下的 min-width 说明与提交说明。                     */
 /*                                                                             */
 /* 放在样式末尾：容器查询/`:has()` 都不提升特异性，靠后才会覆盖前面的基础规则。   */
-/* 这条规则是带阶段标签任务行的**唯一**降解入口（`normalizeStage` 缺省 implement，  */
-/* 任务行必带 stage 标签）；StatusBadge 里 ≤200 的文字/图标规则只对会话/定时类       */
-/* 单标签行生效，≤460 与 ≤200 是超集关系、不重叠，两条规则不会互相干扰。           */
 /* -------------------------------------------------------------------------- */
 @container (max-width: 460px) {
-  .session-item-top:has(.task-stage-tag) :deep(.sb-txt) {
-    display: none;
-  }
-
   /*
    * 必须写 `:deep(.sb)`：`.sb` 是子组件 StatusBadge 的根元素，带的是**徽章自己的**
    * scope id。裸写 `.sb` 会被编译成 `.sb[data-v-…]`（RemotePanel 的 scope id），
@@ -3104,6 +3115,10 @@ onUnmounted(() => {
    * 该省掉的 4px 省掉；dotText / bar 档 min-content 仍 = 圆点 + 图标（27 / 23px），
    * 极端挤压时也不会把图标裁掉 —— 换成 `0` 会让这两档被 flex 压到 14 / 11px
    * （headless 实测）把图标整个裁没，那是新的回归。
+   *
+   * 恢复显示状态文字后这条下限更重要：`.sb-txt` 自己 `min-width: 0`，所以
+   * min-content 不会把文字宽度算进去 —— 极端挤压时文字被省略（省略号），
+   * 圆点与形状图标这一层语义永远留住。
    */
   .session-item-top:has(.task-stage-tag) :deep(.sb) {
     min-width: min-content;
