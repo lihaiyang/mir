@@ -3,6 +3,16 @@
  *
  * 存储在 electron-store 的 `acp-history` 键下，每个 Agent 最多保留 MAX_PER_AGENT 条。
  * 历史是本地权威：Agent 不支持 session/list 时也能恢复列表；支持时用 reconcile 补齐。
+ *
+ * 注意：`firstPrompt` 只保存**摘要**（≤ FIRST_PROMPT_MAX_CHARS 个 code point + 尾部省略号）。
+ * 历史条目只用于会话列表展示与关键词命中，完整首条 prompt（以及整段对话正文）
+ * 本来就落在 `<userData>/acp-chats/<sessionId>.json` 里，需要全文时从那里取
+ * （`queryHistory` 的 content 命中、聊天记录面板展示都走 acp-chats）。
+ *
+ * 已知取舍：`queryHistory` 的 `matchedIn: 'firstPrompt'` 只能命中摘要（前 200 字符）；
+ * 若某条历史的 `acp-chats` 会话文件已缺失（被手动删除 / 从未写过快照），则这个会话
+ * **200 字之后的 keyword 不会再命中**（content 路径无文件可扫）。
+ * 另外：实时会话的内存态（`session.detail.firstPrompt`）仍是完整原文，不受此限制。
  */
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -11,6 +21,24 @@ import type { AcpHistoryEntry, AcpRemoteSession, AcpSessionOrigin, AcpSessionRol
 
 const STORE_KEY = 'acp-history'
 const MAX_PER_AGENT = 100
+/** 历史条目里 firstPrompt 摘要的最大长度（按 code point 计，含尾部省略号占 1） */
+export const FIRST_PROMPT_MAX_CHARS = 200
+
+/**
+ * 把首条 prompt 压成摘要：超过上限就截断并补尾部省略号。
+ * 幂等：对已截断的字符串再次调用结果不变（用于存量历史的自然收敛）。
+ *
+ * 按 **code point** 截断（`Array.from`），避免把 emoji / 代理对劈成孤立高代理项
+ * （孤立代理会使 electron-store 写入utf-8 时变成 U+FFFD，展示成乱码）。
+ */
+export function summarizeFirstPrompt(prompt: string): string {
+  if (typeof prompt !== 'string' || !prompt) return ''
+  // 快路：UTF-16 长度已不超上限时，code point 数必然也不超
+  if (prompt.length <= FIRST_PROMPT_MAX_CHARS) return prompt
+  const chars = Array.from(prompt)
+  if (chars.length <= FIRST_PROMPT_MAX_CHARS) return prompt
+  return `${chars.slice(0, FIRST_PROMPT_MAX_CHARS).join('')}…`
+}
 
 let cache: AcpHistoryEntry[] | null = null
 
@@ -66,7 +94,10 @@ function normalizeEntry(raw: unknown): AcpHistoryEntry | null {
     if (typeof raw.title === 'string' && raw.title) entry.title = raw.title
     if (raw.titleCustomized === true) entry.titleCustomized = true
   }
-  if (typeof raw.firstPrompt === 'string' && raw.firstPrompt) entry.firstPrompt = raw.firstPrompt
+  // 存量历史可能存着完整长 prompt：读取时就收敛为摘要，下次 save 自然写回缩短后的版本
+  if (typeof raw.firstPrompt === 'string' && raw.firstPrompt) {
+    entry.firstPrompt = summarizeFirstPrompt(raw.firstPrompt)
+  }
   if (raw.archived === true) entry.archived = true
   return entry
 }
@@ -81,8 +112,12 @@ function load(): AcpHistoryEntry[] {
 }
 
 function save(entries: AcpHistoryEntry[]): void {
-  cache = entries
-  getStore().set(STORE_KEY, entries)
+  // 唯一写入口兜底：确保任何路径写进去的 firstPrompt 都是摘要（幂等，不产生额外拷贝）
+  const normalized = entries.map((entry) =>
+    entry.firstPrompt ? { ...entry, firstPrompt: summarizeFirstPrompt(entry.firstPrompt) } : entry
+  )
+  cache = normalized
+  getStore().set(STORE_KEY, normalized)
 }
 
 /** 全部历史，按最近活跃降序 */
@@ -128,6 +163,7 @@ export function upsertHistory(entry: AcpHistoryEntry): AcpHistoryEntry {
   if (!next.origin && previous?.origin) {
     next.origin = previous.origin
   }
+  if (next.firstPrompt) next.firstPrompt = summarizeFirstPrompt(next.firstPrompt)
   if (next.role === 'assistant-main') {
     delete next.title
     delete next.titleCustomized
@@ -159,6 +195,7 @@ export function patchHistory(
     sessionId: current.sessionId
   }
   if (!next.cwd) next.cwd = current.cwd
+  if (next.firstPrompt) next.firstPrompt = summarizeFirstPrompt(next.firstPrompt)
   if (next.role === 'assistant-main') {
     delete next.title
     delete next.titleCustomized

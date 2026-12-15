@@ -805,7 +805,7 @@ export function getStore() {
         const chatStore = await import(pathToFileURL(chatOut).href)
         ok(
           'hasNonEmptyChatSnapshot returns false when snapshot missing',
-          chatStore.hasNonEmptyChatSnapshot('missing-session') === false
+          (await chatStore.hasNonEmptyChatSnapshot('missing-session')) === false
         )
         chatStore.saveChatItems({
           sessionId: 'empty-session',
@@ -815,7 +815,7 @@ export function getStore() {
         })
         ok(
           'hasNonEmptyChatSnapshot returns false for empty items array',
-          chatStore.hasNonEmptyChatSnapshot('empty-session') === false
+          (await chatStore.hasNonEmptyChatSnapshot('empty-session')) === false
         )
         chatStore.saveChatItems({
           sessionId: 'nonempty-session',
@@ -825,7 +825,7 @@ export function getStore() {
         })
         ok(
           'hasNonEmptyChatSnapshot returns true for non-empty snapshot',
-          chatStore.hasNonEmptyChatSnapshot('nonempty-session') === true
+          (await chatStore.hasNonEmptyChatSnapshot('nonempty-session')) === true
         )
       } finally {
         rmSync(workDir, { recursive: true, force: true })
