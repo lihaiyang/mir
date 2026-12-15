@@ -1855,6 +1855,17 @@
         "hide": "隐藏密钥",
         "copied": "已复制"
       },
+      "bypass": {
+        "listLabel": "绕过代理规则列表",
+        "rowLabel": "第 {index} 条绕过规则",
+        "addRow": "添加一条规则",
+        "removeRow": "删除这条规则",
+        "emptyHint": "当前没有任何绕过规则：空 = 不绕过任何地址，所有请求都会走代理。",
+        "invalidHint": "{count} 条格式可疑，仍会照原样保存。",
+        "duplicateHint": "已忽略 {count} 个重复项。",
+        "restoreDefault": "恢复默认",
+        "restoreDefaultTitle": "恢复为默认值：{value}"
+      },
       "shortcuts": {
         "subtitle": "点击键位后直接按下组合键完成录制，冲突会自动提示。",
         "globalSection": "全局快捷键",
@@ -2024,8 +2035,8 @@
         "proxyHostDesc": "输入主机与端口（如 127.0.0.1:7899），或直接粘贴完整代理 URL 自动识别协议。",
         "proxyHostPlaceholder": "127.0.0.1:7899 或 socks5://127.0.0.1:7899",
         "proxyBypass": "绕过地址",
-        "proxyBypassDesc": "不走代理的域名或网段，多个值用英文逗号分隔。",
-        "proxyBypassPlaceholder": "localhost,127.0.0.1,<local>",
+        "proxyBypassDesc": "不走代理的域名或网段，每行一条（粘贴逗号/分号分隔的多行文本也会自动拆开）。",
+        "proxyBypassPlaceholder": "example.com 或 10.0.0.0/8",
         "proxyTestLabel": "连通性测试",
         "proxyTestDesc": "使用隔离探针验证当前代理配置是否可正常访问外网。",
         "proxyTestBtn": "测试连通性",

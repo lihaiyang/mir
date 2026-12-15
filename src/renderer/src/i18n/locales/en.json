@@ -1855,6 +1855,17 @@
         "hide": "Hide secret",
         "copied": "Copied"
       },
+      "bypass": {
+        "listLabel": "Proxy bypass rules",
+        "rowLabel": "Bypass rule {index}",
+        "addRow": "Add a rule",
+        "removeRow": "Remove this rule",
+        "emptyHint": "No bypass rules: empty means nothing bypasses the proxy, every request goes through it.",
+        "invalidHint": "{count} rule looks malformed — it will still be saved as-is.",
+        "duplicateHint": "Ignored {count} duplicate rule(s).",
+        "restoreDefault": "Restore default",
+        "restoreDefaultTitle": "Restore default: {value}"
+      },
       "shortcuts": {
         "subtitle": "Click a key slot, then press the combination. Conflicts are detected automatically.",
         "globalSection": "Global shortcuts",
@@ -2024,8 +2035,8 @@
         "proxyHostDesc": "Enter host:port (e.g. 127.0.0.1:7899) or paste a full proxy URL to auto-detect protocol.",
         "proxyHostPlaceholder": "127.0.0.1:7899 or socks5://127.0.0.1:7899",
         "proxyBypass": "Bypass list",
-        "proxyBypassDesc": "Comma-separated hosts or CIDR ranges that bypass the proxy.",
-        "proxyBypassPlaceholder": "localhost,127.0.0.1,<local>",
+        "proxyBypassDesc": "Hosts or ranges that skip the proxy — one per line (pasting comma/semicolon separated text splits automatically).",
+        "proxyBypassPlaceholder": "example.com or 10.0.0.0/8",
         "proxyTestLabel": "Connectivity test",
         "proxyTestDesc": "Verify external network reachability using an isolated probe session.",
         "proxyTestBtn": "Test connection",

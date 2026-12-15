@@ -117,15 +117,15 @@
         <SettingRow
           :label="t('settingsV2.system.proxyBypass')"
           :description="t('settingsV2.system.proxyBypassDesc')"
-          :max-control-width="340"
+          :max-control-width="560"
+          vertical
         >
-          <input
-            v-model="proxyDraft.bypass"
-            type="text"
-            class="sy-input"
+          <SettingBypassList
+            :model-value="proxyDraft.bypass"
             :placeholder="t('settingsV2.system.proxyBypassPlaceholder')"
-            @blur="commitProxyDraft"
-            @keydown.enter="commitProxyDraft"
+            :default-value="DEFAULT_PROXY_BYPASS"
+            @update:model-value="onProxyBypassChange"
+            @commit="flushProxyBypass"
           />
         </SettingRow>
       </template>
@@ -237,6 +237,7 @@ import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   DEFAULT_NETWORK_PROXY_CONFIG,
+  DEFAULT_PROXY_BYPASS,
   normalizeProxyConfig,
   parseProxyInput,
   type NetworkProxyConfig,
@@ -248,6 +249,7 @@ import SettingPage from '../ui/SettingPage.vue'
 import SettingSection from '../ui/SettingSection.vue'
 import SettingRow from '../ui/SettingRow.vue'
 import SettingSegmented, { type SegmentedOption } from '../ui/SettingSegmented.vue'
+import SettingBypassList from '../ui/SettingBypassList.vue'
 import SettingSwitch from '../ui/SettingSwitch.vue'
 import SettingStatusPill, { type StatusPillKind } from '../ui/SettingStatusPill.vue'
 import SettingDirtyBar from '../ui/SettingDirtyBar.vue'
@@ -589,6 +591,52 @@ function onProxyHostInput() {
   }
 }
 
+/*
+ * 绕过地址是「按行编辑」的列表：组件内部持草稿，只在结构变更 / 失焦 /
+ * Escape / 离开页面时把 canonical 字符串抛上来。父侧再抖 400ms 再写库，
+ * 避免击键级 settingsStore.update → 主进程 applyGlobalProxy 的写放大。
+ */
+const PROXY_BYPASS_DEBOUNCE_MS = 400
+let proxyBypassTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearProxyBypassTimer() {
+  if (proxyBypassTimer) {
+    clearTimeout(proxyBypassTimer)
+    proxyBypassTimer = null
+  }
+}
+
+function onProxyBypassChange(value: string) {
+  proxyDraft.bypass = value
+  clearProxyTestStatus()
+  clearProxyBypassTimer()
+  proxyBypassTimer = setTimeout(() => {
+    proxyBypassTimer = null
+    flushProxyBypass()
+  }, PROXY_BYPASS_DEBOUNCE_MS)
+}
+
+/** 落库：无变化不写；写了就顺手清掉旧的连通性测试结果。 */
+function flushProxyBypass() {
+  clearProxyBypassTimer()
+  const next = normalizeProxyConfig(proxyDraft)
+  const current = normalizeProxyConfig(settings.value.networkProxy)
+  proxyDraft.mode = next.mode
+  proxyDraft.protocol = next.protocol
+  proxyDraft.host = next.host
+  proxyDraft.bypass = next.bypass
+  if (
+    next.mode === current.mode &&
+    next.protocol === current.protocol &&
+    next.host === current.host &&
+    next.bypass === current.bypass
+  ) {
+    return
+  }
+  clearProxyTestStatus()
+  void settingsStore.update({ networkProxy: next })
+}
+
 function resetProxy() {
   clearProxyTestStatus()
   const next = { ...DEFAULT_NETWORK_PROXY_CONFIG }
@@ -819,6 +867,7 @@ onMounted(() => {
 onUnmounted(() => {
   offUpdaterEvent?.()
   offUpdaterEvent = null
+  flushProxyBypass()
 })
 </script>
 

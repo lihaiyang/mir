@@ -1456,7 +1456,9 @@ export const SETTINGS_REGISTRY: SettingRegistryItem[] = [
     control: 'link',
     keywords: [
       'proxy', 'network', 'http', 'https', 'socks', 'socks5', 'socks4', 'bypass',
-      'daili', 'wangluo', 'dl', '代理', '网络代理', '翻墙', '梯子', '直连'
+      'noproxy', 'bypasslist', 'cidr',
+      'daili', 'wangluo', 'dl', '代理', '网络代理', '翻墙', '梯子', '直连',
+      '绕过', '每行', '不使用代理'
     ]
   },
   {

@@ -6,7 +6,9 @@
  *   1. normalizeProxyConfig：默认值、兼容 url 字段、粘贴完整 URL 自动识别协议（http/https/socks5/socks4/socks/socks5h/socks4a）；
  *   2. buildProxyUrl & parseProxyEndpoint：标准输出、IPv6 与端口校验；
  *   3. toElectronProxyConfig：direct / system / custom（含 bypass 规范化）；
- *   4. buildProxyEnv：direct 清环境变量、system 保持宿主机不变、custom 写入 HTTP/HTTPS/ALL/NO_PROXY（过滤 <local>）。
+ *   4. buildProxyEnv：direct 清环境变量、system 保持宿主机不变、custom 写入 HTTP/HTTPS/ALL/NO_PROXY（大小写不敏感地过滤 <local>）；
+ *   5. parseBypassList / formatBypassList / normalizeBypassString：按行编辑器的多分隔符拆分、
+ *      保序去重、空串语义与默认值往返；isValidBypassEntry 宽松白名单校验。
  */
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -48,9 +50,14 @@ try {
 
   const {
     DEFAULT_NETWORK_PROXY_CONFIG,
+    DEFAULT_PROXY_BYPASS,
     normalizeProxyConfig,
     parseProxyInput,
     parseProxyEndpoint,
+    parseBypassList,
+    formatBypassList,
+    normalizeBypassString,
+    isValidBypassEntry,
     buildProxyUrl,
     toElectronProxyConfig,
     buildProxyEnv
@@ -232,6 +239,119 @@ try {
         customSocksEnv.HTTPS_PROXY === 'socks5://127.0.0.1:7899' &&
         customSocksEnv.NO_PROXY === undefined,
       JSON.stringify(customSocksEnv)
+    )
+
+    // `<local>` 的剔除必须大小写不敏感：`<LOCAL>` 不能被当普通域名写进 NO_PROXY
+    const customUpperLocalEnv = buildProxyEnv(
+      { mode: 'custom', protocol: 'http', host: '127.0.0.1:7899', bypass: '<LOCAL>' },
+      { PATH: '/usr/bin' }
+    )
+    const customUpperLocalMixedEnv = buildProxyEnv(
+      { mode: 'custom', protocol: 'http', host: '127.0.0.1:7899', bypass: '<LOCAL>,localhost' },
+      { PATH: '/usr/bin' }
+    )
+    check(
+      '4e 大写 <LOCAL> 同样被剔除（仅含 <LOCAL> 时不写 NO_PROXY，混写时只保留其它条目）',
+      customUpperLocalEnv.NO_PROXY === undefined &&
+        customUpperLocalEnv.no_proxy === undefined &&
+        customUpperLocalMixedEnv.NO_PROXY === 'localhost' &&
+        customUpperLocalMixedEnv.no_proxy === 'localhost',
+      JSON.stringify({ customUpperLocalEnv, customUpperLocalMixedEnv })
+    )
+  }
+
+  // --- 5. 绕过地址规则列表（按行编辑器底层）---
+  {
+    const newline = parseBypassList('localhost\n127.0.0.1\n<local>')
+    check(
+      '5a parseBypassList 支持换行分隔（每行一条）',
+      JSON.stringify(newline) === JSON.stringify(['localhost', '127.0.0.1', '<local>']),
+      JSON.stringify(newline)
+    )
+
+    const semicolon = parseBypassList('localhost; 127.0.0.1, <local>')
+    check(
+      '5b parseBypassList 支持分号 + 逗号混用并去首尾空白',
+      JSON.stringify(semicolon) === JSON.stringify(['localhost', '127.0.0.1', '<local>']),
+      JSON.stringify(semicolon)
+    )
+
+    const repeated = parseBypassList('localhost,127.0.0.1,localhost , 127.0.0.1')
+    check(
+      '5c parseBypassList 保序去重',
+      JSON.stringify(repeated) === JSON.stringify(['localhost', '127.0.0.1']),
+      JSON.stringify(repeated)
+    )
+
+    const casing = parseBypassList('LocalHost, localhost, EXAMPLE.com')
+    check(
+      '5d parseBypassList 大小写不敏感去重且保留首次出现的写法',
+      JSON.stringify(casing) === JSON.stringify(['LocalHost', 'EXAMPLE.com']),
+      JSON.stringify(casing)
+    )
+
+    const trailing = parseBypassList('localhost,,127.0.0.1,\n;')
+    check(
+      '5e parseBypassList 忽略尾随/连续分隔符产生的空项',
+      JSON.stringify(trailing) === JSON.stringify(['localhost', '127.0.0.1']),
+      JSON.stringify(trailing)
+    )
+
+    check('5f parseBypassList("") 为空列表', parseBypassList('').length === 0)
+    check('5g formatBypassList 输出英文逗号分隔', formatBypassList(['a', 'b']) === 'a,b')
+    check(
+      '5h formatBypassList 顺带去重去空',
+      formatBypassList(['a', ' a ', '', 'b']) === 'a,b',
+      formatBypassList(['a', ' a ', '', 'b'])
+    )
+
+    check('5i normalizeBypassString("") 仍为空串（不绕过任何地址）', normalizeBypassString('') === '')
+    check(
+      '5j normalizeBypassString 把分号/换行写法规范化为英文逗号',
+      normalizeBypassString('localhost; 127.0.0.1,\n<local>') === 'localhost,127.0.0.1,<local>',
+      normalizeBypassString('localhost; 127.0.0.1,\n<local>')
+    )
+    check(
+      '5k normalizeBypassString(DEFAULT_PROXY_BYPASS) 是不动点',
+      normalizeBypassString(DEFAULT_PROXY_BYPASS) === DEFAULT_PROXY_BYPASS,
+      normalizeBypassString(DEFAULT_PROXY_BYPASS)
+    )
+    check(
+      '5l <local> 不被拆分/丢失',
+      parseBypassList(DEFAULT_PROXY_BYPASS).includes('<local>') &&
+        formatBypassList(parseBypassList(DEFAULT_PROXY_BYPASS)) === DEFAULT_PROXY_BYPASS,
+      JSON.stringify(parseBypassList(DEFAULT_PROXY_BYPASS))
+    )
+
+    const emptyBypass = normalizeProxyConfig({ mode: 'custom', host: '127.0.0.1:7899', bypass: '' })
+    check(
+      '5m normalizeProxyConfig 保持空 bypass 为空串（不被默认值覆盖）',
+      emptyBypass.bypass === '',
+      JSON.stringify(emptyBypass)
+    )
+
+    const multilineBypass = normalizeProxyConfig({
+      mode: 'custom',
+      host: '127.0.0.1:7899',
+      bypass: 'localhost\n127.0.0.1\n<local>'
+    })
+    check(
+      '5n normalizeProxyConfig 把多行 bypass 规范化为 canonical 逗号串',
+      multilineBypass.bypass === 'localhost,127.0.0.1,<local>',
+      JSON.stringify(multilineBypass)
+    )
+
+    const allowed = ['<local>', 'localhost', '.example.com', '*.example.com', '10.0.0.0/8', '1.2.3.4', '1.2.3.4:8080', '[::1]:8080', '::1', 'fe80::/10']
+    const rejected = ['bad host', 'http://example.com', 'example.com/path', '.', '*', 'a b']
+    check(
+      '5o isValidBypassEntry 放行 <local>/域名/通配/IP/CIDR/端口',
+      allowed.every((v) => isValidBypassEntry(v) === true),
+      JSON.stringify(allowed.filter((v) => !isValidBypassEntry(v)))
+    )
+    check(
+      '5p isValidBypassEntry 拒绝空格 / :// / 非 CIDR 的斜杠 / 纯点',
+      rejected.every((v) => isValidBypassEntry(v) === false),
+      JSON.stringify(rejected.filter((v) => isValidBypassEntry(v)))
     )
   }
 } finally {
