@@ -783,6 +783,10 @@ export function getStore() {
           chatStoreRaw
             .replace("from 'electron'", `from ${JSON.stringify(mockElectronPath)}`)
             .replace("from '../../shared/acp'", `from ${JSON.stringify(join(repoRoot, 'src/shared/acp'))}`)
+            .replace(
+              "from '../../shared/chatCompleteness'",
+              `from ${JSON.stringify(join(repoRoot, 'src/shared/chatCompleteness'))}`
+            )
         )
         execFileSync(
           esbuild,

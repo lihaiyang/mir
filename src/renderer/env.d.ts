@@ -249,6 +249,7 @@ interface ElectronAPI {
     items: import('@shared/acp').AcpPersistedChatItem[]
     usage?: import('@shared/acp').AcpUsageState
     metrics?: import('@shared/acp').AcpSessionMetrics
+    preserveHeadCount?: number
   }) => Promise<void>
   acpLoadChatItems: (sessionId: string) => Promise<{
     sessionId: string
@@ -260,6 +261,24 @@ interface ElectronAPI {
     items: import('@shared/acp').AcpPersistedChatItem[]
     usage?: import('@shared/acp').AcpUsageState
     metrics?: import('@shared/acp').AcpSessionMetrics
+  } | null>
+  /** 只读本地聊天快照的尾部窗口 / 区间，并回传整份快照的完整性度量 */
+  acpLoadChatItemsWindow: (
+    sessionId: string,
+    options?: { tail?: number; from?: number; to?: number }
+  ) => Promise<{
+    sessionId: string
+    agentId: string
+    agentName: string
+    title?: string
+    cwd?: string
+    updatedAt: number
+    items: import('@shared/acp').AcpPersistedChatItem[]
+    usage?: import('@shared/acp').AcpUsageState
+    metrics?: import('@shared/acp').AcpSessionMetrics
+    total: number
+    from: number
+    completeness: import('@shared/chatCompleteness').ChatCompleteness
   } | null>
   acpDeleteChatItems: (sessionId: string) => Promise<void>
   acpSearchChats: (query: string) => Promise<import('@shared/acp').AcpChatSearchResult[]>

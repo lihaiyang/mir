@@ -53,18 +53,28 @@
           </div>
 
           <template v-else>
-            <div v-if="hiddenBlockCount > 0" class="history-window-bar">
-              <button type="button" class="history-window-link" @click="loadMoreHistory">
+            <div v-if="canLoadEarlier" class="history-window-bar">
+              <button
+                type="button"
+                class="history-window-link"
+                :disabled="loadingEarlier"
+                @click="loadMoreHistory"
+              >
                 {{
                   t(
                     'acp.chat.loadEarlier',
                     'Load earlier messages ({count} more)',
-                    { named: { count: hiddenBlockCount } }
+                    { named: { count: loadEarlierCount } }
                   )
                 }}
               </button>
               <span class="history-window-sep" aria-hidden="true">·</span>
-              <button type="button" class="history-window-link" @click="loadAllHistory">
+              <button
+                type="button"
+                class="history-window-link"
+                :disabled="loadingEarlier"
+                @click="loadAllHistory"
+              >
                 {{ t('acp.chat.loadAllHistory', 'Load all') }}
               </button>
             </div>
@@ -91,8 +101,13 @@
                       <span class="steps-core" />
                     </span>
                     <span class="steps-stats" :class="{ 'is-active': block.active }" :title="stepsSummary(block)">{{ stepsSummary(block) }}</span>
-                    <span v-if="stepBlockDurationMs(block) > 0" class="steps-duration" :class="{ 'is-active': block.active }">
-                      · {{ formatDuration(stepBlockDurationMs(block)) }}
+                    <span v-if="showsBlockDuration(block)" class="steps-duration" :class="{ 'is-active': block.active }">
+                      ·
+                      <LiveStepDuration
+                        :active="block.active"
+                        :started-at="block.startedAt"
+                        :base-ms="block.durationMs"
+                      />
                     </span>
                   </button>
                 </div>
@@ -110,7 +125,13 @@
                         :class-name="row.live ? 'step-gap-icon spin' : 'step-gap-icon'"
                       />
                       <span class="step-gap-label">{{ row.label }}</span>
-                      <span class="step-gap-duration">{{ formatDuration(row.durationMs) }}</span>
+                      <span class="step-gap-duration">
+                        <LiveStepDuration
+                          :active="Boolean(row.live)"
+                          :started-at="row.startedAt ?? 0"
+                          :base-ms="row.durationMs"
+                        />
+                      </span>
                     </div>
                     <PlanCard v-else-if="row.item.kind === 'plan'" :entries="row.item.entries" />
                     <ToolCallCard
@@ -156,8 +177,13 @@
                       class="steps-stats"
                       :class="{ 'is-active': block.active }"
                     >{{ backgroundStats(block) }}</span>
-                    <span v-if="backgroundDurationMs(block) > 0" class="steps-duration" :class="{ 'is-active': block.active }">
-                      · {{ formatDuration(backgroundDurationMs(block)) }}
+                    <span v-if="showsBlockDuration(block)" class="steps-duration" :class="{ 'is-active': block.active }">
+                      ·
+                      <LiveStepDuration
+                        :active="block.active"
+                        :started-at="block.startedAt"
+                        :base-ms="block.durationMs"
+                      />
                     </span>
                   </button>
                 </div>
@@ -297,6 +323,7 @@ import PlanCard from './acp/PlanCard.vue'
 import PermissionCard from './acp/PermissionCard.vue'
 import ChatComposer from './acp/ChatComposer.vue'
 import SessionHeader from './acp/SessionHeader.vue'
+import LiveStepDuration from './acp/LiveStepDuration.vue'
 import { ACP_VIEW_ENTERED_AT_KEY } from './acp/useSmoothReveal'
 import { useAcpStore, type ChatItem, type NoticeChatItem } from '../../stores/acp'
 import { useProjectStore } from '../../stores/projects'
@@ -314,7 +341,7 @@ import { isExplicitSilentMarkerText, stripExplicitSilentMarkerLines } from '@sha
 
 const props = defineProps<{ tab: Tab; hideHeaderActions?: boolean }>()
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const acpStore = useAcpStore()
 const projectStore = useProjectStore()
 const tabStore = useTabStore()
@@ -384,7 +411,15 @@ type StepTimelineGap = {
 
 type StepRenderRow =
   | { kind: 'item'; key: string; item: ChatItem }
-  | { kind: 'gap'; key: string; label: string; durationMs: number; live?: boolean }
+  | {
+      kind: 'gap'
+      key: string
+      label: string
+      durationMs: number
+      live?: boolean
+      /** 进行中的等待间隙的计时起点；由 LiveStepDuration 自己按心跳推进耗时 */
+      startedAt?: number
+    }
 
 type DisplayBlock =
   | { kind: 'item'; key: string; item: ChatItem }
@@ -795,6 +830,22 @@ const hiddenBlockCount = computed(() =>
   Math.max(0, displayBlocks.value.length - visibleBlockCount.value)
 )
 
+/**
+ * 还在磁盘上、尚未载入内存的更早历史条数（本地快照尾部窗口裁剪的偏移量）。
+ * 大于 0 时说明「加载更早消息」还需要向主进程按需翻页，而不是仅仅展开已载入的展示块。
+ */
+const unloadedItemCount = computed(() => {
+  const id = sessionId.value
+  if (!id) return 0
+  return acpStore.sessions[id]?.historyHeadCount ?? 0
+})
+
+const canLoadEarlier = computed(() => hiddenBlockCount.value > 0 || unloadedItemCount.value > 0)
+
+const loadEarlierCount = computed(() =>
+  hiddenBlockCount.value > 0 ? hiddenBlockCount.value : unloadedItemCount.value
+)
+
 const visibleBlocks = computed<DisplayBlock[]>(() => {
   const all = displayBlocks.value
   if (all.length <= visibleBlockCount.value) return all
@@ -802,32 +853,98 @@ const visibleBlocks = computed<DisplayBlock[]>(() => {
 })
 
 let expandingHistory = false
+/** 正在向磁盘要更早的历史（避免连点重复翻页） */
+const loadingEarlier = ref(false)
 
-function expandHistoryWindow(nextCount: number): void {
+interface ScrollAnchor {
+  height: number
+  top: number
+}
+
+function captureScrollAnchor(): ScrollAnchor {
   const el = listEl.value
-  const prevScrollHeight = el?.scrollHeight ?? 0
-  const prevScrollTop = el?.scrollTop ?? 0
-  expandingHistory = true
-  visibleBlockCount.value = nextCount
-  void nextTick(() => {
-    const container = listEl.value
-    if (container) {
-      const delta = container.scrollHeight - prevScrollHeight
-      if (delta > 0) {
-        container.scrollTop = prevScrollTop + delta
-      }
-    }
-    requestAnimationFrame(() => {
-      expandingHistory = false
-    })
+  return { height: el?.scrollHeight ?? 0, top: el?.scrollTop ?? 0 }
+}
+
+/** 头部插入内容后把滚动位置锚回原来的内容位置，避免视觉跳动 */
+function restoreScrollAnchor(anchor: ScrollAnchor): void {
+  const container = listEl.value
+  if (!container) return
+  const delta = container.scrollHeight - anchor.height
+  if (delta > 0) container.scrollTop = anchor.top + delta
+}
+
+function endHistoryExpansion(): void {
+  requestAnimationFrame(() => {
+    expandingHistory = false
   })
 }
 
-function loadMoreHistory(): void {
-  expandHistoryWindow(visibleBlockCount.value + HISTORY_WINDOW_STEP)
+function expandHistoryWindow(nextCount: number): void {
+  const anchor = captureScrollAnchor()
+  expandingHistory = true
+  visibleBlockCount.value = nextCount
+  void nextTick(() => {
+    restoreScrollAnchor(anchor)
+    endHistoryExpansion()
+  })
 }
 
-function loadAllHistory(): void {
+/**
+ * 「加载更早消息」：先用内存里已载入的展示块窗口，用尽后再向磁盘按需翻页。
+ * （本地快照只载入尾部 HISTORY_TAIL_ITEMS 条，更早的历史不在内存里）
+ */
+async function loadMoreHistory(): Promise<void> {
+  if (loadingEarlier.value) return
+  if (hiddenBlockCount.value > 0) {
+    expandHistoryWindow(visibleBlockCount.value + HISTORY_WINDOW_STEP)
+    return
+  }
+  const id = sessionId.value
+  if (!id || unloadedItemCount.value <= 0) return
+  loadingEarlier.value = true
+  expandingHistory = true
+  const anchor = captureScrollAnchor()
+  const beforeBlocks = displayBlocks.value.length
+  try {
+    const added = await acpStore.loadEarlierHistory(id)
+    if (added > 0) {
+      // 新载入的更早消息进内存后，displayBlocks 会重建；把新多出来的展示块一并通过可见窗口展开
+      const grown = displayBlocks.value.length - beforeBlocks
+      if (grown > 0) visibleBlockCount.value += grown
+      await nextTick()
+      restoreScrollAnchor(anchor)
+    }
+  } catch {
+    // 读盘失败就保持现状（历史仍在磁盘上，下次点击可重试）
+  } finally {
+    loadingEarlier.value = false
+    endHistoryExpansion()
+  }
+}
+
+/** 「加载全部」：把磁盘上剩余的更早历史一次读完，并展开全部展示块 */
+async function loadAllHistory(): Promise<void> {
+  if (loadingEarlier.value) return
+  const id = sessionId.value
+  if (id && unloadedItemCount.value > 0) {
+    loadingEarlier.value = true
+    expandingHistory = true
+    const anchor = captureScrollAnchor()
+    try {
+      await acpStore.loadEarlierHistory(id, unloadedItemCount.value)
+    } catch {
+      // 忽略：读不到就保持现状
+    } finally {
+      loadingEarlier.value = false
+    }
+    await nextTick()
+    visibleBlockCount.value = displayBlocks.value.length
+    await nextTick()
+    restoreScrollAnchor(anchor)
+    endHistoryExpansion()
+    return
+  }
   expandHistoryWindow(displayBlocks.value.length)
 }
 
@@ -855,16 +972,15 @@ function toggleStepGroup(key: string): void {
   }
 }
 
-function stepBlockDurationMs(block: Extract<DisplayBlock, { kind: 'steps' }>): number {
-  if (block.active && block.startedAt > 0) {
-    return Math.max(block.durationMs, liveNow.value - block.startedAt)
-  }
-  return block.durationMs
-}
-
-function formatDuration(ms: number): string {
-  if (ms < 1000) return `${Math.round(ms)}ms`
-  return `${(ms / 1000).toFixed(1)}s`
+/**
+ * 折叠行是否要显示耗时区。
+ * 与改造前一致：已知耗时 > 0，或者步骤仍在进行且有一个有效的起点（此时耗时由
+ * LiveStepDuration 按心跳推进）才显示。这里不再读任何「当前时间」，是纯函数。
+ */
+function showsBlockDuration(
+  block: Extract<DisplayBlock, { kind: 'steps' | 'background' }>
+): boolean {
+  return block.durationMs > 0 || (block.active && block.startedAt > 0)
 }
 
 function stepGapLabel(gap: StepTimelineGap): string {
@@ -877,14 +993,7 @@ function stepGapLabel(gap: StepTimelineGap): string {
   return t('acp.chat.waitModelResponse', '等待模型响应')
 }
 
-function stepGapDurationMs(gap: StepTimelineGap): number {
-  if (gap.live && gap.startedAt && gap.startedAt > 0) {
-    return Math.max(0, liveNow.value - gap.startedAt)
-  }
-  return gap.durationMs
-}
-
-function stepRenderRows(block: Extract<DisplayBlock, { kind: 'steps' }>): StepRenderRow[] {
+function buildStepRenderRows(block: Extract<DisplayBlock, { kind: 'steps' }>): StepRenderRow[] {
   const rows: StepRenderRow[] = []
   const byAfter = new Map<number, StepTimelineGap[]>()
   for (const gap of block.gaps) {
@@ -897,14 +1006,25 @@ function stepRenderRows(block: Extract<DisplayBlock, { kind: 'steps' }>): StepRe
     const list = byAfter.get(afterIndex)
     if (!list) return
     for (const gap of list) {
-      const durationMs = stepGapDurationMs(gap)
-      if (!gap.live && durationMs < STEP_GAP_MIN_MS) continue
+      if (gap.live) {
+        // 进行中的等待间隙：耗时持续增长，交给 LiveStepDuration 自己按心跳推进，
+        // 这里只给出起点（不能再在渲染期读「当前时间」，否则父组件会被心跳驱动）
+        rows.push({
+          kind: 'gap',
+          key: gap.id,
+          label: stepGapLabel(gap),
+          durationMs: 0,
+          live: true,
+          startedAt: gap.startedAt ?? 0
+        })
+        continue
+      }
+      if (gap.durationMs < STEP_GAP_MIN_MS) continue
       rows.push({
         kind: 'gap',
         key: gap.id,
         label: stepGapLabel(gap),
-        durationMs,
-        live: gap.live
+        durationMs: gap.durationMs
       })
     }
   }
@@ -915,6 +1035,26 @@ function stepRenderRows(block: Extract<DisplayBlock, { kind: 'steps' }>): StepRe
     rows.push({ kind: 'item', key: item.id, item })
     appendGaps(i)
   }
+  return rows
+}
+
+/**
+ * stepRenderRows 的按 block 缓存。
+ * 行内容现在只依赖 block 本身（不再读 liveNow），所以同一个 block 对象的结果是恒定的；
+ * block 由 displayBlocks 重建，缓存随之失效，WeakMap 不阻碍 GC。
+ * 唯一的外部依赖是 i18n 文案，切换语言时整体重建缓存。
+ */
+let stepRenderRowsCache = new WeakMap<object, StepRenderRow[]>()
+
+watch(locale, () => {
+  stepRenderRowsCache = new WeakMap<object, StepRenderRow[]>()
+})
+
+function stepRenderRows(block: Extract<DisplayBlock, { kind: 'steps' }>): StepRenderRow[] {
+  const cached = stepRenderRowsCache.get(block)
+  if (cached) return cached
+  const rows = buildStepRenderRows(block)
+  stepRenderRowsCache.set(block, rows)
   return rows
 }
 
@@ -965,13 +1105,6 @@ function backgroundStats(block: Extract<DisplayBlock, { kind: 'background' }>): 
 function isBackgroundAlert(block: Extract<DisplayBlock, { kind: 'background' }>): boolean {
   const kind = block.trigger.wakeMeta?.kind
   return Boolean(kind && BACKGROUND_ALERT_KINDS.has(kind))
-}
-
-function backgroundDurationMs(block: Extract<DisplayBlock, { kind: 'background' }>): number {
-  if (block.active && block.startedAt > 0) {
-    return Math.max(block.durationMs, liveNow.value - block.startedAt)
-  }
-  return block.durationMs
 }
 
 const loading = computed(() => {
@@ -1227,34 +1360,14 @@ onMounted(() => {
   scrollToBottom(true)
 })
 
-const liveNow = ref(Date.now())
-let liveTimer: number | null = null
-
-const hasActiveSteps = computed(() =>
-  displayBlocks.value.some((b) => (b.kind === 'steps' || b.kind === 'background') && b.active)
-)
-
-watch(
-  hasActiveSteps,
-  (active) => {
-    if (active && liveTimer === null) {
-      liveNow.value = Date.now()
-      liveTimer = window.setInterval(() => {
-        liveNow.value = Date.now()
-      }, 100)
-    } else if (!active && liveTimer !== null) {
-      window.clearInterval(liveTimer)
-      liveTimer = null
-    }
-  },
-  { immediate: true }
-)
+/*
+ * 这里不再持有 liveNow / 定时器。
+ * 之前这里每 100ms 写一次 liveNow，而模板里的耗时、stepRenderRows 都读它，
+ * 导致整个 AcpChatTab 每 100ms 全量重渲染；现在耗时由 <LiveStepDuration> 自己订阅全局
+ * 心跳（composables/useLiveClock，单例、500ms、无订阅者自动停表），父组件不再参与重渲染。
+ */
 
 onUnmounted(() => {
-  if (liveTimer !== null) {
-    window.clearInterval(liveTimer)
-    liveTimer = null
-  }
   if (scrollFrame !== 0) cancelAnimationFrame(scrollFrame)
   scrollFrame = 0
   if (scrollBottomFrame !== 0) cancelAnimationFrame(scrollBottomFrame)
@@ -1474,6 +1587,19 @@ async function switchToNewTab(type: 'editor' | 'terminal' | 'browser'): Promise<
 .history-window-link:hover {
   color: var(--text-secondary);
   text-decoration: underline;
+}
+
+/* 正在向磁盘加载更早历史（大快照翻页需要一点时间）：明确禁用态，避免用户以为是点击没生效 */
+.history-window-link:disabled {
+  color: var(--text-faint);
+  opacity: 0.55;
+  cursor: progress;
+  text-decoration: none;
+}
+
+.history-window-link:disabled:hover {
+  color: var(--text-faint);
+  text-decoration: none;
 }
 
 .history-window-sep {

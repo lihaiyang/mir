@@ -36,12 +36,22 @@ import i18n from '../i18n'
 import { useTabStore } from './tabs'
 import { useProjectStore } from './projects'
 import { stripExplicitSilentMarkerLines } from '@shared/silentTurn'
+import { measureChatCompleteness, type ChatCompleteness } from '@shared/chatCompleteness'
+import { unwrapReactiveDeep } from '../utils/reactivePlain'
 
 /* -------------------------------------------------------------------------- */
 /* Chat items                                                                   */
 /* -------------------------------------------------------------------------- */
 
 export type ChatItemKind = 'user' | 'agent' | 'thought' | 'tool' | 'plan' | 'notice'
+
+/**
+ * 本地历史快照首屏只载入尾部这么多条（实测主会话快照 8945 条 / 59.5MB，全量入内存是 1GB 峰值的主因）。
+ * 更早的历史走「加载更早消息」按需从磁盘翻页。
+ */
+export const HISTORY_TAIL_ITEMS = 500
+/** 「加载更早消息」每次向前翻的条数 */
+export const HISTORY_PAGE_ITEMS = 500
 
 export interface UserChatItem {
   kind: 'user'
@@ -132,6 +142,13 @@ export type ChatItem =
 export interface AcpSessionState {
   session: AcpSessionDetail
   items: ChatItem[]
+  /**
+   * 已落盘但尚未载入 `items` 的更早历史条数（本地快照尾部窗口裁剪的偏移量）。
+   *
+   * 0 表示 `items` 已包含本地快照的全部内容；>0 时落盘必须带上 `preserveHeadCount`，
+   * 由主进程把旧文件头部原样拼回，否则会把历史截断。
+   */
+  historyHeadCount: number
   pendingPermissions: AcpPermissionRequest[]
   /** 该会话是否正在跑（可能跨多个 turn）；不代表输入框能不能发消息 */
   promptInFlight: boolean
@@ -301,6 +318,7 @@ export const useAcpStore = defineStore('acp', () => {
     const state: AcpSessionState = {
       session: detail,
       items: [],
+      historyHeadCount: 0,
       pendingPermissions: [],
       promptInFlight: false,
       queuedInputs: 0,
@@ -328,6 +346,7 @@ export const useAcpStore = defineStore('acp', () => {
         supportsResume: false
       },
       items: [],
+      historyHeadCount: 0,
       pendingPermissions: [],
       promptInFlight: false,
       queuedInputs: 0,
@@ -340,6 +359,8 @@ export const useAcpStore = defineStore('acp', () => {
   }
 
   function dropSession(sessionId: string): void {
+    // 会话被丢弃前，把流式期间被推迟的落盘冲刷一次（否则本轮输出会留在内存里丢掉）
+    flushPendingSavesFor(sessionId)
     delete sessions.value[sessionId]
   }
 
@@ -407,6 +428,8 @@ export const useAcpStore = defineStore('acp', () => {
     unsubscribe = null
     unsubscribeMonitor?.()
     unsubscribeMonitor = null
+    // 退出/重新初始化前把还没落盘的会话冲刷掉
+    flushPendingSaves()
     initialized.value = false
   }
 
@@ -690,7 +713,8 @@ export const useAcpStore = defineStore('acp', () => {
                 : i18n.global.t('acp.notice.turnEnded', { reason: event.stopReason })
             )
           }
-          scheduleSaveChat(event.sessionId)
+          // 稳定态边界：流式期间被推迟的落盘在这里统一冲刷一次，保证本轮输出不丢
+          scheduleSaveChat(event.sessionId, { flush: true })
         }
         break
       }
@@ -847,34 +871,130 @@ export const useAcpStore = defineStore('acp', () => {
     agentModifiedFiles.value = {}
   }
 
-  const saveTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  /** 消息落盘去抖间隔（原 400ms）。整包 items 序列化 + 写入是 59MB 级的操作，秒级去抖即可。 */
+  const SAVE_DEBOUNCE_MS = 2000
+  /**
+   * 流式输出期间的兜底落盘间隔。
+   * 流式期间默认不落盘（改在 prompt-end 统一冲刷），这里只做一个上界，
+   * 保证进程被强杀/崩溃时最多只丢这么多输出。
+   */
+  const STREAM_SAVE_SAFETY_INTERVAL_MS = 15_000
 
-  function scheduleSaveChat(sessionId: string): void {
+  const saveTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  /** 流式期间被推迟保存（脏）的会话 */
+  const dirtySaveSessions = new Set<string>()
+  /** 流式期间的安全阀定时器（排程后不被后续事件重置，保证倒计时真的会走完） */
+  const streamSafetyTimers = new Map<string, ReturnType<typeof setTimeout>>()
+
+  /**
+   * 真正落盘一次。
+   *
+   * 之前用 `JSON.parse(JSON.stringify(state.items))` 做整包深拷贝：在 8945 条 / 59.5MB 的主会话上，
+   * 每落一次盘就在渲染进程里多出一次全量 stringify + parse（约 120MB 瞬时分配），
+   * 而进 IPC 时仍要再被结构化克隆一次。
+   *
+   * 现在改用 `unwrapReactiveDeep(...)`（见 utils/reactivePlain）：只做一次遍历解包代理，
+   * 只有真的碰到残留代理时才分配新容器，省掉渲染进程整包 JSON 往返。
+   */
+  function performSaveChat(sessionId: string): void {
+    dirtySaveSessions.delete(sessionId)
+    const safety = streamSafetyTimers.get(sessionId)
+    if (safety) {
+      clearTimeout(safety)
+      streamSafetyTimers.delete(sessionId)
+    }
     // 会话仍在 session/load 回放或本地快照对齐期间，绝不把半成品回放覆盖到本地 acp-chats 全文
     if (replayingSessions.has(sessionId) || reconcilingReplaySessions.has(sessionId)) return
+    const state = sessions.value[sessionId]
+    if (!state || state.items.length === 0) return
+    void window.electronAPI.acpSaveChatItems({
+      sessionId,
+      agentId: state.session.agentId,
+      agentName: state.session.agentName,
+      title: state.session.role === 'assistant-main' ? undefined : state.session.title,
+      cwd: state.session.cwd,
+      items: unwrapReactiveDeep(state.items) as unknown as AcpPersistedChatItem[],
+      // 尾部窗口裁剪过本地快照时，让主进程把旧文件头部原样拼回去，避免截断历史
+      ...(state.historyHeadCount > 0 ? { preserveHeadCount: state.historyHeadCount } : {}),
+      ...(state.session.usage
+        ? { usage: unwrapReactiveDeep(state.session.usage) as unknown as AcpUsageState }
+        : {}),
+      ...(state.metrics.turns > 0 || state.metrics.lastStep || (state.metrics.totalCalls ?? 0) > 0
+        ? { metrics: unwrapReactiveDeep(state.metrics) as unknown as AcpSessionMetrics }
+        : {})
+    })
+  }
+
+  /** 流式输出期间只标脏 + 挂一个不重置的安全阀定时器，不再每次增量都重写整包 */
+  function markStreamingSaveDirty(sessionId: string): void {
+    dirtySaveSessions.add(sessionId)
+    if (streamSafetyTimers.has(sessionId)) return
+    const timer = setTimeout(() => {
+      streamSafetyTimers.delete(sessionId)
+      const state = sessions.value[sessionId]
+      if (!state) {
+        dirtySaveSessions.delete(sessionId)
+        return
+      }
+      const stillStreaming = state.promptInFlight
+      performSaveChat(sessionId)
+      // 仍在流式中：重新标脏并挂下一轮安全阀，保证长轮次也能周期性兜底
+      if (stillStreaming) markStreamingSaveDirty(sessionId)
+    }, STREAM_SAVE_SAFETY_INTERVAL_MS)
+    streamSafetyTimers.set(sessionId, timer)
+  }
+
+  /**
+   * 安排一次消息落盘。
+   *
+   * - 非流式（稳定态）：去抖 `SAVE_DEBOUNCE_MS` 后落盘；
+   * - 流式输出期间（`promptInFlight`）：默认**不落盘**，只标脏，等 `prompt-end` 的 flush 统一落一次；
+   *   同时用一个 15s 安全阀做上界，避免异常退出时把一整轮输出全丢掉；
+   * - `flush: true`：立刻（下一个宏任务）落盘，用于 `prompt-end` 等「稳定态边界」兜底。
+   */
+  function scheduleSaveChat(sessionId: string, options: { flush?: boolean } = {}): void {
+    // 会话仍在 session/load 回放或本地快照对齐期间，绝不把半成品回放覆盖到本地 acp-chats 全文
+    if (replayingSessions.has(sessionId) || reconcilingReplaySessions.has(sessionId)) return
+    if (!options.flush && sessions.value[sessionId]?.promptInFlight) {
+      markStreamingSaveDirty(sessionId)
+      return
+    }
     const existing = saveTimers.get(sessionId)
     if (existing) clearTimeout(existing)
-    const timer = setTimeout(() => {
-      saveTimers.delete(sessionId)
-      if (replayingSessions.has(sessionId) || reconcilingReplaySessions.has(sessionId)) return
-      const state = sessions.value[sessionId]
-      if (!state || state.items.length === 0) return
-      void window.electronAPI.acpSaveChatItems({
-        sessionId,
-        agentId: state.session.agentId,
-        agentName: state.session.agentName,
-        title: state.session.role === 'assistant-main' ? undefined : state.session.title,
-        cwd: state.session.cwd,
-        items: JSON.parse(JSON.stringify(state.items)) as AcpPersistedChatItem[],
-        ...(state.session.usage
-          ? { usage: JSON.parse(JSON.stringify(state.session.usage)) as AcpUsageState }
-          : {}),
-        ...(state.metrics.turns > 0 || state.metrics.lastStep || (state.metrics.totalCalls ?? 0) > 0
-          ? { metrics: JSON.parse(JSON.stringify(state.metrics)) as AcpSessionMetrics }
-          : {})
-      })
-    }, 400)
+    const timer = setTimeout(
+      () => {
+        saveTimers.delete(sessionId)
+        performSaveChat(sessionId)
+      },
+      options.flush ? 0 : SAVE_DEBOUNCE_MS
+    )
     saveTimers.set(sessionId, timer)
+  }
+
+  /** 冲刷单个会话的待落盘状态（会话被关闭/丢弃前用） */
+  function flushPendingSavesFor(sessionId: string): void {
+    const pending = saveTimers.get(sessionId)
+    if (pending) {
+      clearTimeout(pending)
+      saveTimers.delete(sessionId)
+    }
+    const safety = streamSafetyTimers.get(sessionId)
+    if (safety) {
+      clearTimeout(safety)
+      streamSafetyTimers.delete(sessionId)
+    }
+    // 「挂着 pending 的 debounce 定时器」本身就意味着有一份已安排、还没落盘的改动。
+    // 不能只判脏标记：clearTimeout 之后直接 return 会把这份改动丢掉
+    // （相对旧实现——timer 到点仍会写——是新引入的丢失）。
+    if (!pending && !dirtySaveSessions.has(sessionId)) return
+    performSaveChat(sessionId)
+  }
+
+  /** 把因流式期间被推迟的落盘全部冲刷（销毁会话、应用退出前用） */
+  function flushPendingSaves(): void {
+    for (const sessionId of [...dirtySaveSessions, ...saveTimers.keys()]) {
+      flushPendingSavesFor(sessionId)
+    }
   }
 
   function attachPermission(request: AcpPermissionRequest): void {
@@ -1010,49 +1130,47 @@ export const useAcpStore = defineStore('acp', () => {
   const replayBuffers = new Map<string, ChatItem[]>()
   /** 回放已结束、但正在等待本地快照对齐的会话（期间禁止 scheduleSaveChat 写盘） */
   const reconcilingReplaySessions = new Set<string>()
-  /** 正在/刚完成回放的会话对应的本地全文快照读取 Promise（覆盖主进程直接触发 loadSession 的路径） */
-  const replayLocalSnapshots = new Map<string, Promise<ChatItem[] | null>>()
+  /** 正在/刚完成回放的会话对应的本地快照探针 Promise（覆盖主进程直接触发 loadSession 的路径） */
+  const replayLocalSnapshots = new Map<string, Promise<LocalSnapshotProbe | null>>()
   /** 正在预加载本地快照的去重 Promise 表（避免 activate / init 并发重复读盘） */
   const preloadingSnapshots = new Map<string, Promise<boolean>>()
 
-  interface ChatItemsCompleteness {
-    messageCount: number
-    toolCount: number
-    totalChars: number
-  }
-
-  function measureChatItems(items: ChatItem[]): ChatItemsCompleteness {
-    let messageCount = 0
-    let toolCount = 0
-    let totalChars = 0
-    for (const item of items) {
-      if (item.kind === 'user' || item.kind === 'agent' || item.kind === 'thought') {
-        messageCount += 1
-        totalChars += item.text.length
-      } else if (item.kind === 'tool') {
-        toolCount += 1
-        const content = item.toolCall?.content
-        if (Array.isArray(content)) {
-          for (const block of content) {
-            if (block && block.type === 'content' && block.content?.type === 'text' && typeof block.content.text === 'string') {
-              totalChars += block.content.text.length
-            }
-          }
-        }
-      }
-    }
-    return { messageCount, toolCount, totalChars }
+  /**
+   * 本地快照探针：只带尾部窗口 + 整份快照的度量。
+   *
+   * 历史会话的本地快照动辄 8900+ 条 / 59.5MB，全量灌进 `state.items` 会把渲染进程内存拉到 1GB 级。
+   * 所以统一只拿尾部 `HISTORY_TAIL_ITEMS` 条，早期的靠 `loadEarlierHistory()` 按需从磁盘翻页。
+   * 但「本地快照是否比 Agent 回放更完整」的比较仍然基于**整份**快照的度量（由主进程在同一趟读盘里算好）。
+   */
+  interface LocalSnapshotProbe {
+    /** 整份本地快照的完整性度量 */
+    completeness: ChatCompleteness
+    /** 整份本地快照的总条数 */
+    itemCount: number
+    /** 尾部窗口（已 normalize，已打 replay 标记） */
+    tail: ChatItem[]
+    /** 尾部窗口之前还有多少条未载入内存（= 文件下标偏移） */
+    headCount: number
   }
 
   /**
    * 判断是否应优先保留本地 acp-chats 快照，避免用截断/残缺的 Agent 回放覆盖更完整的本地记录。
-   * 规则：本地快照非空，且工具数、消息数均未少于回放，且总字符数 >= 回放总字符数时，优先保留本地全文。
+   * 规则（与改造前一致）：本地快照非空，且工具数、消息数均未少于回放，且总字符数 >= 回放总字符数时，
+   * 优先保留本地全文。
+   *
+   * 注意：`localCompleteness` 必须是**整份**本地快照的度量（由主进程在读盘的同一趟里算好），
+   * 绝不能用内存里的尾部窗口度量代替：窗口只有 HISTORY_TAIL_ITEMS 条，会系统性低估完整度，
+   * 误判「回放更完整」→ 用回放覆盖 items 并把 historyHeadCount 归零 → 下次落盘就把头部历史截断。
    */
-  function shouldPreferLocalSnapshot(localSnapshot: ChatItem[], replayedItems: ChatItem[]): boolean {
-    if (localSnapshot.length === 0) return false
+  function shouldPreferLocalSnapshot(
+    localCompleteness: ChatCompleteness,
+    localItemCount: number,
+    replayedItems: ChatItem[]
+  ): boolean {
+    if (localItemCount === 0) return false
     if (replayedItems.length === 0) return true
-    const local = measureChatItems(localSnapshot)
-    const replayed = measureChatItems(replayedItems)
+    const local = localCompleteness
+    const replayed = measureChatCompleteness(replayedItems)
     if (local.toolCount > replayed.toolCount && local.messageCount >= replayed.messageCount) {
       return true
     }
@@ -1063,19 +1181,39 @@ export const useAcpStore = defineStore('acp', () => {
     )
   }
 
-  function ensureReplayLocalSnapshot(sessionId: string): Promise<ChatItem[] | null> {
+  /**
+   * 把探针里的尾部窗口写进会话（幂等，覆盖旧行为里「整份快照灌进 items」）。
+   * `liveSuffix` 为对齐期间新追加的消息，接在窗口后面。
+   */
+  function applyLocalSnapshotProbe(
+    state: AcpSessionState,
+    probe: LocalSnapshotProbe,
+    liveSuffix: ChatItem[] = []
+  ): void {
+    state.items = liveSuffix.length > 0 ? [...probe.tail, ...liveSuffix] : [...probe.tail]
+    state.historyHeadCount = probe.headCount
+  }
+
+  function ensureReplayLocalSnapshot(sessionId: string): Promise<LocalSnapshotProbe | null> {
     const existing = replayLocalSnapshots.get(sessionId)
     if (existing) return existing
-    const promise = (async (): Promise<ChatItem[] | null> => {
+    const promise = (async (): Promise<LocalSnapshotProbe | null> => {
       try {
-        const saved = await window.electronAPI.acpLoadChatItems(sessionId)
+        const saved = await window.electronAPI.acpLoadChatItemsWindow(sessionId, {
+          tail: HISTORY_TAIL_ITEMS
+        })
         if (saved && Array.isArray(saved.items) && saved.items.length > 0) {
-          return normalizeReplayedItems(
-            saved.items.map((item) => ({
-              ...(item as unknown as ChatItem),
-              replay: true
-            }))
-          )
+          return {
+            completeness: saved.completeness,
+            itemCount: saved.total,
+            tail: normalizeReplayedItems(
+              saved.items.map((item) => ({
+                ...(item as unknown as ChatItem),
+                replay: true
+              }))
+            ),
+            headCount: saved.from
+          }
         }
       } catch {
         // 读不到就按 Agent 回放为准
@@ -1090,15 +1228,18 @@ export const useAcpStore = defineStore('acp', () => {
     const snapshotPromise = replayLocalSnapshots.get(sessionId) ?? ensureReplayLocalSnapshot(sessionId)
     reconcilingReplaySessions.add(sessionId)
     try {
-      const localSnapshot = await snapshotPromise
+      const localProbe = await snapshotPromise
       const state = sessions.value[sessionId]
       if (!state) return
       // 只把回放结束时已存在的回放前缀与本地快照比对，保留回放结束后新追加的非回放消息
       const boundary = Math.min(replayedCount, state.items.length)
       const replayedPrefix = state.items.slice(0, boundary)
       const liveSuffix = state.items.slice(boundary)
-      if (localSnapshot && shouldPreferLocalSnapshot(localSnapshot, replayedPrefix)) {
-        state.items = liveSuffix.length > 0 ? [...localSnapshot, ...liveSuffix] : localSnapshot
+      if (
+        localProbe &&
+        shouldPreferLocalSnapshot(localProbe.completeness, localProbe.itemCount, replayedPrefix)
+      ) {
+        applyLocalSnapshotProbe(state, localProbe, liveSuffix)
         finishStreaming(state)
       }
     } finally {
@@ -1134,12 +1275,24 @@ export const useAcpStore = defineStore('acp', () => {
     const snapshotPromise = replayLocalSnapshots.get(sessionId) ?? ensureReplayLocalSnapshot(sessionId)
     reconcilingReplaySessions.add(sessionId)
     try {
-      const localSnapshot = (await snapshotPromise) ?? (state.items.length > 0 ? state.items : null)
+      // 读不到快照（文件不存在 / 解不开 / IPC 失败）= 没拿到整份快照度量。
+      // 这里不再退回「用内存窗口度量」：窗口只有尾部 500 条，口径与整份快照不一致，
+      // 一旦低估完整度就会误判回放更完整 → historyHeadCount 归零 → 下次落盘截断头部。
+      const localProbe = await snapshotPromise
       const current = sessions.value[sessionId]
       if (!current) return
-      // 仅当 Agent 回放明确比本地快照更完整时，才用回放替换；否则保留已预热的本地全文
-      if (replayedItems.length > 0 && (!localSnapshot || !shouldPreferLocalSnapshot(localSnapshot, replayedItems))) {
+      // 探针缺失且内存里还挂着未知的磁盘头部时，宁可不替换（保留窗口 + 头部偏移），
+      // 也不用回放去覆盖一份我们无法度量、且确定还有更早历史的本地记录。
+      const headUnverifiable = !localProbe && current.historyHeadCount > 0
+      // 仅当 Agent 回放明确比本地快照更完整时，才用回放替换；否则保留已预热的本地尾部窗口
+      if (
+        replayedItems.length > 0 &&
+        !headUnverifiable &&
+        (!localProbe ||
+          !shouldPreferLocalSnapshot(localProbe.completeness, localProbe.itemCount, replayedItems))
+      ) {
         current.items = replayedItems
+        current.historyHeadCount = 0
         finishStreaming(current)
       }
     } finally {
@@ -1193,7 +1346,10 @@ export const useAcpStore = defineStore('acp', () => {
       }
 
       try {
-        const saved = await window.electronAPI.acpLoadChatItems(sessionId)
+        // 只拿尾部窗口（+ 整份快照的度量），避免把 8900+ 条历史全量灌进内存
+        const saved = await window.electronAPI.acpLoadChatItemsWindow(sessionId, {
+          tail: HISTORY_TAIL_ITEMS
+        })
         const current = sessions.value[sessionId]
         if (!current) return false
         if (!saved || !Array.isArray(saved.items) || saved.items.length === 0) {
@@ -1228,11 +1384,17 @@ export const useAcpStore = defineStore('acp', () => {
             replay: true
           }))
         )
+        const probe: LocalSnapshotProbe = {
+          completeness: saved.completeness,
+          itemCount: saved.total,
+          tail: normalized,
+          headCount: saved.from
+        }
         // 同步填充到 replayLocalSnapshots，避免紧接着到来的 session/load 再读一次盘
-        replayLocalSnapshots.set(sessionId, Promise.resolve(normalized))
+        replayLocalSnapshots.set(sessionId, Promise.resolve(probe))
 
         if (current.items.length === 0) {
-          current.items = normalized
+          applyLocalSnapshotProbe(current, probe)
           finishStreaming(current)
           // 如果此时已经进入 session/load 回放但还没开缓冲，立即切入缓冲，避免后续 chunk 叠在快照后面
           if (replayingSessions.has(sessionId) && !replayBuffers.has(sessionId)) {
@@ -1626,8 +1788,8 @@ export const useAcpStore = defineStore('acp', () => {
     const placeholder = placeholderSession(sessionId)
     placeholder.loading = true
     replayingSessions.add(sessionId)
-    // 本地聊天记录可能比 Agent 回放更完整（老会话无工具卡片、或历史曾被截断），先留一份快照
-    const localSnapshot = await ensureReplayLocalSnapshot(sessionId)
+    // 本地聊天记录可能比 Agent 回放更完整（老会话无工具卡片、或历史曾被截断），先留一份快照探针
+    const localProbe = await ensureReplayLocalSnapshot(sessionId)
     const tab = await openChatTab(sessionId)
     try {
       const detail = await window.electronAPI.acpLoadSession(agentId, sessionId, cwd ?? defaultCwd())
@@ -1636,8 +1798,11 @@ export const useAcpStore = defineStore('acp', () => {
       // 回放出来的消息不会收到 prompt-end，这里补一次收尾，避免最后一个气泡一直停在「输出中」
       finishStreaming(placeholder)
       // 本地全文不逊于回放结果时优先保留本地全文，绝不用更短的回放覆盖本地记录
-      if (localSnapshot && shouldPreferLocalSnapshot(localSnapshot, placeholder.items)) {
-        placeholder.items = localSnapshot
+      if (
+        localProbe &&
+        shouldPreferLocalSnapshot(localProbe.completeness, localProbe.itemCount, placeholder.items)
+      ) {
+        applyLocalSnapshotProbe(placeholder, localProbe)
         finishStreaming(placeholder)
       }
       if (tab) void useTabStore().renameTab(tab.projectId, tab.id, detail.title || detail.agentName || 'ACP')
@@ -1646,8 +1811,8 @@ export const useAcpStore = defineStore('acp', () => {
     } catch (e) {
       placeholder.loading = false
       // Agent 起不来 / 不支持 load 时，至少把本地完整记录（含工具卡片）摆出来
-      if (localSnapshot) {
-        placeholder.items = localSnapshot
+      if (localProbe) {
+        applyLocalSnapshotProbe(placeholder, localProbe)
         finishStreaming(placeholder)
         pushNotice(placeholder, 'warn', i18n.global.t('acp.notice.loadFailed', { error: (e as Error).message }))
         return placeholder.session
@@ -1965,7 +2130,10 @@ export const useAcpStore = defineStore('acp', () => {
     createdAt?: number
     lastActiveAt?: number
   }): Promise<boolean> {
-    const saved = await window.electronAPI.acpLoadChatItems(entry.sessionId)
+    // 与 preloadLocalSnapshot 一致：只取尾部窗口，更早历史由「加载更早消息」按需翻页
+    const saved = await window.electronAPI.acpLoadChatItemsWindow(entry.sessionId, {
+      tail: HISTORY_TAIL_ITEMS
+    })
     if (!saved || saved.items.length === 0) return false
     const detail: AcpSessionDetail = {
       sessionId: entry.sessionId,
@@ -1993,8 +2161,50 @@ export const useAcpStore = defineStore('acp', () => {
         replay: true
       }))
     )
+    state.historyHeadCount = saved.from
     await openChatTab(entry.sessionId)
     return true
+  }
+
+  /**
+   * 向前加载更早的本地历史（聊天页「加载更早消息」按需调用）。
+   * 从磁盘只读 [from, to) 区间并 prepend 到 `state.items` 头部，返回本次新增条数。
+   */
+  async function loadEarlierHistory(
+    sessionId: string,
+    limit: number = HISTORY_PAGE_ITEMS
+  ): Promise<number> {
+    const state = sessions.value[sessionId]
+    if (!state) return 0
+    // 回放/对齐期间历史正在被覆盖，不做翻页
+    if (replayingSessions.has(sessionId) || reconcilingReplaySessions.has(sessionId)) return 0
+    const headCount = state.historyHeadCount
+    if (headCount <= 0) return 0
+    const want = Math.max(1, Math.min(Math.floor(limit) || HISTORY_PAGE_ITEMS, headCount))
+    const from = headCount - want
+    const to = headCount
+    try {
+      const win = await window.electronAPI.acpLoadChatItemsWindow(sessionId, { from, to })
+      if (!win || win.items.length === 0) {
+        // 快照被删/变短：没有更多可载入的历史了，收敛偏移量避免无限翻页
+        state.historyHeadCount = 0
+        return 0
+      }
+      const current = sessions.value[sessionId]
+      if (!current) return 0
+      const older = normalizeReplayedItems(
+        win.items.map((item) => ({
+          ...(item as unknown as ChatItem),
+          replay: true
+        }))
+      )
+      current.items = [...older, ...current.items]
+      // 已载入的窗口往前扩到 from；剩下的偏移仍然是 from
+      current.historyHeadCount = from
+      return older.length
+    } catch {
+      return 0
+    }
   }
 
   async function searchChats(query: string): Promise<AcpChatSearchResult[]> {
@@ -2189,6 +2399,8 @@ export const useAcpStore = defineStore('acp', () => {
     authenticate,
     preloadLocalSnapshot,
     openLocalHistory,
+    loadEarlierHistory,
+    flushPendingSaves,
     searchChats,
     forkSession,
     // chat

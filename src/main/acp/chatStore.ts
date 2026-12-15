@@ -13,6 +13,7 @@ import type {
   AcpSessionMetrics,
   AcpUsageState
 } from '../../shared/acp'
+import { measureChatCompleteness, type ChatCompleteness } from '../../shared/chatCompleteness'
 
 export interface PersistedChatFile {
   sessionId: string
@@ -48,13 +49,26 @@ export function saveChatItems(payload: {
   items: AcpPersistedChatItem[]
   usage?: AcpUsageState
   metrics?: AcpSessionMetrics
+  /**
+   * 渲染进程只把快照的尾部窗口读进了内存（避免 8900+ 条全量常驻），
+   * 因此落盘时必须把旧文件头部这么多条原样拼回去，否则历史会被截断。
+   * 0/未传表示 `items` 已包含完整历史（旧行为）。
+   */
+  preserveHeadCount?: number
 }): void {
   const filePath = chatFilePath(payload.sessionId)
   if (!filePath) return
   // 去掉正在流式中的标记，落盘为稳定态
-  const items = payload.items.map((item) =>
+  const windowItems = payload.items.map((item) =>
     item.streaming ? { ...item, streaming: false } : item
   )
+  const headCount = Math.max(0, Math.floor(payload.preserveHeadCount ?? 0))
+  let items = windowItems
+  if (headCount > 0) {
+    // 头部（更早的历史）在渲染进程里从未被修改过，直接沿用磁盘上的旧值
+    const head = (readChatFile(filePath)?.items ?? []).slice(0, headCount)
+    if (head.length > 0) items = [...head, ...windowItems]
+  }
   const record: PersistedChatFile = {
     sessionId: payload.sessionId,
     agentId: payload.agentId,
@@ -71,16 +85,71 @@ export function saveChatItems(payload: {
   renameSync(tmpPath, filePath)
 }
 
-export function loadChatItems(sessionId: string): PersistedChatFile | null {
-  const filePath = chatFilePath(sessionId)
-  if (!filePath || !existsSync(filePath)) return null
+function readChatFile(filePath: string): PersistedChatFile | null {
+  if (!existsSync(filePath)) return null
   try {
-    const raw = readFileSync(filePath, 'utf-8')
-    const parsed = JSON.parse(raw) as PersistedChatFile
+    const parsed = JSON.parse(readFileSync(filePath, 'utf-8')) as PersistedChatFile
     if (!parsed || !Array.isArray(parsed.items)) return null
     return parsed
   } catch {
     return null
+  }
+}
+
+export function loadChatItems(sessionId: string): PersistedChatFile | null {
+  const filePath = chatFilePath(sessionId)
+  if (!filePath || !existsSync(filePath)) return null
+  return readChatFile(filePath)
+}
+
+/** `loadChatItemsWindow` 的返回：快照头信息 + 请求到的 items 窗口 + 整份快照的完整性度量 */
+export interface ChatItemsWindowResult extends PersistedChatFile {
+  /** 文件里 items 的总条数 */
+  total: number
+  /** 本次返回窗口的第一条在文件里的下标 */
+  from: number
+  /** 整份本地快照（而非窗口）的完整性度量，用于与 Agent 回放比对 */
+  completeness: ChatCompleteness
+}
+
+function clampIndex(value: number, total: number): number {
+  if (!Number.isFinite(value)) return total
+  return Math.min(Math.max(0, Math.floor(value)), total)
+}
+
+/**
+ * 只读取快照的一个窗口（而不是整份 items）——供渲染进程做「尾部窗口 + 按需向前翻页」，
+ * 同时也把整份快照的完整性度量一并算好，避免为了比对完整性再读一遍完整数据。
+ *
+ * - `tail`: 取最后 N 条；
+ * - `from` / `to`: 取 [from, to) 区间（用于「加载更早消息」）。
+ */
+export function loadChatItemsWindow(
+  sessionId: string,
+  options?: { tail?: number; from?: number; to?: number }
+): ChatItemsWindowResult | null {
+  const filePath = chatFilePath(sessionId)
+  if (!filePath) return null
+  const record = readChatFile(filePath)
+  if (!record) return null
+  const total = record.items.length
+  let from: number
+  let to: number
+  const tail = options?.tail
+  if (typeof tail === 'number' && Number.isFinite(tail)) {
+    from = Math.max(0, total - Math.max(0, Math.floor(tail)))
+    to = total
+  } else {
+    from = clampIndex(options?.from ?? 0, total)
+    to = clampIndex(options?.to ?? total, total)
+  }
+  if (to < from) to = from
+  return {
+    ...record,
+    total,
+    from,
+    items: record.items.slice(from, to),
+    completeness: measureChatCompleteness(record.items)
   }
 }
 

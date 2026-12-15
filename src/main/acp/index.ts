@@ -49,7 +49,13 @@ import type {
 import { testHarnessEndpoint } from './harnessProbe'
 import { probeMcpServer } from './mcpProbe'
 import { probeAgentCommand } from './agentProbe'
-import { deleteChatItems, loadChatItems, saveChatItems, searchChatItems } from './chatStore'
+import {
+  deleteChatItems,
+  loadChatItems,
+  loadChatItemsWindow,
+  saveChatItems,
+  searchChatItems
+} from './chatStore'
 import { clearTokenStats, getTokenStatsSummary } from './tokenStats'
 import { getAcpConfig, restoreDefaultAgents, setAcpConfig } from './config'
 import { readHarnessConfig, saveHarnessConfig } from './harnessConfig'
@@ -466,6 +472,7 @@ export function registerAcpIpc(): void {
         items: AcpPersistedChatItem[]
         usage?: AcpUsageState
         metrics?: AcpSessionMetrics
+        preserveHeadCount?: number
       }
     ): void => {
       if (params?.sessionId) saveChatItems(params)
@@ -474,6 +481,12 @@ export function registerAcpIpc(): void {
 
   ipcMain.handle('acp:load-chat-items', (_event, sessionId: string) =>
     sessionId ? loadChatItems(sessionId) : null
+  )
+
+  ipcMain.handle(
+    'acp:load-chat-items-window',
+    (_event, sessionId: string, options?: { tail?: number; from?: number; to?: number }) =>
+      sessionId ? loadChatItemsWindow(sessionId, options) : null
   )
 
   ipcMain.handle('acp:delete-chat-items', (_event, sessionId: string): void => {
