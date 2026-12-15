@@ -2099,7 +2099,7 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
         const limit = numArg(args, 'limit')
         const offset = numArg(args, 'offset')
         return okText(
-          queryAcpHistory({
+          await queryAcpHistory({
             query,
             role,
             archived,

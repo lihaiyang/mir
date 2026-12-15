@@ -50,7 +50,7 @@ import { testHarnessEndpoint } from './harnessProbe'
 import { probeMcpServer } from './mcpProbe'
 import { probeAgentCommand } from './agentProbe'
 import { deleteChatItems, loadChatItems, saveChatItems, searchChatItems } from './chatStore'
-import { clearTokenStats, getTokenStatsSummary } from './tokenStats'
+import { clearTokenStats, flushTokenStats, getTokenStatsSummary } from './tokenStats'
 import { getAcpConfig, restoreDefaultAgents, setAcpConfig } from './config'
 import { readHarnessConfig, saveHarnessConfig } from './harnessConfig'
 import { getTraffic } from './connection'
@@ -480,8 +480,8 @@ export function registerAcpIpc(): void {
     if (sessionId) deleteChatItems(sessionId)
   })
 
-  ipcMain.handle('acp:search-chats', (_event, query: string): AcpChatSearchResult[] =>
-    typeof query === 'string' ? searchChatItems(query) : []
+  ipcMain.handle('acp:search-chats', (_event, query: string): Promise<AcpChatSearchResult[]> =>
+    typeof query === 'string' ? searchChatItems(query) : Promise.resolve([])
   )
 
   ipcMain.handle('acp:get-token-stats', (): AcpTokenStatsSummary => getTokenStatsSummary())
@@ -521,5 +521,7 @@ export function shutdownAcp(): void {
   setAcpEventSink(null)
   disposeMonitorListener?.()
   disposeMonitorListener = null
+  // token 统计是去抖落盘（1s），退出前必须同步刷一次，避免丢掉最后一个窗口内的用量
+  flushTokenStats()
   shutdownAcpState()
 }

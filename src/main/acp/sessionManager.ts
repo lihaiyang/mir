@@ -955,7 +955,9 @@ export async function loadSession(
     // 优先走 resumeSession 跳过逐条 replayHistory()（Agent 侧仍会 seedEngineHistory 恢复完整模型上下文）；
     // 若不支持、本地无快照或 resumeSession 失败，则自动降级走原有的 connection.loadSession(...)。
     let response: SessionConfigSource
-    const canFastResume = Boolean(runtime.capabilities.resumeSession && hasNonEmptyChatSnapshot(sessionId))
+    const canFastResume = Boolean(
+      runtime.capabilities.resumeSession && (await hasNonEmptyChatSnapshot(sessionId))
+    )
     if (canFastResume) {
       try {
         response = await connection.resumeSession({
@@ -2548,7 +2550,7 @@ export interface AcpHistoryQueryResult {
   items: AcpHistoryQueryItem[]
 }
 
-export function queryHistory(opts: AcpHistoryQueryOptions = {}): AcpHistoryQueryResult {
+export async function queryHistory(opts: AcpHistoryQueryOptions = {}): Promise<AcpHistoryQueryResult> {
   const roleFilter = opts.role ?? 'all'
   const archivedFilter = opts.archived ?? 'all'
   const cwdFilter = typeof opts.cwd === 'string' ? opts.cwd.trim().toLowerCase() : ''
@@ -2594,8 +2596,8 @@ export function queryHistory(opts: AcpHistoryQueryOptions = {}): AcpHistoryQuery
     }
   }
 
-  // 有关键词时：先扫描候选会话的持久化对话正文，再与元数据匹配合并
-  const contentMatches = searchChatContentsMap(
+  // 有关键词时：先异步扫描候选会话的持久化对话正文（异步 + 有界并发，不再同步阻塞主线程），再与元数据匹配合并
+  const contentMatches = await searchChatContentsMap(
     q,
     candidates.map((c) => c.sessionId)
   )
