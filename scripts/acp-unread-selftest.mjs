@@ -1021,14 +1021,14 @@ try {
   check('守卫：左栏项目行按 cwd 聚合未读并复用 .item-unread 红 pill，99+ 只有一处实现（N9）', () => {
     const pane = read('src/renderer/src/components/left/LeftPane.vue')
     assert.match(pane, /if \(item\.type === 'project'\) \{[\s\S]*?acpUnreadStore\.totalForCwd\(p\.path\)/)
-    // 模板顺序：tab 数 → 未读角标 → 固定宽度的行尾动作组。
-    // tab 数必须在角标左侧：它在角标右边会把角标顶出对齐线（开了 tab 的行会差 27px）。
+    // 模板顺序：tab 数 → 行尾动作组 → 未读角标（角标是行内最后一个元素）。
+    // 角标必须留在最末：它的右缘 = 行右内边距，全左栏才天然同列（不需要任何固定预留）。
     const unreadIdx = pane.indexOf('class="item-unread"')
     const tabCountIdx = pane.indexOf('class="item-tab-count"')
     const actionsIdx = pane.indexOf('class="item-actions"')
     assert.ok(unreadIdx > 0 && tabCountIdx > 0, '未读 pill / tab 数都得渲染')
-    assert.ok(tabCountIdx < unreadIdx, 'tab 数必须排在未读角标左侧')
-    assert.ok(actionsIdx > unreadIdx, '未读角标必须紧贴行尾固定宽度动作组（.item-actions）')
+    assert.ok(tabCountIdx < actionsIdx, 'tab 数（「N 个标签」灰 pill）必须排在动作组左侧')
+    assert.ok(actionsIdx < unreadIdx, '动作按钮必须紧邻未读角标左侧，角标是行内最后一个元素')
     // N9：LeftPane 不再自己写一套 99+ 规则
     assert.match(pane, /function unreadLabel\(item: OrderedItem\): string \{\s*return unreadBadgeLabel\(unreadOf\(item\)\)/)
     assert.equal(/n > 99 \? '99\+'/.test(pane), false, 'LeftPane 不能再有第二份 99+ 实现')
@@ -1079,81 +1079,64 @@ try {
     return parseFloat(lengths[Math.min(n, lengths.length - 1)])
   }
 
-  check('守卫：未读角标对齐线——Mirai / 列表 / 全局视图行的角标右边缘落在同一条竖线上', () => {
-    // 实测背景（Electron 隐藏窗口 + 真实 LeftPane <style scoped> + 真实 main.css，左栏宽 260px）：
-    //   v0.3.124 改前：Mirai 179 / 网页行 213 / 带 tab 数项目行 155.7 / 全局视图行 210（无齿轮 241）→ 四条列；
-    //   上一轮（--unread-tail-w: 57px）：前四类一律 176（距行右边框 76px），全局视图行没动（仍 210）；
-    //   本轮（49px + 全局视图行收口）：五类一律 184（距行右边框 68px），Δ=0，Mirai 尾组溢出 0。
-    // 下面把这条对齐线拆成算式钉住：改任何一边的宽度都会立刻变红。
+  check('守卫：未读角标右缘 = 行右内边距（角标是行内最后一个元素，零预留，无角标零占位）', () => {
+    // 口径（v0.3.127 用户纠错后）：**消除空白 > 角标对齐**。
+    // v0.3.126 用 `--unread-tail-w: 49px` 给每行预留尾组宽度、把角标钉在距行右边框 68px，
+    // 代价是「没有角标的行也白丢 49px」。实测（左栏 260px，Electron 隐藏窗口）：
+    //   副标题宽度 / 可见字符数：日历行 73.16→100.16 (12→17 字符)、DeepSeek 行
+    //   62.03→89.03 (11→15)、无齿轮全局视图行 99→148 (16→25)、网页行 63.03→92.03
+    //   (11→16)；副标题到下一个元素的间隙一律 9px；角标右缘一律 242 = 行右边框 252 - 10。
+    // 现在唯一的对齐机制是「角标是行的最后一个元素 + 三行右内边距相等」。
     const pane = read('src/renderer/src/components/left/LeftPane.vue')
     const mainCss = read('src/renderer/src/assets/main.css')
+    const styleCode = pane.slice(pane.lastIndexOf('<style')).replace(/\/\*[\s\S]*?\*\//g, '')
 
-    // 1) 行尾组固定宽度由同一个变量驱动（带 1px 边框的行少 1px，因为边框占掉了那 1px）
-    const tailW = /--unread-tail-w:\s*([\d.]+px)/.exec(ruleBlock(pane, '.left-pane-inner'))
-    assert.ok(tailW, '.left-pane-inner 必须声明 --unread-tail-w')
-    const tailWidth = parseFloat(tailW[1])
-    assert.equal(decl(ruleBlock(pane, '.item-actions'), 'width'), 'var(--unread-tail-w)', '列表行尾动作组宽度必须固定成 --unread-tail-w')
-    assert.match(ruleBlock(pane, '.left-remote-actions'), /width: calc\(var\(--unread-tail-w\) - 1px\)/)
-    assert.match(ruleBlock(pane, '.left-global-actions'), /width: calc\(var\(--unread-tail-w\) - 1px\)/)
-    // 行尾组不得参与收缩，否则角标位数一变图标组就会被挤动
+    // 1) 不许再出现「固定预留」：既没有预留变量，尾组也不许写死宽度
+    assert.equal(
+      /--unread-tail-w/.test(styleCode),
+      false,
+      '--unread-tail-w 固定预留变量必须删除（没有角标的行会白丢 49px）'
+    )
     for (const sel of ['.item-actions', '.left-remote-actions', '.left-global-actions']) {
-      assert.equal(decl(ruleBlock(pane, sel), 'flex-shrink'), '0', `${sel} 不允许收缩（角标位数一变图标组会被挤动）`)
-      assert.equal(decl(ruleBlock(pane, sel), 'justify-content'), 'flex-end', `${sel} 必须右贴，角标右缘才是常量`)
+      const block = ruleBlock(pane, sel)
+      assert.equal(decl(block, 'width'), null, `${sel} 不许写死宽度（没有角标的行会被白占位）`)
+      assert.equal(decl(block, 'min-width'), null, `${sel} 不许写死 min-width`)
+      assert.equal(decl(block, 'flex-shrink'), '0', `${sel} 不允许收缩（角标位数一变图标组会被挤动）`)
     }
 
-    // 2) 尾组宽度必须恰好等于内容宽度（49px = 机器人 20 + gap 9 + pin 20）。
-    //    上一版写 57px：内容只占 49px，多出的 8px 是死区，每行副标题白丢 8px
-    //    （实测网页行副标题：改前 57.34 → 57px 版 20.34 → 49px 版 28.34）。
-    const agentW = lenN(decl(ruleBlock(pane, '.item-agent-btn'), 'width'), 0)
-    const pinW = lenN(decl(ruleBlock(pane, '.item-pin-btn'), 'width'), 0)
-    const actionsGap = lenN(decl(ruleBlock(pane, '.item-actions'), 'gap'), 0)
-    assert.equal(
-      tailWidth,
-      agentW + actionsGap + pinW,
-      `--unread-tail-w 必须正好等于 .item-actions 内容宽度（${agentW} + ${actionsGap} + ${pinW}），多出来的像素就是死区`
-    )
-    assert.equal(tailWidth, 49, '--unread-tail-w 必须是 49px（57px 会多留 8px 死区）')
-
-    // 3) 算三行（每类）的角标右边缘：行右边框 - padding-right - gap - 行尾组宽度
+    // 2) 角标右缘算式 = 行右内边距（border + padding-right），三行必须相等
     const item = ruleBlock(pane, '.left-item')
     const mirai = ruleBlock(pane, '.left-remote-wrap')
     const globalItem = ruleBlock(pane, '.left-global-item')
-    const colItem = lenN(decl(item, 'padding'), 1) + lenN(decl(item, 'gap'), 0) + tailWidth
-    const colMirai =
-      lenN(decl(mirai, 'border'), 0) +
-      lenN(decl(mirai, 'padding'), 1) +
-      lenN(decl(mirai, 'gap'), 0) +
-      (tailWidth - 1)
-    const colGlobal =
-      lenN(decl(globalItem, 'border'), 0) +
-      lenN(decl(globalItem, 'padding'), 1) +
-      lenN(decl(globalItem, 'gap'), 0) +
-      (tailWidth - 1)
-    assert.equal(colItem, 68, `列表行对齐线应为 10 + 9 + 49 = 68px（当前 ${colItem}px）`)
-    assert.equal(colMirai, colItem, `Mirai 行角标必须落在同一列（Mirai ${colMirai}px vs 列表行 ${colItem}px）`)
-    assert.equal(colGlobal, colItem, `全局视图行角标必须落在同一列（全局 ${colGlobal}px vs 列表行 ${colItem}px）`)
-
-    // 4) Mirai 尾组必须刚好装下两枚 22px 图标按钮：装不下会往左溢出，
-    //    把 layers 按钮顶到角标旁边（尾组 48 + gap 9 → 内容 53px，溢出 5px，角标→图标只剩 4px）
-    const remoteActions = ruleBlock(pane, '.left-remote-actions')
-    const remoteBtnW = lenN(decl(ruleBlock(pane, '.left-remote-action'), 'width'), 0)
-    const remoteGearW = lenN(decl(ruleBlock(pane, '.left-remote-gear'), 'width'), 0)
-    const remoteGap = lenN(decl(remoteActions, 'gap'), 0)
+    const colItem = lenN(decl(item, 'padding'), 1)
+    const colMirai = lenN(decl(mirai, 'border'), 0) + lenN(decl(mirai, 'padding'), 1)
+    const colGlobal = lenN(decl(globalItem, 'border'), 0) + lenN(decl(globalItem, 'padding'), 1)
+    assert.equal(colItem, 10, `列表行角标距行右边框应为 10px（当前 ${colItem}px）`)
     assert.equal(
-      remoteBtnW + remoteGap + remoteGearW,
-      tailWidth - 1,
-      `Mirai 尾组必须刚好装满（${remoteBtnW} + ${remoteGap} + ${remoteGearW} ≠ 尾组 ${tailWidth - 1}px）：多了会溢出顶到角标，少了角标就会离图标更远`
+      colMirai,
+      colItem,
+      `Mirai 行角标必须落在同一列（Mirai ${colMirai}px vs 列表行 ${colItem}px）：1px 边框要用 padding-right 补偿`
     )
-    // 全局视图尾组里的齿轮同理不得超出尾组（实测齿轮 22px + 角标 16.84px + gap 9 = 47.84 ≤ 48）
-    assert.ok(lenN(decl(ruleBlock(pane, '.left-global-gear'), 'width'), 0) <= tailWidth - 1)
-    // 三行都在 .item-list 之外，靠同样的 margin-right 对齐行右边框（否则角标列会差 margin 差）
     assert.equal(
-      lenN(decl(globalItem, 'margin'), 1),
-      lenN(decl(mirai, 'margin'), 1),
-      '全局视图行与 Mirai 行的右边距必须一致'
+      colGlobal,
+      colItem,
+      `全局视图行角标必须落在同一列（全局 ${colGlobal}px vs 列表行 ${colItem}px）：1px 边框要用 padding-right 补偿`
     )
 
-    // 5) 角标自身：min-width + flex 居中 → 1/2/3 位与 99+ 只向左长，右边缘锚点不变
+    // 3) 行内 gap 必须一律 9px → 副标题到角标 / 动作按钮的间隙 = 一个 gap（实测 Δ=0）
+    const gapSels = ['.left-item', '.left-remote-wrap', '.left-global-item', '.item-actions', '.left-remote-actions', '.left-global-actions']
+    const gaps = gapSels.map((sel) => lenN(decl(ruleBlock(pane, sel), 'gap'), 0))
+    assert.deepEqual(gaps, [9, 9, 9, 9, 9, 9], `行内 gap 必须一律 9px（当前 ${gaps.join('/')}）：Mirai 尾组不许再压成 4px`)
+
+    // 4) 副标题 / URL 必须撑满到角标（或动作按钮），中间零空白
+    for (const sel of ['.item-subtitle', '.left-global-sub', '.remote-name']) {
+      const block = ruleBlock(pane, sel)
+      assert.match(String(decl(block, 'flex')), /^1/, `${sel} 必须 flex:1 撑满（否则右侧留空白）`)
+      assert.equal(decl(block, 'min-width'), '0', `${sel} 必须 min-width:0（否则省略号不生效）`)
+      assert.equal(decl(block, 'text-overflow'), 'ellipsis', `${sel} 必须省略号截断`)
+    }
+
+    // 5) 角标自身：min-width + flex 居中 → 1/2/3 位与 99+ 只向左长，右缘锚点不变
     const unread = ruleBlock(pane, '.item-unread')
     assert.match(unread, /min-width: 16px/)
     assert.equal(decl(unread, 'justify-content'), 'center')
@@ -1174,24 +1157,60 @@ try {
     )
   })
 
-  check('守卫：全局视图行的红 pill 纳入同一条对齐线（齿轮进同宽尾组，角标留在组外）', () => {
-    // 实测（左栏 260px）：角标留在组外 → right=184，与 Mirai / 列表行 Δ=0；
-    // 把角标也塞进尾组 → right=210（尾组右缘 - 22 齿轮 - 9 gap），反比对齐线多 26px。
+  check('守卫：角标是行内最后一个元素（Mirai / 全局视图 / 列表行），无角标时零占位', () => {
+    // 三行的模板结构都必须满足：动作组（pin / layers / gear）→ 角标（最末子元素）。
+    // 这是「角标右缘同列」的唯一机制，也是「没有角标的行零占位」的前提。
+    const pane = read('src/renderer/src/components/left/LeftPane.vue')
+    const rows = [
+      { name: 'Mirai 入口行', badge: 'class="item-unread remote-unread"', actions: 'class="left-remote-actions"' },
+      { name: '全局视图行', badge: 'class="left-global-badge"', actions: 'class="left-global-actions"' },
+      { name: '列表行', badge: 'class="item-unread"', actions: 'class="item-actions"' }
+    ]
+    for (const r of rows) {
+      const badgeIdx = pane.indexOf(r.badge)
+      const actionsIdx = pane.indexOf(r.actions)
+      assert.ok(badgeIdx > 0 && actionsIdx > 0, `${r.name}：角标与动作组都得渲染`)
+      assert.ok(actionsIdx < badgeIdx, `${r.name}：动作按钮必须排在角标左侧紧邻`)
+      // 角标之后到行结束不许再出现任何元素（否则角标右缘会被顶离行右内边距）
+      const afterBadge = pane.slice(badgeIdx)
+      const badgeClose = afterBadge.indexOf('</span>')
+      assert.ok(badgeClose > 0, `${r.name}：角标元素结构异常`)
+      const tail = afterBadge.slice(badgeClose + '</span>'.length)
+      const rowEndIdx = tail.indexOf('</div>')
+      assert.ok(rowEndIdx >= 0, `${r.name}：找不到行结束标签`)
+      assert.equal(
+        /<(span|button|input|div|img|svg)\b/.test(tail.slice(0, rowEndIdx)),
+        false,
+        `${r.name}：角标必须是行内最后一个元素（后面还有元素会把角标右缘顶走）`
+      )
+      // 无角标零占位：角标节点带 v-if（未读=0 时不渲染节点，也就不占宽度）
+      const tagStart = pane.lastIndexOf('<span', badgeIdx)
+      const openTag = pane.slice(tagStart, pane.indexOf('>', badgeIdx) + 1)
+      assert.match(openTag, /\sv-if="/, `${r.name}：角标必须 v-if 条件渲染（未读=0 时零占位）`)
+    }
+  })
+
+  check('守卫：全局视图行的角标留在尾组之外（齿轮在角标左侧），红/灰 pill 样式不混', () => {
     const pane = read('src/renderer/src/components/left/LeftPane.vue')
     const badgeIdx = pane.indexOf('class="left-global-badge"')
     const actionsIdx = pane.indexOf('class="left-global-actions"')
-    assert.ok(badgeIdx > 0 && actionsIdx > badgeIdx, '角标必须留在 .left-global-actions 之前（组外）')
-    const wrapper = pane.slice(actionsIdx, pane.indexOf('</div>', actionsIdx))
-    assert.match(wrapper, /class="left-global-gear"/, '齿轮必须在这个固定宽度尾组里')
+    assert.ok(badgeIdx > 0 && actionsIdx > 0, '角标与齿轮尾组都得渲染')
+    assert.ok(actionsIdx < badgeIdx, '角标必须留在 .left-global-actions 之后（组外、行尾）')
+    const wrapper = pane.slice(actionsIdx, badgeIdx)
+    assert.match(wrapper, /class="left-global-gear"/, '齿轮必须在这个尾组里')
     assert.match(wrapper, /v-if="gv\.onSettings"/, '齿轮仍然只在插件给了 onSettings 时渲染')
     assert.match(wrapper, /@click\.stop="gv\.onSettings\?\.\(\)"/, '齿轮的行为/事件不能被改动')
-    assert.equal(/left-global-badge/.test(wrapper), false, '角标不得进尾组（齿轮还在它右边，右缘会跑偏 26px）')
-    // 尾组本身必须无条件渲染：否则「有齿轮 / 无齿轮」两行的角标差一整组宽度（实测 184 vs 241）
+    assert.equal(/left-global-badge/.test(wrapper), false, '角标不得进尾组（齿轮还在它右边，右缘会跑偏）')
+    // 空容器也会多贡献一个 flex gap：容器必须跟着齿轮一起条件渲染，
+    // 否则「无齿轮 + 有角标」行的「副标题 → 角标」间隙实测 18px（应为 9px = 一个 gap）
     const tagStart = pane.lastIndexOf('<span', actionsIdx)
     const openTag = pane.slice(tagStart, pane.indexOf('>', actionsIdx) + 1)
-    assert.match(openTag, /class="left-global-actions"/)
-    assert.equal(/\sv-(?:if|show)=/.test(openTag), false, '.left-global-actions 不能带 v-if/v-show（无齿轮那行角标会飘到 241）')
-    // 既有 pill 样式不得被改色/改尺寸（默认灰 pill 与 is-danger 红 pill 分开守卫）
+    assert.match(
+      openTag,
+      /\sv-if="gv\.onSettings"/,
+      '.left-global-actions 必须 v-if="gv.onSettings"：空容器会让无齿轮行的 sub→角标间隙多出 9px'
+    )
+    // 既有 pill 样式不得被改色/改尺寸（默认灰「N 个标签」pill 与 is-danger 红 pill 分开守卫）
     const badgeBase = ruleBlock(pane, '.left-global-badge')
     assert.equal(decl(badgeBase, 'padding'), '1px 6px', '默认 pill 的尺寸不许改')
     assert.equal(decl(badgeBase, 'background'), 'var(--bg-tertiary)', '默认 pill 的颜色不许改')
@@ -1199,25 +1218,26 @@ try {
     assert.match(badgeDanger, /min-width: 16px/)
     assert.match(badgeDanger, /height: 16px/)
     assert.match(badgeDanger, /background: var\(--text-danger/)
+    assert.equal(decl(badgeDanger, 'background'), 'var(--text-danger, #f53f3f)', '红 pill 必须是原色红（不降饱和、不改色相）')
   })
 
-  check('守卫：Mirai 角标不得再内联夹回「文字与图标组之间」当第三个按钮', () => {
+  check('守卫：Mirai 行的角标在行尾（图标组右侧），不得内联夹回文字与图标之间', () => {
     const pane = read('src/renderer/src/components/left/LeftPane.vue')
     const badgeIdx = pane.indexOf('class="item-unread remote-unread"')
     const actionsIdx = pane.indexOf('class="left-remote-actions"')
-    assert.ok(badgeIdx > 0 && actionsIdx > badgeIdx, '角标后必须紧跟固定宽度的 .left-remote-actions')
-    // 角标与图标组之间不允许直接出现 <button（那就是「内联夹在两个图标按钮之间」的写法）
-    const between = pane.slice(pane.indexOf('</span>', badgeIdx), actionsIdx)
-    assert.equal(/<button/.test(between), false, '角标与图标组之间不能再夹按钮（会把它顶成内联位置）')
-    // 两个图标按钮必须在固定宽度的那一层里
-    const wrapper = pane.slice(actionsIdx, pane.indexOf('</div>', actionsIdx))
+    assert.ok(badgeIdx > 0 && actionsIdx > 0, '角标与图标组都得渲染')
+    assert.ok(actionsIdx < badgeIdx, '角标必须在图标组之后（行尾），否则它会把图标组顶到右边')
+    // 两个图标按钮必须在同一层里，角标不得夹进它们中间当「第三个按钮」
+    const wrapper = pane.slice(actionsIdx, badgeIdx)
     assert.match(wrapper, /class="left-remote-action"/)
     assert.match(wrapper, /class="left-remote-gear"/)
-    // 列表行的行尾按钮同理必须在 .item-actions 里
+    assert.equal(/class="item-unread/.test(wrapper.replace(/<!--[\s\S]*?-->/g, '')), false, '角标不得夹进图标组里当第三个按钮')
+    // 列表行的行尾按钮同理必须在 .item-actions 里（角标不在这一层）
     const itemActionsIdx = pane.indexOf('class="item-actions"')
-    const itemWrapper = pane.slice(itemActionsIdx, pane.indexOf('</span>\n      </div>', itemActionsIdx))
+    const itemWrapper = pane.slice(itemActionsIdx, pane.indexOf('class="item-unread"'))
     assert.match(itemWrapper, /class="item-pin-btn"/)
     assert.match(itemWrapper, /class="item-agent-btn"/)
+    assert.equal(/class="item-unread/.test(itemWrapper.replace(/<!--[\s\S]*?-->/g, '')), false, '角标不得进 .item-actions（那会把它钉在 pin 左侧）')
   })
 
   check('守卫：左栏右键菜单提供「全部已读」（项目行按 cwd、Mirai 行全局）', () => {

@@ -44,16 +44,9 @@
         </svg>
       </span>
       <span class="remote-name">Mirai</span>
-      <!-- 会话未读：与「打开的 tab 数」蓝 pill 区分，一律用红色（同 .item-unread 样式）。
-           位置：不夹在文字与图标组之间当「第三个按钮」，而是紧贴固定宽度的图标组，
-           右边缘落在全左栏共用的对齐线上（与列表行的未读角标同列，
-           算法见下方 .left-pane-inner 的 --unread-tail-w 注释）。 -->
-      <span
-        v-if="miraiUnreadCount > 0"
-        class="item-unread remote-unread"
-        :title="t('leftPane.sessionUnread', { count: miraiUnreadCount })"
-      >{{ acpUnreadStore.labelOf(miraiUnreadCount) }}</span>
-      <!-- 图标组：固定宽度 + 不参与收缩 → 角标出现/位数变化都不会挤动图标组 -->
+      <!-- 行尾图标组（layers + 齿轮）：排在未读角标左侧紧邻，不预留任何宽度。
+           remote-name 的 flex:1 吃满空白，没有角标的行图标组直接顶到最右（右缘 = 行右内边距，
+           与列表行 pin 同列；比 v0.3.126 只右移了 1px，来自右边框的 padding 补偿）。 -->
       <span class="left-remote-actions">
         <button
           class="left-remote-action"
@@ -76,6 +69,14 @@
           <Icon name="settings" :size="12" />
         </button>
       </span>
+      <!-- 会话未读：行的最后一个元素、贴右内边距 → 全左栏天然同列（与有没有图标组无关）。
+           与「打开的 tab 数」蓝 pill 区分，一律用红色（同 .item-unread 样式）。
+           无角标时零占位（v-if 不渲染节点）；位数 1/12/99+ 只向左生长，右缘不动。 -->
+      <span
+        v-if="miraiUnreadCount > 0"
+        class="item-unread remote-unread"
+        :title="t('leftPane.sessionUnread', { count: miraiUnreadCount })"
+      >{{ acpUnreadStore.labelOf(miraiUnreadCount) }}</span>
     </div>
 
     <!-- Global plugin views -->
@@ -96,17 +97,12 @@
         </span>
         <span class="left-global-name">{{ gv.label }}</span>
         <span class="left-global-sub" :title="gv.subtitle">{{ gv.subtitle }}</span>
-        <span
-          v-if="gv.badge"
-          class="left-global-badge"
-          :class="gv.badgeType && gv.badgeType !== 'default' ? 'is-' + gv.badgeType : ''"
-        >{{ gv.badge }}</span>
-        <!-- 行尾动作组：宽度固定（同 Mirai / 列表行的对齐机制，见 --unread-tail-w）。
-             齿轮必须放进固定宽度的组里，且角标留在组外——角标若跟着进组，齿轮还在它右边，
-             角标右缘只会落在「组右缘 - 22 - 9」，与 Mirai / 列表行差 26px。
-             组本身无条件渲染（即使没有 onSettings），否则「有齿轮 / 无齿轮」两行的
-             角标会差一整组宽度（实测 184 vs 241）。 -->
-        <span class="left-global-actions">
+        <!-- 行尾动作组（齿轮）：排在角标左侧紧邻，不预留宽度；且只在真有齿轮时渲染
+             （空容器也会多贡献一个 flex gap → 无齿轮行的「副标题 → 角标」间隙实测 18px，
+             加 v-if 后回到 9px = 一个 gap）。
+             .left-global-sub 的 flex:1 吃满空白 → 没有角标的行齿轮直接顶到最右（比 v0.3.126 只右移 1px），
+             副标题/URL 一直撑到齿轮或角标，中间零空白。 -->
+        <span v-if="gv.onSettings" class="left-global-actions">
           <button
             v-if="gv.onSettings"
             class="left-global-gear"
@@ -118,6 +114,14 @@
             <Icon name="settings" :size="12" />
           </button>
         </span>
+        <!-- 角标（红未读 / 灰「N 个标签」pill）：行的最后一个元素、贴右内边距，
+             所以「有齿轮 / 无齿轮」两行的角标右缘天然同列（不靠固定宽度尾组兜）。
+             无角标时零占位。 -->
+        <span
+          v-if="gv.badge"
+          class="left-global-badge"
+          :class="gv.badgeType && gv.badgeType !== 'default' ? 'is-' + gv.badgeType : ''"
+        >{{ gv.badge }}</span>
       </div>
     </div>
 
@@ -168,20 +172,14 @@
           @click.stop
         />
         <span class="item-subtitle" :title="itemSubtitle(row.item)">{{ itemSubtitle(row.item) }}</span>
-        <!-- tab 数排在未读角标左侧：角标右边缘必须紧贴固定宽度的 .item-actions，
-             否则开了 tab 的行会把角标顶出对齐线 -->
+        <!-- 「N 个标签」灰 pill：与未读红角标是两回事，排在动作组左侧 -->
         <span
           v-if="tabCountOf(row.item) > 0"
           class="item-tab-count"
           :title="$t('leftPane.openTabsCount', { count: tabCountOf(row.item) })"
         >{{ tabCountOf(row.item) }}</span>
-        <span
-          v-if="unreadOf(row.item) > 0"
-          class="item-unread"
-          :title="unreadTitle(row.item)"
-        >{{ unreadLabel(row.item) }}</span>
-        <!-- 行尾动作组：宽度固定（--unread-tail-w），保证角标右边缘是常量，
-             与 Mirai 入口行角标落在同一条右侧对齐线上 -->
+        <!-- 行尾动作组（机器人 + 置顶）：排在角标左侧紧邻，不预留宽度。
+             .item-subtitle 的 flex:1 吃满空白 → 没有角标的行动作组顶到最右（位置逐像素不变）。 -->
         <span class="item-actions">
           <button
             v-if="row.item.type === 'project'"
@@ -202,6 +200,13 @@
             <Icon name="pin" :size="12" />
           </button>
         </span>
+        <!-- 未读红角标：行的最后一个元素、贴右内边距 → 与 Mirai / 全局视图行天然同列，
+             不再依赖有没有 pin / 机器人按钮 / tab 数。无角标时零占位。 -->
+        <span
+          v-if="unreadOf(row.item) > 0"
+          class="item-unread"
+          :title="unreadTitle(row.item)"
+        >{{ unreadLabel(row.item) }}</span>
       </div>
     </div>
 
@@ -1194,18 +1199,15 @@ function cancelEdit() { editing.value = false }
 
 <style scoped>
 .left-pane-inner {
-  /* ── 未读角标右侧对齐线（全左栏共用一条竖线）────────────────────────────
-     角标在 flex 里是靠「行尾剩下的元素」顶住的，所以
-        角标右边缘 = 行边框右边缘 - padding-right - 行内 gap - 行尾组宽度。
-     各行要落在同一列，就必须让「行尾组宽度」相等（而不是把角标插进按钮中间）：
-       · 列表行（项目 / 网页 / 浏览器）：.item-actions 固定 --unread-tail-w(49px)
-       · Mirai 入口行：calc(--unread-tail-w - 1px) = 48px（差 1px 是行自带的右边框）
-       · 插件全局视图行：.left-global-actions = calc(--unread-tail-w - 1px) = 48px（同样带边框）
-     三者都算到 68px：10 + 9 + 49 = 68；Mirai 1 + 10 + 9 + 48 = 68；全局视图 1 + 10 + 9 + 48 = 68。
-     49px 恰好等于 .item-actions 的内容宽度（机器人 20 + gap 9 + pin 20），一点多余不留：
-     上一版写 57px 多出 8px 死区，每行副标题白丢 8px。
-     角标内部用 min-width + flex 居中，1/2/3 位（含 99+）只向左生长，右边缘不动。 */
-  --unread-tail-w: 49px;
+  /* ── 未读角标右缘对齐（全左栏共用一条竖线，零预留）──────────────────────
+     规则只有一条：**角标是行的最后一个元素**，所以
+         角标右边缘 = 行右内边距（带 1px 边框的行用 padding-right 少 1px 补偿）。
+     与有没有 pin / layers / gear / tab 数完全无关，也不需要任何固定宽度尾组。
+     v0.3.126 用 --unread-tail-w: 49px 给每行预留尾组宽度、把角标钉在距行右边框
+     68px：代价是**没有角标的行也白丢 49px**（日历 / DeepSeek 行的 URL 被提前截断）。
+     现在口径是「消除空白 > 角标对齐」：无角标零占位，副标题/URL 一直撑到角标或
+     动作按钮，中间只剩行内 gap（9px）。角标内部 min-width + flex 居中，
+     1/2/3 位（含 99+）只向左生长，右缘不动。 */
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -1464,7 +1466,7 @@ function cancelEdit() { editing.value = false }
 }
 /* Unread notification count: red pill badge with white digits (like macOS Dock / WeChat).
    尺寸/字重全左栏统一：Mirai 入口行与列表行共用这一份，高度不一会让两枚角标高低不齐。
-   min-width + flex 居中 + 固定行尾组（见 .left-pane-inner 的 --unread-tail-w）
+   min-width + flex 居中；角标是行的最后一个元素（右缘 = 行右内边距），
    保证 1/2/3 位与 99+ 只向左生长，右边缘锚点不变。 */
 .item-unread {
   display: inline-flex;
@@ -1482,16 +1484,13 @@ function cancelEdit() { editing.value = false }
   flex-shrink: 0;
   font-variant-numeric: tabular-nums;
 }
-/* 列表行尾动作组（机器人按钮 + 置顶按钮）：宽度固定成 --unread-tail-w，
-   角标右边缘才会是个常量（不受有没有机器人按钮 / tab 数影响）。
-   两个按钮宽度加起来正好 49px（20 + 9 + 20）= 尾组宽度，flex-end 兜住
-   只剩一个 pin 的行（网页 / 浏览器行）把空隙留在左侧。 */
+/* 列表行尾动作组（机器人按钮 + 置顶按钮）：**不预留宽度**，宽就是内容宽。
+   副标题的 flex:1 吃满空白，所以没有角标的行这组按钮直接顶到最右
+   （pin 右缘 = 行右内边距，与改动前逐像素一致）；有角标的行它紧贴在角标左侧。 */
 .item-actions {
   display: inline-flex;
   align-items: center;
-  justify-content: flex-end;
   gap: 9px;
-  width: var(--unread-tail-w);
   flex-shrink: 0;
 }
 .item-tab-count {
@@ -1595,7 +1594,9 @@ function cancelEdit() { editing.value = false }
   align-items: center;
   gap: 9px;
   margin: 2px 8px;
-  padding: 5px 10px;
+  /* 右边框 1px + padding-right 9px = 10px → 角标右缘与无边框的列表行（padding-right 10px）同列。
+     左边框不动左边距，行内文字位置不变。 */
+  padding: 5px 9px 5px 10px;
   min-height: 32px;
   border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--bg-elevated) 70%, transparent);
@@ -1649,18 +1650,14 @@ function cancelEdit() { editing.value = false }
   flex-shrink: 0;
   align-self: center;
 }
-/* Mirai 行尾图标组（layers + 齿轮）：宽度固定 = 对齐线 - 本行 1px 右边框，
-   flex-shrink: 0 保证角标无论多少位都挤不动图标组。
-   两枚按钮各 22px，尾组只有 48px → 中间间距只能给 4px（22 + 4 + 22 = 48，
-   刚好填满，不再像 57px 那版溢出 5px 把 layers 按钮顶到角标旁边）。
-   图标本身 12px 居中在 22px 热区里，视觉间距 = 4 + 5 + 5 = 14px，不拥挤；
-   角标与图标组之间仍是行内 gap 9px。 */
+/* Mirai 行尾图标组（layers + 齿轮）：**不预留宽度**，gap 恢复 9px
+   （v0.3.126 为了塞进 48px 尾组把 gap 压到 4px）。flex-shrink: 0 → 角标位数
+   变化挤不动图标组；没角标时 remote-name 的 flex:1 把它顶到最右
+   （齿轮右缘 = 行右内边距，比 v0.3.126 只右移 1px，来自右边框 padding 补偿）。 */
 .left-remote-actions {
   display: inline-flex;
   align-items: center;
-  justify-content: flex-end;
-  gap: 4px;
-  width: calc(var(--unread-tail-w) - 1px);
+  gap: 9px;
   flex-shrink: 0;
 }
 .left-remote-action {
@@ -1735,7 +1732,9 @@ function cancelEdit() { editing.value = false }
   align-items: center;
   gap: 9px;
   margin: 2px 8px;
-  padding: 5px 10px;
+  /* 右边框 1px + padding-right 9px = 10px → 角标右缘与无边框的列表行（padding-right 10px）同列。
+     左边框不动左边距，行内文字位置不变。 */
+  padding: 5px 9px 5px 10px;
   min-height: 32px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-hairline);
@@ -1790,15 +1789,14 @@ function cancelEdit() { editing.value = false }
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* 全局视图行尾动作组（齿轮）：与 Mirai 行同一个算式（带 1px 边框 → -1px）。
-   齿轮 flex-end 贴右，位置和改动前一样（都是 content 右缘 - 22），
-   所以把角标塞进这一组之外不会挪动齿轮；无条件渲染，角标列恒定。 */
+/* 全局视图行尾动作组（齿轮）：**不预留宽度**。v0.3.126 的
+   calc(--unread-tail-w - 1px) = 48px 正是「没角标的行也白丢 48px」的元凶
+   （日历 / DeepSeek 行 URL 因此提前截断）。没角标时 .left-global-sub 的 flex:1
+   把齿轮顶到最右（齿轮右缘 = 行右内边距，比 v0.3.126 只右移 1px）。 */
 .left-global-actions {
   display: inline-flex;
   align-items: center;
-  justify-content: flex-end;
   gap: 9px;
-  width: calc(var(--unread-tail-w) - 1px);
   flex-shrink: 0;
 }
 .left-global-badge {
