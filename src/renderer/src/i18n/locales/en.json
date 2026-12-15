@@ -1528,7 +1528,8 @@
       "cancelled": "Cancelled",
       "merged": "Merged",
       "control": "Manual Action",
-      "cascade_cancel": "Cascade Cancelled"
+      "cascade_cancel": "Cascade Cancelled",
+      "dispatch_rollback": "Dispatch Rolled Back"
     },
     "taskActors": {
       "assistant": "Mirai",

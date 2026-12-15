@@ -1528,7 +1528,8 @@
       "cancelled": "已取消",
       "merged": "已合并",
       "control": "人工操作",
-      "cascade_cancel": "级联取消"
+      "cascade_cancel": "级联取消",
+      "dispatch_rollback": "派发失败回滚"
     },
     "taskActors": {
       "assistant": "Mirai",

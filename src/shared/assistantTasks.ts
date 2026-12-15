@@ -58,7 +58,7 @@ export interface AssistantTaskTurnSummary {
 }
 
 export interface AssistantTaskResolution {
-  kind: 'done' | 'cancelled' | 'merged' | 'control' | 'cascade_cancel'
+  kind: 'done' | 'cancelled' | 'merged' | 'control' | 'cascade_cancel' | 'dispatch_rollback'
   summary?: string
   reason?: string
   waiver?: string

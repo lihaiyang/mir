@@ -12,7 +12,7 @@
 import { app, BrowserWindow } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { accessSync, constants as fsConstants, existsSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import type { AcpEvent, AgentMonitorEntry } from '../../shared/acp'
 import type {
   AssistantAttention,
@@ -921,8 +921,9 @@ async function doPumpOutbox(): Promise<void> {
 /* 派发预检与异步执行（供 mir_task_dispatch & UI 调用）                         */
 /* -------------------------------------------------------------------------- */
 
-function verifyDirectory(cwd: string): string | null {
+export function verifyDirectory(cwd: string): string | null {
   if (!cwd) return '未指定工作目录 cwd'
+  if (!isAbsolute(cwd)) return `工作目录必须是绝对路径：${cwd}`
   if (!existsSync(cwd)) return `目录不存在：${cwd}`
   try {
     const st = statSync(cwd)
@@ -932,6 +933,59 @@ function verifyDirectory(cwd: string): string | null {
   } catch {
     return `目录不可访问：${cwd}`
   }
+}
+
+/**
+ * 派发失败时回滚「本次新建」的任务记录。
+ *
+ * 不变量：
+ * 1. 只能用于本次刚 createTask 出来的任务（调用方一律用 isNewTask 守卫，绝不能对 user/其他流程
+ *    传入的既有 taskId 调用，否则会误取消存量任务并污染其 history）；
+ * 2. 只回滚「还没真正派发过」的任务：status 仍为 open（一旦进入 working 就不再回滚）且 attempt 未落账。
+ *    注意这里故意不用 `executorSessionId` 做门槛：createTask 会把调用方传入的 sessionId（尚未校验存在性）
+ *    直接写进 executorSessionId，若拿它做门槛，就会让「sessionId 不存在 → session_missing」这类
+ *    失败路径回滚不了；真正代表「已绑定会话并派发过」的信号是 status 离开 open / attempt 落账。
+ * 3. 必须传 waiver —— checklistCloseCheck 对未勾选 checklist 的 cancelled 会抛 checklist_pending；
+ * 4. 用 transitionTask（自带 history / 父需求联动 / 依赖同步）而非 cascadeCancel（会级联取消下游）。
+ */
+function rollbackNewTask(taskId: string, reason: string): void {
+  try {
+    const { store: s } = ensureTaskCoordinator()
+    const task = s.getTask(taskId)
+    if (!task || task.status !== 'open') return
+    if (task.attempt.count > 0 || task.attempt.lastRequestId) return
+    s.transitionTask(taskId, 'cancelled', {
+      actor: 'system',
+      reason: `派发失败自动回滚：${reason}`,
+      resolution: { kind: 'dispatch_rollback', reason },
+      waiver: '派发未成功，自动回滚取消（无需完成 checklist）'
+    })
+  } catch (err) {
+    // 回滚本身失败不应掩盖原始派发错误（仅 debug 级记录）
+    console.debug('[taskCoordinator] rollbackNewTask failed:', taskId, err)
+  }
+}
+
+/**
+ * 任务状态门禁（task_missing / task_closed / task_blocked / task_paused）。
+ *
+ * 错误码优先级：对既有 taskId 必须先跑本门禁，再做 cwd 预检，否则
+ * paused / blocked / 终态的任务在不传 cwd 时会被误报为 workspace_missing（诊断误导）。
+ */
+function taskStatusGate(task: AssistantTask | undefined, taskId: string): { code: string; message: string } | null {
+  if (!task) {
+    return { code: 'task_missing', message: `任务不存在：${taskId}` }
+  }
+  if (isTerminalStatus(task.status)) {
+    return { code: 'task_closed', message: `任务 ${taskId} 已处于终态（${task.status}），请先重开或新建任务` }
+  }
+  if (task.status === 'blocked') {
+    return { code: 'task_blocked', message: `任务 ${taskId} 处于阻塞态（${task.blockedReason}），请先解除阻塞再派发` }
+  }
+  if (task.status === 'paused') {
+    return { code: 'task_paused', message: `任务 ${taskId} 已暂停（paused），请先恢复任务后再派发` }
+  }
+  return null
 }
 
 export interface DispatchTaskParams {
@@ -992,7 +1046,7 @@ export function buildDispatchParentHint(input: DispatchParentHintInput): string 
   return `【父子归口提示】${hints.join('；')}。若本次任务属于某个多阶段需求或并行拆解的一环，请调用 mir_task(action="update", taskId="${input.taskId}", parentTaskId="<requirementTaskId>") 归口（若尚未建需求单可先 mir_task(action="create", kind="requirement")；确属独立单点小任务可忽略）。`
 }
 
-export async function dispatchAssistantTask(params: DispatchTaskParams): Promise<{
+export interface DispatchTaskResult {
   ok: boolean
   dispatched?: boolean
   code?: string
@@ -1001,7 +1055,9 @@ export async function dispatchAssistantTask(params: DispatchTaskParams): Promise
   task?: AssistantTaskView
   sessionId?: string
   requestId?: string
-}> {
+}
+
+export async function dispatchAssistantTask(params: DispatchTaskParams): Promise<DispatchTaskResult> {
   const { store: s } = ensureTaskCoordinator()
   const assistantId = getActiveAssistantSessionId()
 
@@ -1010,181 +1066,215 @@ export async function dispatchAssistantTask(params: DispatchTaskParams): Promise
     return { ok: false, code: 'prompt_empty', message: '派发指令 prompt 不能为空' }
   }
 
-  // 1. 获取或新建任务
-  const isNewTask = !params.taskId?.trim()
-  let taskId = params.taskId?.trim() || ''
-  if (!taskId) {
-    const goal = params.goal?.trim() || promptText.slice(0, 140)
-    const parentTaskId = params.parentTaskId?.trim() || null
-    const created = s.createTask({
-      goal,
-      acceptance: params.acceptance,
-      kind: params.kind ?? (parentTaskId ? 'step' : undefined),
-      stage: params.stage,
-      parentTaskId,
-      relatedTaskIds: params.relatedTaskIds,
-      targetFiles: params.targetFiles,
-      checklist: params.checklist,
-      dependsOn: params.dependsOn,
-      executorAgentId: params.agentId?.trim() || 'mir-harness',
-      executorSessionId: params.sessionId?.trim() || null,
-      executorCwd: params.cwd?.trim() || null
-    })
-    taskId = created.taskId
+  // 0. 既有任务先过状态门禁（错误码优先级最高：paused/blocked/终态不得被 workspace_missing 掩盖）。
+  //    task_missing（传了不存在的 taskId）同样在这里先行返回，不前移也不后置。
+  const requestedTaskId = params.taskId?.trim() || ''
+  const existingTask = requestedTaskId ? s.getTask(requestedTaskId) : undefined
+  if (requestedTaskId) {
+    const gate = taskStatusGate(existingTask, requestedTaskId)
+    if (gate) return { ok: false, ...gate }
   }
 
-  const task = s.getTask(taskId)
-  if (!task) {
-    return { ok: false, code: 'task_missing', message: `任务不存在：${taskId}` }
-  }
-  if (isTerminalStatus(task.status)) {
-    return { ok: false, code: 'task_closed', message: `任务 ${taskId} 已处于终态（${task.status}），请先重开或新建任务` }
-  }
-  if (task.status === 'blocked') {
-    return {
-      ok: false,
-      code: 'task_blocked',
-      message: `任务 ${taskId} 处于阻塞态（${task.blockedReason}），请先解除阻塞再派发`
-    }
-  }
-  if (task.status === 'paused') {
-    return {
-      ok: false,
-      code: 'task_paused',
-      message: `任务 ${taskId} 已暂停（paused），请先恢复任务后再派发`
-    }
-  }
-
-  // 2. 依赖门禁与 queueToken 校验
-  if (task.dependsOn.length > 0) {
-    const qInfo = s.queueInfo(task)
-    if (task.waitingOn === 'dependency') {
-      return { ok: false, code: 'task_not_ready', message: `任务 ${taskId} 尚未就绪：${qInfo.queueText}` }
-    }
-    const expectedToken = s.queueTokenFor(task)
-    if (task.status === 'open' && expectedToken && params.queueToken?.trim() !== expectedToken) {
-      return {
-        ok: false,
-        code: 'queue_token_mismatch',
-        message: `任务 ${taskId} 有前置依赖，派发必须提供最新 queueToken（当前期望：${expectedToken}）`
-      }
-    }
-  }
-
-  // 3. 确定并预检目标 Worker 会话
-  let targetSessionId = params.sessionId?.trim() || task.executorSessionId || ''
-  let targetAgentId = params.agentId?.trim() || task.executorAgentId || 'mir-harness'
-  let targetCwd = params.cwd?.trim() || task.executorCwd || ''
-  const taskTitle = sanitizePromptForTitle(task.goal) || undefined
-
-  if (targetSessionId) {
-    if (assistantId && targetSessionId === assistantId) {
-      return { ok: false, code: 'cannot_dispatch_self', message: '不能把任务派发给 Mirai 主会话自身' }
-    }
-    const detail = getSessionDetail(targetSessionId)
-    if (!detail || detail.status === 'closed') {
-      return { ok: false, code: 'session_missing', message: `目标 ACP 会话未打开或已关闭：${targetSessionId}` }
-    }
-    if (detail.role === 'assistant-main') {
-      return { ok: false, code: 'cannot_dispatch_self', message: '不能把任务派发给 Mirai 主会话' }
-    }
-    if (isSessionPrompting(targetSessionId)) {
-      return {
-        ok: false,
-        code: 'worker_busy',
-        message: `目标 Worker 会话 ${targetSessionId} 正在执行任务中（prompting）。请改用 dependsOn 建立后续依赖，或等待其完成后再派发。`
-      }
-    }
-    if (taskTitle) {
-      setSessionTaskTitle(targetSessionId, taskTitle)
-    }
-    targetAgentId = detail.agentId
-    targetCwd = detail.cwd
-  } else {
-    const cwdProblem = verifyDirectory(targetCwd)
+  // 0b. cwd 预检：对新建任务必须发生在 createTask 之前——createTask 内部 save() 会立即落盘，
+  //     若校验失败发生在其后，就会在任务库里永久留下一条无人认领的 open 孤儿记录（详情页挂在「待派发」）；
+  //     对既有任务，此时已过状态门禁，错误码优先级与原有实现一致。
+  // 与下文「3. 确定并预检目标 Worker 会话」的分支条件保持一致：
+  // 显式传 sessionId 或任务已绑定 executorSessionId 时复用既有会话，不需要 cwd。
+  const reusesSession = Boolean(params.sessionId?.trim() || existingTask?.executorSessionId)
+  const effectiveCwd = params.cwd?.trim() || existingTask?.executorCwd || ''
+  if (!reusesSession) {
+    const cwdProblem = verifyDirectory(effectiveCwd)
     if (cwdProblem) {
-      return { ok: false, code: 'workspace_missing', message: `创建 Worker 会话失败：${cwdProblem}` }
-    }
-    const role = targetAgentId === 'mir-harness' ? 'assistant-branch' : 'worker'
-    const createdSession = await createAcpSession(targetAgentId, targetCwd, {
-      role,
-      origin: 'assistant',
-      ...(taskTitle ? { title: taskTitle } : {}),
-      skipAutoTitle: true
-    })
-    targetSessionId = createdSession.sessionId
-    targetAgentId = createdSession.agentId
-    targetCwd = createdSession.cwd
-  }
-
-  // 4. 先落盘状态为 working，再异步启动 sendAcpPrompt
-  const requestId = `req_${randomUUID().replace(/-/g, '').slice(0, 12)}`
-  const startedAt = Date.now()
-  const updated = s.transitionTask(taskId, 'working', {
-    actor: 'assistant',
-    reason: 'dispatched to worker',
-    waitingOn: 'worker',
-    executorAgentId: targetAgentId,
-    executorSessionId: targetSessionId,
-    executorCwd: targetCwd,
-    attempt: {
-      count: task.attempt.count + 1,
-      lastRequestId: requestId,
-      startedAt,
-      confirmedAt: null
-    }
-  })
-
-  // 异步执行，不 await prompt 结果；失败由 ACP 事件和 catch 兜底回写状态
-  void sendAcpPrompt(targetSessionId, [{ type: 'text', text: promptText }], {
-    source: 'worker-dispatch',
-    taskId,
-    wakeLabel: `已派发任务：${updated.goal.slice(0, 60)}${updated.goal.length > 60 ? '…' : ''}`
-  }).catch((err) => {
-    const msg = err instanceof Error ? err.message : String(err)
-    const { store: currentStore, outbox: currentOutbox } = ensureTaskCoordinator()
-    const current = currentStore.getTask(taskId)
-    if (current && current.status === 'working' && current.attempt.lastRequestId === requestId) {
-      try {
-        currentStore.transitionTask(taskId, 'blocked', {
-          actor: 'system',
-          waitingOn: 'environment',
-          blockedReason: `派发执行异常：${msg}`,
-          failure: { code: 'dispatch_failed', message: msg, at: Date.now() }
-        })
-        currentOutbox.enqueue({
-          kind: 'assistant_wake',
-          dedupeKey: `dispatch_err:${taskId}:${requestId}`,
-          payload: {
-            kind: 'dispatch_failed',
-            taskId,
-            text: `[派发失败] 任务 ${taskId}（${current.goal}）向 ${targetSessionId} 发送失败：${msg}`
-          }
-        })
-        void pumpOutbox('dispatch-error')
-      } catch {
-        // ignore
+      return {
+        ok: false,
+        code: 'workspace_missing',
+        message: `创建 Worker 会话失败：${cwdProblem}。请传 cwd=目标项目（或 worktree）的绝对路径，或传 sessionId 复用已有 Worker 会话。`
       }
     }
-  })
+  }
 
-  // 5. 普通派发保持静默，不再弹出桌面 Toast 或广播远程通道（仅异常/告警才提醒用户）
-  const parentHint = buildDispatchParentHint({
-    isNewTask,
-    taskId,
-    kind: updated.kind,
-    parentTaskId: updated.parentTaskId,
-    activeTasks: s.allTasks()
-  })
-  const baseMessage = `已异步派发任务 ${taskId}（stage=${updated.stage ?? 'implement'}）至 ${targetAgentId}（会话 ${targetSessionId}）。若本轮是收到用户新消息后的首次派发，请简短回复用户已开始后台处理后再结束轮次；若本轮是后台 Worker 唤醒后的中间阶段续派且无需用户决策，请保持静默直接结束当前轮次等待系统唤醒。`
-  return {
-    ok: true,
-    dispatched: true,
-    task: s.toView(updated),
-    sessionId: targetSessionId,
-    requestId,
-    ...(parentHint ? { parentHint } : {}),
-    message: parentHint ? `${baseMessage}\n${parentHint}` : baseMessage
+  // 1. 获取或新建任务；createTask 之后的任何早退/异常都必须回滚本次新建的记录
+  const isNewTask = !requestedTaskId
+  let taskId = requestedTaskId
+  let targetSessionId = ''
+  let targetAgentId = ''
+  let targetCwd = ''
+  let attemptCount = 0
+
+  const bail = (code: string, message: string): DispatchTaskResult => {
+    if (isNewTask) rollbackNewTask(taskId, `${code}：${message}`)
+    return { ok: false, code, message }
+  }
+
+  try {
+    if (isNewTask) {
+      const goal = params.goal?.trim() || promptText.slice(0, 140)
+      const parentTaskId = params.parentTaskId?.trim() || null
+      const created = s.createTask({
+        goal,
+        acceptance: params.acceptance,
+        kind: params.kind ?? (parentTaskId ? 'step' : undefined),
+        stage: params.stage,
+        parentTaskId,
+        relatedTaskIds: params.relatedTaskIds,
+        targetFiles: params.targetFiles,
+        checklist: params.checklist,
+        dependsOn: params.dependsOn,
+        executorAgentId: params.agentId?.trim() || 'mir-harness',
+        executorSessionId: params.sessionId?.trim() || null,
+        executorCwd: params.cwd?.trim() || null
+      })
+      taskId = created.taskId
+    }
+
+    const task = s.getTask(taskId)
+    if (!task) {
+      return bail('task_missing', `任务不存在：${taskId}`)
+    }
+    // 既有任务的状态门禁已在步骤 0 完成（中间无 await，状态不会变）；
+    // 新建任务刚 createTask 出来必为 open，此处保留门禁作二道防线。
+    const statusGate = taskStatusGate(task, taskId)
+    if (statusGate) {
+      return bail(statusGate.code, statusGate.message)
+    }
+
+    // 2. 依赖门禁与 queueToken 校验
+    if (task.dependsOn.length > 0) {
+      const qInfo = s.queueInfo(task)
+      if (task.waitingOn === 'dependency') {
+        return bail('task_not_ready', `任务 ${taskId} 尚未就绪：${qInfo.queueText}`)
+      }
+      const expectedToken = s.queueTokenFor(task)
+      if (task.status === 'open' && expectedToken && params.queueToken?.trim() !== expectedToken) {
+        return bail(
+          'queue_token_mismatch',
+          `任务 ${taskId} 有前置依赖，派发必须提供最新 queueToken（当前期望：${expectedToken}）`
+        )
+      }
+    }
+
+    // 3. 确定并预检目标 Worker 会话
+    targetSessionId = params.sessionId?.trim() || task.executorSessionId || ''
+    targetAgentId = params.agentId?.trim() || task.executorAgentId || 'mir-harness'
+    targetCwd = params.cwd?.trim() || task.executorCwd || ''
+    attemptCount = task.attempt.count
+    const taskTitle = sanitizePromptForTitle(task.goal) || undefined
+
+    if (targetSessionId) {
+      if (assistantId && targetSessionId === assistantId) {
+        return bail('cannot_dispatch_self', '不能把任务派发给 Mirai 主会话自身')
+      }
+      const detail = getSessionDetail(targetSessionId)
+      if (!detail || detail.status === 'closed') {
+        return bail('session_missing', `目标 ACP 会话未打开或已关闭：${targetSessionId}`)
+      }
+      if (detail.role === 'assistant-main') {
+        return bail('cannot_dispatch_self', '不能把任务派发给 Mirai 主会话')
+      }
+      if (isSessionPrompting(targetSessionId)) {
+        return bail(
+          'worker_busy',
+          `目标 Worker 会话 ${targetSessionId} 正在执行任务中（prompting）。请改用 dependsOn 建立后续依赖，或等待其完成后再派发。`
+        )
+      }
+      if (taskTitle) {
+        setSessionTaskTitle(targetSessionId, taskTitle)
+      }
+      targetAgentId = detail.agentId
+      targetCwd = detail.cwd
+    } else {
+      // 二道防线：cwd 预检已前置，这里保留兜底校验
+      const cwdProblem = verifyDirectory(targetCwd)
+      if (cwdProblem) {
+        return bail('workspace_missing', `创建 Worker 会话失败：${cwdProblem}`)
+      }
+      const role = targetAgentId === 'mir-harness' ? 'assistant-branch' : 'worker'
+      const createdSession = await createAcpSession(targetAgentId, targetCwd, {
+        role,
+        origin: 'assistant',
+        ...(taskTitle ? { title: taskTitle } : {}),
+        skipAutoTitle: true
+      })
+      targetSessionId = createdSession.sessionId
+      targetAgentId = createdSession.agentId
+      targetCwd = createdSession.cwd
+    }
+
+    // 4. 先落盘状态为 working，再异步启动 sendAcpPrompt
+    //    （本段也必须在 try 内：transitionTask / toView 抛错同样会留下 open 残留任务）
+    const requestId = `req_${randomUUID().replace(/-/g, '').slice(0, 12)}`
+    const startedAt = Date.now()
+    const updated = s.transitionTask(taskId, 'working', {
+      actor: 'assistant',
+      reason: 'dispatched to worker',
+      waitingOn: 'worker',
+      executorAgentId: targetAgentId,
+      executorSessionId: targetSessionId,
+      executorCwd: targetCwd,
+      attempt: {
+        count: attemptCount + 1,
+        lastRequestId: requestId,
+        startedAt,
+        confirmedAt: null
+      }
+    })
+
+    // 异步执行，不 await prompt 结果；失败由 ACP 事件和 catch 兜底回写状态
+    void sendAcpPrompt(targetSessionId, [{ type: 'text', text: promptText }], {
+      source: 'worker-dispatch',
+      taskId,
+      wakeLabel: `已派发任务：${updated.goal.slice(0, 60)}${updated.goal.length > 60 ? '…' : ''}`
+    }).catch((err) => {
+      const msg = err instanceof Error ? err.message : String(err)
+      const { store: currentStore, outbox: currentOutbox } = ensureTaskCoordinator()
+      const current = currentStore.getTask(taskId)
+      if (current && current.status === 'working' && current.attempt.lastRequestId === requestId) {
+        try {
+          currentStore.transitionTask(taskId, 'blocked', {
+            actor: 'system',
+            waitingOn: 'environment',
+            blockedReason: `派发执行异常：${msg}`,
+            failure: { code: 'dispatch_failed', message: msg, at: Date.now() }
+          })
+          currentOutbox.enqueue({
+            kind: 'assistant_wake',
+            dedupeKey: `dispatch_err:${taskId}:${requestId}`,
+            payload: {
+              kind: 'dispatch_failed',
+              taskId,
+              text: `[派发失败] 任务 ${taskId}（${current.goal}）向 ${targetSessionId} 发送失败：${msg}`
+            }
+          })
+          void pumpOutbox('dispatch-error')
+        } catch {
+          // ignore
+        }
+      }
+    })
+
+    // 5. 普通派发保持静默，不再弹出桌面 Toast 或广播远程通道（仅异常/告警才提醒用户）
+    const parentHint = buildDispatchParentHint({
+      isNewTask,
+      taskId,
+      kind: updated.kind,
+      parentTaskId: updated.parentTaskId,
+      activeTasks: s.allTasks()
+    })
+    const baseMessage = `已异步派发任务 ${taskId}（stage=${updated.stage ?? 'implement'}）至 ${targetAgentId}（会话 ${targetSessionId}）。若本轮是收到用户新消息后的首次派发，请简短回复用户已开始后台处理后再结束轮次；若本轮是后台 Worker 唤醒后的中间阶段续派且无需用户决策，请保持静默直接结束当前轮次等待系统唤醒。`
+    return {
+      ok: true,
+      dispatched: true,
+      task: s.toView(updated),
+      sessionId: targetSessionId,
+      requestId,
+      ...(parentHint ? { parentHint } : {}),
+      message: parentHint ? `${baseMessage}\n${parentHint}` : baseMessage
+    }
+  } catch (err) {
+    // 会话创建 / working 落盘 / 视图构建等任何前置步骤抛错：
+    // 回滚本次新建的（仍为 open 的）任务后再向上抛，避免孤儿记录（原错误不得被吞掉）
+    if (isNewTask) rollbackNewTask(taskId, err instanceof Error ? err.message : String(err))
+    throw err
   }
 }
 

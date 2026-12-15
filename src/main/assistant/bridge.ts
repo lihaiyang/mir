@@ -1084,7 +1084,7 @@ const TOOLS: ToolDescriptor[] = [
   {
     name: 'mir_task_dispatch',
     description:
-      '【推荐】异步派发任务给专业 Worker ACP 会话（不阻塞当前对话）。支持指定 stage（research/design/implement/verify/release）、parentTaskId 与 targetFiles 文件边界；执行前自动做工作区/忙碌状态/依赖 queueToken 预检，发送后立即返回并由后台监听 Worker 结束（prompt-end）自动唤醒 Mirai 主会话按阶段验收。凡涉及多阶段（2 步及以上）或多路并行 worktree 的需求，应先用 mir_task(action="create", kind="requirement") 创建顶层需求单，再在各次 mir_task_dispatch 传入 parentTaskId；仅单步独立小任务可不传。同仓库多个可独立拆分的任务默认并行派发（先用 mir_worktree 创建独立 worktree 目录作为 cwd，再锁定互不重叠的 targetFiles）。',
+      '【推荐】异步派发任务给专业 Worker ACP 会话（不阻塞当前对话）。支持指定 stage（research/design/implement/verify/release）、parentTaskId 与 targetFiles 文件边界；执行前自动做 cwd/工作区（未传 sessionId 且任务未绑定 Worker 会话时必填）、忙碌状态与依赖 queueToken 预检，预检任一项不通过会立即返回 ok=false 且不会新增任务记录，新建会话失败会自动把本次新建的任务回滚为 cancelled；传 dependsOn 但依赖未就绪会立即返回 task_not_ready，且本次新建的任务会被回滚取消（请先 mir_task create 好依赖任务，等就绪通知再 dispatch）；发送后立即返回并由后台监听 Worker 结束（prompt-end）自动唤醒 Mirai 主会话按阶段验收。凡涉及多阶段（2 步及以上）或多路并行 worktree 的需求，应先用 mir_task(action="create", kind="requirement") 创建顶层需求单，再在各次 mir_task_dispatch 传入 parentTaskId；仅单步独立小任务可不传。同仓库多个可独立拆分的任务默认并行派发（先用 mir_worktree 创建独立 worktree 目录作为 cwd，再锁定互不重叠的 targetFiles）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1124,7 +1124,11 @@ const TOOLS: ToolDescriptor[] = [
         dependsOn: { type: 'array', items: { type: 'string' }, description: '仅在存在强前后依赖或修改强耦合文件时填写前置依赖 taskId；独立任务请勿无故串行' },
         sessionId: { type: 'string', description: '目标 Worker 会话 ID（不传则按 agentId + cwd 自动新建会话）' },
         agentId: { type: 'string', description: 'Agent ID，如 pi / mir-harness / deepseek-harness' },
-        cwd: { type: 'string', description: '新建 Worker 会话时的工作目录绝对路径' },
+        cwd: {
+          type: 'string',
+          description:
+            '新建 Worker 会话时的工作目录绝对路径（未传 sessionId 且任务未绑定 Worker 会话时必填；缺失或无效会直接返回 code=workspace_missing，不会新建任务记录）'
+        },
         prompt: { type: 'string', description: '发送给 Worker 的具体任务指令' },
         note: { type: 'string', description: '简短的后台任务进度摘要（供后台调度记录展示，不再主动弹窗或推送远程通道）' },
         queueToken: { type: 'string', description: '若任务含 dependsOn，必须传入就绪通知里的 queueToken' }
@@ -2298,6 +2302,8 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
           note: strArg(args, 'note') || undefined,
           queueToken: strArg(args, 'queueToken') || undefined
         })
+        // 派发失败必须以 tool error 返回，避免模型把 { ok: false } 当成普通成功结果忽略掉
+        if (res.ok === false) return { ...okText(res), isError: true }
         return okText(res)
       }
       case 'mir_worktree': {

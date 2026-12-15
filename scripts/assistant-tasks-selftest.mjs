@@ -1952,6 +1952,226 @@ async function run() {
     `idle research text without parentTaskId should remind creating requirement, got: ${idleResearchNoParent}`
   )
 
+  // 14. mir_task_dispatch 预检前移 + 失败回滚（缺 cwd 不得留下孤儿 open 任务记录）
+  const { dispatchAssistantTask } = coordinatorMod
+  const dispatchStateDir = join(mockUserData, 'assistant-tasks')
+  const readPersistedTasks = () => new TaskStore(dispatchStateDir).allTasks()
+  const persistedTaskIds = () => readPersistedTasks().map((t) => t.taskId)
+  const persistedGetTask = (taskId) => new TaskStore(dispatchStateDir).getTask(taskId)
+  const addedTaskIds = (before) => persistedTaskIds().filter((id) => !before.includes(id))
+
+  // 14.1 不传 taskId / cwd / sessionId -> 立即 workspace_missing，任务库不新增任何记录
+  const idsBefore141 = persistedTaskIds()
+  const res141 = await dispatchAssistantTask({ goal: '14.1 缺 cwd 的任务', prompt: '14.1 派发指令' })
+  assert(
+    res141.ok === false &&
+      res141.code === 'workspace_missing' &&
+      res141.message.includes('未指定工作目录 cwd'),
+    `14.1 missing cwd should return workspace_missing/未指定工作目录 cwd, got: ${JSON.stringify(res141)}`
+  )
+  assert(addedTaskIds(idsBefore141).length === 0, '14.1 missing cwd must not persist any new task record')
+
+  // 14.2 cwd 指向不存在的目录 -> workspace_missing（含「目录不存在」），且无新增记录
+  const idsBefore142 = persistedTaskIds()
+  const res142 = await dispatchAssistantTask({
+    goal: '14.2 cwd 不存在',
+    cwd: join(workDir, 'no-such-workspace-dir'),
+    prompt: '14.2 派发指令'
+  })
+  assert(
+    res142.ok === false &&
+      res142.code === 'workspace_missing' &&
+      res142.message.includes('目录不存在'),
+    `14.2 non-existent cwd should return workspace_missing/目录不存在, got: ${JSON.stringify(res142)}`
+  )
+  assert(addedTaskIds(idsBefore142).length === 0, '14.2 non-existent cwd must not persist any new task record')
+
+  // 14.3 cwd 指向普通文件 -> workspace_missing（含「路径不是目录」）
+  const notADirPath = join(workDir, 'selftest-not-a-directory.txt')
+  writeFileSync(notADirPath, 'x', 'utf8')
+  const idsBefore143 = persistedTaskIds()
+  const res143 = await dispatchAssistantTask({
+    goal: '14.3 cwd 指向文件',
+    cwd: notADirPath,
+    prompt: '14.3 派发指令'
+  })
+  assert(
+    res143.ok === false &&
+      res143.code === 'workspace_missing' &&
+      res143.message.includes('路径不是目录'),
+    `14.3 file cwd should return workspace_missing/路径不是目录, got: ${JSON.stringify(res143)}`
+  )
+  assert(addedTaskIds(idsBefore143).length === 0, '14.3 file cwd must not persist any new task record')
+
+  // 14.4 传已有 taskId（无 executorSessionId）且无 cwd -> workspace_missing，
+  //      且原任务必须保持 open、history 不变（绝不能回滚/写 history）
+  const liveTaskStore = coordinatorMod.ensureTaskCoordinator().store
+  const preExistingTask = liveTaskStore.createTask({
+    goal: '14.4 既有任务（未绑定会话）',
+    stage: 'implement'
+  })
+  const historyLenBefore144 = preExistingTask.history.length
+  const res144 = await dispatchAssistantTask({ taskId: preExistingTask.taskId, prompt: '14.4 派发指令' })
+  assert(
+    res144.ok === false && res144.code === 'workspace_missing',
+    `14.4 existing taskId without cwd should return workspace_missing, got: ${JSON.stringify(res144)}`
+  )
+  const after144 = persistedGetTask(preExistingTask.taskId)
+  assert(
+    after144 && after144.status === 'open' && after144.history.length === historyLenBefore144,
+    `14.4 existing task must stay open with unchanged history, got status=${after144?.status}, history=${after144?.history?.length}`
+  )
+
+  // 14.5 有效 cwd + 不存在的 sessionId -> session_missing，且本次新建的任务已回滚 cancelled
+  const idsBefore145 = persistedTaskIds()
+  const res145 = await dispatchAssistantTask({
+    goal: '14.5 sessionId 不存在回滚',
+    cwd: workDir,
+    sessionId: 'selftest-no-such-session',
+    prompt: '14.5 派发指令'
+  })
+  assert(
+    res145.ok === false && res145.code === 'session_missing',
+    `14.5 unknown sessionId should return session_missing, got: ${JSON.stringify(res145)}`
+  )
+  const created145 = addedTaskIds(idsBefore145)
+  assert(
+    created145.length === 1,
+    `14.5 should create exactly 1 task record (then roll it back), got ${created145.length}`
+  )
+  const rolled145 = persistedGetTask(created145[0])
+  const lastHistory145 = rolled145.history[rolled145.history.length - 1]
+  assert(
+    rolled145.status === 'cancelled' && lastHistory145.to === 'cancelled',
+    `14.5 new task should be rolled back to cancelled, got status=${rolled145.status}, lastHistory=${JSON.stringify(lastHistory145)}`
+  )
+  assert(
+    rolled145.resolution && rolled145.resolution.kind === 'dispatch_rollback',
+    `14.5 rolled back task should carry resolution.kind=dispatch_rollback, got: ${JSON.stringify(rolled145.resolution)}`
+  )
+  // 回滚不得伪造 attempt 前值语义（未真正派发过，attempt 必须保持归零）
+  assert(
+    rolled145.attempt.count === 0 && rolled145.attempt.lastRequestId === null,
+    `14.5 rolled back task must keep attempt pristine, got ${JSON.stringify(rolled145.attempt)}`
+  )
+
+  // 14.6 有效 cwd + 不存在的 agentId -> createAcpSession 抛错，新建任务同样已回滚
+  const idsBefore146 = persistedTaskIds()
+  let err146 = null
+  try {
+    await dispatchAssistantTask({
+      goal: '14.6 agentId 不存在回滚',
+      cwd: workDir,
+      agentId: 'selftest-no-such-agent',
+      prompt: '14.6 派发指令'
+    })
+  } catch (err) {
+    err146 = err
+  }
+  assert(err146, '14.6 unknown agentId should throw from createAcpSession')
+  const created146 = addedTaskIds(idsBefore146)
+  assert(
+    created146.length === 1,
+    `14.6 should create exactly 1 task record (then roll it back), got ${created146.length}`
+  )
+  const rolled146 = persistedGetTask(created146[0])
+  assert(
+    rolled146.status === 'cancelled' &&
+      rolled146.resolution &&
+      rolled146.resolution.kind === 'dispatch_rollback' &&
+      rolled146.history[rolled146.history.length - 1].to === 'cancelled',
+    `14.6 new task should be rolled back to cancelled on thrown error, got status=${rolled146.status}, resolution=${JSON.stringify(rolled146.resolution)}`
+  )
+  assert(
+    rolled146.attempt.count === 0 && rolled146.attempt.lastRequestId === null,
+    `14.6 rolled back task must keep attempt pristine, got ${JSON.stringify(rolled146.attempt)}`
+  )
+
+  // 14.7 静态顺序守卫：dispatchAssistantTask 内 verifyDirectory( 必须在 s.createTask( 之前
+  const guardSrc = readFileSync(join(root, 'src/main/assistant/taskCoordinator.ts'), 'utf8')
+  const guardStart = guardSrc.indexOf('export async function dispatchAssistantTask')
+  const guardEnd = guardSrc.indexOf('export function readAgentConversation')
+  assert(guardStart > 0 && guardEnd > guardStart, '14.7 should locate dispatchAssistantTask body')
+  const guardBody = guardSrc.slice(guardStart, guardEnd)
+  const verifyIdx = guardBody.indexOf('verifyDirectory(')
+  const createIdx = guardBody.indexOf('s.createTask(')
+  assert(
+    verifyIdx > 0 && createIdx > 0 && verifyIdx < createIdx,
+    `14.7 verifyDirectory( precheck must appear before s.createTask(, got verify=${verifyIdx}, create=${createIdx}`
+  )
+  assert(
+    guardBody.includes('rollbackNewTask(') && guardSrc.includes("kind: 'dispatch_rollback'"),
+    '14.7 dispatch failure paths must roll back new tasks via rollbackNewTask + resolution.kind=dispatch_rollback'
+  )
+  assert(
+    !guardBody.includes('cascadeCancel'),
+    '14.7 rollback must not use cascadeCancel (would cancel downstream dependents)'
+  )
+  // 14.7b 错误码优先级静态守卫：状态门禁（taskStatusGate）必须先于 cwd 预检
+  const gateIdx = guardBody.indexOf('taskStatusGate(')
+  assert(
+    gateIdx > 0 && gateIdx < verifyIdx,
+    `14.7b taskStatusGate( must appear before verifyDirectory( precheck, got gate=${gateIdx}, verify=${verifyIdx}`
+  )
+  // 14.7c try 覆盖面静态守卫：transitionTask('working') 与 toView( 必须在 catch 之前（catch 内 rethrow）
+  const workingIdx = guardBody.indexOf("transitionTask(taskId, 'working'")
+  const toViewIdx = guardBody.indexOf('s.toView(')
+  const catchIdx = guardBody.indexOf('} catch (err) {')
+  assert(
+    workingIdx > 0 && toViewIdx > 0 && catchIdx > workingIdx && catchIdx > toViewIdx,
+    `14.7c transitionTask('working') and toView() must sit inside the try block (before catch), got working=${workingIdx}, toView=${toViewIdx}, catch=${catchIdx}`
+  )
+  const catchTail = guardBody.slice(catchIdx)
+  assert(
+    catchTail.includes('throw err') && catchTail.includes('rollbackNewTask('),
+    '14.7c catch block must roll back new tasks and rethrow the original error'
+  )
+
+  // 14.8 既有任务：状态门禁必须先于 cwd 预检（错误码优先级不得被 workspace_missing 掩盖）
+  const makeExistingTaskInState = (goal, to, options) => {
+    const created = liveTaskStore.createTask({ goal, stage: 'implement' })
+    liveTaskStore.transitionTask(created.taskId, to, options)
+    const before = persistedGetTask(created.taskId)
+    return { taskId: created.taskId, status: before.status, historyLen: before.history.length }
+  }
+  const pausedCase = makeExistingTaskInState('14.8 已暂停任务', 'paused', {
+    actor: 'user',
+    reason: '14.8 模拟用户暂停'
+  })
+  const cancelledCase = makeExistingTaskInState('14.8 已取消任务', 'cancelled', {
+    actor: 'user',
+    reason: '14.8 模拟已取消'
+  })
+  const blockedCase = makeExistingTaskInState('14.8 已阻塞任务', 'blocked', {
+    actor: 'system',
+    waitingOn: 'user',
+    blockedReason: '14.8 等待确认'
+  })
+  const statusGateCases = [
+    { label: 'paused', entry: pausedCase, code: 'task_paused', keyword: '已暂停' },
+    { label: 'cancelled', entry: cancelledCase, code: 'task_closed', keyword: '已处于终态' },
+    { label: 'blocked', entry: blockedCase, code: 'task_blocked', keyword: '处于阻塞态' }
+  ]
+  for (const item of statusGateCases) {
+    const res = await dispatchAssistantTask({ taskId: item.entry.taskId, prompt: `14.8 ${item.label} 派发指令` })
+    assert(
+      res.ok === false && res.code === item.code && res.message.includes(item.keyword),
+      `14.8 ${item.label} task must fail with ${item.code} (not workspace_missing), got: ${JSON.stringify(res)}`
+    )
+    const after = persistedGetTask(item.entry.taskId)
+    assert(
+      after && after.status === item.entry.status && after.history.length === item.entry.historyLen,
+      `14.8 ${item.label} task must stay ${item.entry.status} with unchanged history, got status=${after?.status}, history=${after?.history?.length}`
+    )
+  }
+  // 传了不存在的 taskId 仍优先返回 task_missing（不得被 cwd 预检抢先）
+  const resMissing = await dispatchAssistantTask({ taskId: 'selftest-no-such-task-id', prompt: '14.8 缺任务派发指令' })
+  assert(
+    resMissing.ok === false && resMissing.code === 'task_missing',
+    `14.8 unknown taskId must still return task_missing first, got: ${JSON.stringify(resMissing)}`
+  )
+
+
   console.log('✓ assistant-tasks-selftest passed all assertions!')
 }
 
