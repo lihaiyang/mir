@@ -323,32 +323,19 @@ interface ElectronAPI {
   // Mir Assistant Control Bridge
   onAssistantCommand: (cb: (req: import('@shared/assistant').AssistantCommandRequest) => void) => () => void
   sendAssistantResult: (result: import('@shared/assistant').AssistantCommandResult) => Promise<void>
-  assistantBrowserTargets: () => Promise<
-    Array<{
-      targetId: number
-      no: number | null
-      tabId?: string
-      kind: 'background' | 'webview'
-      attached: boolean
-      active: boolean
-      visible: boolean
-      url: string
-      title: string
-      capturedRequests: number
-    }>
-  >
-  assistantBrowserShow: (targetId: number, visible: boolean) => Promise<{ targetId: number; visible: boolean }>
-  assistantBrowserClose: (targetId: number) => Promise<{ closed: number }>
   assistantTabRegister: (target: {
     no?: number | null
     webContentsId: number
     tabId?: string
     projectId?: string
+    attach?: boolean
   }) => Promise<{
     no: number | null
     ok: boolean
     error?: 'invalid-no' | 'invalid-webcontents-id' | 'webcontents-unavailable' | 'not-webview'
     message?: string
+    attached?: boolean
+    attachError?: string
   }>
   assistantTabUnregister: (no: number) => Promise<{ ok: boolean }>
   assistantMemoryGet: () => Promise<{ path: string; content: string; count: number }>

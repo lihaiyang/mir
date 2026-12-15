@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 /**
- * Mir 工作区标签上限 LRU 淘汰 & 后台静默浏览器窗口池上限/空闲回收自测。
+ * Mir 工作区标签上限 LRU 淘汰自测。
  *
  * 覆盖：
  *   T1 工作区标签上限按 lastAccessedAt 从旧到新淘汰
  *   T2 保护白名单：当前激活标签、pinned、modified、运行中终端不被淘汰
  *   T3 maxTabs = 0 时不淘汰
  *   T4 tabs store addTab / setActiveTab / updateTab / duplicateTab / load 集成行为
- *   B1 后台浏览器窗口池上限按 lastActiveAt 从旧到新淘汰（不删 webview / visible / creating）
- *   B2 后台浏览器空闲超时回收（不删 webview / visible / creating；idleMinutes=0 不回收）
+ *
+ * 注：后台静默浏览器窗口池（src/main/assistant/browserPool.ts）已随「后台页面」通道一并下线，
+ * 对应的 B1 / B2 断言已移除；mir-workspace 标签上限（T1–T4）仍生效。
  */
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -46,10 +47,6 @@ try {
   const tabEvictionOut = join(work, 'tabEviction.cjs')
   bundle(join(root, 'src/renderer/src/stores/tabEviction.ts'), tabEvictionOut)
   const { selectMirWorkspaceTabsToEvict, MIR_WORKSPACE_PROJECT_ID } = require(tabEvictionOut)
-
-  const browserPoolOut = join(work, 'browserPool.cjs')
-  bundle(join(root, 'src/main/assistant/browserPool.ts'), browserPoolOut)
-  const { selectBgBrowserWindowsToEvictForLimit, selectIdleBgBrowserWindows } = require(browserPoolOut)
 
   // --- T1: LRU 顺序淘汰 ---
   {
@@ -193,46 +190,6 @@ try {
       remainingIds2.length === 2 && remainingIds2.includes(tB.id) && remainingIds2.includes(tD.id) && !remainingIds2.includes(tC.id),
       JSON.stringify(remainingIds2)
     )
-  }
-
-  // --- B1: 后台浏览器窗口池上限淘汰 ---
-  {
-    const candidates = [
-      { id: 1, kind: 'webview', lastActiveAt: 10, visible: true },
-      { id: 2, kind: 'background', lastActiveAt: 20, visible: true },
-      { id: 3, kind: 'background', lastActiveAt: 30, visible: false },
-      { id: 4, kind: 'background', lastActiveAt: 40, visible: false },
-      { id: 5, kind: 'background', lastActiveAt: 50, visible: false, creating: true }
-    ]
-    const evictForNew = selectBgBrowserWindowsToEvictForLimit(candidates, 4, 1)
-    check(
-      'B1-1 新建前预留槽位按 lastActiveAt 淘汰隐藏后台窗口，跳过 webview/visible/creating',
-      JSON.stringify(evictForNew) === JSON.stringify([3]),
-      JSON.stringify(evictForNew)
-    )
-    const evictUnlimited = selectBgBrowserWindowsToEvictForLimit(candidates, 0, 1)
-    check('B1-2 maxWindows=0 不淘汰任何后台窗口', evictUnlimited.length === 0)
-  }
-
-  // --- B2: 后台浏览器空闲超时回收 ---
-  {
-    const now = 1_000_000_000
-    const min = 60_000
-    const candidates = [
-      { id: 10, kind: 'webview', lastActiveAt: now - 120 * min, visible: true },
-      { id: 11, kind: 'background', lastActiveAt: now - 45 * min, visible: true },
-      { id: 12, kind: 'background', lastActiveAt: now - 35 * min, visible: false },
-      { id: 13, kind: 'background', lastActiveAt: now - 10 * min, visible: false },
-      { id: 14, kind: 'background', lastActiveAt: now - 60 * min, visible: false, creating: true }
-    ]
-    const idleIds = selectIdleBgBrowserWindows(candidates, 30, now)
-    check(
-      'B2-1 空闲超时仅回收超时的隐藏非新建 background 窗口',
-      JSON.stringify(idleIds) === JSON.stringify([12]),
-      JSON.stringify(idleIds)
-    )
-    const disabledIds = selectIdleBgBrowserWindows(candidates, 0, now)
-    check('B2-2 idleMinutes=0 不自动回收', disabledIds.length === 0)
   }
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed`)

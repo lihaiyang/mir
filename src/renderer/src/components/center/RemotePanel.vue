@@ -99,31 +99,6 @@
       </div>
     </div>
 
-    <!-- 后台托管浏览器状态条（仅当有后台受控页面时显示，不抢焦点，随时可点开查看） -->
-    <div v-if="bgTargets.length > 0" class="bg-browser-bar">
-      <div v-for="target in bgTargets" :key="target.targetId" class="bg-browser-item">
-        <span class="bg-dot" />
-        <span class="bg-title" :title="target.url">
-          后台页面：{{ target.title || target.url || '加载中…' }}
-        </span>
-        <span class="bg-count">抓包 {{ target.capturedRequests }}</span>
-        <button
-          type="button"
-          class="bg-btn"
-          @click="toggleShow(target.targetId, !target.visible)"
-        >
-          {{ target.visible ? '转入后台' : '查看页面' }}
-        </button>
-        <button
-          type="button"
-          class="bg-btn bg-btn--close"
-          @click="closeTarget(target.targetId)"
-        >
-          关闭
-        </button>
-      </div>
-    </div>
-
     <!-- 主体区域：左侧主/分支会话侧边栏 + 右侧聊天区 -->
     <div class="remote-body">
       <aside
@@ -939,17 +914,6 @@ import AssistantTaskDetail from './AssistantTaskDetail.vue'
 import AssistantSchedulesPanel from './AssistantSchedulesPanel.vue'
 import MirPreviewDrawer from './MirPreviewDrawer.vue'
 
-interface BrowserTargetInfo {
-  targetId: number
-  kind: 'background' | 'webview'
-  attached: boolean
-  active: boolean
-  visible: boolean
-  url: string
-  title: string
-  capturedRequests: number
-}
-
 const SIDEBAR_STORAGE_KEY = 'mir:assistant-sidebar-open'
 const SECTION_TAB_STORAGE_KEY = 'mir:assistant-sidebar-section-tab'
 const TASK_SHOW_SUBTASKS_KEY = 'mir:assistant-task-show-subtasks'
@@ -981,7 +945,6 @@ watch(
     }
   }
 )
-const targets = ref<BrowserTargetInfo[]>([])
 const sidebarOpen = ref(localStorage.getItem(SIDEBAR_STORAGE_KEY) !== 'false')
 const resizingSidebar = ref(false)
 let sidebarResizeStartX = 0
@@ -1407,7 +1370,6 @@ const canLoadMoreColdTasks = computed(() => {
   return remoteStore.coldTasksHasMore
 })
 
-const bgTargets = computed(() => targets.value.filter((t) => t.kind === 'background'))
 const displayedBranches = computed(() => {
   const list =
     historyTab.value === 'archived'
@@ -1704,24 +1666,6 @@ function formatTime(ts: number): string {
   return new Date(ts).toLocaleDateString()
 }
 
-async function refreshTargets(): Promise<void> {
-  try {
-    targets.value = await window.electronAPI.assistantBrowserTargets()
-  } catch {
-    // ignore
-  }
-}
-
-async function toggleShow(targetId: number, visible: boolean): Promise<void> {
-  await window.electronAPI.assistantBrowserShow(targetId, visible)
-  await refreshTargets()
-}
-
-async function closeTarget(targetId: number): Promise<void> {
-  await window.electronAPI.assistantBrowserClose(targetId)
-  await refreshTargets()
-}
-
 async function refreshMemory(): Promise<void> {
   try {
     const snap = await window.electronAPI.assistantMemoryGet()
@@ -1940,11 +1884,9 @@ async function onTaskAction(
 
 onMounted(() => {
   schedulesStore.init()
-  void refreshTargets()
   void refreshMemory()
   void refreshTasks()
   pollTimer = setInterval(() => {
-    void refreshTargets()
     void refreshMemory()
   }, 2000)
   nowTickTimer = setInterval(() => {
@@ -2973,66 +2915,6 @@ onUnmounted(() => {
   background: var(--bg-input, transparent);
   color: var(--text-primary);
   font-size: var(--text-2xs);
-}
-
-.bg-browser-bar {
-  flex-shrink: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 6px 12px;
-  border-bottom: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
-}
-
-.bg-browser-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-}
-
-.bg-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--text-success);
-  flex-shrink: 0;
-}
-
-.bg-title {
-  flex: 1;
-  min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--text-primary);
-}
-
-.bg-count {
-  font-size: var(--text-2xs);
-  color: var(--text-secondary);
-  flex-shrink: 0;
-}
-
-.bg-btn {
-  border: 1px solid var(--border-subtle);
-  background: transparent;
-  color: var(--text-primary);
-  border-radius: var(--radius-xs);
-  padding: 2px 8px;
-  font-size: var(--text-2xs);
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: background var(--transition-fast) ease, border-color var(--transition-fast) ease, color var(--transition-fast) ease;
-}
-
-.bg-btn:hover {
-  background: var(--bg-hover);
-}
-
-.bg-btn--close {
-  color: var(--text-secondary);
 }
 
 .remote-empty {

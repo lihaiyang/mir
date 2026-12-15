@@ -54,7 +54,7 @@
     <webview
       ref="wv"
       class="browser-webview"
-      :src="initialUrl"
+      :src="initialSrc"
       allowpopups
       webpreferences="contextIsolation=yes,backgroundThrottling=no"
       partition="persist:browser"
@@ -112,6 +112,8 @@ import { openPluginManager } from '../../composables/useGlobalActions'
 import { getActiveGlobalViewId } from '../../plugins/registries'
 import Icon from '../ui/Icon.vue'
 import { injectSlimScrollbar } from '../../utils/webviewScrollbar'
+import { clearTabNoRegistered, markTabNoRegistered } from '../../utils/tabNoRegistry'
+import { consumeFirstLoadAttachGate } from '../../utils/firstLoadAttachGate'
 import type { Tab } from '../../stores/tabs'
 import type { WebviewTag } from 'electron'
 import {
@@ -145,6 +147,20 @@ const wv = ref<WebviewTag | null>(null)
 const urlInput = ref<HTMLInputElement | null>(null)
 const urlBar = ref(props.tab.browserUrl || 'https://www.google.com')
 const initialUrl = ref(props.tab.browserUrl || 'https://www.google.com')
+/**
+ * 首屏抓包闸：AI 用 mir_open_web / mir_browser_open 新建的标签先挂 about:blank，
+ * 等主进程在登记时把 CDP 附着（`Network.enable`）做完再放行首屏导航，
+ * 这样首屏请求也进抓包缓冲区（见 utils/firstLoadAttachGate.ts）。
+ * 用户自己开的标签拿不到闸（闸只由 assistantBridge 的 open_web 打），行为不变。
+ */
+const firstLoadGatePending = ref(consumeFirstLoadAttachGate(props.tab.browserUrl))
+/** 真正交给 `<webview src>` 的首屏地址：闸未放开时用 about:blank 占位，不提前发请求 */
+const initialSrc = firstLoadGatePending.value ? 'about:blank' : initialUrl.value
+/** 兜底：登记/附着奇久不回也不把页面掐死（宁可不抓首屏，也要把页面给用户打开） */
+const FIRST_LOAD_GATE_TIMEOUT_MS = 2500
+let firstLoadGateTimer: ReturnType<typeof setTimeout> | null = null
+/** 首屏闸放开后的第一次真实导航完成后，清掉 about:blank 占位项（否则「后退」会退回空白页） */
+let clearPlaceholderHistoryOnce = false
 const canGoBack = ref(false)
 const canGoForward = ref(false)
 const domReadyOnce = ref(false)
@@ -193,6 +209,10 @@ const userScriptCommands = ref<UserScriptMenuCommand[]>([])
 const isBookmarked = computed(() => bookmarkStore.isBookmarked(urlBar.value))
 
 onMounted(async () => {
+  // 首屏抓包闸的兜底超时：dom-ready / 登记 IPC 长时间不回也要放行（绝不把页面永久卡在空白页）
+  if (firstLoadGatePending.value) {
+    firstLoadGateTimer = setTimeout(releaseFirstLoadGate, FIRST_LOAD_GATE_TIMEOUT_MS)
+  }
   window.addEventListener('online', handleWindowOnline)
   await bookmarkStore.load()
   await browserHistoryStore.load()
@@ -207,6 +227,10 @@ onUnmounted(() => {
   window.removeEventListener('online', handleWindowOnline)
   clearCrashReloadTimer()
   clearNetworkRetryTimer()
+  if (firstLoadGateTimer) {
+    clearTimeout(firstLoadGateTimer)
+    firstLoadGateTimer = null
+  }
   // 标签消失 → 回收主进程的 `#N → webContents` 映射（编号本身不回收）
   unregisterTabNo()
   if (isStandalone.value && isActiveBrowserTab()) {
@@ -272,7 +296,8 @@ function ensureLoadedOnActivate() {
 
   const currentUrl = safeGetWebviewUrl()
   const isBlankOrEmpty = !currentUrl || currentUrl === 'about:blank'
-  if (domReadyOnce.value && isBlankOrEmpty && !isLoading.value) {
+  // 首屏抓包闸未放开时不得抢跑导航（否则首屏请求在 Network.enable 之前就发出去了）
+  if (domReadyOnce.value && isBlankOrEmpty && !isLoading.value && !firstLoadGatePending.value) {
     navigate(targetUrl)
     return
   }
@@ -380,6 +405,24 @@ function navigate(url: string) {
     if (/ERR_ABORTED|-3/.test(msg)) return
     log('loadURL rejected', msg)
   })
+}
+
+/**
+ * 放开首屏抓包闸（幂等）：主进程 attach 完成（或兜底超时）后再加载真实 URL。
+ * 不直接改 `:src`（:src 变了又要 loadURL 会重复导航），统一走 navigate()。
+ */
+function releaseFirstLoadGate() {
+  if (!firstLoadGatePending.value) return
+  firstLoadGatePending.value = false
+  if (firstLoadGateTimer) {
+    clearTimeout(firstLoadGateTimer)
+    firstLoadGateTimer = null
+  }
+  const target = props.tab.browserUrl || initialUrl.value
+  if (target && target !== 'about:blank') {
+    clearPlaceholderHistoryOnce = true
+    navigate(target)
+  }
 }
 
 function retryLoad() {
@@ -501,32 +544,50 @@ function onStopLoading() {
 }
 
 /** 标签编号注册：`#N` → webContentsId，供 AI 工具按编号解析（见 main/assistant/tabTargets.ts） */
-function registerTabNo() {
+function registerTabNo(opts?: { attach?: boolean; onSettled?: () => void }): void {
   const no = props.tab.tabNo
-  if (typeof no !== 'number') return
+  const done = opts?.onSettled
+  if (typeof no !== 'number') return done?.()
   try {
     const wcId = wv.value?.getWebContentsId?.()
-    if (typeof wcId !== 'number') return
+    if (typeof wcId !== 'number') return done?.()
     void window.electronAPI
-      .assistantTabRegister({ no, webContentsId: wcId, tabId: props.tab.id, projectId: props.tab.projectId })
+      .assistantTabRegister({
+        no,
+        webContentsId: wcId,
+        tabId: props.tab.id,
+        projectId: props.tab.projectId,
+        // attach：请求主进程登记成功后立即 CDP 附着（首屏抓包，IPC 返回即 Network.enable 就绪）
+        ...(opts?.attach ? { attach: true } : {})
+      })
       .then((res) => {
         // 登记失败（非 <webview> / 已销毁 / sender 不被信任）绝不能静默：编号登记没了，
         // AI 那边就只剩「未找到编号 #N」，而用户根本不知道发生过什么。
         if (res && res.ok === false) {
           console.warn('[tab-no] 标签编号登记失败', { no, error: res.error, message: res.message })
+        } else if (res && res.ok) {
+          // 告知渲染侧登记表：mir_open_web 会短等一下这个信号再返回 #N
+          markTabNoRegistered(no)
+          if (opts?.attach && res.attached === false) {
+            console.warn('[tab-no] 首屏抓包附着失败，首屏请求可能抓不到', { no, error: res.attachError })
+          }
         }
+        done?.()
       })
       .catch((err) => {
         console.warn('[tab-no] 标签编号登记调用异常', no, err)
+        done?.()
       })
   } catch {
     // guest 未 attach / 已销毁：忽略，下一次 dom-ready 会重新登记
+    done?.()
   }
 }
 
 function unregisterTabNo() {
   const no = props.tab.tabNo
   if (typeof no !== 'number') return
+  clearTabNoRegistered(no)
   try {
     void window.electronAPI.assistantTabUnregister(no).catch(() => {})
   } catch {
@@ -542,17 +603,29 @@ function onDomReady() {
   clearCrashReloadTimer()
   clearNetworkRetryTimer()
   // 只有在 dom-ready 之后 guest 才真的存在，编号与 webContentsId 在此绑定。
-  // fire-and-forget：失败不影响页面。
-  registerTabNo()
+  // 首屏抓包闸（AI 新建的标签）：登记时顺带请求主进程立刻 CDP 附着，
+  // 并在 IPC 返回（= Network.enable 就绪）之后才放开闸去加载真实 URL。
+  if (firstLoadGatePending.value) {
+    registerTabNo({ attach: true, onSettled: releaseFirstLoadGate })
+  } else {
+    registerTabNo()
+  }
   // Service worker registration is patched via the webview preload
   // (src/preload/webview.ts) which runs before any page script.
   injectSlimScrollbar(wv.value)
 
   // If the guest landed on about:blank (e.g. a startup race or cancelled
   // navigation before attach) and we have a real target URL, recover now.
+  // 首屏抓包闸未放开时不在这里抢跑（等 attach 完成后由 releaseFirstLoadGate 导航）。
   const currentUrl = safeGetWebviewUrl()
   const targetUrl = props.tab.browserUrl || initialUrl.value
-  if ((!currentUrl || currentUrl === 'about:blank') && targetUrl && targetUrl !== 'about:blank' && !loadError.value) {
+  if (
+    (!currentUrl || currentUrl === 'about:blank') &&
+    targetUrl &&
+    targetUrl !== 'about:blank' &&
+    !loadError.value &&
+    !firstLoadGatePending.value
+  ) {
     navigate(targetUrl)
   }
 }
@@ -639,6 +712,15 @@ function onRedirectNavigation(e: any) {
 function onNavigated(e: any) {
   const url = e?.url || e?.detail?.url
   if (url && url !== 'about:blank') {
+    if (clearPlaceholderHistoryOnce) {
+      clearPlaceholderHistoryOnce = false
+      // 首屏抓包闸的 about:blank 占位会留在会话历史里，清掉后「后退」不会退回空白页
+      try {
+        wv.value?.clearHistory?.()
+      } catch {
+        /* ignore */
+      }
+    }
     crashed.value = false
     crashRecoveryCount.value = 0
     networkRetryCount.value = 0

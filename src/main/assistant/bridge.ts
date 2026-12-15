@@ -135,12 +135,11 @@ import {
   getTargetCookies,
   getTargetNetworkDetail,
   listBrowserTargets,
-  openBackgroundTab,
+  navigateTargetTab,
   queryTargetNetwork,
   queryTargetWsFrames,
   readTargetPage,
   setTargetHeaders,
-  showBrowserTarget,
   shutdownBrowserInspector
 } from './browserInspector'
 import { parseTabNo, type TabTargetSpec } from './tabTargets'
@@ -266,7 +265,6 @@ const MAIN_REVIEWED_DENIED_TOOLS = new Set([
   'mir_browser_cookies',
   'mir_browser_set_headers',
   'mir_browser_screenshot',
-  'mir_browser_show',
   'mir_browser_close',
   'mir_browser_tabs',
   // 文件写入（截图落盘）与剪贴板（读侧同样可能带出密码 / Token）
@@ -745,7 +743,7 @@ const TOOLS: ToolDescriptor[] = [
   {
     name: 'mir_open_web',
     description:
-      '在 Mirai 工作区（mir-workspace）的后台标签页中打开网页/内置浏览器预览（Mirai 主会话与分支会话调用时将自动路由到 mir-workspace；仅当传 focus: true 时才切到前台，默认 focus=false 不打断用户当前视图）。如只是后台静默查网页、读正文或抓包，请优先使用 mir_browser_open + mir_browser_read。',
+      '在 Mirai 工作区（mir-workspace）打开网页标签页（这是 Mirai 打开网页的唯一通道；Mirai 主会话与分支会话调用时将自动路由到 mir-workspace；仅当传 focus: true 时才切到前台，默认 focus=false 后台打开不打断用户当前视图），返回该标签的全局编号 tabNo（即 #N）。新建的标签会在首屏导航前就挂好 CDP 抓包，所以首屏的文档 / JS / 接口请求也都会进抓包缓冲区。打开后即可用 mir_browser_read / mir_browser_network_list 等 mir_browser_* 工具配合 target="#N" 读正文、执行 JS 或抓包。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1224,24 +1222,24 @@ const TOOLS: ToolDescriptor[] = [
     }
   },
 
-  // 6. 后台静默浏览器、网络抓包逆向、独立网页与截图
+  // 6. 网页标签页 CDP 抓包逆向、独立网页与截图
   {
     name: 'mir_browser_open',
     description:
-      '后台静默浏览、读取网页正文与抓包的首选工具（不占用工作区标签页也不抢占前台）：在后台静默新建托管浏览器标签页（或按标签编号 #N / targetId 跳转），与内置浏览器共享登录态，绝不抢占桌面焦点；自动挂载 CDP 网络抓包。',
+      '在 mir-workspace 打开网页标签页（返回 #N）：不传 target 时等价于 mir_open_web（在 mir-workspace 后台新建标签页，不抢占前台，且首屏导航前就挂好 CDP 抓包，首屏请求也入缓冲区）；传 target="#N" 时让该已登记标签页导航到新 URL，同样会先附着抓包再导航，语义保持不变。',
     inputSchema: {
       type: 'object',
       properties: {
         url: { type: 'string', description: '要访问的网页 URL' },
         target: TAB_TARGET_SCHEMA,
-        targetId: { type: 'number', description: '（旧参数）已有受控 targetId；不传则新建独立后台标签页' }
+        targetId: { type: 'number', description: '（旧参数）已有受控 targetId；不传则在 mir-workspace 新建标签页' }
       },
       required: ['url']
     }
   },
   {
     name: 'mir_browser_targets',
-    description: '列出所有后台托管浏览器标签页与当前已打开的 <webview> 标签页（含全局标签编号 no、targetId、tabId、URL、标题、已抓包数）。no 即界面上标签栏显示的 #N，可直接作为其它浏览器工具的 target 传入。',
+    description: '列出当前所有已打开的 <webview> 标签页（含全局标签编号 no、targetId、tabId、URL、标题、已抓包数）。no 即界面上标签栏显示的 #N，可直接作为其它浏览器工具的 target 传入。',
     inputSchema: { type: 'object', properties: {} }
   },
   {
@@ -1257,7 +1255,7 @@ const TOOLS: ToolDescriptor[] = [
   },
   {
     name: 'mir_browser_read',
-    description: '后台静默读取受控标签页的 URL、标题和正文文本摘要。',
+    description: '读取受控网页标签页（mir-workspace 里已登记的 <webview>，按 target="#N" 引用）的 URL、标题和正文文本摘要。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1348,7 +1346,7 @@ const TOOLS: ToolDescriptor[] = [
   },
   {
     name: 'mir_browser_screenshot',
-    description: '后台截取受控浏览器标签页画面并保存为 PNG（不显示窗口、不抢焦点）。',
+    description: '截取受控网页标签页画面并保存为 PNG（不显示窗口、不抢焦点）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1358,20 +1356,8 @@ const TOOLS: ToolDescriptor[] = [
     }
   },
   {
-    name: 'mir_browser_show',
-    description: '显示或隐藏后台托管的浏览器窗口（需要用户查看页面或手动扫码登录时使用）。',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        target: TAB_TARGET_SCHEMA,
-        targetId: { type: 'number', description: '（旧参数）目标 targetId' },
-        visible: { type: 'boolean', description: 'true 显示窗口，false 隐藏回后台，默认 true' }
-      }
-    }
-  },
-  {
     name: 'mir_browser_close',
-    description: '关闭后台托管标签页，或断开对已有 <webview> 的 CDP 调试附着。',
+    description: '断开对已有 <webview> 标签页的 CDP 调试附着（标签页本身留在 mir-workspace 里）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -2398,9 +2384,23 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
         return errText(`未知归档操作：${action}`)
       }
 
-      // 6. 后台静默浏览器、网络抓包逆向、独立网页与截图
-      case 'mir_browser_open':
-        return okText(await openBackgroundTab(strArg(args, 'url'), undefined, targetRefFromArgs(args)))
+      // 6. 网页标签页 CDP 抓包逆向、独立网页与截图
+      case 'mir_browser_open': {
+        const url = strArg(args, 'url')
+        const ref = targetRefFromArgs(args)
+        // 带 target：让该已登记标签页导航到新 URL，语义保持不变
+        if (ref !== undefined) return okText(await navigateTargetTab(url, undefined, ref))
+        // 无 target：统一在 mir-workspace 新建标签页，把 #N 返回给调用方
+        const checked = validateHttpWebUrl(url)
+        if (!checked.ok) return errText(checked.error)
+        return okText(
+          await callRenderer('open_web', {
+            url: checked.url,
+            projectId: MIR_WORKSPACE_PROJECT_ID,
+            focus: false
+          })
+        )
+      }
       case 'mir_browser_targets':
         return okText(listBrowserTargets())
       case 'mir_browser_attach': {
@@ -2451,8 +2451,6 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
       }
       case 'mir_browser_screenshot':
         return okText(await captureTargetScreenshot(undefined, targetRefFromArgs(args)))
-      case 'mir_browser_show':
-        return okText(showBrowserTarget(undefined, boolArg(args, 'visible') ?? true, targetRefFromArgs(args)))
       case 'mir_browser_close':
         return okText(closeBrowserTarget(undefined, targetRefFromArgs(args)))
       case 'mir_browser_tabs': {
@@ -2766,12 +2764,6 @@ export function registerAssistantIpc(): void {
     if (result.ok) entry.resolve(result.data)
     else entry.reject(new Error(result.error || '渲染进程执行失败'))
   })
-
-  ipcMain.handle('assistant:browser-targets', () => listBrowserTargets())
-  ipcMain.handle('assistant:browser-show', (_e, targetId: number, visible: boolean) =>
-    showBrowserTarget(targetId, visible)
-  )
-  ipcMain.handle('assistant:browser-close', (_e, targetId: number) => closeBrowserTarget(targetId))
 
   ipcMain.handle('assistant:memory-get', () => readAssistantMemory())
   ipcMain.handle('assistant:memory-save', (_e, content: string) => writeAssistantMemory(content ?? ''))

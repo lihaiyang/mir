@@ -101,14 +101,15 @@ export interface MainPluginContext {
     emitEvent: (event: PluginAssistantEmitEventInput) => Promise<MiraiIngressResult>
     notify: (text: string, opts?: PluginAssistantNotifyOptions) => Promise<MiraiIngressResult>
   }
-  /** 受控网页桥接 API：仅允许枚举并操作后台托管窗口与已登记 `<webview>`，绝不触碰主窗口 renderer。 */
+  /** 受控网页桥接 API：仅允许枚举并操作已登记的 `<webview>` 标签页，绝不触碰主窗口 renderer。 */
   browser: {
     listTargets: () => Promise<
       Array<{
         targetId: number
         no: number | null
         tabId?: string
-        kind: 'background' | 'webview'
+        /** 恒为 'webview'：后台静默窗口池已下线，只剩工作区里的 `<webview>` 标签页。 */
+        kind: 'webview'
         url: string
         title: string
       }>
@@ -704,7 +705,7 @@ export function createMainContext(
             targetId: t.targetId,
             no: t.no,
             ...(t.tabId ? { tabId: t.tabId } : {}),
-            kind: t.kind,
+            kind: 'webview' as const,
             url: t.url,
             title: t.title
           }))
@@ -716,7 +717,8 @@ export function createMainContext(
           if (typeof code !== 'string' || !code.trim()) {
             throw new Error('code 不能为空')
           }
-          const allowed = listBrowserTargets().some((t) => t.targetId === targetId)
+          // 只放行 `<webview>` 标签页（后台静默窗口池已下线，非 webview 目标一律拒绝）
+          const allowed = listBrowserTargets().some((t) => t.targetId === targetId && t.kind === 'webview')
           if (!allowed) {
             throw new Error(`目标浏览器页面不存在或不在受控范围内: ${targetId}`)
           }

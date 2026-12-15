@@ -76,11 +76,12 @@ MIR 以左栏顶部的 **Mir** 作为全局协同大脑，将内置执行内核�
   - 基于 Electron `<webview>` 与独立持久化分区（`persist:browser`），共享登录态与 Cookie；支持水平/垂直标签页布局、固定标签（Pin）、书签栏、前进/后退/刷新、DevTools，以及将 MIR 设为系统默认浏览器（`http` / `https`）。
 - **左侧独立网页常驻（Standalone WebApp）**：
   - 可将高频 Web 应用（如 Notion、Slack、Google Docs 等）固定在左侧栏独立常驻，支持网页标题变更通知徽标，也可将窗格中的浏览器标签拖拽到侧栏收藏。
-- **后台静默 CDP 自动化与逆向调试**：
-  - Mir 内置一整套无感浏览器探针工具（`mir_browser_open` / `attach` / `read` / `eval` / `network_list` / `network_detail` / `ws_frames` / `cookies` / `set_headers` / `screenshot` / `show`）：
-    - 在后台静默打开受控页面或附着到已有 `<webview>`，**绝不抢占桌面焦点**；
+- **网页标签页 CDP 自动化与逆向调试**：
+  - Mirai 打开网页统一落 **`mir-workspace` 标签页**（`mir_open_web`，默认 `focus=false` 后台打开、不抢前台，返回全局标签编号 `#N`）；不再有独立的隐藏后台浏览器窗口；
+  - Mir 内置一整套网页探针工具（`mir_browser_open` / `attach` / `read` / `eval` / `network_list` / `network_detail` / `ws_frames` / `cookies` / `set_headers` / `screenshot` / `close`）：
+    - 读正文、抓包仍用 `mir_browser_*` 配合 `target="#N"` 引用对应标签页（`#N` 即标签栏显示的编号，`mir_browser_targets` 可查看当前可用编号），**绝不抢占桌面焦点**；
     - 通过 Chrome DevTools Protocol（CDP）实时捕获 HTTP/HTTPS 请求头、Payload、Response Body、JS 调用栈与 WebSocket 收发帧，读取含 `HttpOnly` 在内的 Cookie，或注入自定义请求头与执行页面 JS 脚本；
-    - 需要人工介入（如扫码登录）时再通过 `mir_browser_show` 呼出窗口，无缝衔接自动化流程。
+    - 需要人工介入（如扫码登录）时直接把 `mir_open_web` 传 `focus: true`，或切到该 `#N` 标签页操作，无缝衔接自动化流程。
 
 ---
 

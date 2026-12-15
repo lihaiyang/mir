@@ -154,7 +154,7 @@ const mustBeInvisible = [
   'mir_plugins', 'mir_userscripts', 'mir_settings_set', 'mir_clipboard', 'mir_browser_eval',
   'mir_browser_open', 'mir_browser_cookies', 'mir_browser_set_headers', 'mir_browser_attach',
   'mir_browser_network_list', 'mir_browser_network_detail', 'mir_browser_ws_frames',
-  'mir_browser_screenshot', 'mir_browser_show', 'mir_browser_close', 'mir_browser_tabs',
+  'mir_browser_screenshot', 'mir_browser_close', 'mir_browser_tabs',
   'mir_git', 'mir_terminal_exec', 'mir_terminal_close', 'mir_spawn_agent', 'mir_ask_agent',
   'mir_acp_config', 'mir_acp_session_control', 'mir_capture_screenshot', 'mir_open_external',
   'mir_default_browser', 'mir_add_project', 'mir_manage_project', 'mir_switch_project',
@@ -405,6 +405,7 @@ globalThis.__MIR_RENDERER_TEST__ = {
   addTabCalls: [],
   setActiveTabCalls: [],
   ptyWriteCalls: [],
+  lastResult: null,
   tabs: [{ id: 'tab-existing', type: 'file', filePath: '/existing.ts' }],
   dispatch(req) {
     if (!listener) throw new Error('listener not registered')
@@ -416,12 +417,16 @@ globalThis.__MIR_RENDERER_TEST__ = {
     this.addTabCalls.length = 0
     this.setActiveTabCalls.length = 0
     this.ptyWriteCalls.length = 0
+    this.lastResult = null
   }
 }
 globalThis.window = {
   electronAPI: {
     onAssistantCommand(fn) { listener = fn; return () => { listener = null } },
-    sendAssistantResult(res) { results.push(res) },
+    sendAssistantResult(res) {
+      results.push(res)
+      globalThis.__MIR_RENDERER_TEST__.lastResult = res
+    },
     onAssistantToast() {},
     ptyWrite(id, data) { globalThis.__MIR_RENDERER_TEST__.ptyWriteCalls.push({ id, data }) }
   },
@@ -465,8 +470,9 @@ const stubs = {
     setActiveTab: async (pid, tid) => { globalThis.__MIR_RENDERER_TEST__.setActiveTabCalls.push({ pid, tid }) },
     addTab: async (pid, type, opts) => {
       const id = "tab-" + (globalThis.__MIR_RENDERER_TEST__.addTabCalls.length + 1);
-      globalThis.__MIR_RENDERER_TEST__.addTabCalls.push({ pid, type, opts, id });
-      return { id };
+      const tabNo = 7;
+      globalThis.__MIR_RENDERER_TEST__.addTabCalls.push({ pid, type, opts, id, tabNo });
+      return { id, tabNo };
     },
     closeTab: async () => {},
     renameTab: async () => {},
@@ -525,6 +531,47 @@ for (const [label, action, defaultParams, focusParams] of [
   await runRendererAction(action, focusParams)
   check(`${label} focus=true 触发 activateView({ kind: 'project', id: 'mir-workspace' })`, rt.activateViewCalls.length === 1 && rt.activateViewCalls[0]?.id === 'mir-workspace', JSON.stringify(rt.activateViewCalls))
 }
+console.log('\n================ 11. Mirai 打开网页的唯一通道：mir-workspace 标签页（后台静默窗口池已下线） ================')
+/* 11a. 后台池专属工具 mir_browser_show 已彻底下线（定义、禁止清单、分类审计都不再出现） */
+check('mir_browser_show 已从桥工具清单移除', !declared.includes('mir_browser_show'), JSON.stringify(declared.filter((n) => n.includes('show'))))
+check('mir_browser_show 不再出现在 /tools 全量清单', !fullTools.some((t) => t.name === 'mir_browser_show'))
+check('mir_browser_show 不再出现在 Worker 清单', !workerNames.includes('mir_browser_show'))
+check('mir_open_web 描述不再引导用 mir_browser_open 静默后台池', !mainByName.get('mir_open_web').description.includes('优先使用 mir_browser_open'))
+check(
+  'mir_open_web 描述说明返回 #N 并配合 mir_browser_read target="#N"',
+  mainByName.get('mir_open_web').description.includes('#N') && mainByName.get('mir_open_web').description.includes('mir_browser_read')
+)
+check(
+  'mir_browser_open 描述改为「在 mir-workspace 打开网页标签页（返回 #N）」',
+  fullTools.find((t) => t.name === 'mir_browser_open').description.includes('mir-workspace') &&
+    fullTools.find((t) => t.name === 'mir_browser_open').description.includes('#N')
+)
+
+/* 11b. open_web 返回值补 tabNo，且 focus=false 时不再 setActiveTab 抢焦点 */
+await runRendererAction('open_web', { url: 'https://background-open.example/docs', projectId: 'mir-workspace' })
+check(
+  'open_web 新建标签返回 { tabId, projectId, url, tabNo }',
+  rt.lastResult?.ok === true && rt.lastResult?.data?.tabNo === 7 && rt.lastResult?.data?.projectId === 'mir-workspace',
+  JSON.stringify(rt.lastResult)
+)
+check('open_web 默认 focus=false 在后台打开（不 setActiveTab 抢焦点）', rt.setActiveTabCalls.length === 0, JSON.stringify(rt.setActiveTabCalls))
+
+rt.tabs.push({ id: 'tab-browser', type: 'browser', browserUrl: 'https://already-open.example/p', tabNo: 8 })
+await runRendererAction('open_web', { url: 'https://already-open.example/p', projectId: 'mir-workspace', focus: false })
+check(
+  'open_web 命中已有标签时同样返回 tabNo',
+  rt.lastResult?.ok === true && rt.lastResult?.data?.tabNo === 8 && rt.lastResult?.data?.tabId === 'tab-browser',
+  JSON.stringify(rt.lastResult)
+)
+check('open_web 命中已有标签且 focus=false 时不 setActiveTab', rt.setActiveTabCalls.length === 0, JSON.stringify(rt.setActiveTabCalls))
+await runRendererAction('open_web', { url: 'https://already-open.example/p', projectId: 'mir-workspace', focus: true })
+check(
+  'open_web 命中已有标签且 focus=true 时才 setActiveTab 抢焦点',
+  rt.setActiveTabCalls.length === 1 && rt.setActiveTabCalls[0]?.tid === 'tab-browser',
+  JSON.stringify(rt.setActiveTabCalls)
+)
+rt.tabs.pop()
+
 rendererMod.disposeAssistantBridge()
 
 console.log(`\n================ 结果: ${pass} PASS / ${fail} FAIL ================`)

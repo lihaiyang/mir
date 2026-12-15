@@ -3,8 +3,8 @@
  * MIR 插件主进程上下文 `ctx.browser` 桥接自测。
  *
  * 验证重点：
- *   1. `createMainContext()` 返回的 `ctx.browser.listTargets()` 仅列出受控目标（后台托管窗口与 `<webview>`），
- *      绝不包含主窗口 renderer (`window`)。
+ *   1. `createMainContext()` 返回的 `ctx.browser.listTargets()` 仅列出受控目标（已登记的 `<webview>` 标签页；
+ *      后台静默窗口池已下线，`kind` 恒为 `'webview'`），绝不包含主窗口 renderer (`window`)。
  *   2. `ctx.browser.evalTarget(targetId, code)` 仅允许对 `listTargets()` 中的受控目标执行 JS，
  *      对主窗口 renderer、未登记或不存在的 `targetId` 必须拒绝且不触发任何 debugger attach / eval。
  *   3. `targetId` / `code` 参数校验及底层执行异常能合理透传。
@@ -167,9 +167,10 @@ async function main() {
   assert.equal(typeof ctx.browser.listTargets, 'function')
   assert.equal(typeof ctx.browser.evalTarget, 'function')
 
-  // 1. listTargets 不包含主窗口 renderer，且字段完整
+  // 1. listTargets 不包含主窗口 renderer，且字段完整；kind 恒为 webview（后台窗口池已下线）
   const targets = await ctx.browser.listTargets()
   assert.equal(targets.length, 2)
+  assert.equal(targets.every((t) => t.kind === 'webview'), true, 'kind must always be webview')
   assert.equal(targets.some((t) => t.targetId === 1), false, 'main window must never be listed')
   const t101 = targets.find((t) => t.targetId === 101)
   assert.deepEqual(t101, {

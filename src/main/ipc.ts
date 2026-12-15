@@ -44,7 +44,6 @@ import { checkForUpdateNow, applyUpdate, setAutoUpdate, getUpdaterInfo } from '.
 import { getMirVersion, getHotRuntimeInfo } from './hotRuntime'
 import { getStore } from './store'
 import { registerAcpIpc } from './acp'
-import { onBrowserInspectorSettingsUpdated } from './assistant/browserInspector'
 import { refreshAppMenu } from './appMenu'
 import { applyGlobalProxy, testNetworkProxy } from './proxy'
 import type { MacEditAction } from '../shared/macEditShortcut'
@@ -65,6 +64,7 @@ import {
   unregisterTabTarget,
   type TabTargetInput
 } from './assistant/tabTargets'
+import { attachRegisteredTarget } from './assistant/browserInspector'
 import { registerUserscriptIpc } from './userscripts-ipc'
 import { registerBrowserDownloadIpc } from './browserDownloads'
 import {
@@ -154,7 +154,6 @@ export function setupIpcHandlers(): void {
   ipcMain.handle('store:set', (_e, key: string, value: unknown) => {
     getStore().set(key, value)
     if (key === 'settings') {
-      onBrowserInspectorSettingsUpdated()
       refreshAppMenu()
       void applyGlobalProxy()
     }
@@ -500,9 +499,22 @@ export function setupIpcHandlers(): void {
 
   // --- Mir 工作区：标签编号 #N → webContents 映射登记（渲染侧 dom-ready 时上报） ---
   // 只信任主窗口 renderer 的 sender（M2）：其他来源一律静默拒绝（返回 ok:false）。
-  ipcMain.handle('assistant:tab-register', (_e, target: TabTargetInput) => {
+  ipcMain.handle('assistant:tab-register', async (_e, target: TabTargetInput) => {
     if (!isTrustedTabRegisterSender(_e.sender)) return { no: null, ok: false }
-    return registerTabTarget(target)
+    const res = registerTabTarget(target)
+    // 首屏抓包（attach 标记）：AI 新建的标签先挂 about:blank，登记成功后主进程立刻
+    // CDP 附着，并在本 IPC **返回前**等 Network.enable 就绪；渲染侧拿到返回值才放行首屏
+    // 导航（见 renderer/utils/firstLoadAttachGate.ts）。不带标记的登记（用户自己开的标签）
+    // 不附着，保持“首次 mir_browser_* 才按需 attach”。
+    if (res.ok && target && target.attach === true) {
+      const attached = await attachRegisteredTarget(target.webContentsId)
+      return {
+        ...res,
+        attached: attached.attached,
+        ...(attached.reason ? { attachError: attached.reason } : {})
+      }
+    }
+    return res
   })
   ipcMain.handle('assistant:tab-unregister', (_e, no: number) => {
     if (!isTrustedTabRegisterSender(_e.sender)) return { ok: false }

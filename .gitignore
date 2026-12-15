@@ -25,3 +25,6 @@ doc/
 
 # Local audit / codemod run artifacts
 ria-runs/
+
+# 与主仓无关的插件产物（~66MB，本地生成，不入库）
+mir-wiki/

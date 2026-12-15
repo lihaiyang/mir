@@ -522,25 +522,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   sendAssistantResult: (result: AssistantCommandResult): Promise<void> =>
     ipcRenderer.invoke('assistant:result', result),
-  assistantBrowserTargets: (): Promise<
-    Array<{
-      targetId: number
-      no: number | null
-      tabId?: string
-      kind: 'background' | 'webview'
-      attached: boolean
-      active: boolean
-      visible: boolean
-      url: string
-      title: string
-      capturedRequests: number
-    }>
-  > => ipcRenderer.invoke('assistant:browser-targets'),
   assistantTabRegister: (target: {
     no?: number | null
     webContentsId: number
     tabId?: string
     projectId?: string
+    /** true 时登记成功后立刻 CDP 附着（主进程等 Network.enable 就绪后才返回，用于首屏抓包） */
+    attach?: boolean
   }): Promise<{
     no: number | null
     ok: boolean
@@ -548,14 +536,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
     error?: 'invalid-no' | 'invalid-webcontents-id' | 'webcontents-unavailable' | 'not-webview'
     /** 给人看的失败说明，ok:true 时无 */
     message?: string
+    /** 带 attach 标记时：CDP 是否已附着就绪 */
+    attached?: boolean
+    /** 带 attach 标记但附着失败时的原因 */
+    attachError?: string
   }> =>
     ipcRenderer.invoke('assistant:tab-register', target),
   assistantTabUnregister: (no: number): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke('assistant:tab-unregister', no),
-  assistantBrowserShow: (targetId: number, visible: boolean): Promise<{ targetId: number; visible: boolean }> =>
-    ipcRenderer.invoke('assistant:browser-show', targetId, visible),
-  assistantBrowserClose: (targetId: number): Promise<{ closed: number }> =>
-    ipcRenderer.invoke('assistant:browser-close', targetId),
   assistantMemoryGet: (): Promise<{ path: string; content: string; count: number }> =>
     ipcRenderer.invoke('assistant:memory-get'),
   assistantMemorySave: (content: string): Promise<{ path: string; content: string; count: number }> =>

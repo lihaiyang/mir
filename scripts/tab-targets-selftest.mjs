@@ -87,12 +87,20 @@ function makeWc(opts) {
     __attached: false,
     __attachCalls: 0,
     __commands: [],
+    // D1c：CDP 命令与 loadURL 的统一时序日志（验「先附着再导航」）
+    __log: [],
     __listeners: new Map(),
     isDestroyed() { return this.__destroyed },
     getType() { return this.__type },
     getURL() { return opts.url || 'about:blank' },
     getTitle() { return opts.title || 'stub' },
     isLoading() { return false },
+    loadURL(url) {
+      wc.__log.push({ kind: 'loadURL', url })
+      // 立即完成导航，避免 navigateWithTimeout 的 12s 兑底等待把自测拖慢
+      setTimeout(() => wc.emit('did-finish-load'), 0)
+      return Promise.resolve()
+    },
     setUserAgent() {},
     invalidate() {},
     on(event, fn) { listenersOf(this, event).push(fn); return this },
@@ -123,6 +131,7 @@ function makeWc(opts) {
       once(event, fn) { listenersOf(wc, 'debugger:' + event).push(fn) },
       async sendCommand(method, params) {
         wc.__commands.push({ method, params })
+        wc.__log.push({ kind: 'cdp', method })
         if (method === 'Runtime.evaluate') {
           G.stats.evaluateCalls++
           return { result: { value: { wcId: wc.id, dom: wc.__dom } } }
@@ -257,14 +266,23 @@ export { setActivePinia, createPinia } from ${JSON.stringify(piniaPath)}
 const corePath = join(work, 'core.cjs')
 const bridgePath = join(work, 'bridge.cjs')
 const storePath = join(work, 'store.cjs')
+// M4：渲染侧「首屏抓包闸」本体（纯函数、无依赖，直接打包进来跑行为断言）
+const gateEntry = join(work, 'gate-entry.ts')
+writeFileSync(
+  gateEntry,
+  `export * from ${JSON.stringify(join(root, 'src/renderer/src/utils/firstLoadAttachGate.ts'))}`
+)
+const gatePath = join(work, 'gate.cjs')
 bundle(coreEntry, corePath)
 bundle(bridgeEntry, bridgePath)
 // --alias:pinia 强制把「入口再导出的 pinia」和 tabs.ts 里 import 的 'pinia' 指向同一个
 // 文件：否则 esbuild 会按各自目录解析出两份 pinia，setActivePinia 对 bundle 内的副本无效。
 bundle(storeEntry, storePath, [`--alias:pinia=${piniaPath}`])
+bundle(gateEntry, gatePath)
 
 const core = require(corePath)
 const bridgeMod = require(bridgePath)
+const gate = require(gatePath)
 const stub = require(stubPath).__stub
 const G = stub.G
 
@@ -400,12 +418,12 @@ console.log('\n================ H2. 按需 attach 范围收敛 ================'
   check('H2-5 未登记的 webview 不许静默附着（要求先 attach）', r3.threw && /未附着|attach/i.test(r3.message), r3.message)
   check('H2-6 未登记 webview 未被 attach', t.other.__attachCalls === 0)
 
-  // 已登记的 webview：允许按需补建，kind 由 wc 类型推导
+  // 已登记的 webview：允许按需补建（后台静默窗口池下线后，kind 恒为 'webview'）
   core.registerTabTarget({ no: 1, webContentsId: BANK, tabId: 'tab-bank' })
   const res = await core.evalTargetJs('1+1', undefined, { kind: 'no', no: 1 })
   check('H2-7 已登记 webview 可按编号按需附着', res.targetId === BANK && t.bank.__attachCalls === 1, JSON.stringify(res))
   const listed = core.listBrowserTargets().find((it) => it.targetId === BANK)
-  check('H2-8 listBrowserTargets 的 kind 不是硬编码、attached 正确', listed && listed.kind === 'webview' && listed.attached === true && listed.no === 1, JSON.stringify(listed))
+  check('H2-8 listBrowserTargets 的 kind 恒为 webview、attached 正确', listed && listed.kind === 'webview' && listed.attached === true && listed.no === 1, JSON.stringify(listed))
 }
 
 console.log('\n================ M2. 登记通道加固 ================')
@@ -540,6 +558,61 @@ console.log('\n================ M3. 静态断言：不再有「必然失败」�
   )
 }
 
+console.log('\n================ M4. 首屏抓包闸（渲染侧）：AI 标签先挂 about:blank 再导航 ================')
+/**
+ * 「登记即附着」只有主进程做完了还不够：渲染侧必须在首屏导航**之前**拿到 attach 结果，
+ * 否则 Network.enable 永远晚于首屏请求。本组锁死这条链路：
+ * `open_web` 上闸 → BrowserTab 挂 about:blank → dom-ready 登记时带 attach: true
+ * → IPC 返回（=主进程已附着）后才 navigate。
+ */
+{
+  const readSrc = (p) => readFileSync(join(root, p), 'utf8')
+  const browserTab = readSrc('src/renderer/src/components/center/BrowserTab.vue')
+  const assistantBridgeSrc = readSrc('src/renderer/src/utils/assistantBridge.ts')
+
+  // 闸模块本体：一次性消费、URL 不匹配不放行（用户自己开的标签永不被延迟）
+  gate.__resetFirstLoadAttachGateForTest()
+  check('M4-1 没上闸时 consume 一律 false（用户自己开的标签照旧直接加载）', gate.consumeFirstLoadAttachGate('https://user.example/a') === false)
+  gate.armFirstLoadAttachGate('https://ai.example/page')
+  check(
+    'M4-2 上闸后只有同一个 URL 命中（归一化后比较）',
+    gate.consumeFirstLoadAttachGate('https://ai.example/other') === false && gate.consumeFirstLoadAttachGate('https://ai.example/page') === true,
+    '第一个（不同 URL）不得消费掉闸'
+  )
+  check('M4-3 挂牌是一次性的（同一个 URL 第二次不再放行）', gate.consumeFirstLoadAttachGate('https://ai.example/page') === false)
+
+  check(
+    'M4-4 BrowserTab 的 webview src 绑定首屏闸（闸未放开就是 about:blank，不提前发请求）',
+    /:src="initialSrc"/.test(browserTab) &&
+      /const initialSrc = firstLoadGatePending\.value \? 'about:blank' : initialUrl\.value/.test(browserTab)
+  )
+  check(
+    'M4-5 dom-ready 登记时带 attach: true，并把 IPC 返回当作放行首屏导航的信号',
+    /registerTabNo\(\{ attach: true, onSettled: releaseFirstLoadGate \}\)/.test(browserTab) &&
+      /assistantTabRegister\(\{\s*\n\s*no,[\s\S]{0,400}\.\.\.\(opts\?\.attach \? \{ attach: true \} : \{\}\)/.test(browserTab)
+  )
+  check(
+    'M4-6 闸未放开时 about:blank 抢跑导航被按住（onDomReady / ensureLoadedOnActivate 两处）',
+    (browserTab.match(/!firstLoadGatePending\.value/g) || []).length >= 2
+  )
+  check(
+    'M4-7 闸有兜底超时（登记 IPC 不回也不能把页面永久卡在空白页）',
+    /FIRST_LOAD_GATE_TIMEOUT_MS/.test(browserTab) && /setTimeout\(releaseFirstLoadGate, FIRST_LOAD_GATE_TIMEOUT_MS\)/.test(browserTab)
+  )
+  check(
+    'M4-8 open_web 在新建 AI 标签前先上闸（复用已有标签不导航，不需要闸）',
+    (() => {
+      const armAt = assistantBridgeSrc.indexOf('armFirstLoadAttachGate(url)')
+      const addTabAt = assistantBridgeSrc.indexOf("tabStore.addTab(proj.id, 'browser'")
+      return armAt > 0 && addTabAt > 0 && armAt < addTabAt
+    })()
+  )
+  check(
+    'M4-9 占位 about:blank 的会话历史会被清掉（「后退」不得退回空白页）',
+    /clearHistory\?\.\(\)/.test(browserTab) && /clearPlaceholderHistoryOnce/.test(browserTab)
+  )
+}
+
 console.log('\n================ D1. 真闸：直接调用 ipc.ts 注册的 assistant:tab-register 回调 ================')
 /**
  * 这一组是本文件存在的理由：复验方删掉 ipc.ts:420/424 的 sender 校验后，旧用例仍全绿（假闸）。
@@ -615,6 +688,83 @@ const TAB_UNREGISTER = 'assistant:tab-unregister'
   )
   core.unregisterTabTarget(3)
   core.setMainWindowWebContentsId(main.id)
+}
+
+console.log('\n================ D1b. 登记即附着（首屏抓包）：attach 标记必须在 IPC 返回前就绪 ================')
+/**
+ * 锁死一个已经丢失过的能力：旧 `openBackgroundTab` 在导航前就 `ensureAttached`
+ * （Network.enable 已就位），所以首屏请求也进缓冲区；改成「先开标签 → 首次
+ * mir_browser_* 才按需 attach」之后首屏请求抓不到。
+ * 现在 AI 新建的标签在登记时带 `attach: true`，主进程必须：
+ *   ① 在**本 IPC 返回前**就把 CDP 附着 + `Network.enable` 做完
+ *      （渲染侧的闸据此放行首屏导航，见 renderer/utils/firstLoadAttachGate.ts）；
+ *   ② 不带 attach 标记的登记（用户自己开的标签）绝不附着。
+ */
+{
+  stub.resetStub()
+  core.__clearTabTargetsForTest()
+  // handler 已由 D1 的真实 setupIpcHandlers() 注册到假 ipcMain 上，这里直接用同一个回调
+  const tabRegister = G.ipcHandlers.get(TAB_REGISTER)
+  check('D1b-0 D1 注册的 assistant:tab-register 回调可用', typeof tabRegister === 'function')
+  const main = stub.makeWc({ id: 6201, type: 'window', dom: '主窗口 renderer', title: 'MIR' })
+  core.setMainWindowWebContentsId(main.id)
+
+  // ① AI 新建标签：attach: true → 返回前已附着，且 Network.enable 已发出
+  const aiTab = stub.makeWc({ id: 6202, type: 'webview', dom: '首屏页面', title: 'ai-tab' })
+  const res = await tabRegister({ sender: main }, { no: 41, webContentsId: aiTab.id, tabId: 'tab-ai', attach: true })
+  const enableSent = aiTab.__commands.some((c) => c.method === 'Network.enable')
+  check(
+    'D1b-1 attach:true 登记返回时 CDP 已附着（attach 已调用 + Network.enable 已发出）',
+    res && res.ok === true && res.attached === true && aiTab.__attachCalls === 1 && aiTab.__attached === true && enableSent,
+    JSON.stringify({ res, attachCalls: aiTab.__attachCalls, attached: aiTab.__attached, cmds: aiTab.__commands.map((c) => c.method) })
+  )
+  check(
+    'D1b-2 AI 标签进受控目标清单且标为 attached（mir_browser_targets 能看到）',
+    core.listBrowserTargets().some((t) => t.targetId === aiTab.id && t.no === 41 && t.attached === true),
+    JSON.stringify(core.listBrowserTargets())
+  )
+  check('D1b-3 附着不得多挂监听/多 attach一次（attachCalls 恒为 1）', aiTab.__attachCalls === 1, String(aiTab.__attachCalls))
+
+  // ② 用户自己开的标签：不带 attach → 一次 attach 都不许发生
+  const userTab = stub.makeWc({ id: 6203, type: 'webview', dom: '用户标签页', title: 'user-tab' })
+  const res2 = await tabRegister({ sender: main }, { no: 42, webContentsId: userTab.id, tabId: 'tab-user' })
+  check(
+    'D1b-4 不带 attach 的登记（用户自己开的标签）绝不附着（仍走首次 mir_browser_* 按需 attach）',
+    res2 && res2.ok === true && res2.attached === undefined && userTab.__attachCalls === 0 && userTab.__commands.length === 0 && core.tabNoOfWebContents(userTab.id) === 42,
+    JSON.stringify({ res: res2, attachCalls: userTab.__attachCalls, cmds: userTab.__commands.map((c) => c.method) })
+  )
+
+  // ③ 闸口：非主窗口 sender 带 attach:true 也一律不得附着（attach 不能绕开 sender 校验）
+  const evil = stub.makeWc({ id: 6204, type: 'webview', dom: '可疑标签页', title: 'evil' })
+  const res3 = await tabRegister({ sender: evil }, { no: 43, webContentsId: evil.id, tabId: 'tab-evil', attach: true })
+  check(
+    'D1b-5 非主窗口 sender 带 attach:true 被拒且一次 attach 都没发生',
+    res3 && res3.ok === false && evil.__attachCalls === 0 && evil.__commands.length === 0 && core.tabNoOfWebContents(evil.id) === null,
+    JSON.stringify({ res: res3, attachCalls: evil.__attachCalls })
+  )
+
+  // ④ 反例：直接调 attachRegisteredTarget 之前先确认「未登记的 webview 不会被它附着」
+  const unregistered = stub.makeWc({ id: 6205, type: 'webview', dom: '未登记', title: 'unreg' })
+  const direct = await core.attachRegisteredTarget(unregistered.id)
+  check(
+    'D1b-6 直接调 attachRegisteredTarget 也拒绝未登记的 <webview>（不多给权限）',
+    direct && direct.attached === false && unregistered.__attachCalls === 0,
+    JSON.stringify({ direct, attachCalls: unregistered.__attachCalls })
+  )
+
+  // ⑤ 带 target 的 mir_browser_open（navigateTargetTab）：先 Network.enable 再 loadURL
+  const navTab = stub.makeWc({ id: 6206, type: 'webview', dom: '导航目标', title: 'nav' })
+  core.registerTabTarget({ no: 44, webContentsId: navTab.id, tabId: 'tab-nav' })
+  await core.navigateTargetTab('https://nav.example/page', undefined, { kind: 'no', no: 44 })
+  const enableAt = navTab.__log.findIndex((e) => e.kind === 'cdp' && e.method === 'Network.enable')
+  const loadAt = navTab.__log.findIndex((e) => e.kind === 'loadURL')
+  check(
+    'D1b-7 让已登记标签导航到新 URL 时先发 Network.enable 再 loadURL（新导航的首屏请求也抓得到）',
+    enableAt >= 0 && loadAt > enableAt,
+    JSON.stringify(navTab.__log)
+  )
+
+  core.__clearTabTargetsForTest()
 }
 
 console.log('\n================ D2. 登记目标必须真的是 <webview>（纵深防御） ================')
@@ -716,7 +866,7 @@ console.log('\n================ D4. 显式 target 无法解析必须报错（不
       JSON.stringify(bridgeMod.targetRefFromArgs({ target: 3 })) === JSON.stringify({ kind: 'no', no: 3 })
   )
   check(
-    'D4-4 target 缺失（undefined / 无该键）才允许走 targetId / defaultTargetId',
+    'D4-4 target 缺失（undefined / 无该键）时不做编号解析（留给旧参数 targetId）',
     bridgeMod.targetRefFromArgs({}) === undefined && bridgeMod.targetRefFromArgs({ target: undefined }) === undefined
   )
   check(
@@ -729,11 +879,16 @@ console.log('\n================ D4. 显式 target 无法解析必须报错（不
     JSON.stringify(bridgeMod.targetRefFromArgs({ target: '#7', targetId: 7 })) === JSON.stringify({ kind: 'no', no: 7 })
   )
 
-  // 既有浏览器工具调用路径：只传 targetId（或都不传，走 defaultTargetId）不受影响
+  // 后台浏览器窗口池（默认目标）已下线：不带 target / targetId 时不再回退任何窗口，必须报错
+  // 并提示先 mir_open_web 拿 #N（或 mir_browser_targets 查可用编号）；带 targetId 的旧路径照旧。
   const t = setupTargets()
   core.attachExistingTarget(BANK, undefined)
-  const viaDefault = await core.evalTargetJs('1', undefined, bridgeMod.targetRefFromArgs({}))
-  check('D4-7 只传 targetId 的旧路径不受影响（attach 后无参调用走 defaultTargetId）', viaDefault.targetId === BANK, JSON.stringify(viaDefault))
+  const noTarget = await throwsWith(() => core.evalTargetJs('1', undefined, bridgeMod.targetRefFromArgs({})))
+  check(
+    'D4-7 无 target 不回退默认/后台窗口，改为报错提示先用 mir_open_web 拿 #N',
+    noTarget.threw && /mir_open_web/.test(noTarget.message) && /mir_browser_targets/.test(noTarget.message),
+    noTarget.message
+  )
   const viaOldId = await core.readTargetPage(undefined, bridgeMod.targetRefFromArgs({ targetId: BANK }))
   check('D4-8 只传 targetId 的读页路径不受影响', viaOldId && viaOldId.targetId === BANK, JSON.stringify(viaOldId))
 }

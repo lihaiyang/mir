@@ -1,24 +1,23 @@
 /**
- * 后台静默浏览器控制与网络抓包引擎（基于 Electron CDP `webContents.debugger`）：
+ * 受控网页标签页（`<webview>`）的 CDP 控制与网络抓包引擎（基于 Electron CDP
+ * `webContents.debugger`）：
  *
- * - 默认新建隐藏的后台 BrowserWindow（`show: false`, `partition: 'persist:browser'`），
- *   与 MIR 内置浏览器共享 Cookie/登录态，且绝不抢占桌面焦点或切换当前视图。
- * - 支持按需附着到任意已打开的 `<webview>` 标签页进行抓包与逆向分析，同样不抢焦点。
+ * - 只作用于 MIR 工作区里已登记的 `<webview>` 标签页（`#N` → webContentsId，见
+ *   tabTargets.ts）。**不再新建隐藏后台 BrowserWindow**：Mirai 打开网页统一走
+ *   `mir_open_web` 落在 mir-workspace 标签页（默认后台打开不抢前台），再由
+ *   `mir_browser_*` 按 `#N` 抓包/读正文。
+ * - 附着有两条路：① **登记即附着**（`attachRegisteredTarget`）——AI 新建的标签在
+ *   首屏导航前就 `Network.enable`，所以首屏请求也进缓冲区（旧 `openBackgroundTab` 的能力）；
+ *   ② **按需附着**（`resolveTarget`）——其余情况等第一次 `mir_browser_*` 才 attach。
+ * - 支持按需附着到任意已登记的 `<webview>` 标签页进行抓包与逆向分析，不抢焦点。
  * - 为每个受控 `webContentsId` 维护环形网络请求缓冲区（最近 500 条）与 WebSocket 帧缓存，
  *   支持按条件过滤查询、按需拉取 `Network.getResponseBody` 与 JS 调用栈（initiator）。
  */
-import { BrowserWindow, webContents, type WebContents } from 'electron'
+import { webContents, type WebContents } from 'electron'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { isRegisteredWebContents, resolveTabTargetSpec, tabIdOfWebContents, tabNoOfWebContents, type TabTargetSpec } from './tabTargets'
-import { getStore } from '../store'
-import {
-  selectBgBrowserWindowsToEvictForLimit,
-  selectIdleBgBrowserWindows,
-  type BgBrowserEvictCandidate,
-  type BgBrowserLimitConfig
-} from './browserPool'
 
 /**
  * 标签引用：`{ kind: 'no', no }`（按编号，`target: "#3"`）或 `{ kind: 'id', id }`
@@ -30,9 +29,8 @@ export type TargetRef = TabTargetSpec | null | undefined
 const MAX_NETWORK_ENTRIES = 500
 const MAX_WS_FRAMES = 200
 const SCREENSHOT_DIR = join(homedir(), '.mir', 'screenshots')
-const DEFAULT_BG_BROWSER_MAX_WINDOWS = 5
-const DEFAULT_BG_BROWSER_IDLE_MINUTES = 30
-const IDLE_SWEEP_INTERVAL_MS = 60_000
+/** 等 `Network.enable` / `Runtime.enable` 回执的上限：附着绝不能把登记 IPC 拖死（真机上通常毫秒级） */
+const CDP_ENABLE_TIMEOUT_MS = 800
 
 export interface NetworkEntry {
   requestId: string
@@ -62,131 +60,67 @@ export interface WsFrameEntry {
 
 interface TargetState {
   id: number
-  kind: 'background' | 'webview'
-  win?: BrowserWindow
-  destroying?: boolean
-  creating?: boolean
+  kind: 'webview'
   createdAt: number
   lastActiveAt: number
   attached: boolean
   requests: NetworkEntry[]
   requestMap: Map<string, NetworkEntry>
   wsFrames: WsFrameEntry[]
+  /** `Network.enable` / `Runtime.enable` 的就绪 Promise（重复调用拿同一个，导航前可 await） */
+  enableReady?: Promise<void>
 }
 
 const targets = new Map<number, TargetState>()
-let defaultTargetId: number | null = null
-let idleSweepTimer: ReturnType<typeof setInterval> | null = null
 
-function clampPoolNumber(raw: unknown, max: number, fallback: number): number {
-  const n = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : NaN
-  if (!Number.isFinite(n)) return fallback
-  const rounded = Math.round(n)
-  if (rounded <= 0) return 0
-  if (rounded > max) return max
-  return rounded
-}
-
-function readBgBrowserLimits(): BgBrowserLimitConfig {
-  try {
-    const rawSettings = getStore().get('settings') as Record<string, unknown> | undefined
-    return {
-      maxWindows: clampPoolNumber(
-        rawSettings?.mirBgBrowserMaxWindows,
-        20,
-        DEFAULT_BG_BROWSER_MAX_WINDOWS
-      ),
-      idleMinutes: clampPoolNumber(
-        rawSettings?.mirBgBrowserIdleMinutes,
-        240,
-        DEFAULT_BG_BROWSER_IDLE_MINUTES
-      )
-    }
-  } catch {
-    return {
-      maxWindows: DEFAULT_BG_BROWSER_MAX_WINDOWS,
-      idleMinutes: DEFAULT_BG_BROWSER_IDLE_MINUTES
-    }
+function createTargetState(id: number): TargetState {
+  const now = Date.now()
+  return {
+    id,
+    kind: 'webview',
+    createdAt: now,
+    lastActiveAt: now,
+    attached: false,
+    requests: [],
+    requestMap: new Map(),
+    wsFrames: []
   }
 }
 
-function toEvictCandidates(): BgBrowserEvictCandidate[] {
-  const result: BgBrowserEvictCandidate[] = []
-  for (const state of targets.values()) {
-    if (state.destroying) continue
-    const visible =
-      state.kind === 'background'
-        ? Boolean(state.win && !state.win.isDestroyed() && state.win.isVisible())
-        : true
-    result.push({
-      id: state.id,
-      kind: state.kind,
-      lastActiveAt: state.lastActiveAt,
-      visible,
-      creating: state.creating
-    })
-  }
-  return result
+/** 建（或取回）某个 webContents 的受控状态，并挂上它的 destroyed 清理。 */
+function ensureTargetState(wc: WebContents): TargetState {
+  const existing = targets.get(wc.id)
+  if (existing) return existing
+  const state = createTargetState(wc.id)
+  targets.set(wc.id, state)
+  wc.once('destroyed', () => {
+    targets.delete(wc.id)
+  })
+  return state
 }
 
-function destroyBackgroundTargetById(id: number): void {
-  const state = targets.get(id)
-  if (!state || state.kind !== 'background') return
-  const wc = webContents.fromId(id)
-  if (wc && !wc.isDestroyed()) {
-    try {
-      if (wc.debugger.isAttached()) wc.debugger.detach()
-    } catch {
-      // ignore
-    }
-  }
-  targets.delete(id)
-  if (defaultTargetId === id) defaultTargetId = null
-  if (state.win && !state.win.isDestroyed()) {
-    try {
-      state.destroying = true
-      state.win.destroy()
-    } catch {
-      // ignore
-    }
-  }
+/**
+ * 等一组 CDP 命令回执，带短超时（只用于「附着是否已就绪」的判定，不阻塞太久）。
+ */
+function waitForCdpCommands(cmds: Promise<unknown>[]): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | null = null
+  const timeout = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, CDP_ENABLE_TIMEOUT_MS)
+    // 自测 / CLI 场景下不要把这个定时器变成「进程不肯退出」的理由
+    ;(timer as unknown as { unref?: () => void }).unref?.()
+  })
+  return Promise.race([Promise.all(cmds).then(() => undefined), timeout]).finally(() => {
+    if (timer) clearTimeout(timer)
+  })
 }
 
-function enforceBgBrowserLimit(reserveSlots = 0): void {
-  const { maxWindows } = readBgBrowserLimits()
-  if (maxWindows <= 0) return
-  const toClose = selectBgBrowserWindowsToEvictForLimit(toEvictCandidates(), maxWindows, reserveSlots)
-  for (const id of toClose) {
-    destroyBackgroundTargetById(id)
-  }
-}
-
-function sweepIdleBgBrowsers(): void {
-  const { idleMinutes } = readBgBrowserLimits()
-  if (idleMinutes <= 0) return
-  const toClose = selectIdleBgBrowserWindows(toEvictCandidates(), idleMinutes, Date.now())
-  for (const id of toClose) {
-    destroyBackgroundTargetById(id)
-  }
-}
-
-function ensureIdleSweepTimer(): void {
-  if (idleSweepTimer) return
-  idleSweepTimer = setInterval(() => {
-    sweepIdleBgBrowsers()
-  }, IDLE_SWEEP_INTERVAL_MS)
-  if (typeof (idleSweepTimer as { unref?: () => void }).unref === 'function') {
-    ;(idleSweepTimer as { unref: () => void }).unref()
-  }
-}
-
-export function onBrowserInspectorSettingsUpdated(): void {
-  enforceBgBrowserLimit(0)
-  sweepIdleBgBrowsers()
-}
-
-function ensureAttached(wc: WebContents, state: TargetState): void {
-  if (state.attached) return
+/**
+ * 附着到 `wc` 并把 `Network.enable` 发出去。返回的 Promise 在一条 CDP 回执就绪
+ * （或短超时）后 settle —— 「登记即附着」的调用方要 await 它，才能保证
+ * `Network.enable` 真的先于首屏导航生效。已附着则直接 resolve。
+ */
+function ensureAttached(wc: WebContents, state: TargetState): Promise<void> {
+  if (state.enableReady) return state.enableReady
   if (!wc.debugger.isAttached()) {
     wc.debugger.attach('1.3')
   }
@@ -266,38 +200,43 @@ function ensureAttached(wc: WebContents, state: TargetState): void {
 
   wc.debugger.on('detach', () => {
     state.attached = false
+    state.enableReady = undefined
   })
 
-  void wc.debugger.sendCommand('Network.enable', { maxPostDataSize: 65536 }).catch(() => {})
-  void wc.debugger.sendCommand('Runtime.enable').catch(() => {})
+  state.enableReady = waitForCdpCommands([
+    wc.debugger.sendCommand('Network.enable', { maxPostDataSize: 65536 }).catch(() => {}),
+    wc.debugger.sendCommand('Runtime.enable').catch(() => {})
+  ])
+  return state.enableReady
 }
 
 /**
  * 把目标归一成 `{ wc, state }`。
  *
  * 安全边界（H2）：只有以下两种目标可以被**附着**（= 允许 `debugger` 注入与 eval）：
- * 1. 已经在 `targets` 里受控的目标（后台 BrowserWindow 标签 / 之前显式 attach 过的 webview）；
+ * 1. 已经在 `targets` 里受控的目标（之前显式 attach 过的 `<webview>`）；
  * 2. 渲染侧**登记过的 `<webview>`**（`wc.getType() === 'webview'` 且出现在
  *    tabTargets 登记表里）——这就是「按 `#N` 引用工作区标签」需要的那一类。
  *
  * 其余一律报错并提示先 attach：主窗口 renderer（`getType() === 'window'`）、插件授权窗、
  * 独立网页、以及任何未登记的裸 wcId 都不能被静默附着 —— 否则模型只需传一个数字就能在
  * 主 UI 上下文里跑 JS。`kind` 由 wc 类型推导，不再硬编码 `'webview'`。
+ *
+ * 缺 `target` 时**不再回退到任何「默认/后台」窗口**：必须先 `mir_open_web` 拿到 `#N`。
  */
 function resolveTarget(targetId?: number, ref?: TargetRef): { wc: WebContents; state: TargetState } {
   // `ref` 优先，且语义由 spec.kind 决定：编号查不到会在这里抛「未找到编号 #N」，不回退裸 wcId。
   let id: number | undefined
   if (ref) id = resolveTabTargetSpec(ref)
-  if (id === undefined) id = targetId ?? defaultTargetId ?? undefined
+  if (id === undefined) id = targetId
   if (!id) {
     throw new Error(
-      '尚未打开或附着任何受控浏览器标签页：请先调用 mir_browser_open，或用 target="#N" 引用工作区里已登记的标签'
+      '未指定目标标签页：请先调用 mir_open_web 在 mir-workspace 打开网页标签页拿到 #N，或用 mir_browser_targets 查看当前可用编号，再传 target="#N"'
     )
   }
   const wc = webContents.fromId(id)
   if (!wc || wc.isDestroyed()) {
     targets.delete(id)
-    if (defaultTargetId === id) defaultTargetId = null
     throw new Error('目标浏览器标签页已关闭或不存在（可用 mir_browser_targets 查看当前可用编号）')
   }
 
@@ -315,36 +254,53 @@ function resolveTarget(targetId?: number, ref?: TargetRef): { wc: WebContents; s
     )
   }
 
-  const now = Date.now()
-  const state: TargetState = {
-    id,
-    kind: type === 'webview' ? 'webview' : 'background',
-    createdAt: now,
-    lastActiveAt: now,
-    attached: false,
-    requests: [],
-    requestMap: new Map(),
-    wsFrames: []
-  }
-  targets.set(id, state)
-  wc.once('destroyed', () => {
-    targets.delete(id)
-    if (defaultTargetId === id) defaultTargetId = null
-  })
+  const state = ensureTargetState(wc)
+  state.lastActiveAt = Date.now()
   ensureAttached(wc, state)
   return { wc, state }
 }
 
+/**
+ * 「登记即附着」：标签编号一登记成功，主进程就主动给这个 `<webview>` 挂上 CDP 抓包
+ * （`assistant:tab-register` 且渲染侧带了 `attach` 标记时调用）。
+ *
+ * 为什么需要它：旧 `openBackgroundTab` 在导航前就 `ensureAttached`（`Network.enable` 已就位），
+ * 首屏请求也进缓冲区；统一到「先开标签 → 首次 `mir_browser_*` 才按需附着」后，
+ * 等模型第一次调用工具时首屏请求已经发完了。所以 AI 新建的标签改成
+ * 「先挂 about:blank → 登记 + 本次附着 → 再导航」（渲染侧闸见
+ * renderer/src/utils/firstLoadAttachGate.ts），并在本函数里 await
+ * `Network.enable` 回执，保证它真的先于首屏导航生效。
+ *
+ * 限定条件：只允许已登记的 `<webview>`（与按需附着同一道闸，不多给任何权限），
+ * 且不抛错 —— 附着失败只作为一个可上报的结果返回，绝不影响登记本身。
+ */
+export async function attachRegisteredTarget(
+  webContentsId: number
+): Promise<{ attached: boolean; reason?: string }> {
+  const wc = webContents.fromId(webContentsId)
+  if (!wc || wc.isDestroyed()) return { attached: false, reason: 'webcontents-unavailable' }
+  const type = wc.getType()
+  if (type !== 'webview' || !isRegisteredWebContents(webContentsId)) {
+    return { attached: false, reason: `not-registered-webview:${type || 'unknown'}` }
+  }
+  const state = ensureTargetState(wc)
+  state.lastActiveAt = Date.now()
+  try {
+    await ensureAttached(wc, state)
+  } catch (err) {
+    return { attached: false, reason: err instanceof Error ? err.message : String(err) }
+  }
+  return state.attached ? { attached: true } : { attached: false, reason: 'attach-failed' }
+}
+
 export interface BrowserTargetInfo {
   targetId: number
-  /** 全局标签编号 `#N`（未登记的 webview / 后台窗口为 null）。 */
+  /** 全局标签编号 `#N`（未登记的 webview 为 null）。 */
   no: number | null
   /** 编号对应的标签 id（渲染进程 tabs.ts 的 Tab.id）。 */
   tabId?: string
-  kind: 'background' | 'webview'
+  kind: 'webview'
   attached: boolean
-  active: boolean
-  visible: boolean
   url: string
   title: string
   capturedRequests: number
@@ -355,19 +311,16 @@ export function listBrowserTargets(): BrowserTargetInfo[] {
 
   for (const wc of webContents.getAllWebContents()) {
     if (wc.isDestroyed()) continue
-    const tracked = targets.get(wc.id)
-    const isWebview = wc.getType() === 'webview'
-    if (!tracked && !isWebview) continue
+    if (!targets.has(wc.id) && wc.getType() !== 'webview') continue
     const no = tabNoOfWebContents(wc.id)
     const tabId = tabIdOfWebContents(wc.id)
+    const tracked = targets.get(wc.id)
     result.push({
       targetId: wc.id,
       no,
       ...(tabId ? { tabId } : {}),
-      kind: tracked?.kind ?? (isWebview ? 'webview' : 'background'),
+      kind: 'webview',
       attached: Boolean(tracked?.attached),
-      active: wc.id === defaultTargetId,
-      visible: tracked?.kind === 'background' ? Boolean(tracked.win && !tracked.win.isDestroyed() && tracked.win.isVisible()) : true,
       url: wc.getURL(),
       title: wc.getTitle(),
       capturedRequests: tracked?.requests.length ?? 0
@@ -426,78 +379,29 @@ async function navigateWithTimeout(wc: WebContents, rawUrl: string, timeoutMs = 
   })
 }
 
-export async function openBackgroundTab(url: string, targetId?: number, ref?: TargetRef): Promise<{
+/**
+ * 让已登记的 `<webview>` 标签页导航到新 URL（`mir_browser_open` 带 `target="#N"` 时使用）。
+ *
+ * 新开网页不走这里：新网页一律由 `mir_open_web` 在 mir-workspace 里新建标签页。
+ */
+export async function navigateTargetTab(url: string, targetId?: number, ref?: TargetRef): Promise<{
   targetId: number
+  no: number | null
   url: string
   title: string
   loading: boolean
 }> {
-  if (targetId !== undefined || Boolean(ref)) {
-    const { wc, state } = resolveTarget(targetId, ref)
-    state.lastActiveAt = Date.now()
-    await navigateWithTimeout(wc, url)
-    defaultTargetId = wc.id
-    return { targetId: wc.id, url: wc.getURL(), title: wc.getTitle(), loading: wc.isLoading() }
-  }
-
-  // 新建前按上限预留 1 个槽位，淘汰最久未用的隐藏后台窗口
-  enforceBgBrowserLimit(1)
-  ensureIdleSweepTimer()
-
-  const win = new BrowserWindow({
-    show: false,
-    paintWhenInitiallyHidden: true,
-    width: 1280,
-    height: 800,
-    backgroundColor: '#ffffff',
-    webPreferences: {
-      partition: 'persist:browser',
-      contextIsolation: true,
-      nodeIntegration: false,
-      backgroundThrottling: false
-    }
-  })
-
-  const wc = win.webContents
-  wc.setUserAgent(
-    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
-  )
-
-  const now = Date.now()
-  const state: TargetState = {
-    id: wc.id,
-    kind: 'background',
-    win,
-    creating: true,
-    createdAt: now,
-    lastActiveAt: now,
-    attached: false,
-    requests: [],
-    requestMap: new Map(),
-    wsFrames: []
-  }
-  targets.set(wc.id, state)
-  defaultTargetId = wc.id
-
-  win.on('close', (e) => {
-    if (!state.destroying) {
-      e.preventDefault()
-      win.hide()
-    }
-  })
-
-  wc.once('destroyed', () => {
-    targets.delete(wc.id)
-    if (defaultTargetId === wc.id) defaultTargetId = null
-  })
-
-  try {
-    ensureAttached(wc, state)
-    await navigateWithTimeout(wc, url)
-    state.lastActiveAt = Date.now()
-    return { targetId: wc.id, url: wc.getURL(), title: wc.getTitle(), loading: wc.isLoading() }
-  } finally {
-    state.creating = false
+  const { wc, state } = resolveTarget(targetId, ref)
+  state.lastActiveAt = Date.now()
+  // 先等 `Network.enable` 就绪再导航，「让这个已登记标签导航到新 URL」的首屏请求也抓得到
+  await ensureAttached(wc, state).catch(() => {})
+  await navigateWithTimeout(wc, url)
+  return {
+    targetId: wc.id,
+    no: tabNoOfWebContents(wc.id),
+    url: wc.getURL(),
+    title: wc.getTitle(),
+    loading: wc.isLoading()
   }
 }
 
@@ -515,34 +419,17 @@ export function attachExistingTarget(targetId?: number, ref?: TargetRef): {
   if (!wc || wc.isDestroyed()) {
     throw new Error('未找到目标浏览器标签页（可用 mir_browser_targets 查看当前可用编号）')
   }
-  // 显式 attach 也只能针对 <webview> 或已受控的后台窗口，不能把主窗口 renderer 拖进来（H2）
+  // 显式 attach 也只能针对 <webview>，不能把主窗口 renderer 拖进来（H2）
   const type = wc.getType()
   if (!targets.has(resolved) && type !== 'webview') {
-    throw new Error('只能附着到 <webview> 标签页或已受控的后台浏览器窗口')
+    throw new Error('只能附着到 <webview> 标签页（请用 mir_open_web 在 mir-workspace 打开网页后按 #N 引用）')
   }
   let state = targets.get(resolved)
-  const now = Date.now()
   if (!state) {
-    state = {
-      id: resolved,
-      kind: type === 'webview' ? 'webview' : 'background',
-      createdAt: now,
-      lastActiveAt: now,
-      attached: false,
-      requests: [],
-      requestMap: new Map(),
-      wsFrames: []
-    }
-    targets.set(resolved, state)
-    wc.once('destroyed', () => {
-      targets.delete(resolved)
-      if (defaultTargetId === resolved) defaultTargetId = null
-    })
-  } else {
-    state.lastActiveAt = now
+    state = ensureTargetState(wc)
   }
+  state.lastActiveAt = Date.now()
   ensureAttached(wc, state)
-  defaultTargetId = resolved
   return { targetId: resolved, url: wc.getURL(), title: wc.getTitle() }
 }
 
@@ -686,27 +573,9 @@ export async function captureTargetScreenshot(targetId?: number, ref?: TargetRef
   return { targetId: wc.id, path: filePath, width: size.width, height: size.height }
 }
 
-export function showBrowserTarget(targetId?: number, visible = true, ref?: TargetRef): { targetId: number; visible: boolean } {
-  const { wc, state } = resolveTarget(targetId, ref)
-  if (state.kind !== 'background' || !state.win || state.win.isDestroyed()) {
-    return { targetId: wc.id, visible: true }
-  }
-  if (visible) {
-    state.win.setTitle(wc.getTitle() || wc.getURL() || 'Mir Browser')
-    state.win.show()
-    state.win.focus()
-    wc.invalidate()
-    const [w, h] = state.win.getSize()
-    state.win.setSize(w, h + 1)
-    state.win.setSize(w, h)
-  } else {
-    state.win.hide()
-  }
-  return { targetId: wc.id, visible: state.win.isVisible() }
-}
-
+/** 断开对 `<webview>` 标签页的 CDP 调试附着（标签页本身留在 mir-workspace 里）。 */
 export function closeBrowserTarget(targetId?: number, ref?: TargetRef): { closed: number } {
-  const { wc, state } = resolveTarget(targetId, ref)
+  const { wc } = resolveTarget(targetId, ref)
   const id = wc.id
   try {
     if (wc.debugger.isAttached()) wc.debugger.detach()
@@ -714,29 +583,20 @@ export function closeBrowserTarget(targetId?: number, ref?: TargetRef): { closed
     // ignore
   }
   targets.delete(id)
-  if (defaultTargetId === id) defaultTargetId = null
-  if (state.kind === 'background' && state.win && !state.win.isDestroyed()) {
-    state.destroying = true
-    state.win.destroy()
-  }
   return { closed: id }
 }
 
 export function shutdownBrowserInspector(): void {
-  if (idleSweepTimer) {
-    clearInterval(idleSweepTimer)
-    idleSweepTimer = null
-  }
-  for (const [, state] of targets) {
-    if (state.kind === 'background' && state.win && !state.win.isDestroyed()) {
+  for (const [id, state] of targets) {
+    const wc = webContents.fromId(id)
+    if (wc && !wc.isDestroyed()) {
       try {
-        state.destroying = true
-        state.win.destroy()
+        if (wc.debugger.isAttached()) wc.debugger.detach()
       } catch {
         // ignore
       }
     }
+    state.attached = false
   }
   targets.clear()
-  defaultTargetId = null
 }

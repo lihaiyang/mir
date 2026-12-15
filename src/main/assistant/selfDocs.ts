@@ -91,6 +91,7 @@ const SECTIONS: Record<Exclude<ArchitectureTopic, 'all'>, { title: string; summa
     summary: '左栏项目树 + 中间递归二叉树分屏 + 右栏多功能面板',
     details: [
       '- 独立视图层级: LeftPane 中包含顶部固定「Mir」助理入口（RemotePanel）、常规本地项目（PaneGroup + Monaco + xterm）、独立网页（standalone browser slots）与内置浏览器面板（BrowserPanel）。',
+      '- 网页打开统一通道: Mirai 打开网页一律走 mir_open_web 落在 mir-workspace 标签页（默认 focus=false 后台打开、不抢前台，返回全局标签编号 #N），不再有隐藏的后台浏览器窗口；读正文/抓包用 mir_browser_* 配合 target="#N"（mir_browser_targets 可列出当前可用编号）。',
       '- 分屏引擎: src/renderer/src/stores/tabs.ts 维护每个项目的递归 Split Tree（horizontal/vertical），CenterPane.vue 通过 KeepAlive + Teleport 保活所有标签页，切换项目不丢终端或编辑器状态。'
     ].join('\n')
   }

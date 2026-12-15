@@ -21,11 +21,19 @@
 import { webContents, type WebContents } from 'electron'
 
 export interface TabTargetInput {
-  /** 全局标签编号（`#N` 里的 N）。未发号的标签（后台浏览器面板）登记不上，直接 ok:false。 */
+  /** 全局标签编号（`#N` 里的 N）。未发号的标签登记不上，直接 ok:false。 */
   no?: number | null
   webContentsId: number
   tabId?: string
   projectId?: string
+  /**
+   * 登记成功后是否**立刻**做一次 CDP 附着（`Network.enable` 在导航前就绪）。
+   *
+   * 只有「AI 新建的网页标签」会带这个标记（渲染侧挂 about:blank → 登记 + 附着 → 再导航，
+   * 见 renderer/utils/firstLoadAttachGate.ts），这样首屏请求也能进抓包缓冲区；
+   * 用户自己开的标签不带，避免给每个标签都挂一个调试会话。
+   */
+  attach?: boolean
 }
 
 export interface TabTargetRecord {
@@ -49,6 +57,10 @@ export interface TabTargetRegisterResult {
   error?: TabTargetRegisterError
   /** 给人/日志看的说明（ok:true 时不出现） */
   message?: string
+  /** `attach: true` 时：CDP 是否已附着并就绪（不带 attach 标记时不出现） */
+  attached?: boolean
+  /** `attach: true` 但附着失败时的原因（附着失败不影响登记本身） */
+  attachError?: string
 }
 
 /**

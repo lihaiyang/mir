@@ -150,50 +150,6 @@
           <span class="br-unit">{{ t('settingsV2.browser.tabsUnit') }}</span>
         </div>
       </SettingRow>
-
-      <SettingRow
-        setting-id="browser.mirBgBrowserMaxWindows"
-        :label="t('settingsV2.browser.mirBgBrowserMaxWindows')"
-        :description="t('settingsV2.browser.mirBgBrowserMaxWindowsDesc')"
-        :modified="settings.mirBgBrowserMaxWindows !== defaults.mirBgBrowserMaxWindows"
-        resettable
-        @reset="settingsStore.update({ mirBgBrowserMaxWindows: defaults.mirBgBrowserMaxWindows })"
-      >
-        <div class="br-num">
-          <input
-            type="number"
-            class="br-num-input"
-            :value="settings.mirBgBrowserMaxWindows"
-            min="0"
-            max="20"
-            step="1"
-            @change="onNumber('mirBgBrowserMaxWindows', $event, 0, 20)"
-          />
-          <span class="br-unit">{{ t('settingsV2.browser.windowsUnit') }}</span>
-        </div>
-      </SettingRow>
-
-      <SettingRow
-        setting-id="browser.mirBgBrowserIdleMinutes"
-        :label="t('settingsV2.browser.mirBgBrowserIdleMinutes')"
-        :description="t('settingsV2.browser.mirBgBrowserIdleMinutesDesc')"
-        :modified="settings.mirBgBrowserIdleMinutes !== defaults.mirBgBrowserIdleMinutes"
-        resettable
-        @reset="settingsStore.update({ mirBgBrowserIdleMinutes: defaults.mirBgBrowserIdleMinutes })"
-      >
-        <div class="br-num">
-          <input
-            type="number"
-            class="br-num-input"
-            :value="settings.mirBgBrowserIdleMinutes"
-            min="0"
-            max="240"
-            step="1"
-            @change="onNumber('mirBgBrowserIdleMinutes', $event, 0, 240)"
-          />
-          <span class="br-unit">{{ t('settingsV2.browser.minutesUnit') }}</span>
-        </div>
-      </SettingRow>
     </SettingSection>
   </SettingPage>
 </template>
@@ -239,7 +195,7 @@ function onText(key: 'browserHomeUrl' | 'defaultSearchEngine', e: Event) {
 }
 
 function onNumber(
-  key: 'mirWorkspaceMaxTabs' | 'mirBgBrowserMaxWindows' | 'mirBgBrowserIdleMinutes',
+  key: 'mirWorkspaceMaxTabs',
   e: Event,
   min: number,
   max: number

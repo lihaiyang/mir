@@ -96,10 +96,6 @@ export interface Settings {
   startupPage: StartupPageConfig
   /** Mir 工作区最大标签数（0 = 不限制，1..50） */
   mirWorkspaceMaxTabs: number
-  /** 后台静默浏览器最大窗口数（0 = 不限制，1..20） */
-  mirBgBrowserMaxWindows: number
-  /** 后台静默浏览器空闲自动关闭分钟数（0 = 不自动关闭，1..240） */
-  mirBgBrowserIdleMinutes: number
   /** 全局网络代理设置 */
   networkProxy: NetworkProxyConfig
 }
@@ -153,8 +149,6 @@ const defaults: Settings = {
   showNotificationToasts: false,
   startupPage: { mode: 'restore' },
   mirWorkspaceMaxTabs: 10,
-  mirBgBrowserMaxWindows: 5,
-  mirBgBrowserIdleMinutes: 30,
   networkProxy: { ...DEFAULT_NETWORK_PROXY_CONFIG }
 }
 
@@ -265,6 +259,9 @@ export const useSettingsStore = defineStore('settings', () => {
         ;(cleaned as any).editorWordWrap = (cleaned as any).wordWrap
       }
       delete (cleaned as any).wordWrap
+      // 已下线的「后台浏览器窗口池」设置项：顺手清理孤儿持久化字段，避免脏数据长驻存档
+      delete (cleaned as any).mirBgBrowserMaxWindows
+      delete (cleaned as any).mirBgBrowserIdleMinutes
       // Font size was inert while the type scale was absolute px, so a stored
       // 14 is just the old default and would now shrink the whole UI. Treat it
       // as unset; any deliberate value the user re-picks is applied verbatim.
@@ -281,16 +278,6 @@ export const useSettingsStore = defineStore('settings', () => {
           (cleaned as Partial<Settings>).mirWorkspaceMaxTabs,
           50,
           defaults.mirWorkspaceMaxTabs
-        ),
-        mirBgBrowserMaxWindows: clampLimitSetting(
-          (cleaned as Partial<Settings>).mirBgBrowserMaxWindows,
-          20,
-          defaults.mirBgBrowserMaxWindows
-        ),
-        mirBgBrowserIdleMinutes: clampLimitSetting(
-          (cleaned as Partial<Settings>).mirBgBrowserIdleMinutes,
-          240,
-          defaults.mirBgBrowserIdleMinutes
         ),
         networkProxy: normalizeProxyConfig((cleaned as Record<string, unknown>).networkProxy)
       }
@@ -362,6 +349,9 @@ export const useSettingsStore = defineStore('settings', () => {
     // Remove any stale keys that might be in the patch
     const cleanPatch: Partial<Settings> = { ...patch }
     delete (cleanPatch as any).wordWrap
+    // 已下线的「后台浏览器窗口池」设置项：不允许再被写回存档
+    delete (cleanPatch as any).mirBgBrowserMaxWindows
+    delete (cleanPatch as any).mirBgBrowserIdleMinutes
     const prevMaxTabs = settings.value.mirWorkspaceMaxTabs
     if ('startupPage' in cleanPatch) {
       cleanPatch.startupPage = normalizeStartupPage(cleanPatch.startupPage)
@@ -372,20 +362,6 @@ export const useSettingsStore = defineStore('settings', () => {
         cleanPatch.mirWorkspaceMaxTabs,
         50,
         defaults.mirWorkspaceMaxTabs
-      )
-    }
-    if ('mirBgBrowserMaxWindows' in cleanPatch) {
-      cleanPatch.mirBgBrowserMaxWindows = clampLimitSetting(
-        cleanPatch.mirBgBrowserMaxWindows,
-        20,
-        defaults.mirBgBrowserMaxWindows
-      )
-    }
-    if ('mirBgBrowserIdleMinutes' in cleanPatch) {
-      cleanPatch.mirBgBrowserIdleMinutes = clampLimitSetting(
-        cleanPatch.mirBgBrowserIdleMinutes,
-        240,
-        defaults.mirBgBrowserIdleMinutes
       )
     }
     if ('networkProxy' in cleanPatch) {

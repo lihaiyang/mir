@@ -16,15 +16,19 @@ import { useSettingsStore, type Settings } from '../stores/settings'
 import { useTabStore } from '../stores/tabs'
 import { useUIStore } from '../stores/ui'
 import { useWebPageStore } from '../stores/webPages'
+import { waitForTabNoRegistered } from './tabNoRegistry'
+import { armFirstLoadAttachGate } from './firstLoadAttachGate'
 import { activateView } from './viewNavigation'
 
-type WebviewEl = HTMLElement & {
-  getURL?: () => string
-  getTitle?: () => string
-  executeJavaScript?: (code: string, userGesture?: boolean) => Promise<unknown>
-}
-
 let disposeListener: (() => void) | null = null
+
+/** 等待 `<webview>` 把 `#N → webContentsId` 登记完成的短超时 */
+const TAB_NO_REGISTER_TIMEOUT_MS = 3000
+
+function tabNoOfTab(tab: { tabNo?: number } | null | undefined): number | undefined {
+  const no = tab?.tabNo
+  return typeof no === 'number' && Number.isInteger(no) && no > 0 ? no : undefined
+}
 
 function activeProjectOrFirst() {
   const projectStore = useProjectStore()
@@ -54,17 +58,6 @@ async function resolveTargetProject(projectIdParam: unknown) {
   return activeProjectOrFirst()
 }
 
-function findActiveWebview(): WebviewEl | null {
-  const nodes = Array.from(document.querySelectorAll('webview')) as WebviewEl[]
-  for (const el of nodes) {
-    const style = window.getComputedStyle(el)
-    const rect = el.getBoundingClientRect()
-    if (style.visibility !== 'hidden' && style.display !== 'none' && rect.width > 0 && rect.height > 0) {
-      return el
-    }
-  }
-  return nodes[0] ?? null
-}
 
 async function runAction(req: AssistantCommandRequest): Promise<unknown> {
   const projectStore = useProjectStore()
@@ -231,19 +224,42 @@ async function runAction(req: AssistantCommandRequest): Promise<unknown> {
       const title = typeof p.title === 'string' && p.title.trim() ? p.title.trim() : url
       const proj = await resolveTargetProject(p.projectId || MIR_WORKSPACE_PROJECT_ID)
       if (!proj) throw new Error('当前没有可用的项目')
-      if (p.focus === true) {
+      // 仅 focus=true 才抢前台：默认 focus=false 只在后台开标签页，不动用户当前视图
+      const wantFocus = p.focus === true
+      if (wantFocus) {
         activateView({ kind: 'project', id: proj.id })
       }
       const existing = tabStore.getAllTabs(proj.id).find((t) => t.type === 'browser' && t.browserUrl === url)
       if (existing) {
-        await tabStore.setActiveTab(proj.id, existing.id)
-        return { tabId: existing.id, projectId: proj.id, url }
+        if (wantFocus) await tabStore.setActiveTab(proj.id, existing.id)
+        const existingNo = tabNoOfTab(existing)
+        const registered = await waitForTabNoRegistered(existingNo, TAB_NO_REGISTER_TIMEOUT_MS)
+        return {
+          tabId: existing.id,
+          projectId: proj.id,
+          url,
+          ...(existingNo ? { tabNo: existingNo } : {}),
+          tabRegistered: registered
+        }
       }
+      // 首屏抓包：上闸让 BrowserTab 先挂 about:blank，等「登记 + CDP attach」完成后再导航
+      // （否则首屏请求在 Network.enable 之前就发出去了，见 utils/firstLoadAttachGate.ts）
+      armFirstLoadAttachGate(url)
       const tab = await tabStore.addTab(proj.id, 'browser', {
         title,
         browserUrl: url
       })
-      return { tabId: tab.id, projectId: proj.id, url }
+      // `<webview>` 要等 dom-ready 才把 `#N → webContentsId` 登记到主进程；
+      // 模型拿到 #N 后会立刻 mir_browser_read target="#N"，这里短等一下避免撞「未找到编号」
+      const tabNo = tabNoOfTab(tab)
+      const registered = await waitForTabNoRegistered(tabNo, TAB_NO_REGISTER_TIMEOUT_MS)
+      return {
+        tabId: tab.id,
+        projectId: proj.id,
+        url,
+        ...(tabNo ? { tabNo } : {}),
+        tabRegistered: registered
+      }
     }
 
     case 'tab_manage': {
@@ -405,47 +421,6 @@ async function runAction(req: AssistantCommandRequest): Promise<unknown> {
         }
       }
       throw new Error(`未找到终端标签页：${tabId}`)
-    }
-
-    case 'browser_open': {
-      const url = String(p.url || '').trim()
-      if (!url) throw new Error('URL 不能为空')
-      if (typeof p.projectId === 'string' && p.projectId.trim()) {
-        const proj = await resolveTargetProject(p.projectId)
-        if (!proj) throw new Error('当前没有可用的项目')
-        activateView({ kind: 'project', id: proj.id })
-        const existing = tabStore.getAllTabs(proj.id).find((t) => t.type === 'browser' && t.browserUrl === url)
-        if (existing) {
-          await tabStore.setActiveTab(proj.id, existing.id)
-          return { tabId: existing.id, projectId: proj.id, url }
-        }
-        const tab = await tabStore.addTab(proj.id, 'browser', { title: url, browserUrl: url })
-        return { tabId: tab.id, projectId: proj.id, url }
-      }
-      const bpId = browserStore.activeProjectId ?? PINNED_BROWSER_PROJECT_ID
-      activateView({ kind: 'browser', id: bpId })
-      const tab = browserStore.openTab(url)
-      return { tabId: tab.id, url: tab.url }
-    }
-
-    case 'browser_read': {
-      const wv = findActiveWebview()
-      if (!wv || !wv.executeJavaScript) throw new Error('当前没有可见的内置浏览器网页')
-      const url = wv.getURL?.() ?? ''
-      const title = wv.getTitle?.() ?? ''
-      const text = await wv.executeJavaScript(
-        'document.body ? document.body.innerText.slice(0, 6000) : ""',
-        false
-      )
-      return { url, title, text }
-    }
-
-    case 'browser_eval': {
-      const code = String(p.code || '')
-      const wv = findActiveWebview()
-      if (!wv || !wv.executeJavaScript) throw new Error('当前没有可见的内置浏览器网页')
-      const result = await wv.executeJavaScript(code, true)
-      return { result }
     }
 
     case 'browser_tabs': {
