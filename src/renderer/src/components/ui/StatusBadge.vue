@@ -554,9 +554,15 @@ const tooltip = computed(() => props.title?.trim() || label.value || undefined)
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  /* 随容器收缩：徽章最多只占行内约 18%（cqw 由父级 .session-item-top 提供），
-     避免固定 88px 上限把标题挤到换行 */
-  max-width: min(88px, 18cqw);
+  /* 随容器收缩：徽章文字最多只占行内约 20%（cqw 由父级 .session-item-top 提供），
+     避免固定 88px 上限把标题挤到换行。
+     18% → 20% 的根据（headless 实测，容器 236/237/238 = 侧栏 267/268/269）：
+     18% 时上限只有 42.48/42.66/42.84，而四个汉字的「待你拍板 / 待你回答 /
+     待你确认」项宽 44.42，会被省略号吃掉最后一个字；英文「Needs decision」
+     （83.63）在容器 448/449（侧栏 479/480）也差 3px。括到 20% 后这三类标签
+     全部完整显示，而 216 格宽度矩阵（6 侧栏宽 × 3 档 × 6 行型 × zh/en）
+     里行高 / 溢出 Δ 全为 0（上限只在文字真的超过上限时才生效，短标签不受影响）。 */
+  max-width: min(88px, 20cqw);
   font-size: var(--text-2xs);
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.01em;
@@ -694,10 +700,12 @@ const tooltip = computed(() => props.title?.trim() || label.value || undefined)
 /*    只要阈值不落在该跳变区间 [190, 197] 内就不会出现「侧栏拉宽反而隐文字」，    */
 /*    200 与 208 都安全；取 200 使「隐文字」与「隐图标」共用一条断点，语义最好懂。*/
 /*    实测文字穿点：容器 ≥201（= 侧栏 ≥232）显文字，侧栏 220 窄档容器 197 则隐。  */
-/* 3. 只管会话/定时这类单标签行：带「阶段」标签的任务行由 RemotePanel.vue 末尾的  */
-/*    `@container (max-width: 460px) .session-item-top:has(.task-stage-tag)` 规则   */
-/*    **独立接管**（任务行目标+阶段+进度+队列文案本就无余量），那条规则是 ≤460 的  */
-/*    超集，与本规则的 ≤200 无重叠冲突：201–460 由它生效，≤200 两条结论一致。     */
+/* 3. 本规则是**唯一**的隐文字入口，对会话 / 定时 / 任务行一视同仁。带「阶段」  */
+/*    标签的任务行曾由 RemotePanel.vue 末尾的 `@container (max-width: 460px)     */
+/*    .session-item-top:has(.task-stage-tag)` 规则额外抹掉文字（理由：目标+阶段+ */
+/*    进度+队列文案本就没余量）—— 但那条判据把**所有 step 行**都盖住了         */
+/*    （`normalizeStage` 缺省 implement），只留需求单的字，而需求单更挤；已删除。  */
+/*    RemotePanel.vue 的同选择器规则现在只剩 `min-width: min-content`（去 4px 虚高）。*/
 /* 4. 显文字并非零代价：容器 201–221（胶囊档）/ 201–211（dotText 档）这段里，    */
 /*    13 字符左右的中英混排标题（如「旧 Webhook 回调」）会多占一行（+16.19）；    */
 /*    容器 ≥222（= 侧栏 ≥253）两档实测 Δ = 0，268/480（容器 237/449）也在其中，   */

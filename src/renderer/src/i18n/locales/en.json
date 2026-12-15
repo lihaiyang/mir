@@ -1412,6 +1412,7 @@
     "taskShowSubtasksTitle": "Showing top-level requirements only; click to show all subtasks",
     "taskTopLevelOnlyTitle": "Showing all tasks; click to show top-level requirements only",
     "taskChildProgress": "{done}/{total} steps",
+    "taskChecklistProgress": "{done}/{total} steps",
     "taskChildRunningBranches": "{count} running",
     "taskChildBlockedCount": "{count} blocked",
     "taskTreePipelineTitle": "Stage Pipeline & Branch Sessions",

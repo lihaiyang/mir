@@ -663,8 +663,12 @@ function loadToneMaps() {
   }
 }
 
+function loadRemotePanelVue() {
+  return readFileSync(REMOTE_PANEL_VUE, 'utf8')
+}
+
 function loadRemotePanelRules() {
-  const vue = readFileSync(REMOTE_PANEL_VUE, 'utf8')
+  const vue = loadRemotePanelVue()
   const style = vue.slice(vue.indexOf('<style'))
   return parseCssRules(style.replace(/^<style[^>]*>/, '').replace(/<\/style>\s*$/, ''))
 }
@@ -1139,6 +1143,54 @@ function main() {
   expect(
     /min-content/.test(taskSbRule?.decls['min-width'] ?? ''),
     `任务行 min-width 用 min-content（不低于内容宽、但去掉 22px 虚高；当前 ${taskSbRule?.decls['min-width'] ?? '无'}）`
+  )
+
+  // ---- 状态文字默认可见：任务行不得再把 `.sb-txt` 抹掉 ----
+  //
+  // 曾经有一条 `@container (max-width: 460px) .session-item-top:has(.task-stage-tag)
+  // :deep(.sb-txt) { display: none }`：它把所有 step 任务行的状态文字隐掉，只给
+  // 需求单留字。但 `normalizeStage` 缺省返回 implement → **每个 step 任务行都带
+  // stage 标签**，于是「所有 step 行没字、只有需求单有字」；而需求单恰恰更挤
+  // （多一行 `.task-rollup-row`）—— 判据选错了对象。现要求：
+  //   1. RemotePanel.vue 里不再有任何隐藏 `.sb-txt` 的规则（带 stage 标签的任务行
+  //      只允许改宽度）；
+  //   2. 文字隐藏的唯一入口是 StatusBadge 自己的 `@container (max-width: 200px)`；
+  //   3. 模板侧的 task 徽章不得传 `with-text=false`，且 `.sb-txt` 仍由 showText 渲染。
+  const hiddenTextSels = rpRules
+    .filter((r) => /\.sb-txt\b/.test(r.selector) && /^none$/i.test((r.decls.display ?? '').trim()))
+    .map((r) => r.selector)
+  expect(
+    hiddenTextSels.length === 0,
+    `RemotePanel.vue 不得再隐藏状态徽章文字（带 stage 标签的 step 任务行也必须有字；当前 display:none：${hiddenTextSels.join(' | ') || '无'}）`
+  )
+  expect(
+    !taskRowSels.some((sel) => /sb-txt/.test(sel)),
+    `任务行（:has(.task-stage-tag)）只允许改徽章宽度、不得出现 .sb-txt 规则（当前：${taskRowSels.join(' | ') || '无'}）`
+  )
+  const badgeTextHideCtxs = model.rules
+    .filter((r) => /\.sb-txt$/.test(r.selector) && /^none$/i.test((r.decls.display ?? '').trim()))
+    .map((r) => r.ctx.join(' '))
+  expect(
+    badgeTextHideCtxs.length === 1 && /@container \(max-width: 200px\)/.test(badgeTextHideCtxs[0]),
+    `文字隐藏唯一入口是 StatusBadge 的 @container (max-width: 200px)（当前 ${badgeTextHideCtxs.length} 条：${badgeTextHideCtxs.join(' | ') || '无'}）`
+  )
+  const rpVue = loadRemotePanelVue()
+  const taskBadgeTags = [...rpVue.matchAll(/<StatusBadge[^>]*kind="task"[^>]*\/>/g)].map((m) => m[0])
+  expect(
+    taskBadgeTags.length >= 2,
+    `任务列表两处分支（运行中 / 已归档）各渲染一个任务徽章（当前 ${taskBadgeTags.length} 处）`
+  )
+  expect(
+    taskBadgeTags.every((tag) => !/with-text/.test(tag)),
+    `任务徽章不得传 with-text（文字默认显示；模板里的 with-text：${taskBadgeTags.filter((t) => /with-text/.test(t)).join(' | ') || '无'}）`
+  )
+  expect(
+    /<span[^>]*v-if="showText"[^>]*class="sb-txt"/.test(model.template),
+    'StatusBadge 模板仍按 showText 渲染 .sb-txt（文字可见开关不能被硬写成 false）'
+  )
+  expect(
+    /\{\s*size:\s*'sm',\s*withText:\s*true\s*\}/.test(model.script),
+    'StatusBadge 的 withText 默认值为 true（任务/会话/定时三类行都默认带字）'
   )
 
   // ---- 动画不得牺牲对比度 ----
