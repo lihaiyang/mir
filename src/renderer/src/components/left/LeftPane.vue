@@ -44,32 +44,38 @@
         </svg>
       </span>
       <span class="remote-name">Mirai</span>
-      <!-- 会话未读：与「打开的 tab 数」蓝 pill 区分，一律用红色（同 .item-unread 样式） -->
+      <!-- 会话未读：与「打开的 tab 数」蓝 pill 区分，一律用红色（同 .item-unread 样式）。
+           位置：不夹在文字与图标组之间当「第三个按钮」，而是紧贴固定宽度的图标组，
+           右边缘落在全左栏共用的对齐线上（与列表行的未读角标同列，
+           算法见下方 .left-pane-inner 的 --unread-tail-w 注释）。 -->
       <span
         v-if="miraiUnreadCount > 0"
         class="item-unread remote-unread"
         :title="t('leftPane.sessionUnread', { count: miraiUnreadCount })"
       >{{ acpUnreadStore.labelOf(miraiUnreadCount) }}</span>
-      <button
-        class="left-remote-action"
-        :class="{ active: projectStore.activeProjectId === MIR_WORKSPACE_PROJECT_ID }"
-        type="button"
-        :title="mirWorkspaceTooltip"
-        :aria-label="t('leftPane.mirWorkspace')"
-        @click.stop="openMirWorkspace"
-      >
-        <Icon name="layers" :size="12" />
-        <span v-if="mirWorkspaceTabCount > 0" class="left-remote-action-badge">{{ mirWorkspaceBadgeText }}</span>
-      </button>
-      <button
-        class="left-remote-gear"
-        type="button"
-        title="远程控制设置 / 扫码连接"
-        aria-label="远程控制设置"
-        @click.stop="openRemoteSettings"
-      >
-        <Icon name="settings" :size="12" />
-      </button>
+      <!-- 图标组：固定宽度 + 不参与收缩 → 角标出现/位数变化都不会挤动图标组 -->
+      <span class="left-remote-actions">
+        <button
+          class="left-remote-action"
+          :class="{ active: projectStore.activeProjectId === MIR_WORKSPACE_PROJECT_ID }"
+          type="button"
+          :title="mirWorkspaceTooltip"
+          :aria-label="t('leftPane.mirWorkspace')"
+          @click.stop="openMirWorkspace"
+        >
+          <Icon name="layers" :size="12" />
+          <span v-if="mirWorkspaceTabCount > 0" class="left-remote-action-badge">{{ mirWorkspaceBadgeText }}</span>
+        </button>
+        <button
+          class="left-remote-gear"
+          type="button"
+          title="远程控制设置 / 扫码连接"
+          aria-label="远程控制设置"
+          @click.stop="openRemoteSettings"
+        >
+          <Icon name="settings" :size="12" />
+        </button>
+      </span>
     </div>
 
     <!-- Global plugin views -->
@@ -95,16 +101,23 @@
           class="left-global-badge"
           :class="gv.badgeType && gv.badgeType !== 'default' ? 'is-' + gv.badgeType : ''"
         >{{ gv.badge }}</span>
-        <button
-          v-if="gv.onSettings"
-          class="left-global-gear"
-          type="button"
-          :title="$t('common.settings')"
-          :aria-label="$t('common.settings')"
-          @click.stop="gv.onSettings?.()"
-        >
-          <Icon name="settings" :size="12" />
-        </button>
+        <!-- 行尾动作组：宽度固定（同 Mirai / 列表行的对齐机制，见 --unread-tail-w）。
+             齿轮必须放进固定宽度的组里，且角标留在组外——角标若跟着进组，齿轮还在它右边，
+             角标右缘只会落在「组右缘 - 22 - 9」，与 Mirai / 列表行差 26px。
+             组本身无条件渲染（即使没有 onSettings），否则「有齿轮 / 无齿轮」两行的
+             角标会差一整组宽度（实测 184 vs 241）。 -->
+        <span class="left-global-actions">
+          <button
+            v-if="gv.onSettings"
+            class="left-global-gear"
+            type="button"
+            :title="$t('common.settings')"
+            :aria-label="$t('common.settings')"
+            @click.stop="gv.onSettings?.()"
+          >
+            <Icon name="settings" :size="12" />
+          </button>
+        </span>
       </div>
     </div>
 
@@ -155,34 +168,40 @@
           @click.stop
         />
         <span class="item-subtitle" :title="itemSubtitle(row.item)">{{ itemSubtitle(row.item) }}</span>
-        <span
-          v-if="unreadOf(row.item) > 0"
-          class="item-unread"
-          :title="unreadTitle(row.item)"
-        >{{ unreadLabel(row.item) }}</span>
+        <!-- tab 数排在未读角标左侧：角标右边缘必须紧贴固定宽度的 .item-actions，
+             否则开了 tab 的行会把角标顶出对齐线 -->
         <span
           v-if="tabCountOf(row.item) > 0"
           class="item-tab-count"
           :title="$t('leftPane.openTabsCount', { count: tabCountOf(row.item) })"
         >{{ tabCountOf(row.item) }}</span>
-        <button
-          v-if="row.item.type === 'project'"
-          class="item-agent-btn"
-          type="button"
-          :title="$t('leftPane.newAgentSession')"
-          :aria-label="$t('leftPane.newAgentSession')"
-          @click.stop="startAgentForProject(row.item.data as Project)"
-        >
-          <Icon name="robot" :size="12" />
-        </button>
-        <button
-          class="item-pin-btn"
-          :class="{ pinned: projectStore.isPinned(row.item.orderKey) }"
-          :title="projectStore.isPinned(row.item.orderKey) ? $t('leftPane.unpin') : $t('leftPane.pinToTop')"
-          @click.stop="projectStore.togglePin(row.item.orderKey)"
-         :aria-label="projectStore.isPinned(row.item.orderKey) ? $t('leftPane.unpin') : $t('leftPane.pinToTop')">
-          <Icon name="pin" :size="12" />
-        </button>
+        <span
+          v-if="unreadOf(row.item) > 0"
+          class="item-unread"
+          :title="unreadTitle(row.item)"
+        >{{ unreadLabel(row.item) }}</span>
+        <!-- 行尾动作组：宽度固定（--unread-tail-w），保证角标右边缘是常量，
+             与 Mirai 入口行角标落在同一条右侧对齐线上 -->
+        <span class="item-actions">
+          <button
+            v-if="row.item.type === 'project'"
+            class="item-agent-btn"
+            type="button"
+            :title="$t('leftPane.newAgentSession')"
+            :aria-label="$t('leftPane.newAgentSession')"
+            @click.stop="startAgentForProject(row.item.data as Project)"
+          >
+            <Icon name="robot" :size="12" />
+          </button>
+          <button
+            class="item-pin-btn"
+            :class="{ pinned: projectStore.isPinned(row.item.orderKey) }"
+            :title="projectStore.isPinned(row.item.orderKey) ? $t('leftPane.unpin') : $t('leftPane.pinToTop')"
+            @click.stop="projectStore.togglePin(row.item.orderKey)"
+           :aria-label="projectStore.isPinned(row.item.orderKey) ? $t('leftPane.unpin') : $t('leftPane.pinToTop')">
+            <Icon name="pin" :size="12" />
+          </button>
+        </span>
       </div>
     </div>
 
@@ -1174,6 +1193,18 @@ function cancelEdit() { editing.value = false }
 
 <style scoped>
 .left-pane-inner {
+  /* ── 未读角标右侧对齐线（全左栏共用一条竖线）────────────────────────────
+     角标在 flex 里是靠「行尾剩下的元素」顶住的，所以
+        角标右边缘 = 行边框右边缘 - padding-right - 行内 gap - 行尾组宽度。
+     各行要落在同一列，就必须让「行尾组宽度」相等（而不是把角标插进按钮中间）：
+       · 列表行（项目 / 网页 / 浏览器）：.item-actions 固定 --unread-tail-w(49px)
+       · Mirai 入口行：calc(--unread-tail-w - 1px) = 48px（差 1px 是行自带的右边框）
+       · 插件全局视图行：.left-global-actions = calc(--unread-tail-w - 1px) = 48px（同样带边框）
+     三者都算到 68px：10 + 9 + 49 = 68；Mirai 1 + 10 + 9 + 48 = 68；全局视图 1 + 10 + 9 + 48 = 68。
+     49px 恰好等于 .item-actions 的内容宽度（机器人 20 + gap 9 + pin 20），一点多余不留：
+     上一版写 57px 多出 8px 死区，每行副标题白丢 8px。
+     角标内部用 min-width + flex 居中，1/2/3 位（含 99+）只向左生长，右边缘不动。 */
+  --unread-tail-w: 49px;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -1255,6 +1286,10 @@ function cancelEdit() { editing.value = false }
 .item-list {
   flex: 1;
   overflow-y: auto;
+  /* 预留滚动条槽位（main.css 里 ::-webkit-scrollbar 宽 6px）：列表溢出时行宽
+     不会再被挤窄 6px，行内未读角标才能与 Mirai 入口行角标落在同一条对齐线上。
+     行的右边距同步减掉 6px 抵消（margin-right: 2px），无滚动条时行宽和改动前一样。 */
+  scrollbar-gutter: stable;
   padding: 4px 0;
 }
 .empty-hint {
@@ -1272,7 +1307,9 @@ function cancelEdit() { editing.value = false }
   padding: 5px 10px;
   cursor: pointer;
   border-radius: var(--radius-sm);
-  margin: 2px 8px;
+  /* 右边距 2px + .item-list 的 6px 滚动条槽 = 改动前 8px，保证整行左右缩进不变，
+     且滚动条出现与否行的右边缘都对齐 Mirai 入口行。 */
+  margin: 2px 2px 2px 8px;
   gap: 9px;
   min-height: 32px;
   flex-wrap: nowrap;
@@ -1424,7 +1461,10 @@ function cancelEdit() { editing.value = false }
   height: 10px;
   color: var(--accent-strong);
 }
-/* Unread notification count: red pill badge with white digits (like macOS Dock / WeChat). */
+/* Unread notification count: red pill badge with white digits (like macOS Dock / WeChat).
+   尺寸/字重全左栏统一：Mirai 入口行与列表行共用这一份，高度不一会让两枚角标高低不齐。
+   min-width + flex 居中 + 固定行尾组（见 .left-pane-inner 的 --unread-tail-w）
+   保证 1/2/3 位与 99+ 只向左生长，右边缘锚点不变。 */
 .item-unread {
   display: inline-flex;
   align-items: center;
@@ -1440,6 +1480,18 @@ function cancelEdit() { editing.value = false }
   line-height: 1;
   flex-shrink: 0;
   font-variant-numeric: tabular-nums;
+}
+/* 列表行尾动作组（机器人按钮 + 置顶按钮）：宽度固定成 --unread-tail-w，
+   角标右边缘才会是个常量（不受有没有机器人按钮 / tab 数影响）。
+   两个按钮宽度加起来正好 49px（20 + 9 + 20）= 尾组宽度，flex-end 兜住
+   只剩一个 pin 的行（网页 / 浏览器行）把空隙留在左侧。 */
+.item-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 9px;
+  width: var(--unread-tail-w);
+  flex-shrink: 0;
 }
 .item-tab-count {
   display: inline-flex;
@@ -1590,12 +1642,25 @@ function cancelEdit() { editing.value = false }
 .left-remote-wrap.active .remote-name {
   font-weight: 600;
 }
-/* 会话未读 pill：复用 .item-unread 的红底白字样式，只压一下尺寸让它与 Mirai 行对齐 */
+/* 会话未读 pill：与列表行 .item-unread 同色同尺寸（红色来自 .item-unread），
+   不单独压高度——压到 15px 会与列表行角标高低不齐（垂直居中也就不一致）。 */
 .remote-unread {
-  min-width: 15px;
-  height: 15px;
-  padding: 0 4px;
-  font-size: var(--text-4xs);
+  flex-shrink: 0;
+  align-self: center;
+}
+/* Mirai 行尾图标组（layers + 齿轮）：宽度固定 = 对齐线 - 本行 1px 右边框，
+   flex-shrink: 0 保证角标无论多少位都挤不动图标组。
+   两枚按钮各 22px，尾组只有 48px → 中间间距只能给 4px（22 + 4 + 22 = 48，
+   刚好填满，不再像 57px 那版溢出 5px 把 layers 按钮顶到角标旁边）。
+   图标本身 12px 居中在 22px 热区里，视觉间距 = 4 + 5 + 5 = 14px，不拥挤；
+   角标与图标组之间仍是行内 gap 9px。 */
+.left-remote-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  width: calc(var(--unread-tail-w) - 1px);
+  flex-shrink: 0;
 }
 .left-remote-action {
   position: relative;
@@ -1723,6 +1788,17 @@ function cancelEdit() { editing.value = false }
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+/* 全局视图行尾动作组（齿轮）：与 Mirai 行同一个算式（带 1px 边框 → -1px）。
+   齿轮 flex-end 贴右，位置和改动前一样（都是 content 右缘 - 22），
+   所以把角标塞进这一组之外不会挪动齿轮；无条件渲染，角标列恒定。 */
+.left-global-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 9px;
+  width: calc(var(--unread-tail-w) - 1px);
+  flex-shrink: 0;
 }
 .left-global-badge {
   flex-shrink: 0;
