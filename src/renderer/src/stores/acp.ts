@@ -36,6 +36,7 @@ import i18n from '../i18n'
 import { useTabStore } from './tabs'
 import { useProjectStore, type Project } from './projects'
 import { stripExplicitSilentMarkerLines } from '@shared/silentTurn'
+import { isAcpSessionStatusAlive } from '../utils/acpSessionLiveness'
 import { measureChatCompleteness, type ChatCompleteness } from '@shared/chatCompleteness'
 import { unwrapReactiveDeep } from '../utils/reactivePlain'
 
@@ -2008,9 +2009,10 @@ export const useAcpStore = defineStore('acp', () => {
     if (inflight) return inflight
     if (restoreAttempted.has(sessionId)) return null
     const existing = sessions.value[sessionId]
-    // 已经挂在活着的 Agent 上（active / idle / interrupted）就不重复 load；
+    // 已经挂在活着的 Agent 上（active / interrupted）就不重复 load；
     // 只有 loading（占位 / 本地快照）与 closed（上次失败或未挂载）才需要恢复。
-    if (existing && existing.session.status !== 'loading' && existing.session.status !== 'closed') {
+    // 判定口径与 AcpChatTab.openIntoCurrentTab 共用 utils/acpSessionLiveness，避免两处分叉。
+    if (existing && isAcpSessionStatusAlive(existing.session.status)) {
       return existing.session
     }
     const meta = restoreMetaFor(sessionId, options?.projectId)

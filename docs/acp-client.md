@@ -355,7 +355,8 @@ Mirai 页内嵌的 `<AcpChatTab :tab="remoteStore.remoteTab" hide-header-actions
 1. 该 session 已在某个 `acp-chat` tab 打开 → `setActiveTab` 切过去（同项目优先，跨项目先切 `activeProject`）；
 2. 当前 tab 还是空会话 → `restore-here` 就地恢复（先把本 tab 的 `acpSessionId` 指过去，再 `loadSession`）；
 3. 当前 tab 已有活跃会话：
-   - `mir-workspace`（`shouldReuseChatTab(projectId)` 为真）→ `rebind-here`：**就地改绑当前 tab**（同一个 agent 标签切换会话）；
+   - `mir-workspace`（`shouldReuseChatTab(projectId)` 为真）→ `rebind-here`：**就地改绑当前 tab**（同一个 agent 标签切换会话；
+     目标会话仍存活时只 `updateTab` + `setActiveTab`，不重发 `session/load`，见 15.14）；
    - 普通项目（`reuseCurrentTab` 缺省/false）→ `open-new-tab`：新开一个 `acp-chat` tab。
 
 会话正文顶栏：Agent 名 + 会话标题（可重命名）+ 状态点（运行中/中断/错误）+ 配置选择器（mode ⚡ / model 🧠 / thought_level 💭，来自 `configOptions.category`）+ 断开/新建按钮。
@@ -850,7 +851,7 @@ P3 预算读写遗忘 / P4 注入段 / P5 IPC + 工具 scope 分发 / P6 UI 结�
 
 **B. Mir 工作区新建 Agent 会话复用已有 agent 标签（就地改绑）**
 
-> ⚠️ **本节 B 的「新建也复用」已于 v0.3.137 回退**（用户口径：只有手动点「新建 Agent」才新开标签，切换已有会话才复用当前标签），见 **§15.14**。下文保留为历史记录。
+> ⚠️ **本节 B 的「新建也复用」已于 v0.3.138 回退**（v0.3.137 已发布，本次回退落在下一版；用户口径：只有手动点「新建 Agent」才新开标签，切换已有会话才复用当前标签），见 **§15.14**。下文保留为历史记录。
 
 - 需求：在 Mir 工作区（`mir-workspace`）里新建 Agent 会话不再每次新开 `acp-chat` 标签，而是复用该工作区已有的 agent 标签。
 - `stores/acp.ts`：
@@ -1153,7 +1154,7 @@ P3 预算读写遗忘 / P4 注入段 / P5 IPC + 工具 scope 分发 / P6 UI 结�
 **已知既有失败**：`npm run acp:selftest` 有 1 项失败（`assistant-main never stores or inherits a title…`，
 夹具拷贝 `history.ts` 到临时目录后 `./unread` 相对导入解析不到）。已在 `main` 基线副本上复现同一失败，非本次引入。
 
-### 15.14 切换已有会话复用当前 agent 标签（就地改绑）（2026-11-17，feat/chat-tab-reuse-switch）
+### 15.14 切换已有会话复用当前 agent 标签（就地改绑）（2026-11-17，v0.3.138 / feat/chat-tab-reuse-switch）
 
 用户原话：「没有复用标签啊，还是点击会话会出一个新的标签页。需要切换会话的时候还是同一个标签页。除非用户手动点击了新建 agent」。
 
@@ -1178,21 +1179,29 @@ v0.3.135（§15.11 B）改的是「新建会话」链路（`createSession` → `
        旧会话静默卡死）→ 返回 false，退回「新开一个 acp-chat tab」，旧会话及其权限卡片留在原 tab；
     2. `tabStore.updateTab(props.tab.projectId, props.tab.id, { acpSessionId: entry.sessionId, title: entry.title || entry.agentId })`
        （**改绑目标固定为点击发生所在的当前 tab `props.tab`**，不取「激活的 / lastAccessedAt 最大的」标签）；
-    3. `acpStore.loadSession(entry.agentId, entry.sessionId, entry.cwd, { projectId: props.tab.projectId })`，
+    3. **存活判定（与 `restoreTabSession` 共用 `utils/acpSessionLiveness.ts`）**：目标会话仍存活
+       （`acpStore.sessions[entry.sessionId]` 存在且 `status` 不属于 `loading` / `closed`，即 `planChatRebind(...) === 'rebind-only'`）
+       → 只 `setActiveTab` 并返回，**不重发 `session/load`**（主进程 `loadSession` 会覆盖原 runtime，可能打断仍在跑的那一轮；
+       对 `capabilities.loadSession === false` 的 Agent 还会直接抛错，把活会话退化成只读本地快照）；否则
+    4. `acpStore.loadSession(entry.agentId, entry.sessionId, entry.cwd, { projectId: props.tab.projectId })`，
        失败回落 `openLocalHistory` 只读浏览（与 ② 分支一致）。
   - `components/center/acp/ChatComposer.vue`：`watch(() => props.sessionId)` 补清空 `text` / `images` 与 mention 弹层状态
     （改绑后 A 会话打了一半的字、附图不会带到 B 会话）。
-- **C. `loadSession` 并发去重**：`stores/acp.ts` 新增 `loadInFlight: Map<string, Promise<AcpSessionDetail>>`，
+- **C. `loadSession` 并发去重 + 存活判定共用一处**：`stores/acp.ts` 新增 `loadInFlight: Map<string, Promise<AcpSessionDetail>>`，
   同一 `sessionId` 的并发 `loadSession` 共享同一个 Promise（原实现里「改绑触发 `tabVisible` watch →
   `restoreTabSession` → `loadSession`」与 `onSidebarPick` 自己调的 `loadSession` 会并发向主进程发两次
-  `session/load`，历史被重复回放）。
+  `session/load`，历史被重复回放）；新增纯模块 `utils/acpSessionLiveness.ts`（`isAcpSessionStatusAlive` /
+  `isAcpSessionAlive` / `planChatRebind`），`restoreTabSession` 与 `openIntoCurrentTab` 共用同一份「会话是否存活」口径，
+  避免两处判定分叉。
 - **D. 文档与自测**
   - `docs/acp-client.md`：§8.2 工具栏表 + 分支决策列表、§15.9 点选逻辑、§15.11 B 加回退提示，新增本节。
-  - `scripts/acp-tab-restore-selftest.mjs`：R7 反转为「mir-workspace 新建也新开标签」；新增 R8（17 条）：
-    纯函数 5 条（`shouldReuseChatTab` / `rebind-here` / 缺省 `open-new-tab` / `restore-here` / `activate` 优先）、
-    源码守卫 7 条（`onSidebarPick` 接线、`updateTab` 先于 `loadSession`、`pendingPermissions` 守卫、改绑固定当前 tab、
-    `createSession` 不再复用、`loadInFlight`、`ChatComposer` 清草稿）、行为对照 5 条（mir-workspace 改绑标签数不变、
-    不改绑直接 `loadSession` 仍新开（反事实）、普通项目仍新开、fork 新开、并发 `loadSession` 只发一次 `session/load`）。
+  - `scripts/acp-tab-restore-selftest.mjs`：R7 反转为「mir-workspace 新建也新开标签」；新增 R8（25 条）：
+    纯函数 6 条（`shouldReuseChatTab` / `rebind-here` / 缺省 `open-new-tab` / `restore-here` / `activate` 优先 /
+    `planChatRebind` 各状态）、源码守卫 9 条（`onSidebarPick` 接线、`updateTab` 先于 `loadSession`、`pendingPermissions` 守卫、
+    改绑固定当前 tab、`createSession` 不再复用、`loadInFlight`、`ChatComposer` 清草稿、`rebind-only` 分支只 `setActiveTab`、
+    `restoreTabSession` 复用共用存活判定）、行为对照 10 条（mir-workspace 改绑标签数不变、不改绑直接 `loadSession` 仍新开（反事实）、
+    普通项目仍新开、fork 新开、并发 `loadSession` 只发一次 `session/load`、改绑到存活会话 `loadSession` 增量 0、
+    `closed` / `loading` / 未知会话仍各调 1 次 `loadSession`）。
   - `scripts/project-memory-selftest.mjs`：P6-50（docs 口径）/ P6-52（新建不再复用）/ P6-53（切换会话 → `rebind-here`）/
     P6-54（`onSidebarPick` 改绑接线 + 守卫 + 顺序）/ P6-55（fork 不带 `reuseTab` + ChatComposer 清草稿）改写。
 

@@ -945,6 +945,18 @@ console.log('\n[P6] 工作区 Agent 会话页顶栏工具栏 / 会话侧栏 / �
         composerSrc
       )
   )
+  const livenessSrc = read('src/renderer/src/utils/acpSessionLiveness.ts')
+  check(
+    'P6-56 会话存活判定共用一处：utils/acpSessionLiveness（planChatRebind）→ restoreTabSession 与 openIntoCurrentTab 均引用它',
+    /export function isAcpSessionStatusAlive\(/.test(livenessSrc) &&
+      /export function planChatRebind\(/.test(livenessSrc) &&
+      /import \{ isAcpSessionStatusAlive \} from '\.\.\/utils\/acpSessionLiveness'/.test(acpStoreSrc) &&
+      /if \(existing && isAcpSessionStatusAlive\(existing\.session\.status\)\)/.test(acpStoreSrc) &&
+      !/existing\.session\.status !== 'loading' && existing\.session\.status !== 'closed'/.test(acpStoreSrc) &&
+      /import \{ planChatRebind \} from '\.\.\/\.\.\/utils\/acpSessionLiveness'/.test(chatTabSrc) &&
+      /const plan = planChatRebind\(acpStore\.sessions\[entry\.sessionId\]\)/.test(chatTabSrc) &&
+      /if \(plan === 'rebind-only'\)/.test(chatTabSrc)
+  )
 }
 
 shutdownBridge?.()

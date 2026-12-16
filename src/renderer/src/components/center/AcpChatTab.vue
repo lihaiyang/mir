@@ -395,6 +395,7 @@ import MirPreviewDrawer from './MirPreviewDrawer.vue'
 import LiveStepDuration from './acp/LiveStepDuration.vue'
 import { ACP_VIEW_ENTERED_AT_KEY } from './acp/useSmoothReveal'
 import { decideSessionPick, shouldReuseChatTab, shouldShowWorkspaceToolbar } from '../../utils/sessionPick'
+import { planChatRebind } from '../../utils/acpSessionLiveness'
 import { useWorkspaceSessionSidebar, type WorkspaceSessionSidebarScope } from '../../composables/useWorkspaceSessionSidebar'
 import { startDragShield } from '../../utils/dragShield'
 import { useAcpStore, type ChatItem, type NoticeChatItem } from '../../stores/acp'
@@ -1791,6 +1792,9 @@ async function onToolbarNewSession(): Promise<void> {
  * - ② 当前 tab 是空会话 / 未连接 → 就地恢复；
  * - ③' 当前 tab 已有活跃会话且项目允许复用（`shouldReuseChatTab`：只有 mir-workspace）→ 就地改绑。
  *
+ * 改绑时若目标会话**仍存活**（`planChatRebind` → `rebind-only`）则只 `updateTab` + `setActiveTab`，
+ * 不重发 `session/load`；不存活 / 未知才走 `loadSession`（失败回落本地快照）。
+ *
  * 返回 false 表示被守卫拦下，调用方退回「新开一个 acp-chat tab」。
  */
 async function openIntoCurrentTab(entry: AcpHistoryEntry): Promise<boolean> {
@@ -1799,6 +1803,8 @@ async function openIntoCurrentTab(entry: AcpHistoryEntry): Promise<boolean> {
   const currentSid = props.tab.acpSessionId ?? ''
   const pendingPermissions = currentSid ? (acpStore.sessions[currentSid]?.pendingPermissions ?? []) : []
   if (pendingPermissions.length > 0) return false
+  // 目标会话是否仍存活（与 restoreTabSession 共用同一口径，避免判定分叉）
+  const plan = planChatRebind(acpStore.sessions[entry.sessionId])
   // 先把本 tab 绑到目标 session（openChatTab 才能找回本 tab，而不是另开一个）
   await tabStore
     .updateTab(props.tab.projectId, props.tab.id, {
@@ -1806,6 +1812,13 @@ async function openIntoCurrentTab(entry: AcpHistoryEntry): Promise<boolean> {
       title: entry.title || entry.agentId
     })
     .catch(() => undefined)
+  if (plan === 'rebind-only') {
+    // 目标会话还挂在活着的 Agent 上：只改绑 + 激活，绝不重发 session/load
+    // （主进程 loadSession 会覆盖原 runtime，可能打断仍在跑的那一轮；
+    // 对 capabilities.loadSession === false 的 Agent 还会直接抛错，把活会话退化成只读本地快照）。
+    await tabStore.setActiveTab(props.tab.projectId, props.tab.id).catch(() => undefined)
+    return true
+  }
   try {
     await acpStore.loadSession(entry.agentId, entry.sessionId, entry.cwd, {
       projectId: props.tab.projectId
