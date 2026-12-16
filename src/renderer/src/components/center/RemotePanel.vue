@@ -431,11 +431,11 @@
                             {{ branchAgentBadge(entry) }}
                           </span>
                           <span
-                            v-if="unreadOfSession(entry.sessionId) > 0"
+                            v-if="branchRowUnread(entry) > 0"
                             class="session-unread-badge"
-                            :title="t('leftPane.sessionUnread', { count: unreadOfSession(entry.sessionId) })"
+                            :title="t('leftPane.sessionUnread', { count: branchRowUnread(entry) })"
                           >
-                            {{ acpUnreadStore.labelOf(unreadOfSession(entry.sessionId)) }}
+                            {{ acpUnreadStore.labelOf(branchRowUnread(entry)) }}
                           </span>
                         </div>
                         <div class="session-meta">
@@ -527,11 +527,11 @@
                         {{ branchAgentBadge(entry) }}
                       </span>
                       <span
-                        v-if="unreadOfSession(entry.sessionId) > 0"
+                        v-if="branchRowUnread(entry) > 0"
                         class="session-unread-badge"
-                        :title="t('leftPane.sessionUnread', { count: unreadOfSession(entry.sessionId) })"
+                        :title="t('leftPane.sessionUnread', { count: branchRowUnread(entry) })"
                       >
-                        {{ acpUnreadStore.labelOf(unreadOfSession(entry.sessionId)) }}
+                        {{ acpUnreadStore.labelOf(branchRowUnread(entry)) }}
                       </span>
                     </div>
                     <div class="session-meta">
@@ -954,11 +954,17 @@ function toggleMirPreview(): void {
 }
 
 /**
- * 单条分支会话的未读轮次数（仅作次级提示）：只读主进程未读表的裸计数，
+ * 单条分支会话的未读轮次数（仅作次级提示）：走「分支行局部口径」
+ * （`acpUnreadStore.branchRowUnread`）——
+ * - 用户主动创建的分支（`origin === 'user'`）才显示角标；
+ * - Mirai 自动创建 / 派发的分支（`origin === 'assistant'`）**不显示**；
+ * - TTL（24h）/ 已归档 / 历史里已不存在的不计；
+ * - **不做项目归属判定**（分支会话的 cwd 是 assistant workspace，不属于任何左栏项目）。
+ *
  * **不**参与左栏任何汇总数字（Mirai 入口行只算主会话未读）。
  */
-function unreadOfSession(sessionId: string | undefined | null): number {
-  return acpUnreadStore.countOf(sessionId)
+function branchRowUnread(entry: AcpHistoryEntry): number {
+  return acpUnreadStore.branchRowUnread(entry)
 }
 
 watch(
@@ -2595,6 +2601,7 @@ onUnmounted(() => {
 /**
  * 单条分支会话的未读小角标（次级提示）：只在这个会话确实有未读时出现，
  * **不汇总进左栏任何数字**（左栏 Mirai 行只算主会话未读，见 stores/acpUnread.ts）。
+ * 仅用户自建分支显示，Mirai 自动派发的（origin='assistant'）不显示。
  * 没有它的话，「用户手动开的分支会话」的未读在左栏里无处可寻。
  */
 .session-unread-badge {

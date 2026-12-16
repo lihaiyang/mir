@@ -380,6 +380,56 @@ export function totalUnreadForMiraiRow(
 }
 
 /**
+ * 一条未读记录是否应该计入**分支会话行的局部角标**（Mirai 面板里的分支列表行用）。
+ *
+ * 与 `isUnreadCountable` 的唯一差别：**刻意不做「归属某个项目行」的判定**。
+ * 分支会话（用户手动开的 assistant-branch）的 cwd 是 `~/.mir/assistant-workspace`，
+ * 本来就不属于左栏任何真实项目，套上 `projectCwds` 会把它们全判 false → 角标全灭。
+ *
+ * 判定顺序（全部通过才计入）：
+ * 1. `count <= 0` / 无 sessionId → 不计；
+ * 2. `lastTurnEndAt` 超过 `UNREAD_TTL_MS`（24h）→ 不计；
+ * 3. 历史里已归档（`archived === true`）或已不存在 → 不计；
+ * 4. `origin === 'assistant'`（Mirai 自动创建 / 派发的分支会话）→ **不计**
+ *    （用户口径：「mirai 中自动创建的分支会话如果有新消息不要有角标」）；
+ *    老数据缺 origin 时默认放行（同 `isUnreadCountable`）；
+ * 5. `origin === 'user'`（用户主动创建的分支会话）→ **计**。
+ */
+export function isBranchRowUnreadCountable(
+  entry: AcpUnreadEntry | null | undefined,
+  opts: UnreadScopeOptions
+): boolean {
+  if (!entry || typeof entry.sessionId !== 'string' || !entry.sessionId) return false
+  if (Math.max(0, entry.count || 0) <= 0) return false
+  // 显式重建 scope：只透传时间与 join 上下文，**绝不透传 projectCwds**
+  const scope: UnreadScopeOptions = {
+    now: Number.isFinite(opts?.now) ? (opts.now as number) : Date.now()
+  }
+  if (opts?.archivedIds) scope.archivedIds = opts.archivedIds
+  if (opts?.knownIds) scope.knownIds = opts.knownIds
+  return isUnreadCountable(entry, scope)
+}
+
+/**
+ * 分支会话行角标的未读轮次数：按 `sessionId` 从条目集合里取出那一条，
+ * 过 `isBranchRowUnreadCountable` 口径后返回计数（0 表示不渲染角标）。
+ */
+export function branchRowUnreadCount(
+  entries: readonly AcpUnreadEntry[],
+  sessionId: string | undefined | null,
+  opts: UnreadScopeOptions
+): number {
+  if (!sessionId) return 0
+  let total = 0
+  for (const entry of entries) {
+    if (!entry || entry.sessionId !== sessionId) continue
+    if (!isBranchRowUnreadCountable(entry, opts)) continue
+    total += Math.max(0, entry.count || 0)
+  }
+  return total
+}
+
+/**
  * 角标文案：`>99` 截断成 `99+`，`<=0` 返回空串（调用方据此决定是否渲染）。
  * 与左栏既有的 `.item-unread`（浏览器 / 网页行）截断规则保持一致。
  */

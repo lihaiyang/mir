@@ -14,6 +14,7 @@ import { defineStore } from 'pinia'
 import { computed, reactive, ref } from 'vue'
 import type { AcpHistoryEntry, AcpUnreadEntry, AcpUnreadSnapshot } from '@shared/acp'
 import {
+  branchRowUnreadCount,
   isUnreadCountable,
   normalizeCwdKey,
   totalUnreadForMiraiRow,
@@ -194,6 +195,23 @@ export const useAcpUnreadStore = defineStore('acpUnread', () => {
   }
 
   /**
+   * 分支会话行的局部未读角标（Mirai 面板分支列表用）：
+   * - 只算用户主动创建的分支（`origin === 'user'`）；Mirai 自动创建 / 派发的
+   *   （`origin === 'assistant'`）**不显示角标**；
+   * - TTL / 归档口径与全局一致；
+   * - **不带 `projectCwds`**：分支会话的 cwd 是 assistant workspace，不属于左栏
+   *   任何真实项目，带上会被归属判定误杀（角标全灭）。
+   *
+   * 同样**不**参与左栏任何汇总数字（Mirai 入口行只算主会话未读）。
+   */
+  function branchRowUnread(entry: { sessionId?: string } | undefined | null): number {
+    if (!entry?.sessionId) return 0
+    const opts = scopeOptions()
+    delete opts.projectCwds
+    return branchRowUnreadCount(Object.values(entries), entry.sessionId, opts)
+  }
+
+  /**
    * 清零单个会话（滚到底 + 可见 / 切到该会话 / 窗口 focus / 右键标记已读）。
    *
    * `force: true` 用于重发上一次没被主进程确认的清零：那时本地记录已经被乐观删掉，
@@ -251,6 +269,7 @@ export const useAcpUnreadStore = defineStore('acpUnread', () => {
     labelOf,
     totalForCwd,
     totalForMirai,
+    branchRowUnread,
     markRead,
     markAllRead,
     setReadable
