@@ -721,8 +721,7 @@
     "history": "History",
     "historyFilter": {
       "all": "All",
-      "project": "This project",
-      "assistant": "Mirai"
+      "project": "This project"
     },
     "workspaceToolbar": {
       "sessions": "Sessions",

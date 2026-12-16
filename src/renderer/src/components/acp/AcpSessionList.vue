@@ -1,6 +1,6 @@
 <template>
   <div class="session-list" :class="{ 'session-list--compact': compact }">
-    <!-- 过滤范围：全部 / 当前项目 / Mirai（助理工作区） -->
+    <!-- 过滤范围：全部 / 当前项目（Mirai 会话在 Mirai 页侧栏与列表搜索里） -->
     <div class="sl-scope-row">
       <button
         v-for="scope in scopeOptions"
@@ -117,7 +117,7 @@ import { useAcpStore } from '../../stores/acp'
 import { useProjectStore } from '../../stores/projects'
 import type { AcpHistoryEntry } from '@shared/acp'
 
-type ScopeMode = 'all' | 'project' | 'assistant'
+type ScopeMode = 'all' | 'project'
 
 const props = withDefaults(defineProps<{
   /** 目标项目目录（scope='project' 时的过滤基准；缺省跟随当前激活项目） */
@@ -161,8 +161,7 @@ const effectiveProjectPath = computed(
 
 const scopeOptions = computed<Array<{ mode: ScopeMode; label: string }>>(() => [
   { mode: 'all', label: t('acp.historyFilter.all', '全部') },
-  { mode: 'project', label: t('acp.historyFilter.project', '当前项目') },
-  { mode: 'assistant', label: t('acp.historyFilter.assistant', 'Mirai') }
+  { mode: 'project', label: t('acp.historyFilter.project', '当前项目') }
 ])
 
 function setScope(mode: ScopeMode): void {

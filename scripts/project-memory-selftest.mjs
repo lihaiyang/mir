@@ -479,7 +479,7 @@ console.log('\n[P6] 工作区 Agent 会话页顶栏工具栏 / 会话侧栏 / �
   )
   const listSrc = read('src/renderer/src/components/acp/AcpSessionList.vue')
   check(
-    'P6-11 AcpSessionList 支持切换全部/当前项目 与 搜索',
+    'P6-11 AcpSessionList 支持切换全部/当前项目 与 搜索（无 Mirai 档）',
     /historyFilter\.all/.test(listSrc) &&
       /historyFilter\.project/.test(listSrc) &&
       /acpStore\.searchChats\(/.test(listSrc) &&
@@ -704,7 +704,7 @@ console.log('\n[P6] 工作区 Agent 会话页顶栏工具栏 / 会话侧栏 / �
   wsSidebar.toggle()
   const afterToggleOn = globalThis.localStorage.getItem(sidebarStorageKey)
   wsSidebar.setOpen(false)
-  wsSidebar.openFor({ scope: 'assistant', projectPath: '' })
+  wsSidebar.openFor({ scope: 'all', projectPath: '' })
   const firstOpenFor = { ...wsSidebar.state }
   wsSidebar.openFor({ scope: 'project', projectPath: '/tmp/demo' })
   const secondOpenFor = { ...wsSidebar.state }
@@ -713,7 +713,7 @@ console.log('\n[P6] 工作区 Agent 会话页顶栏工具栏 / 会话侧栏 / �
     afterToggleOff === 'false' &&
       afterToggleOn === 'true' &&
       firstOpenFor.open === true &&
-      firstOpenFor.scope === 'assistant' &&
+      firstOpenFor.scope === 'all' &&
       firstOpenFor.projectPath === '' &&
       firstOpenFor.requestId === 1 &&
       secondOpenFor.scope === 'project' &&
@@ -737,15 +737,15 @@ console.log('\n[P6] 工作区 Agent 会话页顶栏工具栏 / 会话侧栏 / �
       /leftWidth, rightWidth, remoteSidebarWidth, workspaceSessionSidebarWidth,/.test(layoutSrc)
   )
   check(
-    'P6-41 左栏「历史会话（N）」：解析项目（最长前缀 / assistant → mir-workspace）+ 复用已有 acp-chat tab + openFor',
+    'P6-41 左栏「历史会话（N）」：解析项目（最长前缀）+ 复用已有 acp-chat tab + openFor(project)',
     /function resolveProjectIdByPath\(projectPath: string\)/.test(leftPaneSrc) &&
       /sort\(\(a, b\) => \(b\.path \|\| ''\)\.length - \(a\.path \|\| ''\)\.length\)/.test(leftPaneSrc) &&
-      /const workspace = await projectStore\.ensureMirWorkspace\(\)/.test(leftPaneSrc) &&
+      /async function openHistoryPanel\(projectPath: string \| null = null\)/.test(leftPaneSrc) &&
       /activateView\(\{ kind: 'project', id: projectId \}, \{ userInitiated: true \}\)/.test(leftPaneSrc) &&
       /tabStore\.getAllTabs\(projectId\)\.find\(\(tab\) => tab\.type === 'acp-chat'\)/.test(leftPaneSrc) &&
       /tabStore\.addTab\(projectId, 'acp-chat'\)/.test(leftPaneSrc) &&
       /await tabStore\.setActiveTab\(projectId, tabId\)/.test(leftPaneSrc) &&
-      /wsSessionSidebar\.openFor\(\{ scope: mode, projectPath: mode === 'project' \? targetPath : '' \}\)/.test(leftPaneSrc)
+      /wsSessionSidebar\.openFor\(\{ scope: 'project', projectPath: targetPath \}\)/.test(leftPaneSrc)
   )
   check(
     'P6-42 AcpSessionHistoryOverlay / useSessionHistoryPopover 已删除且全仓无残留引用',
@@ -768,6 +768,97 @@ console.log('\n[P6] 工作区 Agent 会话页顶栏工具栏 / 会话侧栏 / �
       /\.mir-session-splitter\.dragging::after \{/.test(cssSrc) &&
       /class="session-sidebar mir-session-sidebar"/.test(remotePanelSrc) &&
       /class="sidebar-splitter mir-session-splitter"/.test(remotePanelSrc)
+  )
+
+  /* --- 6.8 删除会话筛选的「Mirai」档（assistant scope） --- */
+  const dig = (o, k) => k.split('.').reduce((a, p) => (a && a[p] !== undefined ? a[p] : undefined), o)
+  check(
+    'P6-44 i18n 已删除 acp.historyFilter.assistant（zh-CN / en 两边都不再存在，all / project 仍在）',
+    dig(zh, 'acp.historyFilter.assistant') === undefined &&
+      dig(en, 'acp.historyFilter.assistant') === undefined &&
+      dig(zh, 'acp.historyFilter.all') !== undefined &&
+      dig(zh, 'acp.historyFilter.project') !== undefined &&
+      dig(en, 'acp.historyFilter.all') !== undefined &&
+      dig(en, 'acp.historyFilter.project') !== undefined &&
+      !/historyFilter\.assistant/.test(listSrc)
+  )
+  const scopeOptionsBlock = (listSrc.match(/const scopeOptions[\s\S]*?\n\]\)/) ?? [''])[0]
+  check(
+    "P6-45 AcpSessionList 的 scopeOptions 只剩两项（all / project），ScopeMode 收窄为 'all' | 'project'",
+    (scopeOptionsBlock.match(/mode: '/g) ?? []).length === 2 &&
+      /mode: 'all'/.test(scopeOptionsBlock) &&
+      /mode: 'project'/.test(scopeOptionsBlock) &&
+      !/mode: 'assistant'/.test(scopeOptionsBlock) &&
+      /type ScopeMode = 'all' \| 'project'\n/.test(listSrc) &&
+      !/type ScopeMode = 'all' \| 'project' \| 'assistant'/.test(listSrc)
+  )
+  // 全仓扫描：任何源码文件都不得再把 'assistant' 当 scope 值 / 不得引用已删的 historyFilter.assistant
+  const srcFiles = []
+  ;(function walk(dir) {
+    for (const ent of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, ent.name)
+      if (ent.isDirectory()) walk(full)
+      else if (/\.(ts|vue|mjs|js)$/.test(ent.name)) srcFiles.push(full)
+    }
+  })(join(root, 'src'))
+  const scopeLeaks = srcFiles.filter((f) => {
+    const src = readFileSync(f, 'utf8')
+    return (
+      /historyFilter\.assistant/.test(src) ||
+      /'all' \| 'project' \| 'assistant'/.test(src) ||
+      /mode === 'assistant'/.test(src) ||
+      /mode: 'assistant'/.test(src) ||
+      /scope:\s*'assistant'/.test(src) ||
+      /openHistoryPanel\('assistant'\)/.test(src) ||
+      /historyScope/.test(src)
+    )
+  })
+  check(
+    "P6-46 全仓源码不再出现作为 scope 值的 'assistant'（及已删的 historyScope / historyFilter.assistant）",
+    scopeLeaks.length === 0,
+    scopeLeaks.map((f) => f.slice(root.length + 1)).join(', ')
+  )
+  const acpStoreSrc = read('src/renderer/src/stores/acp.ts')
+  check(
+    'P6-47 收窄后无死代码：historyScope / setHistoryScope / scopedHistory 已清除，AcpAgentsPanel 不再读 historyScope.mode',
+    /type HistoryScopeMode = 'all' \| 'project'\n/.test(acpStoreSrc) &&
+      !/const historyScope = ref/.test(acpStoreSrc) &&
+      !/function setHistoryScope/.test(acpStoreSrc) &&
+      !/const scopedHistory = computed/.test(acpStoreSrc) &&
+      /if \(mode === 'project'\)/.test(acpStoreSrc) &&
+      /WorkspaceSessionSidebarScope = 'all' \| 'project'\n/.test(sidebarComposableSrc) &&
+      /scope-default="all"/.test(read('src/renderer/src/components/right/AcpAgentsPanel.vue'))
+  )
+  check(
+    'P6-48 保留 Mirai 专属口径（不能误删）：isGlobalAssistantWorkspace / isAssistantGlobalSession + role / origin 判定',
+    /function isGlobalAssistantWorkspace\(cwd: string \| undefined\): boolean/.test(acpStoreSrc) &&
+      /function isAssistantGlobalSession\(s: \{ role\?: string; cwd\?: string \}\): boolean/.test(acpStoreSrc) &&
+      /if \(s\.role === 'assistant-main'\) return true/.test(acpStoreSrc) &&
+      /s\.role === 'assistant-branch'/.test(acpStoreSrc) &&
+      /history\.value\.filter\(\(h\) => !isAssistantGlobalSession\(h\)\)/.test(acpStoreSrc) &&
+      /if \(isAssistantGlobalSession\(entry\)\) return false/.test(acpStoreSrc) &&
+      acpStoreSrc.includes('historyCountForMirai')
+  )
+  check(
+    'P6-49 左栏 Mirai 行右键菜单不再有「历史会话（N）」（项目行仍保留），Mirai 入口行本身仍在',
+    (leftPaneSrc.match(/sessionHistoryWithCount/g) ?? []).length === 1 &&
+      /function showMiraiMenu\(e: MouseEvent\)/.test(leftPaneSrc) &&
+      !/function showMiraiMenu[\s\S]{0,500}sessionHistoryWithCount/.test(leftPaneSrc) &&
+      /acpStore\.historyCountForProject\(project\.path\)/.test(leftPaneSrc) &&
+      /leftPane\.mirWorkspace/.test(leftPaneSrc) &&
+      /openRemoteSession\(\)/.test(leftPaneSrc) &&
+      /acpUnreadStore\.totalForMirai\(\)/.test(leftPaneSrc) &&
+      !/historyCountForMirai\(\)/.test(leftPaneSrc)
+  )
+  check(
+    'P6-50 docs 同步：不再宣传「全部 / 当前项目 / Mirai」三档（已改为两档）+ 15.10 记录本次删除',
+    !/可切「全部 \/ 当前项目 \/ Mirai」/.test(docsSrc) &&
+      !/范围芯片（全部 \/ 当前项目 \/ Mirai）/.test(docsSrc) &&
+      /可切「全部 \/ 当前项目」/.test(docsSrc) &&
+      /范围芯片（全部 \/ 当前项目）/.test(docsSrc) &&
+      /### 15\.10 删除会话筛选的「Mirai」档/.test(docsSrc) &&
+      /openHistoryPanel\(projectPath\)/.test(docsSrc) &&
+      !/scope: mode, projectPath/.test(docsSrc)
   )
 }
 

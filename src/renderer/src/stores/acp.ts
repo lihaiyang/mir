@@ -282,20 +282,15 @@ export const useAcpStore = defineStore('acp', () => {
   /* --------------------- 历史会话列表的过滤范围 --------------------- */
 
   /**
-   * 会话历史列表（右栏面板 / 左栏「历史会话」菜单）共享的过滤范围：
+   * 会话历史列表（工作区会话侧栏 / 列表搜索）的过滤范围：
    * - `all`：全部历史；
-   * - `project`：只看某个项目目录（`projectPath` 为空时跟随当前激活项目）；
-   * - `assistant`：只看 Mirai 助理工作区会话（assistant-main + 分支）。
+   * - `project`：只看某个项目目录（`projectPath` 为空时跟随当前激活项目）。
+   *
+   * 注：曾有过 `assistant` 档（只看 Mirai 助理工作区会话），已彻底删除：
+   * 它只是前端 1 行 filter，无后端 / 索引支撑，结果集是 `all` 的真子集，
+   * 「Mirai 本体 vs 分支」语义由 role/origin 与 Mirai 页三分区承担。
    */
-  type HistoryScopeMode = 'all' | 'project' | 'assistant'
-  const historyScope = ref<{ mode: HistoryScopeMode; projectPath: string | null }>({
-    mode: 'all',
-    projectPath: null
-  })
-
-  function setHistoryScope(mode: HistoryScopeMode, projectPath: string | null = null): void {
-    historyScope.value = { mode, projectPath: mode === 'project' ? projectPath : null }
-  }
+  type HistoryScopeMode = 'all' | 'project'
 
   /** 归一化后按目录前缀判定归属（排除 Mirai 全局助理工作区会话） */
   function historyBelongsToProject(entry: AcpHistoryEntry, projectPath: string | undefined): boolean {
@@ -316,22 +311,16 @@ export const useAcpStore = defineStore('acp', () => {
     ).length
   }
 
-  /** Mirai 行（assistant-main / 助理工作区分支）的历史会话数 */
+  /** Mirai 助理工作区（assistant-main / 助理工作区分支）的历史会话数（store 级口径，UI 入口已收敛到 Mirai 页侧栏） */
   function historyCountForMirai(): number {
     return history.value.filter((entry) => isAssistantGlobalSession(entry)).length
   }
 
-  const scopedHistory = computed<AcpHistoryEntry[]>(() => {
-    const scope = historyScope.value
-    return historyForScope(scope.mode, scope.projectPath)
-  })
-
-  /** 按指定范围筛选历史会话（不依赖全局 historyScope 状态，供浮层列表 / 工具栏共用） */
+  /** 按指定范围筛选历史会话（供侧栏列表 / 列表搜索共用） */
   function historyForScope(
     mode: HistoryScopeMode,
     projectPath?: string | null
   ): AcpHistoryEntry[] {
-    if (mode === 'assistant') return history.value.filter((h) => isAssistantGlobalSession(h))
     if (mode === 'project') {
       const path = projectPath ?? useProjectStore().activeProject?.path ?? null
       return history.value.filter((h) => historyBelongsToProject(h, path ?? undefined))
@@ -2617,10 +2606,7 @@ export const useAcpStore = defineStore('acp', () => {
     monitorEntries,
     history,
     projectHistory,
-    historyScope,
-    scopedHistory,
     historyForScope,
-    setHistoryScope,
     historyBelongsToProject,
     historyCountForProject,
     historyCountForMirai,
