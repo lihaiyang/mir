@@ -178,8 +178,9 @@
           class="item-tab-count"
           :title="$t('leftPane.openTabsCount', { count: tabCountOf(row.item) })"
         >{{ tabCountOf(row.item) }}</span>
-        <!-- 行尾动作组（机器人 + 置顶）：排在角标左侧紧邻，不预留宽度。
-             .item-subtitle 的 flex:1 吃满空白 → 没有角标的行动作组顶到最右（位置逐像素不变）。 -->
+        <!-- 行尾动作组（机器人 + 置顶）：绝对定位浮出、默认零占位（不抢副标题宽度）；
+             hover / 键盘聚焦时行右内边距加宽同宽，行内尾项（tab 数 / 角标）随 padding 左移，
+             所以它仍紧贴在角标左侧、永不压住角标。 -->
         <span class="item-actions">
           <button
             v-if="row.item.type === 'project'"
@@ -1307,9 +1308,35 @@ function cancelEdit() { editing.value = false }
   min-height: 32px;
   flex-wrap: nowrap;
   overflow: hidden;
-  transition: background var(--transition-fast) ease, color var(--transition-fast) ease;
+  transition: background var(--transition-fast) ease, color var(--transition-fast) ease,
+    padding-right var(--transition-fast) ease;
 }
-.left-item:hover { background: var(--bg-hover); }
+/* 行尾动作组（机器人 + 置顶）已改为绝对定位浮出（见 .item-actions），默认零占位：
+   hover / 键盘聚焦时才把行右内边距加宽到「按钮组宽 + 行 gap」给按钮让位，
+   行内 flex 尾项（tab 数 / 未读角标）随 padding 一起左移 → 按钮永不压住角标
+   （角标宽度随位数变化，用固定 right 偏移算不准）。
+   算式：行右内边距(10) + 按钮宽(20) × 2 + 组内 gap(9) + 行 gap(9) = 68。 */
+/* pinned 行常驻一枚 pin 按钮（opacity: 1）：不 hover 也要给它留位
+   （行右内边距 10 + 按钮宽 20 + 行 gap 9 = 39）。
+   **必须写在 :hover / :has(:focus-visible) 之前**：两者特异性相同（.left-item.pinned 与
+   .left-item:hover 都是 0-2-0），后写的 hover 68px 才能覆盖它
+   （pinned 项目行 hover 时两枚按钮都要让位）。
+   ⚠️ 有意取舍：pinned 行常驻让出 39px，而未读角标是行内最后一个 flex 尾项，
+   于是 pinned 行的角标右缘会比其他行左移 29px（= 按钮宽 20 + 组内 gap 9）。
+   我们选「默认零空白 + pin 位置稳定」，而不是「角标全列对齐」——
+   反过来的做法（pinned 行也让 10px）会让常驻的 pin 压在副标题文字上。 */
+.left-item.pinned { padding-right: 39px; }
+.left-item:hover { background: var(--bg-hover); padding-right: 68px; }
+/* 键盘可见焦点（**不是 :focus-within**）：macOS Chromium 上鼠标点击 <button> 也会给焦点，
+   用 :focus-within 会让「点完按钮、鼠标移开」的行一直保持展开（padding-right 停在 68px、
+   两枚按钮常驻）。:has(:focus-visible) 只在键盘 Tab 聚焦时命中 → 点击不残留，
+   键盘可达性不退化。 */
+.left-item:has(:focus-visible) { padding-right: 68px; }
+/* 单按钮行（网页 / 浏览器等非项目行只有 pin）：hover 时只需让出一列 pin 的位置
+   （行右内边距 10 + 按钮宽 20 + 行 gap 9 = 39），不必白让出机器人按钮那一列。
+   :not(:has(…)) 特异性 0-3-0，压得住上面的 68px。 */
+.left-item:hover:not(:has(.item-agent-btn)),
+.left-item:has(:focus-visible):not(:has(.item-agent-btn)) { padding-right: 39px; }
 .left-item.active {
   background: var(--bg-active);
   color: var(--text-primary);
@@ -1356,7 +1383,8 @@ function cancelEdit() { editing.value = false }
 }
 
 /* Pin & quick-agent toggles. Always in the DOM (only opacity changes) so revealing
-   on hover never shifts the row; pinned rows keep pin visible as a state cue. */
+   on hover never shifts the row; pinned rows keep pin visible as a state cue.
+   动作组本身绝对定位（零占位），hover 让位靠 .left-item 的 padding-right。 */
 .item-agent-btn,
 .item-pin-btn {
   display: inline-flex;
@@ -1375,9 +1403,9 @@ function cancelEdit() { editing.value = false }
   transition: opacity var(--transition-fast) ease, color var(--transition-fast) ease, background var(--transition-fast) ease;
 }
 .left-item:hover .item-agent-btn,
-.left-item:focus-within .item-agent-btn,
+.left-item:has(:focus-visible) .item-agent-btn,
 .left-item:hover .item-pin-btn,
-.left-item:focus-within .item-pin-btn,
+.left-item:has(:focus-visible) .item-pin-btn,
 .item-pin-btn.pinned { opacity: 1; }
 .item-pin-btn.pinned { color: var(--accent-strong); }
 .item-agent-btn:hover,
@@ -1474,15 +1502,29 @@ function cancelEdit() { editing.value = false }
   flex-shrink: 0;
   font-variant-numeric: tabular-nums;
 }
-/* 列表行尾动作组（机器人按钮 + 置顶按钮）：**不预留宽度**，宽就是内容宽。
-   副标题的 flex:1 吃满空白，所以没有角标的行这组按钮直接顶到最右
-   （pin 右缘 = 行右内边距，与改动前逐像素一致）；有角标的行它紧贴在角标左侧。 */
+/* 列表行尾动作组（机器人按钮 + 置顶按钮）：**绝对定位浮出、默认零占位**，宽就是内容宽。
+   副标题的 flex:1 吃满整行；hover / 键盘聚焦时行右内边距加宽同宽（见 .left-item:hover），
+   行内尾项（tab 数 / 未读角标）随 padding 左移，动作组紧贴角标左侧且永不压住它。
+   right = 行右内边距 → pin 右缘与改动前逐像素一致。
+   不可见时 pointer-events: none（透明按钮不许可点）。 */
 .item-actions {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 1;
   display: inline-flex;
   align-items: center;
   gap: 9px;
   flex-shrink: 0;
+  pointer-events: none;
 }
+.left-item:hover .item-actions,
+.left-item:has(:focus-visible) .item-actions,
+.left-item.pinned .item-actions { pointer-events: auto; }
+/* pinned 项目行未 hover / 未键盘聚焦时只有 pin 常驻（机器人按钮仍 opacity: 0），
+   而它压在副标题末尾那块区域上 → 必须不可点，否则点文字会误触发「新建 Agent」。 */
+.left-item.pinned:not(:hover):not(:has(:focus-visible)) .item-agent-btn { pointer-events: none; }
 .item-tab-count {
   display: inline-flex;
   align-items: center;
