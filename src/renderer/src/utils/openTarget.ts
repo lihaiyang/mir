@@ -2,13 +2,17 @@ import { useProjectStore, type Project } from '../stores/projects'
 import { useTabStore } from '../stores/tabs'
 import { useRemoteStore } from '../stores/remote'
 import { useMirPreviewStore } from '../stores/mirPreview'
+import i18n from '../i18n'
 import { activateView } from './viewNavigation'
 import {
   buildContextPrefixedPaths,
+  collectResolveBaseDirs,
+  collectResolveSearchRoots,
   decodeFileUrl,
   extractContextAbsoluteDirs,
   findOwnedProjectInList,
   isAbsolutePath,
+  isBareFileName,
   isMirInternalPath,
   isMirWorkspaceProject,
   isRelativeTargetPath,
@@ -16,7 +20,8 @@ import {
   normalizeTargetPath,
   resolveCandidatePaths,
   resolveTargetPath,
-  splitLineSuffix
+  splitLineSuffix,
+  type ResolveScopeOptions
 } from './openTargetPaths'
 
 export {
@@ -125,48 +130,41 @@ async function getProjectFilesCached(rootPath: string): Promise<string[]> {
   return promise
 }
 
-function collectOrderedBaseDirs(contextPaths?: string[]): string[] {
+/**
+ * 从 store 读出「解析作用域」纯数据（规则本身在 openTargetPaths.ts 的纯函数里，
+ * 便于 open-target:selftest 直接断言，不用造整堆 pinia store）。
+ */
+function buildResolveScope(contextPaths?: string[]): ResolveScopeOptions {
   const remoteStore = useRemoteStore()
   const projectStore = useProjectStore()
-  const activeProject = projectStore.activeProject
   const projects = projectStore.projects ?? []
 
-  const dirs: string[] = []
-  const seen = new Set<string>()
-  const addDir = (dir?: string | null) => {
-    if (!dir || !dir.trim()) return
-    const norm = normalizeSlashes(dir).replace(/\/+$/, '') || '/'
-    const key = norm.toLowerCase()
-    if (seen.has(key)) return
-    seen.add(key)
-    dirs.push(norm)
-  }
-
-  // 1. 上下文中出现过的绝对路径所属项目根目录，以及绝对目录本身
+  // 上下文中出现的绝对路径若落在某个已知项目内，优先拿该项目根目录。
+  // 注意：这些「项目根」只在**含 `/` 的相对路径**下生效（见 collectResolveBaseDirs），
+  // 裸文件名不能靠它跨项目兜底。
+  const contextProjectRoots: string[] = []
+  const seenRoots = new Set<string>()
   if (contextPaths?.length) {
     for (const ctxRaw of contextPaths) {
       const { path: stripped } = splitLineSuffix(ctxRaw)
       const norm = normalizeTargetPath(stripped)
-      if (norm && isAbsolutePath(norm)) {
-        const owned = findOwnedProjectInList(norm, projects)
-        if (owned?.path) addDir(owned.path)
-      }
-    }
-    for (const absDir of extractContextAbsoluteDirs(contextPaths)) {
-      addDir(absDir)
+      if (!norm || !isAbsolutePath(norm)) continue
+      const owned = findOwnedProjectInList(norm, projects)
+      if (!owned?.path) continue
+      const key = owned.path.toLowerCase()
+      if (seenRoots.has(key)) continue
+      seenRoots.add(key)
+      contextProjectRoots.push(owned.path)
     }
   }
 
-  // 2. remoteCwd -> activeProject(非虚拟) -> 其余非虚拟项目
-  addDir(remoteStore.currentCwd)
-  if (activeProject && !isMirWorkspaceProject(activeProject)) {
-    addDir(activeProject.path)
+  return {
+    remoteCwd: remoteStore.currentCwd,
+    activeProject: projectStore.activeProject,
+    projects,
+    contextDirs: extractContextAbsoluteDirs(contextPaths),
+    contextProjectRoots
   }
-  for (const project of projects) {
-    if (isMirWorkspaceProject(project)) continue
-    addDir(project.path)
-  }
-  return dirs
 }
 
 function dedupePaths(paths: string[]): string[] {
@@ -185,16 +183,30 @@ function dedupePaths(paths: string[]): string[] {
 export interface ResolvedFileCandidates {
   /** 按优先级排序去重后的命中绝对路径列表（若为空则表示均未命中） */
   candidates: string[]
-  /** 兜底路径（即使不存在也给出最有希望的拼装路径，供错误态展示） */
+  /**
+   * 兜底路径（即使不存在也给出最有希望的拼装路径，**仅供错误态展示**）：
+   * 调用方**不得**拿它去执行任何打开 / 访达显示动作（见 R2：不存在的文件只提示，不打开）。
+   */
   fallbackPath: string
 }
 
 /**
- * 统一的文件路径异步解析器（复用于预览、编辑器打开、右键菜单）：
- * 1. 绝对路径或 `~/...`：直接探测（绝对路径做 exists 检查，若不存在仍保留原路径）。
- * 2. 相对路径直连：按「上下文绝对根目录 -> remoteCwd -> activeProject -> 其余非虚拟项目」探测 `fs:exists`。
- * 3. 上下文目录前缀组合：从同消息其他文件引用提取目录前缀（如 `src/main/remote`），组合相对路径（如 `src/main/remote/gateway.ts`）再探测 `fs:exists`。
- * 4. 文件树后缀搜索：若仍未命中，使用 `searchFiles`（10s TTL 缓存）在候选项目根目录精确匹配后缀并按「上下文前缀 > 路径更浅 > 字典序」排序。
+ * 统一的文件路径异步解析器（复用于预览、编辑器打开、右键菜单）。
+ *
+ * 降级范围按「路径具体度」分两档（规则实现在 openTargetPaths.ts 的纯函数里）：
+ * 1. 绝对路径或 `~/...`：直接探测 `fs:exists`，不拼接任何项目目录（不存在时 `candidates` 为空）。
+ * 2. **裸文件名**（`README.md` / `gateway.ts`，不含 `/`）：**只在本次会话范围内解析**——
+ *    同消息上下文绝对目录 + `remoteStore.currentCwd`，包含在 `currentCwd` 内做 `searchFiles` 全树后缀搜索。
+ *    **不得**拿 `activeProject` / 其余项目当基准目录，也不得跨项目全树搜索
+ *    （否则在 Mirai 会话里点 `README.md` 会一路降级到 MIR 自己的 README）。
+ * 3. **含 `/` 的相对路径**（`src/main/foo.ts`）：保留全部降级——上下文目录/所属项目根 -> `remoteCwd`
+ *    -> `activeProject`(非虚拟) -> 其余非虚拟项目，并允许跨项目 `searchFiles` 后缀搜索。
+ *
+ * 每一档内部的探测顺序：
+ * a. 直连：把相对路径拼到各基准目录后探 `fs:exists`；
+ * b. 上下文目录前缀组合：从同消息其他文件引用提取目录前缀（如 `src/main/remote`）再拼再探；
+ * c. 文件树后缀搜索：`searchFiles`（10s TTL 缓存）按「上下文前缀 > 路径更浅 > 字典序」排序。
+ * 全部未命中时 `candidates` 为空，只给出供错误态展示的 `fallbackPath`。
  */
 export async function resolveFileCandidates(
   rawPath: string,
@@ -216,7 +228,10 @@ export async function resolveFileCandidates(
     }
   }
 
-  const baseDirs = collectOrderedBaseDirs(contextPaths)
+  const scope = buildResolveScope(contextPaths)
+  // 裸文件名只拿「本会话范围」基准目录与搜索根；含 `/` 的相对路径保留全部降级。
+  const baseDirs = collectResolveBaseDirs(normalized, scope)
+  const searchRoots = collectResolveSearchRoots(normalized, scope)
   const hits: string[] = []
 
   // Step 1: 相对路径直连探测
@@ -256,22 +271,7 @@ export async function resolveFileCandidates(
   }
 
   // Step 3: 项目文件树 searchFiles 精确后缀匹配与排序
-  const searchRoots: string[] = []
-  const seenRoots = new Set<string>()
-  const addSearchRoot = (dir?: string | null) => {
-    if (!dir || !dir.trim()) return
-    const norm = normalizeSlashes(dir).replace(/\/+$/, '') || '/'
-    const key = norm.toLowerCase()
-    if (seenRoots.has(key)) return
-    seenRoots.add(key)
-    searchRoots.push(norm)
-  }
-  if (remoteStore.currentCwd) addSearchRoot(remoteStore.currentCwd)
-  if (activeProject && !isMirWorkspaceProject(activeProject)) addSearchRoot(activeProject.path)
-  for (const p of projectStore.projects ?? []) {
-    if (!isMirWorkspaceProject(p)) addSearchRoot(p.path)
-  }
-
+  // 搜索根同样受「路径具体度」约束：裸文件名不跨项目。
   const searchedHits: string[] = []
   for (const root of searchRoots) {
     const files = await getProjectFilesCached(root)
@@ -284,15 +284,47 @@ export async function resolveFileCandidates(
     return { candidates: dedupedSearched, fallbackPath: dedupedSearched[0] }
   }
 
-  // Step 4: 均未命中时，给出兜底路径用于错误态展示
-  const fallbackBase =
-    (activeProject && !isMirWorkspaceProject(activeProject) ? activeProject.path : '') ||
-    remoteStore.currentCwd ||
-    baseDirs[0]
+  // Step 4: 均未命中。仅给出兜底路径供错误态展示（**不得**用它去打开任何文件）。
+  // 裸文件名的兜底也限定在会话 cwd，不再指向 activeProject（否则提示里的路径会是别的项目）。
+  const fallbackBase = isBareFileName(normalized)
+    ? remoteStore.currentCwd || baseDirs[0]
+    : (activeProject && !isMirWorkspaceProject(activeProject) ? activeProject.path : '') ||
+      remoteStore.currentCwd ||
+      baseDirs[0]
   return {
     candidates: [],
     fallbackPath: resolveTargetPath(normalized, fallbackBase)
   }
+}
+
+/**
+ * 「文件不存在」用户可见提示。
+ *
+ * 必须带 `force: true`：`settings.showNotificationToasts` 默认为 false，
+ * 不带 force 的 `mir-notification` 在默认配置下是静默 no-op（App.vue 的 onMirNotification 会直接 return）。
+ * 同一路径 800ms 内去重，避免悬停预检 / 点击 / 右键菜单重复弹同一条。
+ */
+const NOT_FOUND_TOAST_DEDUPE_MS = 800
+const lastNotFoundToastAt = new Map<string, number>()
+
+/** 清空「文件不存在」toast 的去重表（自测用；生产只在路径不同或超时后才会再弹）。 */
+export function resetNotFoundToastDedupe(): void {
+  lastNotFoundToastAt.clear()
+}
+
+export function notifyFileNotFound(rawPath: string): void {
+  const label = (rawPath ?? '').trim() || '?'
+  const now = Date.now()
+  const last = lastNotFoundToastAt.get(label)
+  if (last !== undefined && now - last < NOT_FOUND_TOAST_DEDUPE_MS) return
+  lastNotFoundToastAt.set(label, now)
+  const t = i18n.global.t
+  const text = t('fileRef.notFound', '文件不存在：{path}', { named: { path: label } })
+  window.dispatchEvent(
+    new CustomEvent('mir-notification', {
+      detail: { type: 'error', text, force: true }
+    })
+  )
 }
 
 /**
@@ -309,10 +341,13 @@ export function openFileForPreview(rawPath: string, line?: number, contextPaths?
   if (!normalized) return
 
   if (remoteStore.active) {
-    void resolveFileCandidates(rawPath, contextPaths).then(({ candidates, fallbackPath }) => {
-      const hitPath = candidates[0] || fallbackPath
-      if (!hitPath) return
-      useMirPreviewStore().openFile(hitPath, targetLine, {
+    void resolveFileCandidates(rawPath, contextPaths).then(({ candidates }) => {
+      // 无候选命中 = 文件不存在：不打开任何文件（不再用 fallbackPath 开幽灵路径），只提示。
+      if (!candidates.length) {
+        notifyFileNotFound(normalized)
+        return
+      }
+      useMirPreviewStore().openFile(candidates[0], targetLine, {
         rawPath: normalized,
         candidates: candidates.length > 1 ? candidates : undefined
       })
@@ -324,6 +359,8 @@ export function openFileForPreview(rawPath: string, line?: number, contextPaths?
 
 /**
  * 显式在项目工作区标签中打开文件（供项目内点击及 Mir 预览幕布的「在项目中打开」升舱按钮使用）。
+ *
+ * 解析未命中（文件不存在）时**不打开**任何标签 / 系统默认应用，只弹一次「文件不存在」提示。
  */
 export async function openFileInProjectTab(
   rawPath: string,
@@ -340,8 +377,13 @@ export async function openFileInProjectTab(
 
   let filePath = ''
   if (isRelativeTargetPath(normalized)) {
-    const { candidates, fallbackPath } = await resolveFileCandidates(rawPath, contextPaths)
-    filePath = candidates[0] || fallbackPath
+    const { candidates } = await resolveFileCandidates(rawPath, contextPaths)
+    // 未命中：不拿 fallbackPath 去开标签 / 丢给系统默认应用（openPath），只提示。
+    if (!candidates.length) {
+      notifyFileNotFound(normalized)
+      return
+    }
+    filePath = candidates[0]
   } else {
     filePath = resolveTargetPath(suffix.path, projectStore.activeProject?.path)
   }
@@ -411,23 +453,31 @@ export function revealInFinder(rawPath: string, contextPaths?: string[]): void {
   const normalized = normalizeTargetPath(suffix.path)
   if (!normalized) return
   if (isRelativeTargetPath(normalized)) {
-    void resolveFileCandidates(rawPath, contextPaths).then(({ candidates, fallbackPath }) => {
-      doReveal(candidates[0] || fallbackPath)
+    void resolveFileCandidates(rawPath, contextPaths).then(({ candidates }) => {
+      // 没命中就不拿幽灵 fallbackPath 去访达里显示，改为提示。
+      if (!candidates.length) {
+        notifyFileNotFound(normalized)
+        return
+      }
+      doReveal(candidates[0])
     })
     return
   }
   doReveal(resolveTargetPath(suffix.path, projectStore.activeProject?.path))
 }
 
-/** 复制路径到剪贴板（已归一化为绝对路径，便于直接粘贴到终端）。 */
+/**
+ * 复制路径到剪贴板（已命中时归一化为绝对路径，便于直接粘贴到终端）。
+ * 未命中（文件不存在）时**不编造**幽灵绝对路径，直接复制消息里的原文。
+ */
 export function copyTargetPath(rawPath: string, contextPaths?: string[]): void {
   const projectStore = useProjectStore()
   const suffix = splitLineSuffix(rawPath)
   const normalized = normalizeTargetPath(suffix.path)
   if (!normalized) return
   if (isRelativeTargetPath(normalized)) {
-    void resolveFileCandidates(rawPath, contextPaths).then(({ candidates, fallbackPath }) => {
-      const target = candidates[0] || fallbackPath
+    void resolveFileCandidates(rawPath, contextPaths).then(({ candidates }) => {
+      const target = candidates[0] || normalized
       if (target) {
         void navigator.clipboard.writeText(target).catch(() => {})
       }

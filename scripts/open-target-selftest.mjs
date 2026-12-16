@@ -3,9 +3,16 @@
  * openTargetPaths 自检脚本（src/renderer/src/utils/openTargetPaths.ts）。
  *
  * 覆盖回归点：
- * 1. resolveCandidatePaths：相对路径（如 `README.md` / `./src/main.ts`）按
- *    remoteCwd -> activeProject(非虚拟) -> 其余非虚拟项目 顺序去重生成候选；
- *    跳过 mir-workspace 虚拟项目；绝对路径与 `~/...` 不拼接项目目录。
+ * 1. resolveCandidatePaths（严格降级，见 docs/acp-client.md 15.12）：
+ *    - **裸文件名**（`README.md` / `gateway.ts`，不含 `/`）只在**本会话范围**内解析：
+ *      上下文绝对目录 -> remoteCwd；**不拿** activeProject / 其余项目当基准目录
+ *      （否则在 Mirai 会话里点 `README.md` 会一路降级到 MIR 自己的 README）；
+ *    - **含 `/` 的相对路径**（`src/main/foo.ts` / `./docs/guide.md`）保留全部降级：
+ *      上下文项目根/目录 -> remoteCwd -> activeProject(非虚拟) -> 其余非虚拟项目；
+ *    - 跳过 mir-workspace 虚拟项目；绝对路径与 `~/...` 不拼接项目目录。
+ * 1b. collectResolveBaseDirs / collectResolveSearchRoots：裸文件名不跨项目（含 searchFiles 搜索根），
+ *    含 `/` 的相对路径才允许跨项目全树搜索（保住历史修复：cwd=项目根时 `gateway.ts`
+ *    仍能搜到 `src/main/remote/gateway.ts`）。
  * 2. isMirInternalPath & findOwnedProjectInList：
  *    - `~/.mir/assistant-workspace/README.md` 与 `/Users/alice/.mir/assistant-workspace/foo.ts`
  *      即使用户把家目录 `~`（`/Users/alice`）加为普通项目，也不得归属到 `~` 项目；
@@ -64,19 +71,62 @@ try {
     path: '/Users/alice/work/demo'
   }
 
-  // 1. resolveCandidatePaths：相对路径优先级与去重、过滤虚拟项目
+  // 1. 裸文件名（不含 `/`）：**只**在会话 cwd 内解析，绝不拿 activeProject / 其余项目兜底。
+  //    这正是用户投诉的场景：Mirai 会话（cwd=~/.mir/assistant-workspace）里点 `README.md`
+  //    曾经降级到 mir 仓库的 README。
   const candidates = mod.resolveCandidatePaths('README.md', {
     remoteCwd: '/Users/alice/.mir/assistant-workspace',
     activeProject: mirVirtualProject,
     projects: [mirVirtualProject, repoProject, otherProject]
   })
-  assert.deepEqual(candidates, [
-    '/Users/alice/.mir/assistant-workspace/README.md',
-    '/Users/alice/Documents/GitHub/mir/README.md',
-    '/Users/alice/work/demo/README.md'
-  ])
+  assert.deepEqual(candidates, ['/Users/alice/.mir/assistant-workspace/README.md'])
 
-  // 2. activeProject 为普通项目时排在 remoteCwd 之后、其余项目之前，且不重复
+  // 1a. 即使 activeProject 是普通项目（含 README.md），裸文件名也不得拿它当基准目录。
+  assert.deepEqual(
+    mod.resolveCandidatePaths('README.md', {
+      remoteCwd: '/Users/alice/.mir/assistant-workspace',
+      activeProject: repoProject,
+      projects: [mirVirtualProject, repoProject, otherProject]
+    }),
+    ['/Users/alice/.mir/assistant-workspace/README.md']
+  )
+
+  // 1b. 裸文件名 + 上下文绝对目录：允许（属于「本会话范围」），且排在 cwd 之前。
+  assert.deepEqual(
+    mod.resolveCandidatePaths('README.md', {
+      remoteCwd: '/Users/alice/.mir/assistant-workspace',
+      activeProject: repoProject,
+      projects: [repoProject, otherProject],
+      contextDirs: ['/Users/alice/work/demo/docs']
+    }),
+    [
+      '/Users/alice/work/demo/docs/README.md',
+      '/Users/alice/.mir/assistant-workspace/README.md'
+    ]
+  )
+
+  // 1c. 裸文件名 + 上下文项目根（contextProjectRoots）：**不**对裸文件名生效（只对含 `/` 的相对路径生效）。
+  assert.deepEqual(
+    mod.resolveCandidatePaths('README.md', {
+      remoteCwd: '/Users/alice/.mir/assistant-workspace',
+      activeProject: mirVirtualProject,
+      projects: [mirVirtualProject, repoProject],
+      contextProjectRoots: ['/Users/alice/Documents/GitHub/mir']
+    }),
+    ['/Users/alice/.mir/assistant-workspace/README.md']
+  )
+
+  // 1d. 裸文件名没有 remoteCwd 时返回空（不再回落 activeProject / 项目列表）。
+  assert.deepEqual(
+    mod.resolveCandidatePaths('README.md', {
+      remoteCwd: '',
+      activeProject: repoProject,
+      projects: [repoProject, otherProject]
+    }),
+    []
+  )
+
+  // 2. 含 `/` 的相对路径：保留全部降级——上下文项目根 -> remoteCwd -> activeProject -> 其余项目。
   const candidatesWithActive = mod.resolveCandidatePaths('./docs/guide.md', {
     remoteCwd: '/Users/alice/.mir/assistant-workspace',
     activeProject: otherProject,
@@ -86,6 +136,73 @@ try {
     '/Users/alice/.mir/assistant-workspace/docs/guide.md',
     '/Users/alice/work/demo/docs/guide.md',
     '/Users/alice/Documents/GitHub/mir/docs/guide.md'
+  ])
+
+  // 2a. 含 `/` 的相对路径（Mirai 会话里 agent 提到的 mir 仓库路径）仍能命中 mir 项目。
+  assert.deepEqual(
+    mod.resolveCandidatePaths('src/main/foo.ts', {
+      remoteCwd: '/Users/alice/.mir/assistant-workspace',
+      activeProject: mirVirtualProject,
+      projects: [mirVirtualProject, repoProject, otherProject]
+    }),
+    [
+      '/Users/alice/.mir/assistant-workspace/src/main/foo.ts',
+      '/Users/alice/Documents/GitHub/mir/src/main/foo.ts',
+      '/Users/alice/work/demo/src/main/foo.ts'
+    ]
+  )
+
+  // 2b. contextProjectRoots 只对含 `/` 的相对路径生效，且排在最前。
+  assert.deepEqual(
+    mod.resolveCandidatePaths('src/main/foo.ts', {
+      remoteCwd: '/Users/alice/.mir/assistant-workspace',
+      activeProject: mirVirtualProject,
+      projects: [mirVirtualProject, repoProject],
+      contextProjectRoots: ['/Users/alice/Documents/GitHub/mir']
+    }),
+    [
+      '/Users/alice/Documents/GitHub/mir/src/main/foo.ts',
+      '/Users/alice/.mir/assistant-workspace/src/main/foo.ts'
+    ]
+  )
+
+  // 2c. isBareFileName：只有「不含 `/` 的相对路径」算裸文件名。
+  assert.equal(mod.isBareFileName('README.md'), true)
+  assert.equal(mod.isBareFileName('gateway.ts:12'), true)
+  assert.equal(mod.isBareFileName('./gateway.ts'), false)
+  assert.equal(mod.isBareFileName('src/main/foo.ts'), false)
+  assert.equal(mod.isBareFileName('/tmp/foo.md'), false)
+  assert.equal(mod.isBareFileName('~/notes/todo.md'), false)
+  assert.equal(mod.isBareFileName(''), false)
+
+  // 2d. collectResolveBaseDirs / collectResolveSearchRoots：裸文件名不跨项目，含 `/` 才允许跨项目。
+  const scopeForBare = {
+    remoteCwd: '/Users/alice/.mir/assistant-workspace',
+    activeProject: repoProject,
+    projects: [mirVirtualProject, repoProject, otherProject],
+    contextProjectRoots: ['/Users/alice/Documents/GitHub/mir'],
+    contextDirs: ['/Users/alice/work/demo/docs']
+  }
+  assert.deepEqual(mod.collectResolveBaseDirs('README.md', scopeForBare), [
+    '/Users/alice/work/demo/docs',
+    '/Users/alice/.mir/assistant-workspace'
+  ])
+  assert.deepEqual(mod.collectResolveSearchRoots('README.md', scopeForBare), [
+    '/Users/alice/work/demo/docs',
+    '/Users/alice/.mir/assistant-workspace'
+  ])
+  // 含 `/` 的相对路径：上下文项目根 + 上下文目录 + cwd + activeProject + 其余项目（去重后）
+  assert.deepEqual(mod.collectResolveBaseDirs('src/main/foo.ts', scopeForBare), [
+    '/Users/alice/Documents/GitHub/mir',
+    '/Users/alice/work/demo/docs',
+    '/Users/alice/.mir/assistant-workspace',
+    '/Users/alice/work/demo'
+  ])
+  assert.deepEqual(mod.collectResolveSearchRoots('src/main/foo.ts', scopeForBare), [
+    '/Users/alice/Documents/GitHub/mir',
+    '/Users/alice/work/demo/docs',
+    '/Users/alice/.mir/assistant-workspace',
+    '/Users/alice/work/demo'
   ])
 
   // 3. 绝对路径与 ~/ 路径不做项目拼接
@@ -204,7 +321,7 @@ try {
     ['/Users/alice/repo/src/renderer/src/components/RemoteTelegramPanel.vue']
   )
 
-  console.log('open-target:selftest 全部通过 (10 组断言)')
+  console.log('open-target:selftest 全部通过 (14 组断言)')
 } finally {
   cleanup()
 }

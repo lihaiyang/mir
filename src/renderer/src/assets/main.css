@@ -454,6 +454,20 @@ input::placeholder, textarea::placeholder { color: var(--text-faint); }
 .md-file-ref:hover { text-decoration: underline; }
 .md-file-ref code { color: inherit; }
 .md-file-ref:hover code { color: var(--accent-strong); }
+/* 悬停预检未命中（文件不存在）：灰字 + 不可点观感。
+   保留 pointer-events（不用 none）：点击仍要能弹一次「文件不存在」提示，不能被吞掉。 */
+.md-file-ref--missing,
+.md-file-ref--missing:hover {
+  color: var(--text-secondary);
+  text-decoration: none;
+  cursor: default;
+}
+.md-file-ref--missing code,
+.md-file-ref--missing:hover code {
+  color: var(--text-secondary);
+  background: none;
+  text-decoration: none;
+}
 
 .tag-modified { background: var(--warning-soft); color: var(--text-warning); }
 .tag-added { background: var(--success-soft); color: var(--diff-add-text); }
