@@ -1305,7 +1305,7 @@ watch(loading, (value) => {
 watch(
   sessionId,
   (_nextId, prevId) => {
-    // 就地改绑（mir-workspace 复用同一 acp-chat tab）或切换会话时，复位上一个会话的错误提示
+    // 就地改绑（所有项目除 __remote__ 复用同一 acp-chat tab）或切换会话时，复位上一个会话的错误提示
     createError.value = ''
     if (prevId) {
       const prevState = acpStore.sessions[prevId]
