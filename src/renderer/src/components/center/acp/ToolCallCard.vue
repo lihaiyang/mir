@@ -30,6 +30,7 @@
             v-html="block.html"
             @click="handleMarkdownLinkClick"
             @contextmenu="handleMarkdownLinkContextMenu"
+            @mouseover="handleMarkdownLinkHover"
           />
         </div>
 
@@ -133,7 +134,8 @@ import { useProjectStore } from '../../../stores/projects'
 import { renderChatMarkdown } from '../../../utils/markdown'
 import {
   handleMarkdownLinkClick,
-  handleMarkdownLinkContextMenu
+  handleMarkdownLinkContextMenu,
+  handleMarkdownLinkHover
 } from '../../../utils/markdownLink'
 import { decodeFileUrl, openFileForPreview } from '../../../utils/openTarget'
 import type { ToolCall } from '@shared/acp'
@@ -446,6 +448,13 @@ function openTerminalTab(): void {
 }
 .tool-text :deep(a.md-file-ref:hover) code {
   text-decoration-color: var(--accent-strong);
+}
+/* 与 ChatMessage 一致：悬停预检未命中时灰字、去下划线（保留 pointer-events 以便点击弹提示）。 */
+.tool-text :deep(a.md-file-ref--missing) code,
+.tool-text :deep(a.md-file-ref--missing:hover) code {
+  color: var(--text-secondary);
+  text-decoration: none;
+  text-decoration-color: transparent;
 }
 .tool-text :deep(ul),
 .tool-text :deep(ol) { margin: 0.35em 0; padding-left: 1.5em; }

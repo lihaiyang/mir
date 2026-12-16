@@ -36,6 +36,74 @@ export function isRelativeTargetPath(raw: string): boolean {
   return true
 }
 
+/**
+ * 剥掉路径前导的 `./`（可连续多个）。
+ *
+ * `normalizeTargetPath` 只统一反斜杠、**不解 `./` 前缀**，于是 `./README.md` 里那个 `/` 会让
+ * 「裸文件名」判定误判成「含目录的相对路径」——用户投诉的 `README.md` 跨项目兜底就会从
+ * `./README.md` 这个写法原样复现（渲染侧 `` `./README.md` `` 与散文 `./README.md` 都会成链）。
+ * ``.\\README.md`` 已由 `normalizeTargetPath` 归一成 `./README.md`，因此这里一并覆盖。
+ * 注意：只剥 `./`，**不**剥 `../`（`../README.md` 显式指明了父目录，属于「含目录的相对路径」）。
+ */
+export function stripLeadingDotSegments(p: string): string {
+  let value = normalizeSlashes(p ?? '').trim()
+  while (value.startsWith('./')) value = value.slice(2)
+  return value
+}
+
+/**
+ * 解析用的统一归一化（**「是否裸文件名」判定与「相对路径拼接」共用同一口径**）：
+ * 1. `splitLineSuffix` 拆掉 `:行号` / `:行:列`；
+ * 2. `normalizeTargetPath`：去包裹引号 / `file://` 解码 / 百分号解码 / 反斜杠归一成 `/`；
+ * 3. `stripLeadingDotSegments`：剥掉前导 `./`（`././README.md` -> `README.md`）。
+ *
+ * `isBareFileName` / `collectResolveBaseDirs` / `collectResolveSearchRoots` / `resolveCandidatePaths`
+ * 以及 `openTarget.ts` 的各个打开入口全部走这里，避免「判定用 `./README.md`、拼接用 `README.md`」两套字符串。
+ */
+export function normalizeResolveTarget(raw: string): { path: string; line?: number } {
+  const suffix = splitLineSuffix(raw ?? '')
+  const normalized = stripLeadingDotSegments(normalizeTargetPath(suffix.path))
+  return suffix.line ? { path: normalized, line: suffix.line } : { path: normalized }
+}
+
+/**
+ * 「裸文件名」判定：相对路径里**没有任何目录分隔符**（`README.md` / `gateway.ts` / `index.ts:12` /
+ * `./README.md` / `.\\README.md` / `././README.md`）。
+ *
+ * 为什么要单独区分：裸文件名信息量太低——几乎每个项目都有一个 `README.md`。若允许它按
+ * 「activeProject -> 其余项目」逐级降级，用户在 Mirai 会话里点 `README.md` 会跳到 MIR 自己的
+ * README（用户反馈「降级兜底做的有点过头了」）。因此裸文件名只允许在**本会话范围内**解析，
+ * 含 `/` 的相对路径（`src/main/foo.ts` / `docs/README.md` / `../README.md`）信息足够具体，
+ * 仍保留全部跨项目降级。
+ *
+ * 口径统一走 `normalizeResolveTarget`（含剥前导 `./`），不再直接看 `normalizeTargetPath` 的原始串。
+ */
+export function isBareFileName(raw: string): boolean {
+  const { path: normalized } = normalizeResolveTarget(raw)
+  if (!normalized) return false
+  if (!isRelativeTargetPath(normalized)) return false
+  return !normalized.includes('/')
+}
+
+/**
+ * 「只允许在本会话范围内解析」的判定 = 裸文件名 **或** 以 `../` 开头的相对路径。
+ *
+ * `../README.md` 本身不算裸文件名（它显式指明了父目录，`isBareFileName` 返回 false），
+ * 但它的语义同样绑定「当前所在目录」：把它拼到**别的项目根**上（`<activeProject>/../README.md`）
+ * 会跑到项目外面去，恰好可能命中另一个项目的上层目录（例如 `~/Documents/GitHub/README.md`），
+ * 等于换个写法复现「降级过头」。因此 `../` 前缀也收口到本会话范围（`contextDirs` + `remoteCwd`）：
+ * 普通项目会话 cwd = 项目根时，monorepo 里的 `../shared/acp.ts` 仍能解析（cwd 就在会话范围内）。
+ *
+ * 真正含目录的 `src/main/foo.ts` / `docs/README.md` / `reports/02_x.pdf` 返回 false，保留跨项目降级。
+ */
+export function isSessionScopedPath(raw: string): boolean {
+  const { path: normalized } = normalizeResolveTarget(raw)
+  if (!normalized) return false
+  if (!isRelativeTargetPath(normalized)) return false
+  if (!normalized.includes('/')) return true
+  return normalized === '..' || normalized.startsWith('../')
+}
+
 function normalizeSlashes(p: string): string {
   return p.replace(/\\/g, '/')
 }
@@ -264,25 +332,38 @@ export function matchAndRankSearchedFiles(
   return hits.map((h) => h.absPath)
 }
 
+/** 解析作用域：由调用方（store）或自测传入的纯数据，便于把「降级范围」规则集中到本文件。 */
+export interface ResolveScopeOptions {
+  /** 当前会话 cwd（`remoteStore.currentCwd`）；Mirai 会话下为 `~/.mir/assistant-workspace` */
+  remoteCwd?: string | null
+  /** 当前激活项目（虚拟 mir-workspace 会被跳过） */
+  activeProject?: Project | null
+  /** 全部项目 */
+  projects?: Project[]
+  /** 同消息上下文里出现的**绝对目录**（`extractContextAbsoluteDirs` 的结果） */
+  contextDirs?: string[]
+  /** 同消息上下文里绝对路径所属的项目根目录（仅对含 `/` 的相对路径生效） */
+  contextProjectRoots?: string[]
+}
+
 /**
- * 为相对路径收集候选解析路径（按优先级去重）：
- * 1. `remoteCwd`（如当前会话 cwd）
- * 2. 当前活跃普通项目 `activeProject?.path`（非虚拟）
- * 3. `projects` 中其余非虚拟项目路径
+ * 按「路径具体度」收集相对路径解析的基准目录（按优先级去重）：
+ *
+ * - **会话内路径**（`isSessionScopedPath`：裸文件名 / `./README.md` / `../README.md`）：
+ *   只返回本会话范围——`contextDirs` + `remoteCwd`；**不拿** `activeProject` / 其余项目
+ *   （包括上下文绝对路径所属项目根）当基准目录。
+ * - **含目录的相对路径**（`src/main/foo.ts` / `docs/README.md`）：`contextProjectRoots`
+ *   + `contextDirs` + `remoteCwd` + `activeProject`(非虚拟) + `projects`(其余非虚拟)。
+ *
+ * 绝对路径 / `~/...` 由调用方提前短路，不进入此函数。
  */
-export function resolveCandidatePaths(
+export function collectResolveBaseDirs(
   rawPath: string,
-  options: {
-    remoteCwd?: string | null
-    activeProject?: Project | null
-    projects?: Project[]
-  }
+  options: ResolveScopeOptions
 ): string[] {
-  const normalized = normalizeTargetPath(rawPath)
-  if (!normalized) return []
-  if (!isRelativeTargetPath(normalized)) {
-    return [normalized]
-  }
+  // 与 isBareFileName 同口径：先归一化（含剥前导 `./`）再判「是否只允许会话内解析」。
+  const { path: normalized } = normalizeResolveTarget(rawPath)
+  const sessionScoped = isSessionScopedPath(normalized)
 
   const baseDirs: string[] = []
   const seenDirs = new Set<string>()
@@ -295,14 +376,92 @@ export function resolveCandidatePaths(
     baseDirs.push(trimmed)
   }
 
+  // 会话内路径（裸文件名 / `./` / `../`）到此为止：不拿 activeProject / 其余项目当基准目录。
+  if (!sessionScoped) {
+    for (const root of options.contextProjectRoots ?? []) addDir(root)
+  }
+  for (const ctxDir of options.contextDirs ?? []) addDir(ctxDir)
   addDir(options.remoteCwd)
-  if (options.activeProject && !isMirWorkspaceProject(options.activeProject)) {
-    addDir(options.activeProject.path)
+
+  if (!sessionScoped) {
+    if (options.activeProject && !isMirWorkspaceProject(options.activeProject)) {
+      addDir(options.activeProject.path)
+    }
+    for (const project of options.projects ?? []) {
+      if (isMirWorkspaceProject(project)) continue
+      addDir(project.path)
+    }
   }
-  for (const project of options.projects ?? []) {
-    if (isMirWorkspaceProject(project)) continue
-    addDir(project.path)
+
+  return baseDirs
+}
+
+/**
+ * 收集「全树 searchFiles 后缀搜索」的根目录（按优先级去重）：
+ *
+ * - **会话内路径**（裸文件名 / `./` / `../`）：只允许在**本会话范围**内搜——`contextDirs` + `remoteCwd`
+ *   （保住历史修复：普通项目会话 cwd = 项目根时 `gateway.ts` 仍能搜到 `src/main/remote/gateway.ts`），**不跨项目**；
+ * - **含目录的相对路径**：`contextProjectRoots` + `contextDirs` + `remoteCwd` + `activeProject` + `projects`。
+ */
+export function collectResolveSearchRoots(
+  rawPath: string,
+  options: ResolveScopeOptions
+): string[] {
+  const { path: normalized } = normalizeResolveTarget(rawPath)
+  const sessionScoped = isSessionScopedPath(normalized)
+
+  const roots: string[] = []
+  const seen = new Set<string>()
+  const addRoot = (dir?: string | null) => {
+    if (!dir || !dir.trim()) return
+    const trimmed = trimProjectRoot(dir)
+    const key = trimmed.toLowerCase()
+    if (seen.has(key)) return
+    seen.add(key)
+    roots.push(trimmed)
   }
+
+  if (!sessionScoped) {
+    for (const root of options.contextProjectRoots ?? []) addRoot(root)
+  }
+  for (const ctxDir of options.contextDirs ?? []) addRoot(ctxDir)
+  addRoot(options.remoteCwd)
+
+  if (!sessionScoped) {
+    if (options.activeProject && !isMirWorkspaceProject(options.activeProject)) {
+      addRoot(options.activeProject.path)
+    }
+    for (const project of options.projects ?? []) {
+      if (isMirWorkspaceProject(project)) continue
+      addRoot(project.path)
+    }
+  }
+
+  return roots
+}
+
+/**
+ * 为相对路径收集候选解析路径（按优先级去重），按「路径具体度」分两档：
+ *
+ * 1. **会话内路径**（`isSessionScopedPath`：`README.md` / `./README.md` / `gateway.ts` / `../README.md`）：
+ *    只允许在**本会话范围**内解析——`同消息上下文里的绝对目录 -> remoteCwd`。**绝不**拿 `activeProject`
+ *    / 其余项目当基准目录，否则在 Mirai 会话里点 `README.md`（或 `./README.md`）会一路降级到 MIR 自己的
+ *    README（已发生的用户投诉）。
+ * 2. **含目录的相对路径**（`src/main/foo.ts` / `docs/README.md` / `reports/02_x.pdf`）：路径已足够具体，
+ *    保留全部降级——`上下文目录/所属项目根 -> remoteCwd -> activeProject(非虚拟) -> 其余非虚拟项目`。
+ *
+ * 归一化统一走 `normalizeResolveTarget`（`splitLineSuffix` + `normalizeTargetPath` + 剥前导 `./`）。
+ * 绝对路径与 `~/...` 不拼接项目目录，原样返回。
+ */
+export function resolveCandidatePaths(rawPath: string, options: ResolveScopeOptions): string[] {
+  // 归一化口径与 isBareFileName / 拼接一致：`./README.md` -> `README.md`（不再出现 `<cwd>/./README.md`）。
+  const { path: normalized } = normalizeResolveTarget(rawPath)
+  if (!normalized) return []
+  if (!isRelativeTargetPath(normalized)) {
+    return [normalized]
+  }
+
+  const baseDirs = collectResolveBaseDirs(normalized, options)
 
   const out: string[] = []
   const seenPaths = new Set<string>()

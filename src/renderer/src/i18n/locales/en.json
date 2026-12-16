@@ -435,7 +435,9 @@
     "open": "Open",
     "preview": "Preview",
     "revealInFinder": "Reveal in Finder",
-    "copyPath": "Copy Path"
+    "copyPath": "Copy Path",
+    "notFound": "File not found: {path}",
+    "missingTitle": "File not found"
   },
   "browser": {
     "placeholder": "Enter URL or search...",

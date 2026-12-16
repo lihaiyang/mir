@@ -135,7 +135,13 @@ const negatives = [
   ['URL 带扩展名', 'https://example.com/foo/bar.md 是 URL'],
   ['围栏代码块内容', '```\nsrc/main/ipc.ts\n```'],
   ['反引号内命令', '`git status`'],
-  ['反引号内脚本命令', '`npm run build`']
+  ['反引号内脚本命令', '`npm run build`'],
+  // 护栏：无扩展名的目录片段 / 非白名单扩展名的压缩包不得成链（否则满屏误识别灰链）。
+  ['反引号内目录（无扩展名）', '`.workbuddy/`', []],
+  ['反引号内目录（无扩展名，无斜杠）', '`.workbuddy`', []],
+  ['散文里的目录片段', '产物在 .workbuddy/ 目录下', []],
+  ['非白名单扩展名（.zip）', '`medicine-dispatch-platform.zip`', []],
+  ['散文里的 .zip', '下载 medicine-dispatch-platform.zip 即可', []]
 ]
 for (const [name, input] of negatives) check('反例', name, input, [])
 
@@ -150,6 +156,12 @@ const positives = [
   ['../ 前缀', '`../shared/acp.ts`', ['../shared/acp.ts']],
   ['反引号裸文件名', '`package.json`', ['package.json']],
   ['反引号裸文件名 + 行号', '`index.ts:12`', ['index.ts:12']],
+  // 护栏：用户投诉的 `README.md` 场景必须**仍然成链**（否则「置灰 + 提示不存在」会退化成
+  // 「什么都不是」）。修复点在 openTarget.ts 的严格解析与 markdownLink.ts 的 hover 预检，
+  // 绝不允许通过删掉识别规则来「解决」问题。
+  ['反引号裸文件名 README.md（必须仍成链）', '`README.md`', ['README.md']],
+  ['反引号裸文件名 README.md + 行号', '`README.md:3`', ['README.md:3']],
+  ['反引号相对路径 README 之外的目录', '`docs/README.md`', ['docs/README.md']],
   ['多个路径同段', 'src/renderer/App.vue 与 src/main/ipc.ts 两个文件', ['src/renderer/App.vue', 'src/main/ipc.ts']],
   ['大写扩展名（.TSX）', 'src/a.TSX', ['src/a.TSX']],
   ['大写扩展名（.PDF）', 'docs/SPEC.PDF', ['docs/SPEC.PDF']],

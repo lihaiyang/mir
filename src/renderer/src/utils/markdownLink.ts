@@ -6,7 +6,15 @@ import { useRemoteStore } from '../stores/remote'
 import { useTabStore } from '../stores/tabs'
 import { isPreviewableDocument } from './docPreview'
 import { useContextMenu } from '../composables/useContextMenu'
-import { copyTargetPath, openFileForPreview, revealInFinder } from './openTarget'
+import {
+  comparablePath,
+  copyTargetPath,
+  notifyFileNotFound,
+  openFileForPreview,
+  resolveFileCandidates,
+  revealInFinder
+} from './openTarget'
+import { stripLeadingDotSegments } from './openTargetPaths'
 import { activateView } from './viewNavigation'
 
 function collectContextPaths(anchor: HTMLElement): string[] {
@@ -23,6 +31,136 @@ function collectContextPaths(anchor: HTMLElement): string[] {
     out.push(p)
   }
   return out
+}
+
+/* -------------------------------------------------------------------------- */
+/* R3：悬停存在性预检（置灰不可点）                                              */
+/* -------------------------------------------------------------------------- */
+
+/** 置灰态的 class / aria / title 文案（样式在 assets/main.css 与两个聊天组件里）。 */
+export const FILE_REF_MISSING_CLASS = 'md-file-ref--missing'
+
+/** 存在性探测缓存 TTL：同一锚点反复悬停不会反复走 fs:exists / searchFiles。 */
+const EXISTS_CACHE_TTL_MS = 45_000
+
+interface ExistsCacheEntry {
+  /** 是否至少有一个候选命中 */
+  hit: boolean
+  /** 命中时的第一个绝对路径 */
+  hitPath: string
+  /** 未命中时的兜底拼装路径（用于 mir-file-written 比对失效） */
+  fallbackPath: string
+  expiresAt: number
+}
+
+const existsCache = new Map<string, ExistsCacheEntry>()
+/** 正在探测的 key，避免同一锚点快速划过时并发重复 IPC。 */
+const existsInFlight = new Set<string>()
+/** 已经绑过 mir-file-written 监听的 window 对象（生产只有一个；自测会换 window 桩）。 */
+let fileWrittenListenerWindow: unknown = null
+
+function existsCacheKey(rawPath: string, contextPaths: string[]): string {
+  return `${rawPath}\u0000${contextPaths.join('\u0000')}`
+}
+
+/** 清空悬停预检缓存（测试与 mir-file-written 事件使用）。 */
+export function invalidateFileRefExistsCache(writtenPath?: string): void {
+  if (!writtenPath) {
+    existsCache.clear()
+    return
+  }
+  const target = comparablePath(writtenPath)
+  for (const [key, entry] of existsCache) {
+    if (!entry.hit) {
+      // 未命中的条目无法从 fallbackPath 精确反推（可能是 basename 搜索），一律失效重探。
+      existsCache.delete(key)
+      continue
+    }
+    if (entry.hitPath && comparablePath(entry.hitPath) === target) existsCache.delete(key)
+  }
+}
+
+function bindFileWrittenInvalidation(): void {
+  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return
+  if (fileWrittenListenerWindow === window) return
+  fileWrittenListenerWindow = window
+  window.addEventListener('mir-file-written', (event: Event) => {
+    const detail = (event as CustomEvent).detail as { path?: string } | undefined
+    invalidateFileRefExistsCache(detail?.path)
+  })
+}
+
+/** 探测一个文件引用是否存在（带 45s TTL 缓存）。 */
+async function probeFileRefExists(
+  rawPath: string,
+  contextPaths: string[]
+): Promise<{ hit: boolean; pending?: boolean }> {
+  bindFileWrittenInvalidation()
+  const key = existsCacheKey(rawPath, contextPaths)
+  const now = Date.now()
+  const cached = existsCache.get(key)
+  if (cached && cached.expiresAt > now) return { hit: cached.hit }
+  // 同一锚点快速划过时不并发重复 IPC；本次不结论，等首次探测落地后再标记。
+  if (existsInFlight.has(key)) return { hit: true, pending: true }
+  existsInFlight.add(key)
+  try {
+    const { candidates, fallbackPath } = await resolveFileCandidates(rawPath, contextPaths)
+    const entry: ExistsCacheEntry = {
+      hit: candidates.length > 0,
+      hitPath: candidates[0] ?? '',
+      fallbackPath,
+      expiresAt: Date.now() + EXISTS_CACHE_TTL_MS
+    }
+    existsCache.set(key, entry)
+    return { hit: entry.hit }
+  } finally {
+    existsInFlight.delete(key)
+  }
+}
+
+function refDisplayTitle(anchor: HTMLElement): string {
+  const raw = anchor.getAttribute('data-path') || anchor.getAttribute('href') || ''
+  const line = anchor.getAttribute('data-line')
+  return line ? `${raw}:${line}` : raw
+}
+
+function markRefMissing(anchor: HTMLElement, missing: boolean): void {
+  const classList = anchor.classList
+  if (missing) {
+    if (!classList.contains(FILE_REF_MISSING_CLASS)) classList.add(FILE_REF_MISSING_CLASS)
+    anchor.setAttribute('aria-disabled', 'true')
+    anchor.setAttribute(
+      'title',
+      i18n.global.t('fileRef.missingTitle', '文件不存在')
+    )
+    return
+  }
+  if (classList.contains(FILE_REF_MISSING_CLASS)) classList.remove(FILE_REF_MISSING_CLASS)
+  anchor.removeAttribute('aria-disabled')
+  anchor.setAttribute('title', refDisplayTitle(anchor))
+}
+
+/**
+ * 悬停到 `.md-file-ref` 时异步预检存在性：
+ * - 命中 → 保持原样（可点）；
+ * - 未命中 → 加 `md-file-ref--missing` + `aria-disabled="true"` + title 改为「文件不存在」。
+ *
+ * 注意：**不**把存在性预检放进 markdown.ts 的 `applyFileRefs`（那个模块是纯函数、无 IO、
+ * 不读 store，是模块级单例缓存不被项目状态污染的前提；且首屏一次挂 50+ 块消息会造成
+ * 数百次 fs:exists IPC 与流式重渲染风暴）。渲染侧保持完全不动。
+ */
+export function handleMarkdownLinkHover(event: MouseEvent): void {
+  const target = event.target as HTMLElement | null
+  const anchor = target?.closest?.('a') as HTMLElement | null
+  if (!anchor) return
+  if (!anchor.classList?.contains('md-file-ref')) return
+  const raw = anchor.getAttribute('data-path') || anchor.getAttribute('href') || ''
+  if (!raw) return
+  const contextPaths = collectContextPaths(anchor)
+  void probeFileRefExists(raw, contextPaths).then(({ hit, pending }) => {
+    if (pending) return
+    markRefMissing(anchor, !hit)
+  })
 }
 
 /**
@@ -71,6 +209,12 @@ export function handleMarkdownLinkClick(event: MouseEvent): void {
     const raw = anchor.getAttribute('data-path') || href
     const lineValue = Number(anchor.getAttribute('data-line') ?? '')
     const contextPaths = collectContextPaths(anchor)
+    // 已被悬停预检置灰（或正在被置灰）的锚点：不打开任何文件，只弹一次「文件不存在」。
+    // 悬停预检未完成就点击时，走下面 openFileForPreview 的同步解析路径，同样会提示。
+    if (anchor.classList.contains(FILE_REF_MISSING_CLASS)) {
+      notifyFileNotFound(raw)
+      return
+    }
     openFileForPreview(
       raw,
       Number.isFinite(lineValue) && lineValue > 0 ? lineValue : undefined,
@@ -104,6 +248,40 @@ export function handleMarkdownLinkClick(event: MouseEvent): void {
     activateView({ kind: 'browser', id: targetPid }, { userInitiated: true })
     return
   }
+
+  // R4：显式 Markdown 链接 `[text](relative/path.md)`。
+  // markdown.ts 的 file_ref 规则用 linkDepth 跳过已在链接内的文本，所以这类链接没有
+  // `md-file-ref` 类，以前 preventDefault() 后直接静默 no-op（用户「点链接没反应」）。
+  // 这里让它走与 `.md-file-ref` 相同的解析 + 提示链路（非 http(s)/mailto/# 的其余协议不动）。
+  const relativeRaw = normalizeLinkHref(href)
+  if (!relativeRaw) return
+  // 协议检查必须在**百分号解码之后**再做一次：`%6aavascript:alert(1)` 解码后才是伪协议，
+  // 只在 decode 前判 scheme 会让它落进文件解析（白跑一次 fs:exists + 一条误导性「文件不存在」）。
+  if (hasUrlScheme(relativeRaw)) return
+  openFileForPreview(relativeRaw, undefined, collectContextPaths(anchor))
+}
+
+/** 是否带 URL scheme（`http:` / `mailto:` / 解码后的 `javascript:` 等）。 */
+function hasUrlScheme(value: string): boolean {
+  return /^[A-Za-z][A-Za-z0-9+.-]*:/.test(value)
+}
+
+/**
+ * 把 `[text](href)` 里的相对路径还原成可解析形式（去锚点 / 百分号解码 / 去前导 `./`）。
+ *
+ * 注意：`./` 的剥离与 `openTargetPaths.ts` 的 `stripLeadingDotSegments` 同口径，
+ * 保证 R4 与 `.md-file-ref` 两种写法走同一档解析（否则 `[x](./README.md)` 与
+ * `` `./README.md` `` 会一个走裸文件名、一个走跨项目降级）。
+ */
+function normalizeLinkHref(href: string): string {
+  let value = href.split('#')[0]?.split('?')[0]?.trim() ?? ''
+  if (!value) return ''
+  try {
+    value = decodeURIComponent(value)
+  } catch {
+    /* 非法百分号编码按原文使用 */
+  }
+  return stripLeadingDotSegments(value)
 }
 
 /**

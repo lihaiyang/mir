@@ -435,7 +435,9 @@
     "open": "打开",
     "preview": "预览",
     "revealInFinder": "在访达中显示",
-    "copyPath": "复制路径"
+    "copyPath": "复制路径",
+    "notFound": "文件不存在：{path}",
+    "missingTitle": "文件不存在"
   },
   "browser": {
     "placeholder": "输入 URL 或搜索...",

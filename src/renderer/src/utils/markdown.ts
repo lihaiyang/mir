@@ -15,6 +15,10 @@ import type StateCore from 'markdown-it/lib/rules_core/state_core.mjs'
  * 渲染成可点击的 `<a class="md-file-ref">`。该规则**纯函数、无 IO、不读 store**：href 里只放原始
  * 路径（绝对路径加 `file://` 前缀），真正的路径解析发生在点击时（utils/openTarget.ts），
  * 这样模块级单例缓存的历史消息首屏渲染不会被项目状态污染。
+ *
+ * 存在性不由本文件负责（这里保持纯函数无 IO，首屏一次挂 50+ 块消息也不做数百次 `fs:exists`）：
+ * 「文件是否存在」由 `markdownLink.ts` 的 hover 预检（置灰 `md-file-ref--missing`）+
+ * `openTarget.ts` 的严格解析（`resolveFileCandidates` 未命中 → 只提示「文件不存在」，不打开任何文件）负责。
  */
 const chatMarkdown = new MarkdownIt({ html: false, linkify: true, breaks: true })
 

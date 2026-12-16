@@ -34,6 +34,7 @@
           v-html="agentHtml"
           @click="handleMarkdownLinkClick"
           @contextmenu="handleMarkdownLinkContextMenu"
+          @mouseover="handleMarkdownLinkHover"
         />
         <div v-if="agentStepDurationText" class="agent-step-meta">
           {{ t('acp.chat.generatingReply', 'Generating reply') }} ·
@@ -121,7 +122,8 @@ import { formatMessageTime } from '../../../utils/messageTime'
 import { renderChatMarkdown } from '../../../utils/markdown'
 import {
   handleMarkdownLinkClick,
-  handleMarkdownLinkContextMenu
+  handleMarkdownLinkContextMenu,
+  handleMarkdownLinkHover
 } from '../../../utils/markdownLink'
 import { ACP_VIEW_ENTERED_AT_KEY, useSmoothReveal } from './useSmoothReveal'
 import { stripExplicitSilentMarkerLines } from '@shared/silentTurn'
@@ -437,6 +439,15 @@ const noticeIcon = computed(() => {
 .markdown :deep(a.md-file-ref:hover) code {
   background: var(--bg-active);
   text-decoration-color: var(--accent-strong);
+}
+/* 悬停预检未命中（文件不存在）：去掉 accent 文字 / 底色 / 下划线，灰字不可点观感。
+   保留 pointer-events，点击仍要能弹「文件不存在」提示。 */
+.markdown :deep(a.md-file-ref--missing) code,
+.markdown :deep(a.md-file-ref--missing:hover) code {
+  color: var(--text-secondary);
+  background: none;
+  text-decoration: none;
+  text-decoration-color: transparent;
 }
 .markdown :deep(blockquote) {
   margin: 0.5em 0;

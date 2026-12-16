@@ -367,6 +367,30 @@ Mirai 页内嵌的 `<AcpChatTab :tab="remoteStore.remoteTab" hide-header-actions
 - 权限卡片：工具标题 + 选项按钮（allow_once / allow_always / reject_once / reject_always），一次选择后置灰；
 - 空态：Agent 提示 + 推荐命令（来自 Registry 的 `example` 或内置文案）。
 
+消息里的文件引用（`a.md-file-ref`，见 `utils/markdown.ts` 的 `file_ref` 规则）：
+
+- **自动链接**：反引号内的路径（`` `src/main/ipc.ts` `` / `` `package.json` ``）与散文里形如路径的裸文本
+  （`src/main/ipc.ts:42`）都会被渲染成可点的 `<a class="md-file-ref" data-path="…">`。
+  渲染侧是**纯函数、无 IO、不读 store**（模块级 `MarkdownIt` 单例缓存不被项目状态污染），不做任何存在性预检。
+- **解析顺序**（`utils/openTarget.ts` 的 `resolveFileCandidates`，规则在 `utils/openTargetPaths.ts` 的纯函数里）：
+  1. 绝对路径 / `~/...`：直接 `fs:exists`，不拼任何项目目录；
+  2. **会话内路径**（归一化剥掉前导 `./` 后不含 `/` 的裸文件名 `README.md` / `./README.md` / `gateway.ts`，
+     以及显式父目录 `../README.md`）：**只在本次会话范围内解析**——同消息上下文的绝对目录 →
+     `remoteStore.currentCwd`，并允许在 `currentCwd` 内做 `searchFiles` 全树后缀搜索。
+     **不拿** `activeProject` / 其余项目当基准目录，也**不跨项目**搜索；
+  3. **含 `/` 的相对路径**（`src/main/foo.ts`）：保留全部降级——上下文目录/所属项目根 → `currentCwd` →
+     `activeProject`(非虚拟) → 其余非虚拟项目，并允许跨项目 `searchFiles` 后缀搜索；
+  4. 每档内部顺序：直连探测 → 上下文目录前缀组合 → `searchFiles`（10s TTL 缓存）按「上下文前缀 > 路径更浅 > 字典序」排序。
+- **不存在的路径不跨项目兜底、置灰并提示**：
+  - 悬停预检（`utils/markdownLink.ts` 的 `handleMarkdownLinkHover`，45s TTL 缓存，`mir-file-written` 时失效）：
+    未命中 → 给锚点加 `md-file-ref--missing` + `aria-disabled="true"` + title「文件不存在」（灰字、`cursor: default`，
+    **保留 `pointer-events`** 以便点击仍能弹提示）；
+  - 点击未命中（或点击已置灰锚点）→ **不打开任何文件**（不用幽灵 `fallbackPath` 开预览幕布/项目标签/系统默认应用），
+    只弹一次 `mir-notification`（`type: 'error'`、**`force: true`**，因为 `settings.showNotificationToasts` 默认 `false`）；
+  - 右键菜单的「在访达中显示」同样不用幽灵路径；「复制路径」未命中时复制消息原文。
+- 显式 Markdown 链接 `[text](relative/path.md)`（`file_ref` 规则用 `linkDepth` 跳过，不带 `md-file-ref` 类）
+  也走同一条解析 + 提示链路（`handleMarkdownLinkClick`），不再 `preventDefault()` 后静默 no-op。
+
 输入区：多行文本框（Enter 发送、Shift+Enter 换行）、发送/停止按钮、附加文件（走 `showOpenDialog`，转成 `resource_link` block）、斜杠命令补全（`availableCommands`）。
 
 ### 8.3 右栏 Agents 面板（`AcpAgentsPanel.vue`，**已不再注册**）
@@ -448,10 +472,22 @@ Mirai 页内嵌的 `<AcpChatTab :tab="remoteStore.remoteTab" hide-header-actions
 1. **协议自测（无需联网）**：`node scripts/acp-selftest.mjs`
    - 用 SDK `ClientSideConnection` 直接驱动 `scripts/acp-mock-agent.mjs`；
    - 覆盖：`initialize` 能力协商、`session/new`、流式消息顺序、思考块、`tool_call`+`tool_call_update`、`plan`、`requestPermission`（选中与取消）、`fs/read_text_file`（含 line/limit）、`fs/write_text_file`、`terminal/create`→`output`→`wait_for_exit`、`session/cancel`、`session/list`、`session/load` 回放。
-2. **主进程端到端**：用临时 harness 把 `src/main/acp/**` 用 esbuild 打包、`electron` 模块打桩，走真实 IPC 通道对 `scripts/acp-mock-agent.mjs` 跑完整流程（建/载/续会话、prompt、权限、取消、崩溃恢复、fs/terminal handler）。仓库内只保留协议自测，避免引入 esbuild 依赖。
-3. **类型与构建**：`npm run typecheck`、`npm run build`。
-4. **手工冒烟**：设置里把 `mock` 设为默认，新建会话 → 发消息 → 看到流式回复/工具卡片/权限卡片 → 取消 → 断开；再用真实 Agent（如 `opencode` / `claude-code`）验证登录与真实工具调用。
-5. **打包验证**：`npm run pack:dmg && bash scripts/verify-package.sh`（确认新增依赖没有破坏 asar / spawn-helper 检查）。
+   - ⚠️ 已知既有失败 1 项（`assistant-main never stores or inherits a title while branch/worker keep titles`，
+     测试夹具把 `history.ts` 拷到临时目录后 `./unread` 相对导入解析不到，与本次改动无关）。
+2. **会话内文件引用解析自测**（均在 `npm run selftest` 链里）：
+   - `npm run markdown-ref:selftest`（`scripts/markdown-file-ref-selftest.mjs`）：`file_ref` 识别规则的
+     正例/反例/XSS/性能护栏（含 `` `README.md` `` 必须仍成链、`.workbuddy/` 与 `.zip` 不成链）；
+   - `npm run open-target:selftest`（`scripts/open-target-selftest.mjs`）：`resolveCandidatePaths` /
+     `collectResolveBaseDirs` / `collectResolveSearchRoots` / `isBareFileName` 的严格降级规则；
+   - `npm run file-ref-resolve:selftest`（`scripts/file-ref-resolve-selftest.mjs`，67 条 A1-A13）：用假
+     `window.electronAPI.exists` / `searchFiles` 打桩跑真实 `openTarget.ts` + `markdownLink.ts` +
+     pinia store，断言「裸文件名与 `./` 写法都不跨项目、未命中不开文件只弹 `force: true` toast、悬停置灰、
+     `mir-file-written` 失效缓存、访达不用幽灵路径、显式相对链接不再静默、百分号编码伪协议短路」。
+   - 其它与聊天/工作区相关的自测：`npm run acp-tab-restore:selftest`、`npm run project-memory:selftest`。
+3. **主进程端到端**：用临时 harness 把 `src/main/acp/**` 用 esbuild 打包、`electron` 模块打桩，走真实 IPC 通道对 `scripts/acp-mock-agent.mjs` 跑完整流程（建/载/续会话、prompt、权限、取消、崩溃恢复、fs/terminal handler）。仓库内只保留协议自测，避免引入 esbuild 依赖。
+4. **类型与构建**：`npm run typecheck`、`npm run build`。
+5. **手工冒烟**：设置里把 `mock` 设为默认，新建会话 → 发消息 → 看到流式回复/工具卡片/权限卡片 → 取消 → 断开；再用真实 Agent（如 `opencode` / `claude-code`）验证登录与真实工具调用。
+6. **打包验证**：`npm run pack:dmg && bash scripts/verify-package.sh`（确认新增依赖没有破坏 asar / spawn-helper 检查）。
 
 ---
 
@@ -1008,3 +1044,106 @@ P3 预算读写遗忘 / P4 注入段 / P5 IPC + 工具 scope 分发 / P6 UI 结�
 - 渲染进程的去抖/流式标脏/15s 安全阀参数未动（`SAVE_DEBOUNCE_MS=2000` 等）：
   主进程侧落盘从 ≈280–440ms 降到 ≈20ms 后，下调去抖属于**行为参数调整**，需单独跑
   `perf-quickwin-renderer:selftest` 与 `acp-tab-restore:selftest`，不在本次改动内。
+
+### 15.13 文件引用严格解析：不跨项目兜底 + 置灰 + 不存在只提示（2026-11-16，feat/file-ref-strict-resolve）
+
+**根因（用户原话：「点最后一行的 README.md 会跳到 mir 的 README.md，你这个降级兜底做的有点过头了，不存在的文件就提示不存在好了。或者改为灰色不能点也可以。」）**
+
+1. 渲染侧 `utils/markdown.ts` 的 `applyFileRefs` 把形似文件名的 inline code / 散文裸路径都渲染成
+   `<a class="md-file-ref">`，**不做存在性预检**（纯函数、无 IO、不读 store，这是模块级单例缓存不被项目状态污染的前提）。
+2. 点击侧 `utils/markdownLink.ts` 的 `handleMarkdownLinkClick` → `.md-file-ref` 分支 → `openFileForPreview`。
+3. 解析侧 `utils/openTarget.ts` 的 `resolveFileCandidates` 四级降级，其中级别 1 的基准目录顺序是
+   「上下文绝对目录 → `remoteStore.currentCwd` → `activeProject` → 其余非虚拟项目」，级别 3 还会跨所有项目根做
+   `searchFiles` 全树 basename 后缀匹配。**事故命中点**：Mirai 会话 cwd 是 `~/.mir/assistant-workspace`，
+   那里没有 `README.md`，下一个候选 `activeProject.path` 正是 MIR 仓库根 → 直接命中 `mir/README.md`。
+4. 全部未命中时仍用 `fallbackPath`（幽灵路径）去开预览幕布 / 项目标签 / 系统默认应用，
+   于是 `applications.yaml`、`reports/02_x.pdf` 这类不存在的文件会打开「文件不存在」错误页。
+5. 附带缺陷：显式 Markdown 链接 `[text](relative)` 不带 `md-file-ref` 类（`file_ref` 规则用 `linkDepth` 跳过），
+   点击后 `preventDefault()` 但**无分支 → 静默 no-op**。
+
+**改动文件**
+
+- `src/renderer/src/utils/openTargetPaths.ts`：
+  - 新增 `stripLeadingDotSegments`（剥前导 `./`，可连续多个）、`normalizeResolveTarget`
+    （`splitLineSuffix` + `normalizeTargetPath` + 剥 `./`，**「是否裸文件名」判定与「相对路径拼接」共用同一口径**）；
+  - 新增纯函数 `isBareFileName`（归一化后不含 `/`）与 `isSessionScopedPath`（裸文件名 **或** `../` 前缀）；
+  - 新增 `ResolveScopeOptions` / `collectResolveBaseDirs` / `collectResolveSearchRoots`：
+    **裸文件名**只拿「同消息上下文绝对目录 + `remoteCwd`」（`contextProjectRoots` 也不参与），
+    **含 `/` 的相对路径**才拿上下文项目根 + `remoteCwd` + `activeProject`(非虚拟) + 其余非虚拟项目；
+  - `resolveCandidatePaths` 改走 `collectResolveBaseDirs`，与生产实现共享同一份规则（不再有第二份口径）。
+- `src/renderer/src/utils/openTarget.ts`：
+  - `buildResolveScope(contextPaths)` 从 store 读纯数据（`contextDirs` 与 `contextProjectRoots` 分开）；
+  - `resolveFileCandidates` 用 `collectResolveBaseDirs` / `collectResolveSearchRoots` 替换原内联实现，
+    JSDoc 改写为新边界；`fallbackPath` 语义保留（仅错误态展示），但裸文件名的兜底基准改为会话 cwd；
+  - 新增 `notifyFileNotFound(rawPath)`（`mir-notification` + `type: 'error'` + **`force: true`**，800ms 同路径去重）
+    与 `resetNotFoundToastDedupe()`；
+  - `openFileForPreview` / `openFileInProjectTab`：`candidates` 为空 → **不打开任何东西**，只 `notifyFileNotFound`；
+    `openFileInProjectTab` 不再把不存在路径交给 `electronAPI.openPath`；
+  - `revealInFinder` 未命中不再用幽灵 `fallbackPath`；`copyTargetPath` 未命中复制消息原文。
+- `src/renderer/src/utils/markdownLink.ts`：
+  - 新增 `handleMarkdownLinkHover` + `FILE_REF_MISSING_CLASS` + `invalidateFileRefExistsCache`：
+    悬停异步预检（45s TTL 缓存 + in-flight 去重 + `mir-file-written` 失效），未命中 → 加
+    `md-file-ref--missing` / `aria-disabled="true"` / title「文件不存在」；命中保持原样；
+  - 点击已置灰锚点 → 只弹提示，不跑解析；
+  - 新增显式 Markdown 相对链接分支（`normalizeLinkHref` 去 `#`/`?`、百分号解码、去 `./`），
+    `http(s)` / `mailto:` / `tel:` / `javascript:` / `data:` / `#` 行为不变。
+- `src/renderer/src/components/center/acp/ChatMessage.vue` / `ToolCallCard.vue`：模板挂 `@mouseover="handleMarkdownLinkHover"`，
+  `:deep(a.md-file-ref--missing) code` 灰字去下划线（**不用 `pointer-events: none`**，点击仍要能弹提示）。
+- `src/renderer/src/assets/main.css`：新增 `.md-file-ref--missing`（`--text-secondary` + `cursor: default` + 去下划线）。
+- `src/renderer/src/i18n/locales/{zh-CN,en}.json`：`fileRef.notFound`（「文件不存在：{path}」/「File not found: {path}」）、
+  `fileRef.missingTitle`（「文件不存在」/「File not found」）。
+- `src/renderer/src/utils/markdown.ts`：**仅注释**同步新语义（实现零改动，保持纯函数无 IO）。
+- `scripts/open-target-selftest.mjs`：断言 1 从「跨项目兜底到 mir/README.md」改写为「只含 `<cwd>/README.md`」，
+  并新增裸文件名不拿 activeProject / 不拿 contextProjectRoots / 无 cwd 返回空 / 含 `/` 保留跨项目 /
+  `isBareFileName` / `collectResolveBaseDirs` / `collectResolveSearchRoots` 断言（共 14 组）。
+- `scripts/markdown-file-ref-selftest.mjs`：新增护栏 `` `README.md` `` / `` `README.md:3` `` / `` `docs/README.md` ``
+  必须成链，`.workbuddy/` / `.workbuddy` / `.zip` 等不成链（69 条断言）。
+- `scripts/file-ref-resolve-selftest.mjs`（**新增**）+ `package.json` 的 scripts 段（新增 `file-ref-resolve:selftest`
+  并挂进 `selftest` 链；`version` 未动）：38 条断言，A1-A10 覆盖解析/点击/提示/置灰/缓存失效/访达/显式链接。
+- `docs/acp-client.md`：§8.2 补 `.md-file-ref` 说明与新解析顺序；§12 补三条自测命令；本节。
+
+**门禁（本版）**：`npm run typecheck`（exit 0）→ `npm run i18n:check`（exit 0，2 语言 / 2304 key）→
+`npm run build`（exit 0）→ `npm run selftest`（exit 0，含 `markdown-ref:selftest` 69 条 / `open-target:selftest` 14 组 /
+`file-ref-resolve:selftest` 38 条）→ 变异自证（12 个变异逐个被自测抓红）。
+
+**返工（第 2 轮，独立只读验收后的修复）**
+
+1. **阻塞缺陷 1：`./README.md` / `.\README.md` 仍会跳到 `mir/README.md`**
+   - 根因：`isBareFileName` 只看 `normalizeTargetPath` 的结果是否含 `/`，而 `normalizeTargetPath`
+     **不解 `./` 前缀** → `./README.md` 被判成「含目录的相对路径」，走完整跨项目降级（`activeProject`
+     + 其余项目 + 跨项目 `searchFiles`），用户投诉从 `./` 这个写法原样复现。渲染侧 `` `./README.md` ``
+     与散文 `./README.md` 都会成链；R4 的 `[x](./README.md)` 反而因 `normalizeLinkHref` 去掉了 `./` 是对的。
+   - 修法：新增 `stripLeadingDotSegments` + `normalizeResolveTarget`（**判定与拼接共用**），
+     `isBareFileName` / `collectResolveBaseDirs` / `collectResolveSearchRoots` / `resolveCandidatePaths`
+     与 `openTarget.ts` 的 `resolveFileCandidates` / `openFileForPreview` / `openFileInProjectTab` /
+     `revealInFinder` / `copyTargetPath` 全部改用 `normalizeResolveTarget`（顺带消掉 `<cwd>/./README.md`
+     这种脏候选）。`markdownLink.ts` 的 `normalizeLinkHref` 也改用同一个 `stripLeadingDotSegments`。
+   - 同类边界一并收口：`README.md:12` / `./README.md:12` / `.\README.md` / `././README.md` 均判为会话内路径；
+     `../README.md` **不算**裸文件名（显式指明了父目录），但新增 `isSessionScopedPath` 把 `../` 前缀也收口到
+     会话范围（`contextDirs` + `remoteCwd`）——否则 `<activeProject>/../README.md` 会跑到别的项目上层目录，
+     等于换个写法复现同一投诉；普通项目会话 cwd = 项目根时 `../shared/acp.ts` 仍可解析（cwd 在会话范围内）。
+     `src/main/foo.ts` / `docs/README.md` / `reports/02_x.pdf` 仍 `isBareFileName=false`（保留跨项目降级）。
+   - 自测：`open-target-selftest.mjs` 新增 2c-2/2c-3/2c-4 与 `./README.md` 基准目录断言（14 → 17 组）；
+     `file-ref-resolve-selftest.mjs` 新增 A11（`./README.md` 端到端：悬停置灰 + 点击不打开任何文件 +
+     恰好 1 次 force toast + 已置灰再点短路）。
+2. **百分号编码伪协议**：`%6aavascript:alert(1)` 的 scheme 检查原来只在 `decodeURIComponent` 之前，
+   解码后仍会落进文件解析（白跑 `fs:exists(<cwd>/javascript:alert(1))` + 一条误导性「文件不存在」）。
+   修法：`normalizeLinkHref` 解码后再用 `hasUrlScheme` 判一次，命中直接短路；`file-ref-resolve-selftest.mjs`
+   新增 A12 断言（解码后伪协议 0 次 `fs:exists` / 0 打开 / 0 提示 + 普通相对路径仍照常解析的对照）。
+3. **`MarkdownPreview.vue` 补 hover**：该组件的 markdown-it 实例（`html: true`）**没有**挂 `markdown.ts`
+   的 `file_ref` 规则，普通文本不会产生 `md-file-ref`；但文档源码里直接写的 `<a class="md-file-ref">`
+   会被 `html: true` 原样透传，故补挂 `@mouseover="handleMarkdownLinkHover"`（对非 `.md-file-ref` 锚点直接
+   return，零副作用），与聊天侧行为一致。
+4. **文档编号**：本节从 §15.12 改为 §15.13（`feat/chats-jsonl-store` 已占用 §15.12），自测脚本注释同步。
+
+**门禁（第 2 轮）**：`npm run typecheck` 0 → `npm run i18n:check` 0（2 语言 / 2304 key）→ `npm run build` 0 →
+`npm run selftest` 0（`markdown file-ref` 69 条 / `open-target` 17 组 / `file-ref-resolve` 67 条，含合流 v0.3.137 补的 A13 源码守卫）→
+变异自证（新增「`isBareFileName` 不剥 `./`」「协议检查移回 decode 之前」两个变异均被自测抓红）。
+
+**合流 v0.3.137 补强（验收非阻塞建议 1）**：三处 Markdown 渲染容器（`MarkdownPreview.vue` /
+`ChatMessage.vue` / `ToolCallCard.vue`）的 `@mouseover="handleMarkdownLinkHover"` 模板接线原先没有任何
+自测覆盖（实测删掉仍全绿）。新增 A13 源码守卫（读三个 `.vue` 的 `<template>` 段去 HTML 注释后断言接线，
+并断言脚本侧引入），三处逐个变异删除均被抓红；`file-ref-resolve:selftest` 现为 **67 条**断言。
+
+**已知既有失败**：`npm run acp:selftest` 有 1 项失败（`assistant-main never stores or inherits a title…`，
+夹具拷贝 `history.ts` 到临时目录后 `./unread` 相对导入解析不到）。已在 `main` 基线副本上复现同一失败，非本次引入。
