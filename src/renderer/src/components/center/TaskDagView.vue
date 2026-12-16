@@ -70,7 +70,7 @@
               :style="taskStatusColorVars(node.status)"
               role="button"
               tabindex="0"
-              :aria-label="`${node.goal}（${node.sublineKey}）`"
+              :aria-label="ariaLabelOf(node)"
               @click="$emit('select-task', node.taskId)"
               @keydown.enter.prevent="$emit('select-task', node.taskId)"
               @keydown.space.prevent="$emit('select-task', node.taskId)"
@@ -170,6 +170,16 @@ const renderedEdges = computed<RenderedEdge[]>(() => {
 function sublineOf(node: TaskGraphNode): string {
   if (node.sublineText) return node.sublineText
   return t(node.sublineKey, node.sublineParams ?? {})
+}
+
+/**
+ * 无障碍标签：必须用**已翻译**文案。
+ *
+ * 曾经直接拼 `node.sublineKey`，屏幕阅读器会把 `remote.taskWaitingOn.none`
+ * 这类 i18n key 原样念出来，对读屏用户毫无意义。
+ */
+function ariaLabelOf(node: TaskGraphNode): string {
+  return `${node.goal}（${sublineOf(node)}）`
 }
 
 /** 顶栏统计：节点 N · 层 L · 并行度 P · 运行中 W · 可派发 R · 卡点 B */

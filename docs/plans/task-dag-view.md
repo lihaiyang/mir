@@ -137,7 +137,7 @@ open 其它                 → remote.taskWaitingOn.{waitingOn}
 
 | 路径 | 改动 |
 | --- | --- |
-| `src/renderer/src/components/center/RemotePanel.vue` | dag subtab / 主区 `TaskDagView` 分支 / `AssistantSidebarSectionTab` 具名类型 / `isGraphSectionTab()` 收口 4 处特判 / `dagTasks` computed / `closeTaskDetail()` |
+| `src/renderer/src/components/center/RemotePanel.vue` | dag subtab / 主区 `TaskDagView` 分支（`:tasks="dagTasks"`，与侧栏计数同源）/ `AssistantSidebarSectionTab` 具名类型 / `isGraphSectionTab()` 收口 5 处特判 / `dagTasks` computed / `closeTaskDag()` |
 | `src/renderer/src/stores/remote.ts` | `taskDagOpen` ref + `setTaskDagOpen()` + return 对象导出 |
 | `src/renderer/src/i18n/locales/zh-CN.json` | 新增 19 个 `remote.taskDag*` key |
 | `src/renderer/src/i18n/locales/en.json` | 同上（逐 key 齐平） |
@@ -172,7 +172,7 @@ open 其它                 → remote.taskWaitingOn.{waitingOn}
 ```bash
 npm run typecheck
 npm run i18n:check
-npm run task-dag:selftest     # 160 条断言 + 3 组变异自证
+npm run task-dag:selftest     # 178 条断言 + 4 组变异自证
 npm run build
 npm run selftest              # 聚合全链
 ```
@@ -182,4 +182,19 @@ npm run selftest              # 聚合全链
 **反事实对照**（dependsOn 清空 vs 保留 → 边数 0 变 3、并行度 3 变 1）、规模护栏、
 Vite SSR 渲染（`<rect>` 数量、卡点文案、统计行、`data-task-id` 锚点、空态、环/悬空提示）、
 源码守卫（subtab / 挂载 / store 导出 / 零图库依赖 / 无胶囊无阴影 / i18n 齐平 / 主进程未污染）、
-变异自证（maxWidth 写死 1、删环防御、清空 dependsOn 边 → 3/3 killed）。
+变异自证（maxWidth 写死 1、删环防御、清空 dependsOn 边、stats 用未去重 input → 4/4 killed）。
+
+### 5.1 验收返工收口（独立只读验收 3 条非阻塞项）
+
+1. **`stats` 与 `nodes` 去重口径统一**：`nodes` 由 `byId` 对 `taskId` 去重产出，但
+   `working/ready/blocked/attention` 原先直接对原始入参 `input` 计数，入参含重复 `taskId`
+   时会出现 `total=2 但 working=2`。现统一遍历 `byId.values()`（`taskGraph.ts` 的
+   `const uniqueTasks = [...byId.values()]`），并加断言 7b + 变异 M4 锁死该口径。
+2. **侧栏计数与图节点同源**：`<TaskDagView>` 的 `:tasks` 由 `remoteStore.allMergedTasks`
+   改为 `dagTasks`（`isTaskInActiveView` 过滤后），与 subtab 计数 `dagTasks.length` 完全一致，
+   杜绝「Tab 显示 3、图里画 10」；源码守卫 10b2 断言绑定关系，防止回退。
+3. **`aria-label` 不再拼裸 i18n key**：改用新增的 `ariaLabelOf(node)`，复用
+   `sublineOf(node)` 的已翻译文案（SSR 断言 aria-label 不含 `remote.` 前缀，
+   实测输出 `调研登录链路（无）` / `实现登录修复（Worker 执行中）`）。同时清理
+   `refreshTasks()` 里 `sectionTab === 'dag'` 的不可达归档分支（`dag` subtab 仅在
+   `historyTab === 'active'` 时可见，且 `setHistoryTab('archived')` 会把 `dag` 切回 `branches`）。

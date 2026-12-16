@@ -871,7 +871,7 @@
         />
         <TaskDagView
           v-else-if="remoteStore.taskDagOpen"
-          :tasks="remoteStore.allMergedTasks"
+          :tasks="dagTasks"
           @select-task="openTaskDetail"
           @close="closeTaskDag"
         />
@@ -1369,9 +1369,12 @@ function taskDisplayAttentionKind(task: AssistantTaskView): 'question' | 'approv
 }
 
 /**
- * 依赖图视图的数据源：与 `allMergedTasks` 同源（热存 + 已加载归档），但只保留
- * 未终态或仍在宽限期内的任务，避免历史归档把图撑爆；`TaskDagView` 内部还有
- * MAX_GRAPH_NODES=200 的第二道护栏。
+ * 依赖图视图的**唯一**数据源：既用于侧栏 subtab 计数，也直接传给
+ * `<TaskDagView :tasks="dagTasks">`（两处必须同一口径，否则会出现「Tab 显示 3、
+ * 图里画 10」）。
+ *
+ * 与 `allMergedTasks`（热存 + 已加载归档）同源，但只保留未终态或仍在宽限期内的
+ * 任务，避免历史归档把图撑爆；`TaskDagView` 内部还有 MAX_GRAPH_NODES=200 的第二道护栏。
  */
 const dagTasks = computed<AssistantTaskView[]>(() => {
   const now = nowTick.value
@@ -1803,8 +1806,9 @@ async function openMemoryFile(): Promise<void> {
 
 async function refreshTasks(): Promise<void> {
   await remoteStore.refreshTasks()
-  // 归档任务也要拉：`tasks` 分区用于归档列表，`dag` 分区需要归档端点才能补全依赖边。
-  if (historyTab.value === 'archived' && (sectionTab.value === 'tasks' || sectionTab.value === 'dag')) {
+  // 只有 `tasks` 分区会展示归档列表（`dag` subtab 仅在 historyTab === 'active' 时可见，
+  // 且 setHistoryTab('archived') 会把 dag 切回 branches），因此这里只判 tasks。
+  if (historyTab.value === 'archived' && sectionTab.value === 'tasks') {
     await remoteStore.loadColdTasks({ query: searchQuery.value.trim() || undefined })
   }
 }

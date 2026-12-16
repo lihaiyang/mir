@@ -229,6 +229,36 @@ async function testGraphLayer(g) {
     assert(graph.maxWidth === 7, `7 全部无依赖应同处第 0 层（maxWidth=7），实际 ${graph.maxWidth}`)
   }
 
+  // 7b) 重复 taskId：stats 必须与 nodes 同口径（都按 taskId 去重），不能「total=2 但 working=2」
+  {
+    const dup = [
+      task('dup', { status: 'working' }),
+      task('dup', { status: 'working' }),
+      task('other', { status: 'blocked', attention: { kind: 'question', question: '?' } })
+    ]
+    const graph = buildTaskGraph(dup)
+    assert(graph.nodes.length === 2, `7b 重复 taskId 应只产出 2 个节点，实际 ${graph.nodes.length}`)
+    assert(graph.stats.total === 2, `7b stats.total 应为 2，实际 ${graph.stats.total}`)
+    assert(
+      graph.stats.working === 1,
+      `7b stats 必须按去重后的节点统计：working 应为 1，实际 ${graph.stats.working}（若为 2 说明统计用了未去重的入参）`
+    )
+    assert(graph.stats.blocked === 1, `7b blocked 应为 1，实际 ${graph.stats.blocked}`)
+    assert(graph.stats.attention === 1, `7b attention 应为 1，实际 ${graph.stats.attention}`)
+    assert(
+      graph.stats.working + graph.stats.ready + graph.stats.blocked <= graph.stats.total,
+      '7b working/ready/blocked 之和不得超过去重后的 total（口径自洽）'
+    )
+    // 重复 taskId 的依赖边也应去重（端点唯一）
+    const dupWithDep = buildTaskGraph([
+      task('a'),
+      task('b', { dependsOn: ['a'] }),
+      task('b', { dependsOn: ['a'] })
+    ])
+    assert(dupWithDep.nodes.length === 2, `7b 重复 taskId 带依赖时应产出 2 个节点，实际 ${dupWithDep.nodes.length}`)
+    assert(dupWithDep.edges.length === 1, `7b 重复 taskId 的依赖边应去重为 1 条，实际 ${dupWithDep.edges.length}`)
+  }
+
   // 8) 反事实对照：同一数据 dependsOn 清空 vs 保留 → edges 数从 0 变 N
   {
     const withDeps = [
@@ -332,6 +362,25 @@ async function testRenderLayer() {
     assert((html.match(/data-task-id=/g) || []).length === 3, '9 应有 3 个 data-task-id 锚点')
     assert(html.includes('data-task-id="task_c"'), '9 应含 task_c 节点锚点')
     assert(html.includes('是否允许改动鉴权模块'), '9 应渲染卡点问题文案')
+    // aria-label 必须是已翻译文案：不得出现裸 i18n key（读屏会原样念出 remote.xxx）
+    assert(
+      !/aria-label="[^"]*remote\./.test(html),
+      '9 aria-label 不得包含裸 i18n key（应走 sublineOf 的已翻译文案）'
+    )
+    // 具体已翻译文案：open 无依赖 → taskWaitingOn.none「无」；working → 「Worker 执行中」；
+    // blocked+attention → 卡点问题原文
+    assert(
+      html.includes('aria-label="调研登录链路（无）"'),
+      '9 首个节点 aria-label 应为「标题（已翻译副行文案=无）」，而非裸 key'
+    )
+    assert(
+      html.includes('aria-label="实现登录修复（Worker 执行中）"'),
+      '9 working 节点 aria-label 应带翻译后的 waitingOn 文案'
+    )
+    assert(
+      html.includes('aria-label="验收登录修复（是否允许改动鉴权模块）"'),
+      '9 blocked 节点 aria-label 应带卡点问题文案'
+    )
     assert(html.includes('--text-warning'), '9 blocked 节点应写入 warning 语义色变量')
     assert(html.includes('--status-bar'), '9 节点应写入状态竖条变量')
     // 统计行：节点 3 · 层 3 · 并行度 1 · 运行中 1 · 可派发 0 · 卡点 1
@@ -389,6 +438,32 @@ function testSourceGuards() {
     '10b TaskDagView 的 @select-task 必须绑到 openTaskDetail（点击节点跳详情）'
   )
   assert(/taskDagOpen/.test(panelSrc), '10b RemotePanel 应以 remoteStore.taskDagOpen 作为分支条件')
+  // 10b2) 侧栏计数与图节点必须同源（都用 dagTasks），否则「Tab 显示 3、图里画 10」
+  assert(
+    /<TaskDagView[\s\S]{0,220}:tasks="dagTasks"/.test(panelSrc),
+    '10b2 TaskDagView 的 :tasks 必须绑定 dagTasks（与侧栏 subtab 计数同源）'
+  )
+  assert(
+    !/<TaskDagView[\s\S]{0,220}:tasks="remoteStore\.allMergedTasks"/.test(panelSrc),
+    '10b2 TaskDagView 不得直接绑 allMergedTasks（会与 dagTasks 计数口径不一致）'
+  )
+  assert(
+    /subtab-count">\{\{ dagTasks\.length \}\}/.test(panelSrc),
+    '10b2 dag subtab 计数应使用 dagTasks.length'
+  )
+  // 10b3) 组件 aria-label 不得拼接裸 i18n key（读屏会念出 remote.xxx）
+  assert(
+    !/aria-label="`\$\{node\.(sublineKey|queueState)/.test(dagSrc),
+    '10b3 aria-label 不得拼裸 i18n key'
+  )
+  assert(
+    /:aria-label="ariaLabelOf\(node\)"/.test(dagSrc),
+    '10b3 节点 aria-label 应走 ariaLabelOf(node)（已翻译文案）'
+  )
+  assert(
+    /function ariaLabelOf\(node: TaskGraphNode\): string \{\s*return `\$\{node\.goal\}（\$\{sublineOf\(node\)\}）`/.test(dagSrc),
+    '10b3 ariaLabelOf 应复用 sublineOf(node) 的已翻译文案'
+  )
   // 10c) sectionTab 类型与白名单同步扩展
   assert(
     /type AssistantSidebarSectionTab = 'branches' \| 'tasks' \| 'dag' \| 'schedules'/.test(panelSrc),
@@ -504,6 +579,13 @@ const MUTATIONS = [
     file: 'src/shared/taskGraph.ts',
     patch: (src) => src.replace("      addEdge(dep, id, 'dep')", "      void dep"),
     expect: '1 线性链应有 3 层'
+  },
+  {
+    name: 'M4 统计口径回退：stats 重新用未去重的 input 计数',
+    file: 'src/shared/taskGraph.ts',
+    patch: (src) =>
+      src.replace('  const uniqueTasks = [...byId.values()]', '  const uniqueTasks = input'),
+    expect: '7b stats 必须按去重后的节点统计'
   }
 ]
 
@@ -592,13 +674,13 @@ async function main() {
     testSourceGuards()
     console.log(`  ✓ 源码守卫断言通过（累计 ${checks} 条）`)
 
-    console.log('\n[4/4] 变异自证 — 3 组已知回归必须让闸变红')
+    console.log('\n[4/4] 变异自证 — 4 组已知回归必须让闸变红')
     const bad = runMutationSuite()
     if (bad > 0) {
       console.error(`\n变异自证失败：${bad} 组未杀掉`)
       process.exit(1)
     }
-    console.log('  ✓ 变异自证通过（3/3 killed）')
+    console.log(`  ✓ 变异自证通过（${MUTATIONS.length}/${MUTATIONS.length} killed）`)
   }
 
   console.log(`\n✓ task-dag-selftest passed ${checks} assertions!`)

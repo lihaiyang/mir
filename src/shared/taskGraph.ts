@@ -446,13 +446,19 @@ export function buildTaskGraph(
     })
   }
 
-  /* --- 统计（并行度三值：静态 maxWidth / 运行中 working / 可立即派发 ready） --- */
+  /* --- 统计（并行度三值：静态 maxWidth / 运行中 working / 可立即派发 ready） ---
+   *
+   * 口径必须与 `nodes` 一致：`nodes` 由 `byId` 对 `taskId` 去重后产出，因此这里
+   * 统一遍历 `byId.values()`，不能用原始 `input`（入参含重复 taskId 时会出现
+   * 「total=2 但 working=2」这类自相矛盾的统计）。
+   */
+  const uniqueTasks = [...byId.values()]
   const stats: TaskGraphStats = {
     total: nodes.length,
-    working: input.filter((t) => t.status === 'working').length,
-    ready: input.filter((t) => isReadyTask(t)).length,
-    blocked: input.filter((t) => t.status === 'blocked').length,
-    attention: input.filter((t) => t.status === 'blocked' && Boolean(t.attention)).length
+    working: uniqueTasks.filter((t) => t.status === 'working').length,
+    ready: uniqueTasks.filter((t) => isReadyTask(t)).length,
+    blocked: uniqueTasks.filter((t) => t.status === 'blocked').length,
+    attention: uniqueTasks.filter((t) => t.status === 'blocked' && Boolean(t.attention)).length
   }
 
   return {
