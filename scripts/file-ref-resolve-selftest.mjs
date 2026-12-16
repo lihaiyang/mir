@@ -2,7 +2,7 @@
 /**
  * file-ref-resolve:selftest — 「会话里的文件引用点击 / 悬停解析」行为自测。
  *
- * 背景（用户反馈，见 docs/acp-client.md 15.12）：
+ * 背景（用户反馈，见 docs/acp-client.md 15.13）：
  *   在 Mirai 会话里点消息末尾的 `README.md`，会跳到 MIR 自己的 README —— 降级兜底做得过头了。
  *   「不存在的文件就提示不存在好了。或者改为灰色不能点也可以。」
  *
@@ -24,6 +24,9 @@
  *   A9 右键菜单：`revealInFinder` / `copyTargetPath` 不用幽灵 fallbackPath（访达不调用，
  *      剪贴板复制的是消息原文）。
  *   A10 R4：显式 Markdown 链接 `[x](relative/path.md)` 不再静默 no-op，走同一条解析 + 提示链路。
+ *   A11 阻塞缺陷 1：`./README.md` / `.\README.md` / `././README.md` / `./README.md:12` 与 `README.md`
+ *      同档（只解析会话 cwd）——悬停置灰 + 点击不打开任何文件且弹恰好 1 次 force toast。
+ *   A12 百分号编码伪协议 `%6aavascript:alert(1)` 在 decode 之后短路：不探测、不打开、不提示。
  *
  * 运行：node scripts/file-ref-resolve-selftest.mjs（或 npm run file-ref-resolve:selftest）
  */
@@ -483,6 +486,101 @@ console.log('\n[A10] R4：显式 Markdown 链接 [x](relative/path.md) 不再静
   await flushAll()
   check('显式相对链接未命中：弹提示而非静默无操作', calls.notifications.length === 1 && calls.notifications[0]?.force === true, JSON.stringify(calls.notifications))
   check('显式相对链接未命中：不打开任何文件', opened.length === 1, JSON.stringify(opened))
+}
+
+/* ================================ A11 ================================ */
+console.log('\n[A11] 阻塞缺陷 1：`./README.md` 端到端 —— 悬停置灰 + 点击只提示不打开')
+{
+  // 场景与验收方复现一致：Mirai 会话 cwd 无 README.md，但 activeProject(mir) 与 demo 项目都有。
+  const calls = installFakeWindow({
+    existsSet: new Set([`${MIR_REPO}/README.md`, `${DEMO_REPO}/README.md`]),
+    trees: { [MIR_REPO]: ['README.md'], [DEMO_REPO]: ['README.md'] }
+  })
+  const { previewStore, tabStore } = bootstrapStores({ mirView: true })
+  const opened = spyOpenFile(previewStore)
+  mod.invalidateFileRefExistsCache()
+  mod.resetNotFoundToastDedupe()
+
+  // 解析层：`./README.md` 与 `README.md` 同档，候选只可能是会话 cwd（这里不存在 → 空）
+  for (const raw of ['./README.md', '.\\README.md', '././README.md', './README.md:12']) {
+    const resolved = await mod.resolveFileCandidates(raw)
+    check(
+      `resolveFileCandidates(${JSON.stringify(raw)}) 不产生候选（不跨项目兜底）`,
+      resolved.candidates.length === 0,
+      JSON.stringify(resolved)
+    )
+    check(
+      `resolveFileCandidates(${JSON.stringify(raw)}) 的 fallbackPath 指向会话 cwd`,
+      resolved.fallbackPath === `${WS_CWD}/README.md`,
+      resolved.fallbackPath
+    )
+  }
+
+  // 悬停：`./README.md` 必须被置灰
+  const hoverAnchor = makeAnchor({ 'data-path': './README.md', href: './README.md', title: './README.md' })
+  mod.handleMarkdownLinkHover({ target: { closest: () => hoverAnchor } })
+  await flushAll()
+  check('悬停 ./README.md 后加了 md-file-ref--missing', hoverAnchor.classList.contains(mod.FILE_REF_MISSING_CLASS))
+  check('悬停 ./README.md 后 aria-disabled === "true"', hoverAnchor.getAttribute('aria-disabled') === 'true')
+
+  // 点击（未置灰的同一路径，模拟「悬停未完成就点」）：不打开任何文件 + 恰好 1 次 force toast
+  const clickAnchor = makeAnchor({ 'data-path': './README.md', href: './README.md' })
+  mod.handleMarkdownLinkClick({
+    target: { closest: () => clickAnchor },
+    preventDefault: () => {}
+  })
+  await flushAll()
+  check('点击 ./README.md 不打开预览幕布', opened.length === 0, JSON.stringify(opened))
+  check('点击 ./README.md 未调用 shell.openPath', calls.openPath.length === 0, JSON.stringify(calls.openPath))
+  check('点击 ./README.md 未新增 file 标签', tabStore.getAllTabs('mir-repo').length === 0, JSON.stringify(tabStore.getAllTabs('mir-repo')))
+  check(
+    '点击 ./README.md 弹恰好 1 次「文件不存在」提示且 force === true',
+    calls.notifications.length === 1 &&
+      calls.notifications[0]?.force === true &&
+      String(calls.notifications[0]?.text ?? '').includes('文件不存在'),
+    JSON.stringify(calls.notifications)
+  )
+
+  // 已置灰的锚点再点：同样只提示（不跑解析，fs:exists 增量为 0）
+  const existsBefore = calls.exists.length
+  mod.resetNotFoundToastDedupe()
+  mod.handleMarkdownLinkClick({
+    target: { closest: () => hoverAnchor },
+    preventDefault: () => {}
+  })
+  await flushAll()
+  check('已置灰的 ./README.md 再点击：不再跑一轮解析', calls.exists.length === existsBefore, `${existsBefore} -> ${calls.exists.length}`)
+  check('已置灰的 ./README.md 再点击：仍弹 1 次提示', calls.notifications.length === 2, JSON.stringify(calls.notifications))
+}
+
+/* ================================ A12 ================================ */
+console.log('\n[A12] 非阻塞 2：百分号编码伪协议 `%6aavascript:alert(1)` 解码后短路，不进文件解析')
+{
+  const calls = installFakeWindow({ existsSet: new Set(), trees: {} })
+  const { previewStore } = bootstrapStores({ mirView: true })
+  const opened = spyOpenFile(previewStore)
+  mod.invalidateFileRefExistsCache()
+  mod.resetNotFoundToastDedupe()
+
+  const existsBefore = calls.exists.length
+  const pseudoAnchor = makeAnchor({ href: '%6aavascript:alert(1)' }, [])
+  mod.handleMarkdownLinkClick({
+    target: { closest: () => pseudoAnchor },
+    preventDefault: () => {}
+  })
+  await flushAll()
+  check('解码后的伪协议不触发任何 fs:exists 探测', calls.exists.length === existsBefore, `${existsBefore} -> ${calls.exists.length}`)
+  check('解码后的伪协议不打开任何文件', opened.length === 0, JSON.stringify(opened))
+  check('解码后的伪协议不弹「文件不存在」提示', calls.notifications.length === 0, JSON.stringify(calls.notifications))
+
+  // 对照：真正的相对路径仍然照常解析（不是把所有链接都短路了）
+  const realAnchor = makeAnchor({ href: 'docs/nope.md' }, [])
+  mod.handleMarkdownLinkClick({
+    target: { closest: () => realAnchor },
+    preventDefault: () => {}
+  })
+  await flushAll()
+  check('对照：普通相对路径仍会解析并弹提示', calls.notifications.length === 1, JSON.stringify(calls.notifications))
 }
 
 /* ------------------------------ 收尾 ------------------------------ */

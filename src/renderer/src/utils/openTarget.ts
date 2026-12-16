@@ -12,11 +12,12 @@ import {
   extractContextAbsoluteDirs,
   findOwnedProjectInList,
   isAbsolutePath,
-  isBareFileName,
   isMirInternalPath,
   isMirWorkspaceProject,
+  isSessionScopedPath,
   isRelativeTargetPath,
   matchAndRankSearchedFiles,
+  normalizeResolveTarget,
   normalizeTargetPath,
   resolveCandidatePaths,
   resolveTargetPath,
@@ -29,6 +30,7 @@ export {
   isMirInternalPath,
   isMirWorkspaceProject,
   isRelativeTargetPath,
+  normalizeResolveTarget,
   normalizeTargetPath,
   resolveCandidatePaths,
   resolveTargetPath,
@@ -215,8 +217,9 @@ export async function resolveFileCandidates(
   const remoteStore = useRemoteStore()
   const projectStore = useProjectStore()
   const activeProject = projectStore.activeProject
-  const suffix = splitLineSuffix(rawPath)
-  const normalized = normalizeTargetPath(suffix.path)
+  // 归一化口径与 isBareFileName / isSessionScopedPath 一致：剥前导 `./`（`./README.md` -> `README.md`），
+  // 否则拼接结果会出现 `<cwd>/./README.md` 这种脏路径。
+  const { path: normalized } = normalizeResolveTarget(rawPath)
   if (!normalized) {
     return { candidates: [], fallbackPath: '' }
   }
@@ -285,8 +288,9 @@ export async function resolveFileCandidates(
   }
 
   // Step 4: 均未命中。仅给出兜底路径供错误态展示（**不得**用它去打开任何文件）。
-  // 裸文件名的兜底也限定在会话 cwd，不再指向 activeProject（否则提示里的路径会是别的项目）。
-  const fallbackBase = isBareFileName(normalized)
+  // 会话内路径（裸文件名 / `./` / `../`）的兜底也限定在会话 cwd，不再指向 activeProject
+  // （否则提示里的路径会是别的项目）。
+  const fallbackBase = isSessionScopedPath(normalized)
     ? remoteStore.currentCwd || baseDirs[0]
     : (activeProject && !isMirWorkspaceProject(activeProject) ? activeProject.path : '') ||
       remoteStore.currentCwd ||
@@ -335,9 +339,8 @@ export function notifyFileNotFound(rawPath: string): void {
  */
 export function openFileForPreview(rawPath: string, line?: number, contextPaths?: string[]): void {
   const remoteStore = useRemoteStore()
-  const suffix = splitLineSuffix(rawPath)
-  const targetLine = line ?? suffix.line
-  const normalized = normalizeTargetPath(suffix.path)
+  const { path: normalized, line: suffixLine } = normalizeResolveTarget(rawPath)
+  const targetLine = line ?? suffixLine
   if (!normalized) return
 
   if (remoteStore.active) {
@@ -370,9 +373,9 @@ export async function openFileInProjectTab(
   const tabStore = useTabStore()
   const projectStore = useProjectStore()
   // `src/main/ipc.ts:42` 这种写法（工具输出里很常见）在这里拆出行号。
-  const suffix = splitLineSuffix(rawPath)
-  const targetLine = line ?? suffix.line
-  const normalized = normalizeTargetPath(suffix.path)
+  // 归一化与 isBareFileName / resolveFileCandidates 同口径（含剥前导 `./`）。
+  const { path: normalized, line: suffixLine } = normalizeResolveTarget(rawPath)
+  const targetLine = line ?? suffixLine
   if (!normalized) return
 
   let filePath = ''
@@ -385,7 +388,7 @@ export async function openFileInProjectTab(
     }
     filePath = candidates[0]
   } else {
-    filePath = resolveTargetPath(suffix.path, projectStore.activeProject?.path)
+    filePath = resolveTargetPath(normalized, projectStore.activeProject?.path)
   }
   if (!filePath) return
 
@@ -449,8 +452,7 @@ export function revealInFinder(rawPath: string, contextPaths?: string[]): void {
       })
   }
 
-  const suffix = splitLineSuffix(rawPath)
-  const normalized = normalizeTargetPath(suffix.path)
+  const { path: normalized } = normalizeResolveTarget(rawPath)
   if (!normalized) return
   if (isRelativeTargetPath(normalized)) {
     void resolveFileCandidates(rawPath, contextPaths).then(({ candidates }) => {
@@ -463,7 +465,7 @@ export function revealInFinder(rawPath: string, contextPaths?: string[]): void {
     })
     return
   }
-  doReveal(resolveTargetPath(suffix.path, projectStore.activeProject?.path))
+  doReveal(resolveTargetPath(normalized, projectStore.activeProject?.path))
 }
 
 /**
@@ -472,8 +474,7 @@ export function revealInFinder(rawPath: string, contextPaths?: string[]): void {
  */
 export function copyTargetPath(rawPath: string, contextPaths?: string[]): void {
   const projectStore = useProjectStore()
-  const suffix = splitLineSuffix(rawPath)
-  const normalized = normalizeTargetPath(suffix.path)
+  const { path: normalized } = normalizeResolveTarget(rawPath)
   if (!normalized) return
   if (isRelativeTargetPath(normalized)) {
     void resolveFileCandidates(rawPath, contextPaths).then(({ candidates }) => {
@@ -484,7 +485,7 @@ export function copyTargetPath(rawPath: string, contextPaths?: string[]): void {
     })
     return
   }
-  const filePath = resolveTargetPath(suffix.path, projectStore.activeProject?.path)
+  const filePath = resolveTargetPath(normalized, projectStore.activeProject?.path)
   if (!filePath) return
   void navigator.clipboard.writeText(filePath).catch(() => {})
 }

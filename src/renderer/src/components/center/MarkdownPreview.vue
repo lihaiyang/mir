@@ -1,13 +1,22 @@
 <template>
   <div class="md-preview-wrapper">
-    <div class="md-preview" v-html="html" @click="handleMarkdownLinkClick" />
+    <div
+      class="md-preview"
+      v-html="html"
+      @click="handleMarkdownLinkClick"
+      @mouseover="handleMarkdownLinkHover"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref, watch, onMounted } from 'vue'
 import MarkdownIt from 'markdown-it'
-import { handleMarkdownLinkClick } from '../../utils/markdownLink'
+// 本组件的 markdown-it 实例（html: true）**没有**挂 markdown.ts 的 file_ref 规则，
+// 因此普通文本里的路径不会变成 `a.md-file-ref`；但文档源码里若直接写了
+// `<a class="md-file-ref" data-path="…">`（html: true 会原样透传），也应当与聊天侧一致地
+// 悬停预检置灰。handleMarkdownLinkHover 对非 `.md-file-ref` 锚点直接 return，零副作用。
+import { handleMarkdownLinkClick, handleMarkdownLinkHover } from '../../utils/markdownLink'
 
 const props = defineProps<{ content: string }>()
 

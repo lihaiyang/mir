@@ -351,8 +351,9 @@ Mirai 页内嵌的 `<AcpChatTab :tab="remoteStore.remoteTab" hide-header-actions
   渲染侧是**纯函数、无 IO、不读 store**（模块级 `MarkdownIt` 单例缓存不被项目状态污染），不做任何存在性预检。
 - **解析顺序**（`utils/openTarget.ts` 的 `resolveFileCandidates`，规则在 `utils/openTargetPaths.ts` 的纯函数里）：
   1. 绝对路径 / `~/...`：直接 `fs:exists`，不拼任何项目目录；
-  2. **裸文件名**（不含 `/`，如 `README.md` / `gateway.ts`）：**只在本次会话范围内解析**——
-     同消息上下文的绝对目录 → `remoteStore.currentCwd`，并允许在 `currentCwd` 内做 `searchFiles` 全树后缀搜索。
+  2. **会话内路径**（归一化剥掉前导 `./` 后不含 `/` 的裸文件名 `README.md` / `./README.md` / `gateway.ts`，
+     以及显式父目录 `../README.md`）：**只在本次会话范围内解析**——同消息上下文的绝对目录 →
+     `remoteStore.currentCwd`，并允许在 `currentCwd` 内做 `searchFiles` 全树后缀搜索。
      **不拿** `activeProject` / 其余项目当基准目录，也**不跨项目**搜索；
   3. **含 `/` 的相对路径**（`src/main/foo.ts`）：保留全部降级——上下文目录/所属项目根 → `currentCwd` →
      `activeProject`(非虚拟) → 其余非虚拟项目，并允许跨项目 `searchFiles` 后缀搜索；
@@ -455,10 +456,10 @@ Mirai 页内嵌的 `<AcpChatTab :tab="remoteStore.remoteTab" hide-header-actions
      正例/反例/XSS/性能护栏（含 `` `README.md` `` 必须仍成链、`.workbuddy/` 与 `.zip` 不成链）；
    - `npm run open-target:selftest`（`scripts/open-target-selftest.mjs`）：`resolveCandidatePaths` /
      `collectResolveBaseDirs` / `collectResolveSearchRoots` / `isBareFileName` 的严格降级规则；
-   - `npm run file-ref-resolve:selftest`（`scripts/file-ref-resolve-selftest.mjs`）：用假
+   - `npm run file-ref-resolve:selftest`（`scripts/file-ref-resolve-selftest.mjs`，58 条 A1-A12）：用假
      `window.electronAPI.exists` / `searchFiles` 打桩跑真实 `openTarget.ts` + `markdownLink.ts` +
-     pinia store，断言「裸文件名不跨项目、未命中不开文件只弹 `force: true` toast、悬停置灰、
-     `mir-file-written` 失效缓存、访达不用幽灵路径、显式相对链接不再静默」。
+     pinia store，断言「裸文件名与 `./` 写法都不跨项目、未命中不开文件只弹 `force: true` toast、悬停置灰、
+     `mir-file-written` 失效缓存、访达不用幽灵路径、显式相对链接不再静默、百分号编码伪协议短路」。
    - 其它与聊天/工作区相关的自测：`npm run acp-tab-restore:selftest`、`npm run project-memory:selftest`。
 3. **主进程端到端**：用临时 harness 把 `src/main/acp/**` 用 esbuild 打包、`electron` 模块打桩，走真实 IPC 通道对 `scripts/acp-mock-agent.mjs` 跑完整流程（建/载/续会话、prompt、权限、取消、崩溃恢复、fs/terminal handler）。仓库内只保留协议自测，避免引入 esbuild 依赖。
 4. **类型与构建**：`npm run typecheck`、`npm run build`。
@@ -839,7 +840,7 @@ P3 预算读写遗忘 / P4 注入段 / P5 IPC + 工具 scope 分发 / P6 UI 结�
 
 **门禁清单（本版）**：`npm run typecheck` → `npm run i18n:check` → `npm run build` → `npm run selftest`（含 `project-memory:selftest` / `acp-tab-restore:selftest`）→ 残留 grep（两项菜单 key、命令弹窗文件/组件、命令 store action、终端启动事件全仓 0 残留，自测反向断言与文档删除说明除外）→ 变异自证（逐项改坏关键点确认自测 FAIL）。
 
-### 15.12 文件引用严格解析：不跨项目兜底 + 置灰 + 不存在只提示（2026-11-16，feat/file-ref-strict-resolve）
+### 15.13 文件引用严格解析：不跨项目兜底 + 置灰 + 不存在只提示（2026-11-16，feat/file-ref-strict-resolve）
 
 **根因（用户原话：「点最后一行的 README.md 会跳到 mir 的 README.md，你这个降级兜底做的有点过头了，不存在的文件就提示不存在好了。或者改为灰色不能点也可以。」）**
 
@@ -858,7 +859,9 @@ P3 预算读写遗忘 / P4 注入段 / P5 IPC + 工具 scope 分发 / P6 UI 结�
 **改动文件**
 
 - `src/renderer/src/utils/openTargetPaths.ts`：
-  - 新增纯函数 `isBareFileName`（相对路径里不含 `/`）；
+  - 新增 `stripLeadingDotSegments`（剥前导 `./`，可连续多个）、`normalizeResolveTarget`
+    （`splitLineSuffix` + `normalizeTargetPath` + 剥 `./`，**「是否裸文件名」判定与「相对路径拼接」共用同一口径**）；
+  - 新增纯函数 `isBareFileName`（归一化后不含 `/`）与 `isSessionScopedPath`（裸文件名 **或** `../` 前缀）；
   - 新增 `ResolveScopeOptions` / `collectResolveBaseDirs` / `collectResolveSearchRoots`：
     **裸文件名**只拿「同消息上下文绝对目录 + `remoteCwd`」（`contextProjectRoots` 也不参与），
     **含 `/` 的相对路径**才拿上下文项目根 + `remoteCwd` + `activeProject`(非虚拟) + 其余非虚拟项目；
@@ -897,6 +900,40 @@ P3 预算读写遗忘 / P4 注入段 / P5 IPC + 工具 scope 分发 / P6 UI 结�
 **门禁（本版）**：`npm run typecheck`（exit 0）→ `npm run i18n:check`（exit 0，2 语言 / 2304 key）→
 `npm run build`（exit 0）→ `npm run selftest`（exit 0，含 `markdown-ref:selftest` 69 条 / `open-target:selftest` 14 组 /
 `file-ref-resolve:selftest` 38 条）→ 变异自证（12 个变异逐个被自测抓红）。
+
+**返工（第 2 轮，独立只读验收后的修复）**
+
+1. **阻塞缺陷 1：`./README.md` / `.\README.md` 仍会跳到 `mir/README.md`**
+   - 根因：`isBareFileName` 只看 `normalizeTargetPath` 的结果是否含 `/`，而 `normalizeTargetPath`
+     **不解 `./` 前缀** → `./README.md` 被判成「含目录的相对路径」，走完整跨项目降级（`activeProject`
+     + 其余项目 + 跨项目 `searchFiles`），用户投诉从 `./` 这个写法原样复现。渲染侧 `` `./README.md` ``
+     与散文 `./README.md` 都会成链；R4 的 `[x](./README.md)` 反而因 `normalizeLinkHref` 去掉了 `./` 是对的。
+   - 修法：新增 `stripLeadingDotSegments` + `normalizeResolveTarget`（**判定与拼接共用**），
+     `isBareFileName` / `collectResolveBaseDirs` / `collectResolveSearchRoots` / `resolveCandidatePaths`
+     与 `openTarget.ts` 的 `resolveFileCandidates` / `openFileForPreview` / `openFileInProjectTab` /
+     `revealInFinder` / `copyTargetPath` 全部改用 `normalizeResolveTarget`（顺带消掉 `<cwd>/./README.md`
+     这种脏候选）。`markdownLink.ts` 的 `normalizeLinkHref` 也改用同一个 `stripLeadingDotSegments`。
+   - 同类边界一并收口：`README.md:12` / `./README.md:12` / `.\README.md` / `././README.md` 均判为会话内路径；
+     `../README.md` **不算**裸文件名（显式指明了父目录），但新增 `isSessionScopedPath` 把 `../` 前缀也收口到
+     会话范围（`contextDirs` + `remoteCwd`）——否则 `<activeProject>/../README.md` 会跑到别的项目上层目录，
+     等于换个写法复现同一投诉；普通项目会话 cwd = 项目根时 `../shared/acp.ts` 仍可解析（cwd 在会话范围内）。
+     `src/main/foo.ts` / `docs/README.md` / `reports/02_x.pdf` 仍 `isBareFileName=false`（保留跨项目降级）。
+   - 自测：`open-target-selftest.mjs` 新增 2c-2/2c-3/2c-4 与 `./README.md` 基准目录断言（14 → 17 组）；
+     `file-ref-resolve-selftest.mjs` 新增 A11（`./README.md` 端到端：悬停置灰 + 点击不打开任何文件 +
+     恰好 1 次 force toast + 已置灰再点短路）。
+2. **百分号编码伪协议**：`%6aavascript:alert(1)` 的 scheme 检查原来只在 `decodeURIComponent` 之前，
+   解码后仍会落进文件解析（白跑 `fs:exists(<cwd>/javascript:alert(1))` + 一条误导性「文件不存在」）。
+   修法：`normalizeLinkHref` 解码后再用 `hasUrlScheme` 判一次，命中直接短路；`file-ref-resolve-selftest.mjs`
+   新增 A12 断言（解码后伪协议 0 次 `fs:exists` / 0 打开 / 0 提示 + 普通相对路径仍照常解析的对照）。
+3. **`MarkdownPreview.vue` 补 hover**：该组件的 markdown-it 实例（`html: true`）**没有**挂 `markdown.ts`
+   的 `file_ref` 规则，普通文本不会产生 `md-file-ref`；但文档源码里直接写的 `<a class="md-file-ref">`
+   会被 `html: true` 原样透传，故补挂 `@mouseover="handleMarkdownLinkHover"`（对非 `.md-file-ref` 锚点直接
+   return，零副作用），与聊天侧行为一致。
+4. **文档编号**：本节从 §15.12 改为 §15.13（`feat/chats-jsonl-store` 已占用 §15.12），自测脚本注释同步。
+
+**门禁（第 2 轮）**：`npm run typecheck` 0 → `npm run i18n:check` 0（2 语言 / 2304 key）→ `npm run build` 0 →
+`npm run selftest` 0（`markdown file-ref` 69 条 / `open-target` 17 组 / `file-ref-resolve` 58 条）→
+变异自证（新增「`isBareFileName` 不剥 `./`」「协议检查移回 decode 之前」两个变异均被自测抓红）。
 
 **已知既有失败**：`npm run acp:selftest` 有 1 项失败（`assistant-main never stores or inherits a title…`，
 夹具拷贝 `history.ts` 到临时目录后 `./unread` 相对导入解析不到）。已在 `main` 基线副本上复现同一失败，非本次引入。

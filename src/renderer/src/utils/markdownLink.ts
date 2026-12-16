@@ -14,6 +14,7 @@ import {
   resolveFileCandidates,
   revealInFinder
 } from './openTarget'
+import { stripLeadingDotSegments } from './openTargetPaths'
 import { activateView } from './viewNavigation'
 
 function collectContextPaths(anchor: HTMLElement): string[] {
@@ -252,14 +253,26 @@ export function handleMarkdownLinkClick(event: MouseEvent): void {
   // markdown.ts 的 file_ref 规则用 linkDepth 跳过已在链接内的文本，所以这类链接没有
   // `md-file-ref` 类，以前 preventDefault() 后直接静默 no-op（用户「点链接没反应」）。
   // 这里让它走与 `.md-file-ref` 相同的解析 + 提示链路（非 http(s)/mailto/# 的其余协议不动）。
-  if (/^(?:mailto:|tel:|javascript:|data:)/i.test(href)) return
-  if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(href)) return
   const relativeRaw = normalizeLinkHref(href)
   if (!relativeRaw) return
+  // 协议检查必须在**百分号解码之后**再做一次：`%6aavascript:alert(1)` 解码后才是伪协议，
+  // 只在 decode 前判 scheme 会让它落进文件解析（白跑一次 fs:exists + 一条误导性「文件不存在」）。
+  if (hasUrlScheme(relativeRaw)) return
   openFileForPreview(relativeRaw, undefined, collectContextPaths(anchor))
 }
 
-/** 把 `[text](href)` 里的相对路径还原成可解析形式（去锚点 / 百分号解码 / 去 `./` 前缀）。 */
+/** 是否带 URL scheme（`http:` / `mailto:` / 解码后的 `javascript:` 等）。 */
+function hasUrlScheme(value: string): boolean {
+  return /^[A-Za-z][A-Za-z0-9+.-]*:/.test(value)
+}
+
+/**
+ * 把 `[text](href)` 里的相对路径还原成可解析形式（去锚点 / 百分号解码 / 去前导 `./`）。
+ *
+ * 注意：`./` 的剥离与 `openTargetPaths.ts` 的 `stripLeadingDotSegments` 同口径，
+ * 保证 R4 与 `.md-file-ref` 两种写法走同一档解析（否则 `[x](./README.md)` 与
+ * `` `./README.md` `` 会一个走裸文件名、一个走跨项目降级）。
+ */
 function normalizeLinkHref(href: string): string {
   let value = href.split('#')[0]?.split('?')[0]?.trim() ?? ''
   if (!value) return ''
@@ -268,7 +281,7 @@ function normalizeLinkHref(href: string): string {
   } catch {
     /* 非法百分号编码按原文使用 */
   }
-  return value.replace(/^\.\//, '')
+  return stripLeadingDotSegments(value)
 }
 
 /**
