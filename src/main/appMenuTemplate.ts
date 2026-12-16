@@ -62,6 +62,28 @@ export function formatUpdaterMenuState(
   }
 }
 
+/**
+ * macOS「编辑」菜单：⌘Z / ⇧⌘Z / ⌘X / ⌘C / ⌘V / ⌘A 全部由原生 role 提供的
+ * key equivalent 走 responder chain 分发（webview / 弹窗 / 插件窗口都生效）。
+ * 不要给这些项写自定义 accelerator —— role 自带平台默认键位。
+ */
+function buildMacEditMenuTemplate(language: AppMenuLanguage): MenuItemConstructorOptions {
+  const isEn = language === 'en'
+  return {
+    id: 'edit',
+    label: isEn ? 'Edit' : '编辑',
+    submenu: [
+      { role: 'undo', label: isEn ? 'Undo' : '撤销' },
+      { role: 'redo', label: isEn ? 'Redo' : '重做' },
+      { type: 'separator' },
+      { role: 'cut', label: isEn ? 'Cut' : '剪切' },
+      { role: 'copy', label: isEn ? 'Copy' : '复制' },
+      { role: 'paste', label: isEn ? 'Paste' : '粘贴' },
+      { role: 'selectAll', label: isEn ? 'Select All' : '全选' }
+    ]
+  }
+}
+
 export function buildMacAppMenuTemplate(options: MacAppMenuTemplateOptions): MenuItemConstructorOptions[] {
   const isEn = options.language === 'en'
   return [
@@ -94,6 +116,7 @@ export function buildMacAppMenuTemplate(options: MacAppMenuTemplateOptions): Men
           label: isEn ? `Quit ${options.appName}` : `退出 ${options.appName}`
         }
       ]
-    }
+    },
+    buildMacEditMenuTemplate(options.language)
   ]
 }

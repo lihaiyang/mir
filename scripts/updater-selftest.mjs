@@ -10,7 +10,7 @@
  *   5. 通道隔离（stable 不跨通道升到 dev，dev 不跨通道升到 stable）。
  */
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -31,6 +31,34 @@ function check(name, cond, detail = '') {
     failed++
     console.error(`  FAIL  ${name}${detail ? ` -> ${detail}` : ''}`)
   }
+}
+
+/** 递归罗列目录下的全部源码文件（跳过 node_modules / out 等构建产物）。 */
+function walkSourceFiles(dir, acc = []) {
+  for (const entry of readdirSync(dir)) {
+    if (entry === 'node_modules' || entry === 'out' || entry.startsWith('.')) continue
+    const full = join(dir, entry)
+    if (statSync(full).isDirectory()) walkSourceFiles(full, acc)
+    else if (/\.(ts|tsx|vue|js|mjs|cjs|css|html|json)$/.test(entry)) acc.push(full)
+  }
+  return acc
+}
+
+/** 按函数名截取函数体（含花括号），用于静态断言重建路径。 */
+function extractFunctionBody(src, name) {
+  const start = src.indexOf(`function ${name}(`)
+  if (start < 0) return ''
+  const braceStart = src.indexOf('{', start)
+  if (braceStart < 0) return ''
+  let depth = 0
+  for (let i = braceStart; i < src.length; i++) {
+    if (src[i] === '{') depth++
+    else if (src[i] === '}') {
+      depth--
+      if (depth === 0) return src.slice(braceStart, i + 1)
+    }
+  }
+  return ''
 }
 
 try {
@@ -291,7 +319,7 @@ try {
     )
   }
 
-  // --- 7. RELEASES_URL 指向 Releases 列表页，且 macOS 应用菜单精简与中英文化 ---
+  // --- 7. RELEASES_URL 指向 Releases 列表页，且 macOS 应用菜单含「编辑」子菜单（原生 ⌘C/⌘V）与中英文化 ---
   {
     const updaterSrc = readFileSync(join(root, 'src/main/updater.ts'), 'utf8')
     check(
@@ -351,11 +379,17 @@ try {
     const enSub = enTemplate[0].submenu
     const forbiddenRoles = new Set(['services', 'hide', 'hideOthers', 'unhide'])
     check(
-      '7c macOS 顶栏仅保留 MIR 菜单，且无 editMenu / 视图 / 窗口 与 services/hide 项',
-      zhTemplate.length === 1 &&
-        enTemplate.length === 1 &&
+      '7c macOS 顶栏为「MIR 应用菜单 + 编辑菜单」两个顶层菜单，且无 services/hide 项',
+      zhTemplate.length === 2 &&
+        enTemplate.length === 2 &&
+        zhTemplate.map((t) => t.label).join('|') === 'MIR|编辑' &&
+        enTemplate.map((t) => t.label).join('|') === 'MIR|Edit' &&
         zhSub.every((item) => !forbiddenRoles.has(item.role)) &&
-        enSub.every((item) => !forbiddenRoles.has(item.role))
+        enSub.every((item) => !forbiddenRoles.has(item.role)),
+      JSON.stringify({
+        zhTop: zhTemplate.map((t) => t.label),
+        enTop: enTemplate.map((t) => t.label)
+      })
     )
 
     check(
@@ -370,57 +404,87 @@ try {
       })
     )
 
-    const macEditOutFile = join(work, 'macEditShortcut.cjs')
-    execFileSync(
-      join(root, 'node_modules/.bin/esbuild'),
-      [
-        join(root, 'src/shared/macEditShortcut.ts'),
-        '--bundle',
-        '--platform=node',
-        '--format=cjs',
-        `--outfile=${macEditOutFile}`
-      ],
-      { cwd: root, stdio: 'pipe' }
+    const zhEdit = zhTemplate[1]
+    const enEdit = enTemplate[1]
+    const zhEditSub = zhEdit.submenu ?? []
+    const enEditSub = enEdit.submenu ?? []
+    const editRoleSeq = 'undo|redo|separator|cut|copy|paste|selectAll'
+    check(
+      '7e 编辑菜单含 undo/redo/cut/copy/paste/selectAll 六个原生 role（⌘C/⌘V 由 role key equivalent 提供），label 随语言切换且不写死 accelerator',
+      zhEdit.id === 'edit' &&
+        enEdit.id === 'edit' &&
+        zhEditSub.map((i) => i.type || i.role).join('|') === editRoleSeq &&
+        enEditSub.map((i) => i.type || i.role).join('|') === editRoleSeq &&
+        zhEditSub.map((i) => i.type || i.label).join('|') ===
+          '撤销|重做|separator|剪切|复制|粘贴|全选' &&
+        enEditSub.map((i) => i.type || i.label).join('|') ===
+          'Undo|Redo|separator|Cut|Copy|Paste|Select All' &&
+        [...zhEditSub, ...enEditSub].every((i) => i.accelerator === undefined) &&
+        !JSON.stringify([zhEditSub, enEditSub]).includes('accelerator'),
+      JSON.stringify({
+        zh: zhEditSub.map((i) => i.role || i.type),
+        en: enEditSub.map((i) => i.role || i.type)
+      })
     )
-    const { resolveMacEditFallbackAction } = require(macEditOutFile)
 
     const mainIndexSrc = readFileSync(join(root, 'src/main/index.ts'), 'utf8')
     check(
-      '7e src/main/index.ts 已移除 before-input-event 中的 handleMacEditShortcut 强制拦截',
+      '7f src/main/index.ts 已移除 before-input-event 中的 handleMacEditShortcut 强制拦截',
       !mainIndexSrc.includes('handleMacEditShortcut')
     )
 
-    const inputEl = { tagName: 'INPUT', readOnly: false, disabled: false }
-    const roInputEl = { tagName: 'INPUT', readOnly: true, disabled: false }
-    const ceEl = { tagName: 'DIV', isContentEditable: true }
-    const divEl = { tagName: 'DIV', isContentEditable: false }
-    const makeKey = (overrides = {}) => ({
-      key: 'c',
-      metaKey: true,
-      ctrlKey: false,
-      altKey: false,
-      shiftKey: false,
-      defaultPrevented: false,
-      target: inputEl,
-      ...overrides
-    })
-
+    const appMenuSrc = readFileSync(join(root, 'src/main/appMenu.ts'), 'utf8')
     check(
-      '7f defaultPrevented=true 时绝不兜底触发（保护 Monaco/xterm/网页自定义快捷键）',
-      resolveMacEditFallbackAction(makeKey({ key: 'z', defaultPrevented: true }), '') === null &&
-        resolveMacEditFallbackAction(makeKey({ key: 'c', defaultPrevented: true }), 'selected') === null
+      '7g 非 darwin 默认菜单仍含 role: editMenu（Windows/Linux 复制粘贴不回归）',
+      appMenuSrc.includes("{ role: 'editMenu' }")
+    )
+
+    const buildAppMenuBody = extractFunctionBody(appMenuSrc, 'buildAppMenu')
+    check(
+      '7h 初始构建与重建（setupMenu / refreshAppMenu / updateMenuForState → buildAppMenu）统一走 buildMacAppMenuTemplate，语言或更新状态变化后编辑菜单不丢失',
+      buildAppMenuBody.includes('buildMacAppMenuTemplate({') &&
+        extractFunctionBody(appMenuSrc, 'setupMenu').includes('buildAppMenu()') &&
+        extractFunctionBody(appMenuSrc, 'refreshAppMenu').includes('buildAppMenu()') &&
+        extractFunctionBody(appMenuSrc, 'updateMenuForState').includes('buildAppMenu()'),
+      JSON.stringify({
+        templateCall: buildAppMenuBody.includes('buildMacAppMenuTemplate({'),
+        setup: extractFunctionBody(appMenuSrc, 'setupMenu').includes('buildAppMenu()'),
+        refresh: extractFunctionBody(appMenuSrc, 'refreshAppMenu').includes('buildAppMenu()'),
+        update: extractFunctionBody(appMenuSrc, 'updateMenuForState').includes('buildAppMenu()')
+      })
+    )
+
+    const webviewPreloadSrc = readFileSync(join(root, 'src/preload/webview.ts'), 'utf8')
+    const leftoverNeedles = [
+      'mac-edit-action',
+      'resolveMacEditFallbackAction',
+      'MacEditAction',
+      'macEditShortcut',
+      'editAction'
+    ]
+    const leftovers = []
+    for (const file of walkSourceFiles(join(root, 'src'))) {
+      const text = readFileSync(file, 'utf8')
+      for (const needle of leftoverNeedles) {
+        if (text.includes(needle)) leftovers.push(`${file.slice(root.length + 1)}:${needle}`)
+      }
+    }
+    check(
+      '7i 失效的 macOS JS 编辑兜底整链已彻底移除（macEditShortcut 模块 / IPC / preload 桥 / keydown 监听）',
+      !existsSync(join(root, 'src/shared/macEditShortcut.ts')) &&
+        !webviewPreloadSrc.includes("'keydown'") &&
+        leftovers.length === 0,
+      leftovers.join(', ') || 'found macEditShortcut.ts or keydown listener'
     )
 
     check(
-      '7g 未消费时对 INPUT/TEXTAREA/contentEditable 与选区复制正确返回兜底动作',
-      resolveMacEditFallbackAction(makeKey({ key: 'v', target: inputEl }), '') === 'paste' &&
-        resolveMacEditFallbackAction(makeKey({ key: 'z', target: ceEl }), '') === 'undo' &&
-        resolveMacEditFallbackAction(makeKey({ key: 'z', shiftKey: true, target: inputEl }), '') === 'redo' &&
-        resolveMacEditFallbackAction(makeKey({ key: 'a', target: inputEl }), '') === 'selectAll' &&
-        resolveMacEditFallbackAction(makeKey({ key: 'x', target: inputEl }), '') === 'cut' &&
-        resolveMacEditFallbackAction(makeKey({ key: 'c', target: divEl }), 'hello') === 'copy' &&
-        resolveMacEditFallbackAction(makeKey({ key: 'c', target: divEl }), '') === null &&
-        resolveMacEditFallbackAction(makeKey({ key: 'v', target: roInputEl }), '') === null
+      '7j webview 右键菜单仍保留可编辑区的 cut/copy/paste/selectAll 原生 role 项（原生 role 路径不回归）',
+      [
+        "{ role: 'cut', label: '剪切', enabled: params.editFlags.canCut }",
+        "{ role: 'copy', label: '复制', enabled: params.editFlags.canCopy }",
+        "{ role: 'paste', label: '粘贴', enabled: params.editFlags.canPaste }",
+        "{ role: 'selectAll', label: '全选', enabled: params.editFlags.canSelectAll }"
+      ].every((s) => mainIndexSrc.includes(s))
     )
   }
 
