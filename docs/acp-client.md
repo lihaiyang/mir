@@ -1343,6 +1343,10 @@ input/output 非零；更关键的是 `AcpSessionMetrics` 的落盘由**渲染�
   `totals` / `byDay` / 四个维度排行**全部**按过滤后的记录集折叠（排行也会跟着变）。
   需要「完整排行 + 聚焦明细」并存时发两次查询：不带 `focus` 的一次给排行 / 侧栏，
   带 `focus` 的一次只喂详情面板（渲染侧 `stores/usage.ts` 的 `summary` 与 `focusSummary` 即此分工）。
+  渲染侧 `refresh()` 用 **pending 意图合并**：已有请求在飞时再触发刷新只置 `pending` 标记，
+  在飞那轮收尾后 `do/while` 补跑一轮，因此「聚焦在飞时改点另一行 / 在飞时切时间窗 /
+  在飞时取消聚焦」的最终状态必然等于用户最后一次意图（`focus` / `days` / `summary` /
+  `focusSummary` 全部对齐），过期结果不写脏（自测 U11-1/2/3）。
 
 #### 成本缺失说明（本期明确不做价目表）
 

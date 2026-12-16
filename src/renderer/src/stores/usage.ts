@@ -90,33 +90,69 @@ export const useUsageStore = defineStore('usage', () => {
   const loaded = ref(false)
 
   let inflight: Promise<void> | null = null
+  /**
+   * 「还有新的意图没查」标记（pending 合并）。
+   *
+   * 早先的实现是 `if (inflight) return inflight` —— 直接把第二次调用吞掉，于是
+   * 「聚焦查询在飞时改点另一行 / 在飞时切时间窗」的**最后一次意图永远不会被查**：
+   * focus 已经改成 s2，但 focusSummary 还是 null（UI 显示「该范围内暂无记录」），
+   * 直到用户再点一次。改成：已有 inflight 时只置 `pending = true`，在飞的那一轮
+   * 收尾后由 do/while 再补跑一轮，最终状态必然等于用户最后一次意图。
+   */
+  let pending = false
 
   function buildQuery(): UsageDashboardQuery {
     return { days: days.value, topN: 100 }
   }
 
+  /** 当前「意图」指纹：base 只含 days；focus 再叠上 focus 的维度与 key */
+  function currentBaseKey(): string {
+    return String(days.value)
+  }
+  function currentFocusKey(): string {
+    const f = focus.value
+    return f ? `${days.value}|${f.dimension}:${f.key}` : ''
+  }
+
   async function refresh(): Promise<void> {
-    if (inflight) return inflight
+    if (inflight) {
+      // 已有在飞请求：不重复发，只登记「还有新意图」——在飞那轮收尾后补跑
+      pending = true
+      return inflight
+    }
     loading.value = true
     inflight = (async () => {
       try {
-        const base = await window.electronAPI.acpUsageDashboard(buildQuery())
-        summary.value = base ?? emptySummary(days.value)
-        const focusNow = focus.value
-        if (focusNow) {
-          const focused = await window.electronAPI.acpUsageDashboard({
-            ...buildQuery(),
-            focus: focusNow
-          })
-          // 聚焦期间用户可能已经换了 focus / 取消了聚焦 → 丢弃过期结果
-          focusSummary.value =
-            focus.value && focus.value.dimension === focusNow.dimension && focus.value.key === focusNow.key
-              ? (focused ?? null)
-              : null
-        } else {
-          focusSummary.value = null
-        }
-        loaded.value = true
+        do {
+          pending = false
+          const baseKey = currentBaseKey()
+          const base = await window.electronAPI.acpUsageDashboard(buildQuery())
+          // 在飞期间 days 变了 → 这份结果已过期：不写脏，交给下一轮补查
+          if (currentBaseKey() === baseKey) {
+            summary.value = base ?? emptySummary(days.value)
+          } else {
+            pending = true
+          }
+
+          const focusNow = focus.value
+          if (focusNow) {
+            const focusKey = currentFocusKey()
+            const focused = await window.electronAPI.acpUsageDashboard({
+              ...buildQuery(),
+              focus: focusNow
+            })
+            // 在飞期间用户换了 focus / 取消了聚焦 / 切了时间窗 → 丢弃过期结果并补查
+            if (currentFocusKey() === focusKey) {
+              focusSummary.value = focused ?? null
+            } else {
+              focusSummary.value = null
+              pending = true
+            }
+          } else {
+            focusSummary.value = null
+          }
+          loaded.value = true
+        } while (pending)
       } catch (e) {
         console.warn('[usage] load failed', e)
       } finally {

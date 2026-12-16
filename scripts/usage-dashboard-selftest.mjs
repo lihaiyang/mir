@@ -2,7 +2,7 @@
 /**
  * usage-dashboard:selftest — 成本与用量看板回归自测（防回归闸）。
  *
- * 覆盖 10 组断言（全部纯 Node + 临时 userData，不启动 Electron、不碰真实数据）：
+ * 覆盖 11 组断言（全部纯 Node + 临时 userData，不启动 Electron、不碰真实数据）：
  *
  *   U1 采集：`handleUsageEvent` 模拟 prompt-start / session-update / prompt-end 三条路径 ——
  *      成功带 usage、异常带 error（也要有 durationMs）、**无 usage 的 Agent**（只有轮次与耗时）；
@@ -23,10 +23,14 @@
  *      落盘 JSON 里不含这些键（源码级 + 数据级双断言）。
  *   U8 源码守卫：shutdown 刷盘已挂、IPC 已注册、preload / env.d.ts 已同步、
  *      resources.ts 已登记（含硬禁清理名单）、i18n 两文件 key 齐平、UI 无图表库依赖。
- *   U9 变异自证（`--mutation` 模式，本脚本自带）：在 /tmp 副本上改坏 4 处
- *      （按天分桶 / taskId 归并 / 保留策略 / legacy 回填标记），对应的 U 断言**必须变红**。
+ *   U9 变异自证（`--mutation` 模式，本脚本自带）：在 /tmp 副本上改坏 5 处
+ *      （按天分桶 / taskId 归并 / 保留策略 / legacy 回填标记 / store pending 合并），
+ *      对应的 U 断言**必须变红**。
  *   U10 legacy 回填幂等 + 清空不回流：首次回填 1 条 → flush → 重启 → 回填 0 条（标记已落盘）；
  *      清空（不动旧 acp-token-stats.json）→ 重启 → 回填仍 0 条（账本里 legacyBackfilledAt 生效）。
+ *   U11 store 并发（渲染器 stores/usage.ts 的 refresh 意图合并）：在飞期间改聚焦行 / 切时间窗 /
+ *      取消聚焦 → 最终 focus / days / summary / focusSummary 与**最后一次意图**一致，
+ *      且过期结果不写脏（旧实现 `if (inflight) return inflight` 会把第二次调用整个吞掉）。
  *
  * 运行：
  *   node scripts/usage-dashboard-selftest.mjs            # 主闸（含变异自证，约 10s）
@@ -34,7 +38,7 @@
  *   node scripts/usage-dashboard-selftest.mjs --mutation  # 只跑变异自证
  */
 import { execFileSync, spawnSync } from 'node:child_process'
-import { createRequire } from 'node:module'
+import Module, { createRequire } from 'node:module'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -42,6 +46,9 @@ import { fileURLToPath } from 'node:url'
 
 const require = createRequire(import.meta.url)
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+// 渲染器 store 的 bundle 里 vue / pinia 是 external，需要能从仓库 node_modules 解析
+process.env.NODE_PATH = join(repoRoot, 'node_modules')
+Module._initPaths?.()
 const esbuild = join(repoRoot, 'node_modules', '.bin', 'esbuild')
 const ARGS = new Set(process.argv.slice(2))
 const MUTATION_ONLY = ARGS.has('--mutation')
@@ -80,6 +87,14 @@ const MUTATIONS = [
     file: 'src/main/acp/usageLedger.ts',
     patch: (src) => src.replace('  if (legacyBackfilledAt !== null) return 0', '  // marker check removed'),
     expect: 'U10-'
+  },
+  {
+    // 真实回归：refresh() 的 do/while 补查环被拆掉 → 在飞期间的最后一次意图永远不被查
+    // （聚焦查询在飞时改点另一行 → focusSummary 停在 null；在飞时切时间窗 → days 不跟随）
+    name: 'M5 store 补查环失效：refresh 不再 do/while 重跑（在飞期间的意图不跟随）',
+    file: 'src/renderer/src/stores/usage.ts',
+    patch: (src) => src.replace('        } while (pending)', '        } while (false)'),
+    expect: 'U11-'
   }
 ]
 
@@ -1169,6 +1184,213 @@ await check('U10-3 清空 → 重启 → legacy 记录不再回流（清空标�
     typeof raw.legacyBackfilledAt === 'number' && raw.legacyBackfilledAt > 0,
     '账本文件里必须落盘 legacyBackfilledAt 标记'
   )
+})
+
+/* ========================================================================== */
+/* U11 store 并发：inflight 期间的意图合并（pending 补查）                        */
+/* ========================================================================== */
+console.log('\n[U11] store 并发：聚焦/时间窗在飞期间改意图 → 最终状态与最后一次意图一致')
+
+/** 把渲染器 store 打包成 CJS（vue / pinia 走仓库 node_modules，不重复打包） */
+const usageStoreBundle = (() => {
+  const out = join(work, 'usageStore.cjs')
+  execFileSync(
+    esbuild,
+    [
+      join(repoRoot, 'src/renderer/src/stores/usage.ts'),
+      '--bundle',
+      '--platform=node',
+      '--format=cjs',
+      `--outfile=${out}`,
+      '--alias:@shared=' + join(repoRoot, 'src/shared'),
+      '--external:vue',
+      '--external:pinia',
+      '--log-level=error'
+    ],
+    { cwd: repoRoot, stdio: 'pipe' }
+  )
+  return require(out)
+})()
+const { createPinia, setActivePinia } = require('pinia')
+
+/** 最小 localStorage stub（store 读写维度 / 时间窗偏好） */
+const lsData = new Map()
+globalThis.localStorage = {
+  getItem: (k) => (lsData.has(k) ? lsData.get(k) : null),
+  setItem: (k, v) => lsData.set(k, String(v)),
+  removeItem: (k) => lsData.delete(k)
+}
+
+/** 构造一份假的 UsageDashboardSummary（只填 store/断言关心的字段） */
+function fakeSummary({ days, focusKey, turns, inputTokens }) {
+  const row = (key) => ({
+    key,
+    label: key,
+    turns,
+    inputTokens,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    thinkingTokens: 0,
+    durationMs: 100,
+    toolCount: 0,
+    toolDurationMs: 0,
+    reportedTokens: true,
+    lastAt: 1,
+    share: 1
+  })
+  return {
+    totals: {
+      turns,
+      inputTokens,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      thinkingTokens: 0,
+      durationMs: 100,
+      toolCount: 0,
+      toolDurationMs: 0
+    },
+    byDay: [{ date: '2026-01-01', turns, inputTokens, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, thinkingTokens: 0, durationMs: 100, toolCount: 0, toolDurationMs: 0 }],
+    bySession: focusKey ? [row(focusKey)] : [row('s1'), row('s2')],
+    byTask: [],
+    byAgent: [],
+    byModel: [],
+    recordCount: turns,
+    days,
+    from: '2026-01-01',
+    to: '2026-01-01',
+    generatedAt: 1,
+    costAvailable: false,
+    costTotal: null,
+    hasReportedTokens: true,
+    unreportedAgents: []
+  }
+}
+
+/**
+ * 搭一个可控的假 `window.electronAPI.acpUsageDashboard`：
+ * - 记录每次发出的 query（用于断言「补查确实发出了」）；
+ * - 每个请求返回一个可手动 resolve 的 deferred（用于精确控制「在飞」时序）。
+ */
+function makeApiHarness() {
+  const calls = []
+  const pendingResolvers = []
+  const api = {
+    acpUsageDashboard: (query) => {
+      calls.push(query)
+      return new Promise((resolve) => {
+        pendingResolvers.push({
+          query,
+          resolve: () =>
+            resolve(
+              fakeSummary({
+                days: query.days ?? 30,
+                focusKey: query.focus?.key,
+                turns: query.focus ? 1 : 2,
+                inputTokens: query.focus ? 111 : 999
+              })
+            )
+        })
+      })
+    },
+    acpUsageClear: async () => {}
+  }
+  globalThis.window = { electronAPI: api, confirm: () => true }
+  return { calls, pendingResolvers, api }
+}
+
+await check('U11-1 聚焦在飞时改点另一行 → 最终 focusSummary 对应新行且非 null（旧实现会吞掉第二次调用）', async () => {
+  const h = makeApiHarness()
+  setActivePinia(createPinia())
+  const store = usageStoreBundle.useUsageStore()
+  store.days = 30
+
+  // 第 1 轮：点 s1 → base + focus:s1
+  store.focusRow('session', 's1')
+  // base 返回
+  await Promise.resolve()
+  h.pendingResolvers.shift().resolve()
+  await Promise.resolve()
+  await Promise.resolve()
+  // 现在 focus:s1 在飞 → 立刻改点 s2
+  store.focusRow('session', 's2')
+  // 放行 focus:s1（已过期）
+  h.pendingResolvers.shift().resolve()
+  await Promise.resolve()
+  await Promise.resolve()
+  // 补查应该已经发出：base + focus:s2
+  while (h.pendingResolvers.length > 0) {
+    h.pendingResolvers.shift().resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+  }
+  await Promise.resolve()
+
+  const keys = h.calls.map((q) => (q.focus ? `focus:${q.focus.key}` : 'base'))
+  assert(keys.includes('focus:s2'), `s2 的聚焦查询必须真的发出（实际序列：${JSON.stringify(keys)}）`)
+  eq(store.focus, { dimension: 'session', key: 's2' }, 'focus 指向 s2')
+  assert(store.focusSummary !== null, 'focusSummary 不得为 null（旧实现这里会空白）')
+  eq(store.focusSummary.bySession[0].key, 's2', 'focusSummary 对应新行 s2')
+})
+
+await check('U11-2 在飞时 setDays → 最终 summary.days 等于新值（旧实现会吞掉这次刷新）', async () => {
+  const h = makeApiHarness()
+  setActivePinia(createPinia())
+  const store = usageStoreBundle.useUsageStore()
+  store.days = 30
+
+  void store.refresh()
+  // 首个 base 请求在飞 → 立刻切到 7 天
+  store.setDays(7)
+  // 放行首个（已过期的 days=30）请求
+  h.pendingResolvers.shift().resolve()
+  await Promise.resolve()
+  await Promise.resolve()
+  // 补查应发出 days=7
+  while (h.pendingResolvers.length > 0) {
+    h.pendingResolvers.shift().resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+  }
+  await Promise.resolve()
+
+  eq(store.days, 7, 'days 已是 7')
+  eq(store.summary.days, 7, 'summary.days 必须跟上最后一次意图（旧实现停在 30）')
+  assert(
+    h.calls.some((q) => q.days === 7),
+    `必须真的发出 days=7 的查询（实际：${JSON.stringify(h.calls.map((q) => q.days))}）`
+  )
+  // 过期结果不得写脏：第一个 base（days=30）返回后不能覆盖成 30
+  assert(store.summary.days !== 30, '过期的 days=30 结果不得写脏 summary')
+})
+
+await check('U11-3 在飞时取消聚焦 → 最终 focus=null 且 focusSummary=null 且无残留脏数据', async () => {
+  const h = makeApiHarness()
+  setActivePinia(createPinia())
+  const store = usageStoreBundle.useUsageStore()
+  store.days = 30
+
+  store.focusRow('session', 's1')
+  await Promise.resolve()
+  h.pendingResolvers.shift().resolve() // base
+  await Promise.resolve()
+  await Promise.resolve()
+  // focus:s1 在飞 → 取消聚焦
+  store.clearFocus()
+  h.pendingResolvers.shift().resolve() // 过期的 focus:s1
+  await Promise.resolve()
+  await Promise.resolve()
+  while (h.pendingResolvers.length > 0) {
+    h.pendingResolvers.shift().resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+  }
+  await Promise.resolve()
+
+  eq(store.focus, null, 'focus 已清空')
+  eq(store.focusSummary, null, 'focusSummary 必须为 null（不得残留 s1 的脏数据）')
+  eq(store.summary.bySession.length, 2, 'summary 仍是未过滤的完整结果')
 })
 
 /* ========================================================================== */
