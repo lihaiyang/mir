@@ -1,6 +1,21 @@
 <template>
   <div ref="rootEl" class="acp-chat">
-    <template v-if="session">
+    <!-- 工作区 Agent 会话页顶栏（Mirai 页内嵌的 AcpChatTab 不渲染：hideHeaderActions / __remote__） -->
+    <WorkspaceChatToolbar
+      v-if="showWorkspaceToolbar"
+      :project-id="props.tab.projectId"
+      :project-path="toolbarProjectPath"
+      :agent-name="agentName"
+      :busy="busy"
+      :status="sessionStatus"
+      :current-session-id="sessionId"
+      :creating="creating"
+      @new-session="onToolbarNewSession"
+      @pick-session="onToolbarPickSession"
+    />
+
+    <div class="acp-chat-body">
+      <template v-if="session">
       <SessionHeader
         :session="session"
         :agent-name="agentName"
@@ -327,6 +342,10 @@
         </div>
       </template>
     </EmptyPaneHint>
+
+      <!-- 工作区侧就地预览幕布（Mirai 页由 RemotePanel 自己挂载，两边都只允许存在一个实例） -->
+      <MirPreviewDrawer v-if="showWorkspaceToolbar && isActiveTabInProject" />
+    </div>
   </div>
 </template>
 
@@ -341,8 +360,11 @@ import PlanCard from './acp/PlanCard.vue'
 import PermissionCard from './acp/PermissionCard.vue'
 import ChatComposer from './acp/ChatComposer.vue'
 import SessionHeader from './acp/SessionHeader.vue'
+import WorkspaceChatToolbar from '../acp/WorkspaceChatToolbar.vue'
+import MirPreviewDrawer from './MirPreviewDrawer.vue'
 import LiveStepDuration from './acp/LiveStepDuration.vue'
 import { ACP_VIEW_ENTERED_AT_KEY } from './acp/useSmoothReveal'
+import { decideSessionPick, shouldShowWorkspaceToolbar } from '../../utils/sessionPick'
 import { useAcpStore, type ChatItem, type NoticeChatItem } from '../../stores/acp'
 import { useAcpUnreadStore } from '../../stores/acpUnread'
 import { useProjectStore } from '../../stores/projects'
@@ -353,7 +375,13 @@ import { useWebPageStore } from '../../stores/webPages'
 import { getActiveGlobalViewId, resolveTabTitle } from '../../plugins/registries'
 import { openSettings } from '../../composables/useGlobalActions'
 import type { Tab } from '../../stores/tabs'
-import type { AcpAgentConfig, AcpPermissionRequest, AcpSessionMetrics, AcpSessionRole } from '@shared/acp'
+import type {
+  AcpAgentConfig,
+  AcpHistoryEntry,
+  AcpPermissionRequest,
+  AcpSessionMetrics,
+  AcpSessionRole
+} from '@shared/acp'
 import { sessionStatusColorVars } from '@shared/statusColors'
 import { isSilentBackgroundOrchestrationTurn } from '../../utils/backgroundTurn'
 import { isExplicitSilentMarkerText, stripExplicitSilentMarkerLines } from '@shared/silentTurn'
@@ -1594,8 +1622,8 @@ async function restoreSessionFromTab(): Promise<void> {
  * 懒挂载：历史 Tab 变为可见（切到它 / 切回它的项目）时，才真正去 loadSession。
  * 启动时不会一次性拉起 N 个 Agent 进程。
  */
-const tabVisible = computed(() => {
-  if (!props.tab.acpSessionId) return false
+/** 这个 tab 是否是「当前激活项目里正在显示的那个 tab」 */
+const isActiveTabInProject = computed(() => {
   if (props.tab.projectId !== projectStore.activeProjectId) return false
   const groups = tabStore.tabGroups[props.tab.projectId] ?? {}
   for (const group of Object.values(groups)) {
@@ -1603,6 +1631,8 @@ const tabVisible = computed(() => {
   }
   return false
 })
+
+const tabVisible = computed(() => Boolean(props.tab.acpSessionId) && isActiveTabInProject.value)
 
 watch(
   [tabVisible, () => acpStore.initialized],
@@ -1620,6 +1650,116 @@ function openAcpSettings(): void {
   // The ui store registers the `mir-settings-section` listener at app boot,
   // so this can be dispatched synchronously — no setTimeout race.
   window.dispatchEvent(new CustomEvent('mir-settings-section', { detail: 'acp' }))
+}
+
+/* --------------------------- 工作区顶栏工具栏 --------------------------- */
+
+/**
+ * 顶栏工具栏守卫：
+ * - Mirai 页内嵌的 `<AcpChatTab :tab="remoteStore.remoteTab" hide-header-actions />` 不渲染（否则双份工具栏）；
+ * - `__remote__` 项目（RemotePanel 的会话所属项目）同样不渲染。
+ */
+const showWorkspaceToolbar = computed(() =>
+  shouldShowWorkspaceToolbar(Boolean(props.hideHeaderActions), props.tab.projectId, REMOTE_PROJECT_ID)
+)
+
+/** 顶栏用的项目目录（虚拟项目 mir-workspace 也照常给出，仅「打开目录」按钮会隐藏） */
+const toolbarProjectPath = computed(() => {
+  const project = projectStore.projects.find((p) => p.id === props.tab.projectId) ?? null
+  return project?.path ?? ''
+})
+
+/**
+ * 顶栏「＋ 新会话」：
+ * - 当前 tab 还是空会话（没有挂上任何 session）→ 复用：新会话由 openChatTab 开好 tab 后关掉这个空壳；
+ * - 当前 tab 已有活跃会话 → 新开一个 acp-chat tab（startQuickSession 内部走 openChatTab）。
+ */
+async function onToolbarNewSession(): Promise<void> {
+  if (creating.value) return
+  const projectId = props.tab.projectId
+  const cwd = toolbarProjectPath.value || undefined
+  const emptyTab = !session.value
+  creating.value = true
+  createError.value = ''
+  try {
+    const detail = await acpStore.startQuickSession(cwd, undefined, projectId)
+    if (!detail) {
+      createError.value = t('acp.noAgentConfigured')
+      return
+    }
+    if (emptyTab) {
+      tabStore.closeTab(projectId, props.tab.id).catch(() => undefined)
+    }
+  } catch (error) {
+    createError.value = error instanceof Error ? error.message : String(error)
+  } finally {
+    creating.value = false
+  }
+}
+
+/**
+ * 顶栏「会话 (N)」浮层里点选一条历史会话，三分支：
+ * ① 该 session 已经在某个 tab 打开 → 切过去（跨项目先切 activeProject，setActiveTab 不会切项目）；
+ * ② 当前 tab 是空会话 / 未连接 → 就地恢复（先把本 tab 的 acpSessionId 指过去，再 loadSession）；
+ * ③ 当前 tab 已有活跃会话 → 新开一个 acp-chat tab。
+ */
+async function onToolbarPickSession(entry: AcpHistoryEntry): Promise<void> {
+  createError.value = ''
+  const openTabs: Array<{ projectId: string; tabId: string }> = []
+  for (const project of projectStore.projects) {
+    for (const tab of tabStore.getAllTabs(project.id)) {
+      if (tab.type === 'acp-chat' && tab.acpSessionId === entry.sessionId) {
+        openTabs.push({ projectId: project.id, tabId: tab.id })
+      }
+    }
+  }
+  const action = decideSessionPick({
+    openTabs,
+    currentProjectId: props.tab.projectId,
+    hasSession: Boolean(session.value)
+  })
+  if (action.kind === 'activate') {
+    // ① 切到已打开的 tab
+    if (action.projectId !== projectStore.activeProjectId) {
+      await projectStore.setActiveProject(action.projectId)
+    }
+    await tabStore.setActiveTab(action.projectId, action.tabId)
+    return
+  }
+
+  if (action.kind === 'restore-here') {
+    // ② 当前 tab 是空会话：就地恢复，先把它绑到目标 session 上（openChatTab 才能找回本 tab）
+    await tabStore
+      .updateTab(props.tab.projectId, props.tab.id, {
+        acpSessionId: entry.sessionId,
+        title: entry.title || entry.agentId
+      })
+      .catch(() => undefined)
+    try {
+      await acpStore.loadSession(entry.agentId, entry.sessionId, entry.cwd, {
+        projectId: props.tab.projectId
+      })
+    } catch (error) {
+      // 恢复失败不关 tab，回落本地快照只读浏览
+      const ok = await acpStore
+        .openLocalHistory({ ...entry, projectId: props.tab.projectId })
+        .catch(() => false)
+      if (!ok) createError.value = error instanceof Error ? error.message : String(error)
+    }
+    return
+  }
+
+  // ③ 当前 tab 已有活跃会话：新开一个 acp-chat tab
+  try {
+    await acpStore.loadSession(entry.agentId, entry.sessionId, entry.cwd, {
+      projectId: props.tab.projectId
+    })
+  } catch (error) {
+    const ok = await acpStore
+      .openLocalHistory({ ...entry, projectId: props.tab.projectId })
+      .catch(() => false)
+    if (!ok) createError.value = error instanceof Error ? error.message : String(error)
+  }
 }
 
 async function switchToNewTab(type: 'editor' | 'terminal' | 'browser'): Promise<void> {
@@ -1643,6 +1783,16 @@ async function switchToNewTab(type: 'editor' | 'terminal' | 'browser'): Promise<
   flex-direction: column;
   min-height: 0;
   background: var(--bg-primary);
+}
+
+/* 顶栏以下的整块区域：就地预览幕布（position:absolute; top:0）相对它定位，
+   这样幕布不会盖住顶栏工具栏（与 Mirai 页 RemotePanel 里的层次一致）。 */
+.acp-chat-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .chat-banner {

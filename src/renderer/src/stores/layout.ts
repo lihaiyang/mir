@@ -23,7 +23,9 @@ export const useLayoutStore = defineStore('layout', () => {
       if (typeof l.leftCollapsed === 'boolean') leftCollapsed.value = l.leftCollapsed
       if (typeof l.rightCollapsed === 'boolean') rightCollapsed.value = l.rightCollapsed
       if (typeof l.rightActivePanel === 'string') {
-        rightActivePanel.value = l.rightActivePanel
+        // 老版本曾注册过右栏 'acp-agents' 面板（v0.3.130），该面板已撤销（会话历史改为全局浮层）：
+        // 持久化的老值会命中一个未注册的面板 → 右栏空白，这里强制回落 files。
+        rightActivePanel.value = l.rightActivePanel === 'acp-agents' ? 'files' : l.rightActivePanel
       }
       if (l.rightFileTreeExpanded) rightFileTreeExpanded.value = l.rightFileTreeExpanded as Record<string, Record<string, boolean>>
     }

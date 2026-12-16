@@ -724,6 +724,39 @@
       "project": "This project",
       "assistant": "Mirai"
     },
+    "workspaceToolbar": {
+      "sessions": "Sessions",
+      "sessionsTitle": "Show sessions of this project",
+      "newSession": "New session",
+      "newSessionTitle": "Start a new agent session in this project",
+      "openDir": "Open folder",
+      "openDirTitle": "Open in system file manager: ",
+      "memory": "Memory",
+      "statusRunning": "Running",
+      "statusIdle": "Idle",
+      "statusLoading": "Connecting",
+      "statusInterrupted": "Interrupted",
+      "statusClosed": "Not attached"
+    },
+    "sessionPopover": {
+      "archive": "Archive",
+      "unarchive": "Unarchive"
+    },
+    "projectMemory": {
+      "buttonTitle": "View and edit this project's memory",
+      "projectTitle": "Project memory",
+      "globalTitle": "Mirai long-term memory",
+      "projectHint": "Project memory is only injected into this project's sessions (~/.mir/project-memory/) and never written into the repo.",
+      "hint": "Loaded automatically when a session starts; you can also ask the assistant to remember things.",
+      "placeholder": "# Mirai Memory\n\n- Edit or add memory entries here (Markdown, Cmd/Ctrl+S to save)",
+      "quickPlaceholder": "Quick-add a memory (Enter to append, e.g. always reply in Chinese)",
+      "openFile": "Open file",
+      "add": "Add",
+      "save": "Save memory",
+      "saving": "Saving…",
+      "saved": "Saved ({count} entries). New sessions of this project load it automatically; use mir_recall(scope=\"project\") to read the latest.",
+      "projectPlaceholder": "# Mirai Project Memory\n\n- Edit or add memory entries for this project (Markdown, Cmd/Ctrl+S to save)"
+    },
     "historyEmpty": "No sessions in this scope yet",
     "noSession": "Session not attached",
     "noSessionHint": "This tab's session is no longer available. Start a new one.",

@@ -316,8 +316,8 @@ import { useTabStore } from '../../stores/tabs'
 import { useAcpStore } from '../../stores/acp'
 import { useAcpUnreadStore } from '../../stores/acpUnread'
 import { useSettingsStore } from '../../stores/settings'
-import { useLayoutStore } from '../../stores/layout'
 import { useContextMenu, type MenuItemDef } from '../../composables/useContextMenu'
+import { useSessionHistoryPopover } from '../../composables/useSessionHistoryPopover'
 import { openSettings } from '../../composables/useGlobalActions'
 import {
   getAllGlobalViews,
@@ -338,18 +338,24 @@ const remoteStore = useRemoteStore()
 const acpStore = useAcpStore()
 const acpUnreadStore = useAcpUnreadStore()
 const settingsStore = useSettingsStore()
-const layoutStore = useLayoutStore()
 const { show: showMenu } = useContextMenu()
+const sessionHistoryPopover = useSessionHistoryPopover()
 
 /**
- * 打开右栏「会话历史」列表（acp-agents 面板）并按该行过滤。
- * 左栏行右键的「历史会话（N）」入口——之前历史列表组件被摘掉注册后桌面端零入口。
+ * 打开「历史会话」全局浮层并按该行过滤（左栏行右键的「历史会话（N）」入口）。
+ *
+ * 注意：v0.3.130 这里写的是 `layoutStore.rightActivePanel = 'acp-agents'`，但右栏面板已撤销，
+ * 只会把右栏顶成空白。现在统一走模块级单例浮层（App.vue 全局挂载 AcpSessionHistoryOverlay）。
  */
 function openHistoryPanel(mode: 'project' | 'assistant', projectPath: string | null = null): void {
   acpStore.setHistoryScope(mode, projectPath)
-  layoutStore.rightActivePanel = 'acp-agents'
-  layoutStore.rightCollapsed = false
-  layoutStore.persist()
+  sessionHistoryPopover.open({
+    scope: mode,
+    projectPath: projectPath ?? '',
+    projectId: projectPath
+      ? (projectStore.projects.find((p) => p.path === projectPath)?.id ?? '')
+      : ''
+  })
 }
 
 const remoteTooltip = computed(() => {

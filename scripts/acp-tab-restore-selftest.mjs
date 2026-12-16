@@ -18,8 +18,8 @@
  *   R4c 非激活项目重开（placeholder cwd 为空）不得回落 activeProject 另建重复 Tab。
  *   R4d 一个可用 Agent 都没有时，占位不得永停 loading（收敛为可恢复空态 + restoreAttempted）。
  *   R5 trimPerAgent 新上限（500）生效，且不裁掉「未归档 + 最近」条目。
- *   R6 源码结构守卫：App.vue 调用 restoreTabs / builtin.ts 重新注册 acp-agents 面板 /
- *      LeftPane 两处右键菜单都有「历史会话（N）」/ layout.ts 不再把 acp-agents 强行改回 files。
+ *   R6 源码结构守卫：App.vue 调用 restoreTabs / builtin.ts 不再注册 acp-agents 面板 /
+ *      LeftPane 两处右键菜单都有「历史会话（N）」/ layout.ts 强制把老 'acp-agents' 值回落 files。
  *
  * 运行：node scripts/acp-tab-restore-selftest.mjs（或 npm run acp-tab-restore:selftest）
  */
@@ -701,8 +701,8 @@ async function run() {
 
     const builtinSrc = readFileSync(join(root, 'src/renderer/src/plugins/builtin.ts'), 'utf8')
     check(
-      'R6-3 builtin.ts 重新注册 acp-agents 右栏面板',
-      /registerRightPanel\(\{[\s\S]*?id:\s*'acp-agents'[\s\S]*?AcpAgentsPanel/.test(builtinSrc)
+      'R6-3 builtin.ts 不再注册 acp-agents 右栏面板（历史入口改全局浮层 + 工作区顶栏）',
+      !/id:\s*'acp-agents'/.test(builtinSrc) && !/AcpAgentsPanel/.test(builtinSrc)
     )
 
     const leftPaneSrc = readFileSync(join(root, 'src/renderer/src/components/left/LeftPane.vue'), 'utf8')
@@ -715,8 +715,8 @@ async function run() {
 
     const layoutSrc = readFileSync(join(root, 'src/renderer/src/stores/layout.ts'), 'utf8')
     check(
-      "R6-5 layout.ts 不再把 'acp-agents' 强行改回 files",
-      !/acp-agents'\s*\?\s*'files'/.test(layoutSrc)
+      "R6-5 layout.ts 强制把老的 'acp-agents' 持久化值回落 files（面板已撤销，否则右栏空白）",
+      /l\.rightActivePanel === 'acp-agents' \? 'files' : l\.rightActivePanel/.test(layoutSrc)
     )
 
     const chatTabSrc = readFileSync(join(root, 'src/renderer/src/components/center/AcpChatTab.vue'), 'utf8')
@@ -727,8 +727,10 @@ async function run() {
 
     const panelSrc = readFileSync(join(root, 'src/renderer/src/components/right/AcpAgentsPanel.vue'), 'utf8')
     check(
-      'R6-7 历史面板走 scopedHistory 并带过滤芯片',
-      /acpStore\.scopedHistory/.test(panelSrc) && /historyScopeOptions/.test(panelSrc)
+      'R6-7 AcpAgentsPanel 历史区改为复用 AcpSessionList（不再自建 scope/搜索逻辑）',
+      /<AcpSessionList/.test(panelSrc) &&
+        /import AcpSessionList from/.test(panelSrc) &&
+        !/historyScopeOptions/.test(panelSrc)
     )
   }
 }

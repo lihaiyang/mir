@@ -834,65 +834,19 @@
       <MirPreviewDrawer />
     </div>
 
-    <!-- Mirai 长期记忆编辑弹窗 -->
-    <div v-if="memoryOpen" class="memory-modal-backdrop" @click.self="memoryOpen = false">
-      <div class="memory-modal" role="dialog" aria-label="Mirai 长期记忆编辑器">
-        <div class="memory-modal-head">
-          <div>
-            <div class="memory-modal-title">Mirai 长期记忆</div>
-            <div class="memory-modal-path" :title="memoryPath">{{ memoryPath || '~/.mir/assistant-memory.md' }}</div>
-          </div>
-          <div class="memory-modal-head-actions">
-            <button type="button" class="mir-tool-btn" @click="openMemoryFile">打开文件</button>
-            <button type="button" class="history-icon-btn" title="关闭" @click="memoryOpen = false">✕</button>
-          </div>
-        </div>
-
-        <div class="memory-quick-add">
-          <input
-            v-model="quickMemoryNote"
-            type="text"
-            class="memory-quick-input"
-            placeholder="快速添加一条记忆（回车加入列表，例如：默认使用中文回复、我的常用仓库在 ~/code）"
-            @keydown.enter.prevent="appendQuickMemory"
-          />
-          <button
-            type="button"
-            class="mir-tool-btn mir-tool-btn--primary"
-            :disabled="!quickMemoryNote.trim()"
-            @click="appendQuickMemory"
-          >
-            添加
-          </button>
-        </div>
-
-        <textarea
-          v-model="memoryDraft"
-          class="memory-textarea"
-          spellcheck="false"
-          placeholder="# Mirai Memory&#10;&#10;- 在这里直接编辑或增删记忆条目（支持 Markdown，Cmd/Ctrl+S 保存）"
-          @keydown.meta.s.prevent="saveMemory"
-          @keydown.ctrl.s.prevent="saveMemory"
-        />
-
-        <div class="memory-modal-foot">
-          <span class="memory-foot-hint">
-            {{ memoryStatusMsg || '新会话启动时自动加载；对话中也可通过「记住…」指令或由助理主动写入。' }}
-          </span>
-          <div class="memory-foot-actions">
-            <button type="button" class="mir-tool-btn" @click="memoryOpen = false">取消</button>
-            <button
-              type="button"
-              class="mir-tool-btn mir-tool-btn--primary"
-              :disabled="memorySaving"
-              @click="saveMemory"
-            >
-              {{ memorySaving ? '保存中…' : '保存记忆' }}
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>
+    <!-- Mirai 长期记忆编辑弹窗（与工作区项目记忆共用 MemoryEditorModal） -->
+    <MemoryEditorModal
+      :open="memoryOpen"
+      :title="t('acp.projectMemory.globalTitle', 'Mirai 长期记忆')"
+      :path="memoryPath"
+      :draft="memoryDraft"
+      :saving="memorySaving"
+      :status-message="memoryStatusMsg"
+      @update:draft="memoryDraft = $event"
+      @save="saveMemory"
+      @open-file="openMemoryFile"
+      @close="memoryOpen = false"
+    />
   </div>
 </template>
 
@@ -928,6 +882,7 @@ import AcpChatTab from './AcpChatTab.vue'
 import AssistantTaskDetail from './AssistantTaskDetail.vue'
 import AssistantSchedulesPanel from './AssistantSchedulesPanel.vue'
 import MirPreviewDrawer from './MirPreviewDrawer.vue'
+import MemoryEditorModal from './MemoryEditorModal.vue'
 
 const SIDEBAR_STORAGE_KEY = 'mir:assistant-sidebar-open'
 const SECTION_TAB_STORAGE_KEY = 'mir:assistant-sidebar-section-tab'
@@ -1006,7 +961,6 @@ const memoryOpen = ref(false)
 const memoryCount = ref(0)
 const memoryPath = ref('')
 const memoryDraft = ref('')
-const quickMemoryNote = ref('')
 const memorySaving = ref(false)
 const memoryStatusMsg = ref('')
 const switchError = ref('')
@@ -1735,15 +1689,6 @@ async function openMemoryModal(): Promise<void> {
   memoryOpen.value = true
 }
 
-function appendQuickMemory(): void {
-  const note = quickMemoryNote.value.trim()
-  if (!note) return
-  const bullet = /^[-*+]\s+/.test(note) ? note : `- ${note}`
-  const current = memoryDraft.value.trimEnd()
-  memoryDraft.value = current ? `${current}\n${bullet}\n` : `# Mirai Memory\n\n${bullet}\n`
-  quickMemoryNote.value = ''
-}
-
 async function saveMemory(): Promise<void> {
   memorySaving.value = true
   memoryStatusMsg.value = ''
@@ -2000,33 +1945,7 @@ onUnmounted(() => {
   gap: 8px;
 }
 
-.mir-tool-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 10px;
-  font-size: var(--text-xs);
-  border-radius: var(--radius-xs);
-  border: 1px solid var(--border-subtle);
-  background: transparent;
-  color: var(--text-primary);
-  cursor: pointer;
-  transition: background var(--transition-fast) ease, border-color var(--transition-fast) ease, color var(--transition-fast) ease;
-}
-
-.mir-tool-btn:hover {
-  background: var(--bg-hover);
-}
-
-.mir-tool-btn--primary {
-  border-color: var(--accent);
-  color: var(--accent-strong);
-}
-
-.mir-tool-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
+/* .mir-tool-btn / --primary / :disabled 已提到 assets/main.css，与工作区 Agent 会话顶栏共用 */
 
 .remote-body {
   position: relative;
@@ -3036,123 +2955,6 @@ onUnmounted(() => {
   color: var(--text-secondary);
 }
 
-.memory-modal-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 80;
-  background: var(--overlay);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-}
-
-.memory-modal {
-  width: 100%;
-  max-width: 680px;
-  height: min(560px, 82vh);
-  background: var(--bg-elevated, var(--bg-primary));
-  border: 1px solid var(--border-color);
-  border-radius: 12px;
-  box-shadow: var(--shadow-3);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.memory-modal-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.memory-modal-title {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.memory-modal-path {
-  font-size: 11px;
-  color: var(--text-secondary);
-  margin-top: 2px;
-}
-
-.memory-modal-head-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.memory-quick-add {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 16px 0;
-}
-
-.memory-quick-input {
-  flex: 1;
-  min-width: 0;
-  padding: 6px 10px;
-  font-size: 12px;
-  border-radius: 6px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-input);
-  color: var(--text-primary);
-  outline: none;
-}
-
-.memory-quick-input:focus {
-  border-color: var(--accent);
-}
-
-.memory-textarea {
-  flex: 1;
-  min-height: 0;
-  margin: 10px 16px;
-  padding: 10px 12px;
-  border-radius: 8px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-secondary);
-  color: var(--text-primary);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 12px;
-  line-height: 1.6;
-  resize: none;
-  outline: none;
-}
-
-.memory-textarea:focus {
-  border-color: var(--accent);
-}
-
-.memory-modal-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 16px 12px;
-  border-top: 1px solid var(--border-subtle);
-}
-
-.memory-foot-hint {
-  font-size: 11px;
-  color: var(--text-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.memory-foot-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
 
 /* -------------------------------------------------------------------------- */
 /* 任务行徽章的宽度修正（全宽度生效，只管宽度、不再隐藏状态文字）                */

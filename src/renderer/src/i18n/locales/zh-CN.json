@@ -724,6 +724,39 @@
       "project": "当前项目",
       "assistant": "Mirai"
     },
+    "workspaceToolbar": {
+      "sessions": "会话",
+      "sessionsTitle": "查看当前项目的会话列表",
+      "newSession": "新会话",
+      "newSessionTitle": "在当前项目里新建一个 Agent 会话",
+      "openDir": "打开目录",
+      "openDirTitle": "在系统文件管理器中打开：",
+      "memory": "记忆",
+      "statusRunning": "运行中",
+      "statusIdle": "空闲",
+      "statusLoading": "连接中",
+      "statusInterrupted": "已中断",
+      "statusClosed": "未连接"
+    },
+    "sessionPopover": {
+      "archive": "归档",
+      "unarchive": "取消归档"
+    },
+    "projectMemory": {
+      "buttonTitle": "查看与编辑当前项目的项目记忆",
+      "projectTitle": "项目记忆",
+      "globalTitle": "Mirai 长期记忆",
+      "projectHint": "项目记忆只在本项目的会话里自动注入（~/.mir/project-memory/），不会写进项目仓库。",
+      "hint": "新会话启动时自动加载；对话中也可通过「记住…」指令或由助理主动写入。",
+      "placeholder": "# Mirai Memory\n\n- 在这里直接编辑或增删记忆条目（支持 Markdown，Cmd/Ctrl+S 保存）",
+      "quickPlaceholder": "快速添加一条记忆（回车加入列表，例如：默认使用中文回复、我的常用仓库在 ~/code）",
+      "openFile": "打开文件",
+      "add": "添加",
+      "save": "保存记忆",
+      "saving": "保存中…",
+      "saved": "已保存（共 {count} 条），本项目新会话自动注入，当前会话可通过 mir_recall(scope=\"project\") 读取最新内容。",
+      "projectPlaceholder": "# Mirai Project Memory\n\n- 在这里编辑或增删本项目的记忆条目（支持 Markdown，Cmd/Ctrl+S 保存）"
+    },
     "historyEmpty": "当前范围内还没有历史会话",
     "noSession": "会话未连接",
     "noSessionHint": "该标签页对应的会话已不可用，请新建一个会话。",

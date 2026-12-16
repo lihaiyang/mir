@@ -460,3 +460,36 @@ input::placeholder, textarea::placeholder { color: var(--text-faint); }
 .tag-deleted { background: var(--danger-soft); color: var(--diff-del-text); }
 .tag-renamed { background: var(--violet-soft); color: var(--text-violet); }
 .tag-conflict { background: var(--danger-soft); color: var(--diff-del-text); }
+
+/* -------------------------------------------------------------------------- */
+/* 通用轻量工具条按钮（Mirai 顶栏与工作区 Agent 会话顶栏共用）                     */
+/* 原先只存在于 RemotePanel.vue 的 scoped 样式里，无法跨组件复用；提到全局后          */
+/* 两处按钮外观保持一致。                                                        */
+/* -------------------------------------------------------------------------- */
+.mir-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  font-size: var(--text-xs);
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: background var(--transition-fast) ease, border-color var(--transition-fast) ease, color var(--transition-fast) ease;
+}
+
+.mir-tool-btn:hover {
+  background: var(--bg-hover);
+}
+
+.mir-tool-btn--primary {
+  border-color: var(--accent);
+  color: var(--accent-strong);
+}
+
+.mir-tool-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}

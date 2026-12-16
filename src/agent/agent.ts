@@ -15,8 +15,7 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { dirname, isAbsolute, resolve } from 'node:path'
 import { PROTOCOL_VERSION, RequestError } from '@agentclientprotocol/sdk'
 import type {
   Agent,
@@ -68,7 +67,7 @@ import { findTool, getToolSpecs } from './tools'
 import { SessionMcpRegistry } from './mcp'
 import { PiSessionEngine } from './piEngine'
 import { buildProjectContext } from './projectContext'
-import { memoryPromptSlice } from '../main/assistant/memory'
+import { memoryPromptSlice, ASSISTANT_MEMORY_FILE } from '../main/assistant/memory'
 import {
   REPLAY_MESSAGE_LIMIT,
   describeError,
@@ -1860,7 +1859,7 @@ export class HarnessAgent implements Agent {
       return ''
     }
 
-    const memoryPath = join(homedir(), '.mir', 'assistant-memory.md')
+    const memoryPath = ASSISTANT_MEMORY_FILE
     let rawContent = ''
     try {
       if (existsSync(memoryPath)) {
