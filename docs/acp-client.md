@@ -121,9 +121,13 @@ VSIX 的做法是「一个 Agent 只能有一个活动会话」（`agentSessions
 │   stores/acp.ts                 agents / sessions / chat items / perm 状态  │
 │   components/center/AcpChatTab.vue          会话 Tab（聊天）                │
 │   components/center/acp/*                   消息/工具/计划/权限/输入组件      │
-│   components/right/AcpAgentsPanel.vue       右栏 Agents + Sessions          │
+│   components/right/AcpAgentsPanel.vue       Agent 面板（已不注册，历史区复用      │
+│                                             AcpSessionList）                │
 │   components/settings/AcpSettingsSection.vue 设置分区（Agent CRUD/Registry） │
-│   plugins/builtin.ts           注册 tab 类型 'acp-chat'、右栏 'acp-agents'   │
+│   plugins/builtin.ts           注册 tab 类型 'acp-chat'（不再注册右栏面板）    │
+│   components/acp/WorkspaceChatToolbar.vue   工作区会话页顶栏工具栏           │
+│   components/acp/AcpSessionList.vue         会话列表（范围/搜索/分组/归档）   │
+│   components/acp/AcpSessionHistoryOverlay.vue 全局「历史会话」浮层（App 挂载） │
 └────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -305,7 +309,30 @@ Reducer 规则（对齐 ACP 语义）：
 
 ### 8.2 聊天 Tab（`AcpChatTab.vue`）
 
-顶栏：Agent 名 + 会话标题（可重命名）+ 状态点（运行中/中断/错误）+ 配置选择器（mode ⚡ / model 🧠 / thought_level 💭，来自 `configOptions.category`）+ 断开/新建按钮。
+**工作区顶栏工具栏（`components/acp/WorkspaceChatToolbar.vue`，v0.3.131 新增）**：
+
+仅在工作区（非 Mirai 内嵌）的 `acp-chat` tab 顶部渲染，一行轻量按钮：
+
+| 按钮 | 行为 |
+| --- | --- |
+| `会话 (N)` | 展开下拉浮层（复用 `components/acp/AcpSessionList.vue`）：默认当前项目范围、可切「全部 / 当前项目 / Mirai」、可搜索；`N` = 当前项目未归档会话数 |
+| `＋ 新会话` | `acpStore.startQuickSession(cwd, undefined, projectId)`；当前 tab 还是空壳时复用（开完关掉空 tab） |
+| `打开目录 · <项目名>` | `window.electronAPI.openPath(projectPath)`；虚拟项目 `mir-workspace` 隐藏 |
+| `记忆 (N)` | 打开 `MemoryEditorModal` 查看/编辑**项目记忆**（`assistant:project-memory-get/save/open-file`） |
+| `预览` | 就地预览幕布（`useMirPreviewStore`，与 Mirai 页同一个 store，互斥只挂一个实例） |
+
+右端：`● Agent 名 + 状态`（运行中 / 空闲 / 连接中 / 已中断 / 未连接）。
+
+守卫：`shouldShowWorkspaceToolbar(hideHeaderActions, projectId, REMOTE_PROJECT_ID)`（`utils/sessionPick.ts`）——
+Mirai 页内嵌的 `<AcpChatTab :tab="remoteStore.remoteTab" hide-header-actions />` 与 `__remote__` 项目**不渲染工具栏**，避免双份顶栏。
+
+浮层里点选一条历史会话后的三分支决策由纯函数 `decideSessionPick()` 给出（便于自测）：
+
+1. 该 session 已在某个 `acp-chat` tab 打开 → `setActiveTab` 切过去（同项目优先，跨项目先切 `activeProject`）；
+2. 当前 tab 还是空会话 → 就地恢复（先把本 tab 的 `acpSessionId` 指过去，再 `loadSession`）；
+3. 当前 tab 已有活跃会话 → 新开一个 `acp-chat` tab。
+
+会话正文顶栏：Agent 名 + 会话标题（可重命名）+ 状态点（运行中/中断/错误）+ 配置选择器（mode ⚡ / model 🧠 / thought_level 💭，来自 `configOptions.category`）+ 断开/新建按钮。
 
 消息区：
 
@@ -318,8 +345,13 @@ Reducer 规则（对齐 ACP 语义）：
 
 输入区：多行文本框（Enter 发送、Shift+Enter 换行）、发送/停止按钮、附加文件（走 `showOpenDialog`，转成 `resource_link` block）、斜杠命令补全（`availableCommands`）。
 
-### 8.3 右栏 Agents 面板（`AcpAgentsPanel.vue`）
+### 8.3 右栏 Agents 面板（`AcpAgentsPanel.vue`，**已不再注册**）
 
+> v0.3.131 起 `plugins/builtin.ts` 不再 `registerRightPanel({ id: 'acp-agents', … })`（右栏只留 files/git/search），
+> 老版本持久化的 `rightActivePanel: 'acp-agents'` 由 `stores/layout.ts` 强制回落 `files`，避免右栏空白。
+> 历史会话入口统一为：① 左栏行右键「历史会话（N）」→ `useSessionHistoryPopover()` 全局浮层（`AcpSessionHistoryOverlay.vue`，`App.vue` 挂载）；
+> ② 工作区 `acp-chat` tab 顶栏「会话 (N)」下拉。两处都复用 `components/acp/AcpSessionList.vue`。
+> 面板文件保留（Agent 卡片 / 运行中会话 / registry 弹窗），历史区已改为嵌入同一个 `AcpSessionList`。
 - Agent 列表：状态点（idle/starting/ready/error）、displayName、命令摘要；行内操作（新建会话、断开、重启、查看 stderr）；
 - 每个 Agent 展开：运行中会话（点击打开/激活对应 Tab，显示 Turn 状态）+ 历史会话（来自 `acp:list-history` 与 Agent 的 `session/list`，支持恢复/复制 sessionId/忘记）；
 - 顶部：`+ 新建会话`（选 Agent + 工作目录）、`刷新`、`设置`（跳设置页 ACP 分区）。
@@ -333,7 +365,7 @@ Reducer 规则（对齐 ACP 语义）：
 
 ### 8.5 Tab / 面板注册与图标
 
-- `plugins/builtin.ts`：`registerTabType({ type: 'acp-chat', component: AcpChatTab, icon: 'message-square', defaultTitle })`、`registerRightPanel({ id: 'acp-agents', label: t('acp.panel.title'), icon: 'bot', component: AcpAgentsPanel })`；
+- `plugins/builtin.ts`：`registerTabType({ type: 'acp-chat', component: AcpChatTab, icon: 'message-square', defaultTitle })`；**不再注册右栏 `acp-agents` 面板**（v0.3.130 的注册是错位入口，右栏只留 files/git/search，旧持久化值由 `stores/layout.ts` 强制回落到 files）；会话历史改由「左栏行右键菜单 → `useSessionHistoryPopover` 全局浮层（`components/acp/AcpSessionHistoryOverlay.vue`，App.vue 挂载）」与「工作区 Agent 会话页顶栏工具栏的 `会话 (N)` 下拉（`components/acp/WorkspaceChatToolbar.vue` + `AcpSessionList.vue`）」提供；
 - `Tab` 增加可选字段 `acpSessionId?: string`，由面板/`acp-store` 打开会话时写入；
 - 新图标写入 `components/ui/icons.ts`：`bot`、`message-square`、`sparkles`、`shield-check`、`terminal-square`、`plug`、`brain`、`list-checks`、`loader`。
 
@@ -446,9 +478,9 @@ Reducer 规则（对齐 ACP 语义）：
 | `src/renderer/src/stores/acp.ts` | ~560 | 事件 reducer、会话/对话/权限/Tab 同步 |
 | `src/renderer/src/components/center/AcpChatTab.vue` | 543 | 聊天 Tab（滚动锚定、空态、横幅、重连） |
 | `src/renderer/src/components/center/acp/*` | 2028 | `ChatMessage` / `ToolCallCard` / `PlanCard` / `PermissionCard` / `ChatComposer` / `SessionHeader` |
-| `src/renderer/src/components/right/AcpAgentsPanel.vue` | 1178 | Agent 卡片、运行中会话、按 Agent 分组的历史、registry 弹窗 |
+| `src/renderer/src/components/right/AcpAgentsPanel.vue` | ~1180 | Agent 卡片、运行中会话、registry 弹窗（历史区已抽为 `AcpSessionList`；面板本身不再注册） |
 | `src/renderer/src/components/AcpSettingsSection.vue` | 853 | 通用设置 + Agent 草稿 CRUD + registry 浏览 + 运行状态表 |
-| `src/renderer/src/plugins/builtin.ts` | +14 | 注册 tab 类型 `acp-chat`、右栏 `acp-agents` |
+| `src/renderer/src/plugins/builtin.ts` | +12 | 注册 tab 类型 `acp-chat`（不再注册右栏 `acp-agents`） |
 | `src/renderer/src/stores/tabs.ts` | +2 | `BuiltinTabType` 增 `'acp-chat'`，`Tab` 增 `acpSessionId?` |
 | `src/renderer/src/App.vue` | +2 | 启动后 `acpStore.init()` |
 | `src/renderer/src/i18n/locales/{en,zh-CN}.json` | 各 ~111 键 | `acp` 命名空间（渲染器实际使用的键已 100% 补齐） |
@@ -642,3 +674,44 @@ composable 增加 `animateFirst` 选项，挂载时若「已开启 + 文本 ≥ 
 
 **注意**：DSH 在切换模型后会把 `reasoning_effort` 的当前值重置为空串（Agent 行为），
 因此第一次只记模型时不会带推理强度；用户再显式选一次 `reasoning_effort` 之后就会一起记住。
+
+### 15.8 工作区 Agent 顶栏工具栏 + 会话浮层 + 项目级记忆（2026-11-10，v0.3.131）
+
+**A. 顶栏工具栏**（`components/acp/WorkspaceChatToolbar.vue`，细节见 8.2）
+
+工作区（非 Mirai 内嵌）的 `acp-chat` tab 顶部多一行：`会话 (N)` / `＋ 新会话` / `打开目录 · <项目名>` /
+`记忆 (N)` / `预览`，右端 `● Agent 名 + 状态`。守卫 `shouldShowWorkspaceToolbar()`：
+`hideHeaderActions`（Mirai 页内嵌实例）或 `projectId === '__remote__'` 时不渲染。
+按钮样式复用 `assets/main.css` 的 `.mir-tool-btn`（原先只在 `RemotePanel.vue` 的 scoped 样式里，跨组件无法复用）。
+
+**B. 会话浮层（同一个列表组件，三处复用）**
+
+- 抽出 `components/acp/AcpSessionList.vue`：范围芯片（全部 / 当前项目 / Mirai）+ 搜索 + 按 Agent 分组 +
+  归档 / 遗忘 + 点选 `emit('pick', entry)`（组件不碰 tabStore，语义交给调用方）；
+- `WorkspaceChatToolbar` 的 `会话 (N)` 下拉：`scopeDefault = projectPath ? 'project' : 'all'`，点选走
+  `decideSessionPick()` 三分支（切已有 tab / 空 tab 就地恢复 / 新开 tab）；
+- 左栏行右键「历史会话（N）」：不再写 `layoutStore.rightActivePanel = 'acp-agents'`（面板已撤销，只会把右栏顶成空白），
+  改为 `useSessionHistoryPopover().open(...)` → `App.vue` 全局挂载的 `AcpSessionHistoryOverlay.vue`；
+- 右栏 `acp-agents` 注册从 `plugins/builtin.ts` 移除；`stores/layout.ts` 恢复老持久化值回落 `files`；
+- `acpStore` 新增 `historyForScope(mode, path)`（不依赖全局 `historyScope`）、`archiveSession()`；
+  `historyCountForProject(path, { activeOnly })` 支持「不含已归档」口径（顶栏 `会话 (N)` 用它）。
+
+**C. 项目级记忆（`~/.mir/project-memory/<slug>-<hash8>.md`）**
+
+| 项 | 约定 |
+| --- | --- |
+| 位置 | `~/.mir/project-memory/<basename>-<sha1(absPath).slice(0,8)>.md`，**绝不写进项目仓库**（隐私硬规则） |
+| 路径校验 | `normalizeProjectPath()`：必须绝对路径、不得含 `..` 段（拒绝相对路径 / 目录穿越） |
+| 独立预算 | 2000 字 / 15 条 / 单条 300 字（`PROJECT_MEMORY_BUDGET`，比全局核心记忆更紧） |
+| 存储实现 | 复用 `memory.ts` 的 `createMemoryStore()`（`src/main/assistant/projectMemory.ts`） |
+| IPC | `assistant:project-memory-get` / `-save` / `-open-file`（入参统一 `{ path: 项目目录 }`），preload + `env.d.ts` 已暴露 |
+| 工具 | `mir_remember` / `mir_recall` / `mir_forget` 增加 `scope: 'global' \\| 'project'` + `projectPath`（**不新增工具**）；缺省 `global`，`scope='project'` 缺 `projectPath` 时取渲染进程当前激活项目 |
+| 注入 | `agent.ts` 的 `systemMessage` 只在**非主会话**分支调用 `buildProjectContext(cwd)`，其中第 5 段为「项目记忆 (Mirai project memory · <路径>)」；主会话不注入 |
+| 弹窗 | 顶栏 `记忆 (N)` 打开 `components/center/MemoryEditorModal.vue`（与 Mirai 全局记忆弹窗同一个组件），支持快速追加 / 直接编辑 / Cmd-Ctrl+S 保存 / 打开文件 |
+| 虚拟项目 | `mir-workspace` 的 `path` 是用户 home（见 `stores/projects.ts`），不是真实项目目录 → `shouldShowProjectMemory()` 返回 false，顶栏「记忆 (N)」按钮隐藏（否则会把项目记忆键到 home，与「在 home 下开真实项目」互相覆盖） |
+| 标题常量 | 文件标题与弹窗空草稿快速追加的标题统一取 `src/shared/projectMemory.ts` 的 `PROJECT_MEMORY_HEADER` / `PROJECT_MEMORY_DOC_HEADER`（`# Mirai Project Memory`），避免主进程与渲染进程字面量漂移 |
+| 计数刷新 | 顶栏「记忆 (N)」在挂载 / 切项目 / 一轮对话结束（`prompt-end` → `busy` true→false）/ 窗口重新 focus / 弹窗保存后重新拉取，模型本轮 `mir_remember(scope="project")` 后数字会即时更新 |
+| scope 校验 | `resolveMemoryScope()` 严格校验：`scope` 只接受 `"global"` / `"project"`，其它值直接 `isError` 返回，绝不静默降级成全局记忆 |
+
+自测：`npm run project-memory:selftest`（`scripts/project-memory-selftest.mjs`，P1 key 计算 / P2 不写进仓库 /
+P3 预算读写遗忘 / P4 注入段 / P5 IPC + 工具 scope 分发 / P6 UI 结构与三分支决策），已接入 `npm run selftest` 链。

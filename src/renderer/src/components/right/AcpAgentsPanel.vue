@@ -114,74 +114,18 @@
         </div>
       </div>
 
-      <!-- History -->
+      <!-- History（复用 AcpSessionList：与工作区顶栏「会话 (N)」浮层 / 全局浮层同一套 UI） -->
       <div v-if="acpStore.history.length > 0" class="acp-section">
         <div class="acp-section-title">{{ t('acp.history') }}</div>
-        <!-- 过滤范围：全部 / 当前项目 / Mirai（助理工作区） -->
-        <div class="acp-history-filter">
-          <button
-            v-for="scope in historyScopeOptions"
-            :key="scope.mode"
-            type="button"
-            class="acp-filter-chip"
-            :class="{ active: acpStore.historyScope.mode === scope.mode }"
-            @click="setHistoryScope(scope.mode)"
-          >{{ scope.label }}</button>
-        </div>
-        <div class="acp-history-search">
-          <Icon name="search" :size="13" class="acp-search-icon" />
-          <input
-            v-model="chatSearchQuery"
-            class="acp-search-input"
-            :placeholder="t('acp.searchHistory', 'Search chat history…')"
-            @input="onChatSearchInput"
-          />
-        </div>
-        <div v-if="chatSearchQuery.trim()" class="acp-search-results">
-          <div v-if="chatSearchResults.length === 0" class="acp-hint">
-            {{ t('acp.searchEmpty', 'No matching chats') }}
-          </div>
-          <div
-            v-for="hit in chatSearchResults"
-            :key="hit.sessionId"
-            class="acp-history-row acp-search-hit"
-            @click="openSearchHit(hit)"
-          >
-            <div class="acp-search-hit-top">
-              <span class="acp-history-title">{{ hit.title || hit.agentName }}</span>
-              <span class="acp-history-time">{{ relativeTime(hit.updatedAt) }}</span>
-            </div>
-            <div class="acp-search-snippet">{{ hit.snippet }}</div>
-          </div>
-        </div>
-        <template v-else>
-          <div v-if="historyGroups.length === 0" class="acp-hint">
-            {{ t('acp.historyEmpty', 'No sessions in this scope') }}
-          </div>
-          <div v-for="(group, index) in historyGroups" :key="group.agentId" class="acp-history-group">
-          <div class="acp-history-head" @click="toggleHistory(group.agentId, index)">
-            <Icon :name="isHistoryOpen(group.agentId, index) ? 'chevron-down' : 'chevron-right'" :size="11" />
-            <span class="acp-history-agent" :title="group.name">{{ group.name }}</span>
-            <span class="acp-history-count">{{ group.entries.length }}</span>
-          </div>
-          <template v-if="isHistoryOpen(group.agentId, index)">
-            <div
-              v-for="entry in group.entries"
-              :key="entry.sessionId"
-              class="acp-history-row"
-              :title="`${historyTitle(entry)}${entry.cwd ? ' — ' + entry.cwd : ''}`"
-              @click="restoreSession(entry)"
-            >
-              <span class="acp-history-title">{{ historyTitle(entry) }}</span>
-              <span v-if="basename(entry.cwd)" class="acp-history-cwd">{{ basename(entry.cwd) }}</span>
-              <span class="acp-history-time">{{ relativeTime(entry.lastActiveAt) }}</span>
-              <button class="acp-icon-btn acp-hover-action" :title="t('acp.sessionsSection.forget')" @click.stop="forgetSession(entry)" :aria-label="t('acp.sessionsSection.forget')">
-                <Icon name="trash" :size="11" />
-              </button>
-            </div>
-          </template>
-        </div>
-        </template>
+        <AcpSessionList
+          class="acp-history-embed"
+          :project-path="projectStore.activeProject?.path"
+          :project-id="projectStore.activeProjectId ?? undefined"
+          :scope-default="acpStore.historyScope.mode"
+          :closable="false"
+          compact
+          @pick="restoreSession"
+        />
       </div>
 
       <!-- Command Audit (execute tool calls across active sessions) -->
@@ -299,6 +243,7 @@ import { useProjectStore } from '../../stores/projects'
 import { useTabStore } from '../../stores/tabs'
 import { openSettings } from '../../composables/useGlobalActions'
 import Icon from '../ui/Icon.vue'
+import AcpSessionList from '../acp/AcpSessionList.vue'
 
 interface SessionRow {
   sessionId: string
@@ -320,12 +265,6 @@ interface AgentRow {
   canAuthenticate: boolean
   spawned: boolean
   sessions: SessionRow[]
-}
-
-interface HistoryGroup {
-  agentId: string
-  name: string
-  entries: AcpHistoryEntry[]
 }
 
 interface RemoteAgentOption {
@@ -405,18 +344,7 @@ const refreshing = ref(false)
 const actionError = ref('')
 const busyAgent = ref('')
 const stderrOpen = ref<Record<string, boolean>>({})
-const historyOpen = ref<Record<string, boolean>>({})
 const copiedSessionId = ref('')
-const chatSearchQuery = ref('')
-const chatSearchResults = ref<Array<{
-  sessionId: string
-  agentId: string
-  agentName: string
-  title?: string
-  updatedAt: number
-  snippet: string
-}>>([])
-let chatSearchTimer: ReturnType<typeof setTimeout> | null = null
 
 const remoteAgentId = ref('')
 const remoteSessions = ref<AcpRemoteSession[]>([])
@@ -534,27 +462,6 @@ const rows = computed<AgentRow[]>(() => {
       sessions
     }
   })
-})
-
-const historyGroups = computed<HistoryGroup[]>(() => {
-  const map = new Map<string, AcpHistoryEntry[]>()
-  // 走 scopedHistory：支持「全部 / 当前项目 / Mirai」三种过滤范围
-  for (const entry of acpStore.scopedHistory) {
-    const list = map.get(entry.agentId)
-    if (list) list.push(entry)
-    else map.set(entry.agentId, [entry])
-  }
-  const groups: HistoryGroup[] = []
-  for (const [agentId, entries] of map) {
-    entries.sort((a, b) => b.lastActiveAt - a.lastActiveAt)
-    groups.push({
-      agentId,
-      name: acpStore.configuredAgent(agentId)?.name ?? agentId,
-      entries
-    })
-  }
-  groups.sort((a, b) => (b.entries[0]?.lastActiveAt ?? 0) - (a.entries[0]?.lastActiveAt ?? 0))
-  return groups
 })
 
 const remoteAgents = computed<RemoteAgentOption[]>(() => {
@@ -676,74 +583,6 @@ function toggleStderr(agentId: string): void {
   stderrOpen.value[agentId] = !stderrOpen.value[agentId]
 }
 
-function isHistoryOpen(agentId: string, index: number): boolean {
-  return historyOpen.value[agentId] ?? index === 0
-}
-
-function toggleHistory(agentId: string, index: number): void {
-  historyOpen.value[agentId] = !isHistoryOpen(agentId, index)
-}
-
-function historyTitle(entry: AcpHistoryEntry): string {
-  return truncate(entry.title || entry.firstPrompt || t('acp.sessionsSection.unnamed'), 120)
-}
-
-/** 历史会话列表的过滤范围选项：全部 / 当前项目 / Mirai（助理工作区） */
-const historyScopeOptions = computed<
-  Array<{ mode: 'all' | 'project' | 'assistant'; label: string }>
->(() => [
-  { mode: 'all', label: t('acp.historyFilter.all', '全部') },
-  { mode: 'project', label: t('acp.historyFilter.project', '当前项目') },
-  { mode: 'assistant', label: t('acp.historyFilter.assistant', 'Mirai') }
-])
-
-function setHistoryScope(mode: 'all' | 'project' | 'assistant'): void {
-  acpStore.setHistoryScope(mode, mode === 'project' ? (projectStore.activeProject?.path ?? null) : null)
-}
-
-function onChatSearchInput(): void {
-  if (chatSearchTimer) clearTimeout(chatSearchTimer)
-  const q = chatSearchQuery.value.trim()
-  if (!q) {
-    chatSearchResults.value = []
-    return
-  }
-  chatSearchTimer = setTimeout(async () => {
-    try {
-      chatSearchResults.value = await acpStore.searchChats(q)
-    } catch {
-      chatSearchResults.value = []
-    }
-  }, 200)
-}
-
-async function openSearchHit(hit: {
-  sessionId: string
-  agentId: string
-  agentName: string
-  title?: string
-  updatedAt: number
-}): Promise<void> {
-  actionError.value = ''
-  const ok = await acpStore.openLocalHistory({
-    sessionId: hit.sessionId,
-    agentId: hit.agentId,
-    agentName: hit.agentName,
-    title: hit.title,
-    lastActiveAt: hit.updatedAt
-  })
-  if (!ok) {
-    await restoreSession({
-      sessionId: hit.sessionId,
-      agentId: hit.agentId,
-      cwd: '',
-      title: hit.title,
-      createdAt: hit.updatedAt,
-      lastActiveAt: hit.updatedAt
-    })
-  }
-}
-
 async function restoreSession(entry: AcpHistoryEntry): Promise<void> {
   actionError.value = ''
   try {
@@ -755,15 +594,6 @@ async function restoreSession(entry: AcpHistoryEntry): Promise<void> {
     if (!loadedLocal) {
       actionError.value = errorText(e)
     }
-  }
-}
-
-async function forgetSession(entry: AcpHistoryEntry): Promise<void> {
-  actionError.value = ''
-  try {
-    await acpStore.forgetSession(entry.agentId, entry.sessionId)
-  } catch (e) {
-    actionError.value = errorText(e)
   }
 }
 

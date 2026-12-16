@@ -8,6 +8,7 @@
  */
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
+import { projectMemoryPromptSlice } from '../main/assistant/projectMemory'
 import { loadPluginRules } from './pluginContext'
 
 const SKIP_DIRS = new Set(['node_modules', '.git', 'out', 'dist', 'release', '.next', '.cache', 'target', '__pycache__'])
@@ -78,6 +79,19 @@ export function buildProjectContext(cwd: string): string {
   // 4. 已启用插件声明的 Rules
   for (const pr of loadPluginRules()) {
     sections.push(`插件规则 (${pr.pluginName} · ${pr.relPath})：\n${pr.content}`)
+  }
+
+  // 5. 项目级记忆（Mirai project memory，存于 ~/.mir/project-memory/，绝不写进项目仓库）
+  //    仅非主会话会走到 buildProjectContext（见 agent.ts systemMessage），主会话不注入项目记忆。
+  try {
+    const mem = projectMemoryPromptSlice(cwd)
+    if (mem.text) {
+      sections.push(
+        `项目记忆 (Mirai project memory · ${mem.path})：\n${mem.text}${mem.notice ? `\n${mem.notice}` : ''}`
+      )
+    }
+  } catch {
+    // ignore：项目记忆读不到不影响其它上下文
   }
 
   return sections.join('\n\n')

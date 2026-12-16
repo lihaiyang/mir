@@ -588,6 +588,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
   assistantMemorySave: (content: string): Promise<{ path: string; content: string; count: number }> =>
     ipcRenderer.invoke('assistant:memory-save', content),
   assistantMemoryOpenFile: (): Promise<string> => ipcRenderer.invoke('assistant:memory-open-file'),
+  assistantProjectMemoryGet: (path: string): Promise<{ path: string; content: string; count: number }> =>
+    ipcRenderer.invoke('assistant:project-memory-get', { path }),
+  assistantProjectMemorySave: (
+    path: string,
+    content: string
+  ): Promise<{ path: string; content: string; count: number }> =>
+    ipcRenderer.invoke('assistant:project-memory-save', { path, content }),
+  assistantProjectMemoryOpenFile: (path: string): Promise<string> =>
+    ipcRenderer.invoke('assistant:project-memory-open-file', { path }),
   assistantTasksList: (): Promise<AssistantTasksSnapshot> => ipcRenderer.invoke('assistant:tasks-list'),
   assistantTasksHistory: (opts?: {
     query?: string

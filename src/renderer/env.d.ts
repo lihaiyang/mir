@@ -365,6 +365,12 @@ interface ElectronAPI {
   assistantMemoryGet: () => Promise<{ path: string; content: string; count: number }>
   assistantMemorySave: (content: string) => Promise<{ path: string; content: string; count: number }>
   assistantMemoryOpenFile: () => Promise<string>
+  assistantProjectMemoryGet: (path: string) => Promise<{ path: string; content: string; count: number }>
+  assistantProjectMemorySave: (
+    path: string,
+    content: string
+  ) => Promise<{ path: string; content: string; count: number }>
+  assistantProjectMemoryOpenFile: (path: string) => Promise<string>
   assistantTasksList: () => Promise<import('@shared/assistantTasks').AssistantTasksSnapshot>
   assistantTasksHistory: (opts?: {
     query?: string

@@ -40,6 +40,8 @@
      <QuickOpenModal v-if="showQuickOpen" @close="showQuickOpen = false" @open="openQuickOpenFile" />
      <WorkspaceModal v-if="showWorkspaces" @close="showWorkspaces = false" />
      <SettingsOverlay v-if="uiStore.overlayMode" @close="uiStore.closeOverlay()" />
+     <!-- 会话历史全局浮层（左栏「历史会话（N）」菜单打开；取代已撤销的右栏 acp-agents 面板） -->
+     <AcpSessionHistoryOverlay />
   </div>
 </template>
 
@@ -77,6 +79,7 @@ import ToastHost from './components/ui/ToastHost.vue'
 import QuickOpenModal from './components/QuickOpenModal.vue'
 import WorkspaceModal from './components/WorkspaceModal.vue'
 import SettingsOverlay from './components/SettingsOverlay.vue'
+import AcpSessionHistoryOverlay from './components/acp/AcpSessionHistoryOverlay.vue'
 import { registerCommand } from './composables/useCommandPalette'
 import {
   openSettings,

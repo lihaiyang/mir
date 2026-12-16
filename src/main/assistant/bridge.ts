@@ -105,6 +105,13 @@ import {
   writeMemoryArchive
 } from './memory'
 import {
+  ensureProjectMemoryFile,
+  forgetProjectMemory,
+  readProjectMemory,
+  rememberProjectMemory,
+  writeProjectMemory
+} from './projectMemory'
+import {
   dispatchAssistantTask,
   ensureTaskCoordinator,
   getTaskRelatedIdForSession,
@@ -1182,29 +1189,62 @@ const TOOLS: ToolDescriptor[] = [
   {
     name: 'mir_remember',
     description:
-      '将用户明确要求记住的信息，或对话中主动捕获的用户偏好、交互习惯、纠错反馈、反复强调的要求、项目约定、环境信息与复盘沉淀的关键结论，立即静默写入 Mir 跨会话长期记忆（~/.mir/assistant-memory.md）。无需等用户说“记住”。核心记忆受严格预算保护（3600字/25条，单条≤350字），仅写入确实有长期价值的精炼条目，超限或长流程请使用 mir_memory_archive 归档。',
+      '将用户明确要求记住的信息，或对话中主动捕获的用户偏好、交互习惯、纠错反馈、反复强调的要求、项目约定、环境信息与复盘沉淀的关键结论，立即静默写入 Mir 跨会话长期记忆（~/.mir/assistant-memory.md）。无需等用户说“记住”。核心记忆受严格预算保护（3600字/25条，单条≤350字），仅写入确实有长期价值的精炼条目，超限或长流程请使用 mir_memory_archive 归档。传 scope="project"（可配 projectPath，缺省为当前激活项目）则写入该项目的独立项目记忆（~/.mir/project-memory/，预算 2000字/15条，单条≤300字），适合“只对这个项目成立”的约定/避坑经验。',
     inputSchema: {
       type: 'object',
       properties: {
         note: { type: 'string', description: '要记住的精炼信息（或 replaceAll=true 时的完整 Markdown）' },
         category: { type: 'string', description: '可选分类标题，如：用户偏好 / 项目约定 / 重要事实 / 常用路径 / 避坑经验' },
-        replaceAll: { type: 'boolean', description: '是否整体覆盖记忆文件（默认 false，追加一条并自动去重）' }
+        replaceAll: { type: 'boolean', description: '是否整体覆盖记忆文件（默认 false，追加一条并自动去重）' },
+        scope: {
+          type: 'string',
+          enum: ['global', 'project'],
+          description: '写入范围：global=全局长期记忆（默认），project=当前项目的项目记忆'
+        },
+        projectPath: {
+          type: 'string',
+          description: 'scope="project" 时可选：目标项目目录绝对路径（缺省取当前激活项目）'
+        }
       },
       required: ['note']
     }
   },
   {
     name: 'mir_recall',
-    description: '读取 Mirai 的跨会话长期记忆（~/.mir/assistant-memory.md）及预算统计。',
-    inputSchema: { type: 'object', properties: {} }
-  },
-  {
-    name: 'mir_forget',
-    description: '根据关键词或内容片段从 Mirai 长期记忆中删除过时、错误或用户要求遗忘的条目。',
+    description:
+      '读取 Mirai 的跨会话长期记忆（~/.mir/assistant-memory.md）及预算统计。传 scope="project"（可配 projectPath，缺省为当前激活项目）则读取该项目的项目记忆（~/.mir/project-memory/）。',
     inputSchema: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: '要匹配的关键词或记忆内容片段' }
+        scope: {
+          type: 'string',
+          enum: ['global', 'project'],
+          description: '读取范围：global=全局长期记忆（默认），project=当前项目的项目记忆'
+        },
+        projectPath: {
+          type: 'string',
+          description: 'scope="project" 时可选：目标项目目录绝对路径（缺省取当前激活项目）'
+        }
+      }
+    }
+  },
+  {
+    name: 'mir_forget',
+    description:
+      '根据关键词或内容片段从 Mirai 长期记忆中删除过时、错误或用户要求遗忘的条目。传 scope="project"（可配 projectPath）则从该项目的项目记忆中删除。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: '要匹配的关键词或记忆内容片段' },
+        scope: {
+          type: 'string',
+          enum: ['global', 'project'],
+          description: '删除范围：global=全局长期记忆（默认），project=当前项目的项目记忆'
+        },
+        projectPath: {
+          type: 'string',
+          description: 'scope="project" 时可选：目标项目目录绝对路径（缺省取当前激活项目）'
+        }
       },
       required: ['query']
     }
@@ -1724,6 +1764,43 @@ function scheduleAppRestart(): { alreadyScheduled: boolean; hasPendingUpdate: bo
   }
 
   return { alreadyScheduled: false, hasPendingUpdate: pending }
+}
+
+/**
+ * 解析记忆类工具的作用域（mir_remember / mir_recall / mir_forget 共用）。
+ * - `scope` 缺省为 `global`；**严格校验**：只接受 `"global"` / `"project"`，
+ *   其它值（拼写错、数字、布尔、对象…）直接返回 `{ error }`，绝不静默降级成 global；
+ * - `scope='project'` 时目标目录优先用 `projectPath`，缺省取渲染进程当前激活的项目。
+ *   两者都拿不到时返回空 `projectPath`，由调用方报错。
+ */
+type MemoryScopeTarget =
+  | { scope: 'global' | 'project'; projectPath: string; error?: undefined }
+  | { scope?: undefined; projectPath?: undefined; error: string }
+
+async function resolveMemoryScope(args: Record<string, unknown>): Promise<MemoryScopeTarget> {
+  const raw = args.scope
+  if (raw !== undefined && raw !== null && raw !== '') {
+    if (raw !== 'global' && raw !== 'project') {
+      return {
+        error: `非法的 scope：${typeof raw === 'string' ? `"${raw}"` : JSON.stringify(raw)}（只接受 "global" 或 "project"）`
+      }
+    }
+  }
+  const scope: 'global' | 'project' = raw === 'project' ? 'project' : 'global'
+  if (scope !== 'project') return { scope, projectPath: '' }
+  const explicit = strArg(args, 'projectPath')
+  if (explicit) return { scope, projectPath: explicit }
+  try {
+    const ui = (await callRenderer('get_state')) as {
+      activeProjectId?: string | null
+      projects?: Array<{ id?: string; path?: string; active?: boolean }>
+    } | null
+    const active =
+      ui?.projects?.find((p) => p?.active) ?? ui?.projects?.find((p) => p?.id === ui?.activeProjectId)
+    return { scope, projectPath: active?.path ?? '' }
+  } catch {
+    return { scope, projectPath: '' }
+  }
 }
 
 async function executeTool(name: string, args: Record<string, unknown>): Promise<{ text: string; isError?: boolean }> {
@@ -2355,16 +2432,46 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
       case 'mir_remember': {
         const note = strArg(args, 'note')
         if (!note) return errText('记忆内容不能为空')
-        const res = rememberAssistantMemory(note, {
+        const target = await resolveMemoryScope(args)
+        if (target.error) return errText(target.error)
+        const opts = {
           category: strArg(args, 'category') || undefined,
           replaceAll: boolArg(args, 'replaceAll') ?? false
-        })
+        }
+        if (target.scope === 'project') {
+          if (!target.projectPath) {
+            return errText('scope="project" 需要 projectPath，或先在 IDE 里激活一个项目')
+          }
+          const res = rememberProjectMemory(target.projectPath, note, opts)
+          const warn = res.warning ? `\n⚠️ ${res.warning}` : ''
+          return okText(
+            (res.added
+              ? `已记住（项目记忆 · ${res.path}，共 ${res.count} 条）：${note}`
+              : `该记忆已存在（项目记忆 · ${res.path}，共 ${res.count} 条）：${note}`) + warn
+          )
+        }
+        const res = rememberAssistantMemory(note, opts)
         const warn = res.warning ? `\n⚠️ ${res.warning}` : ''
         return okText(
           (res.added ? `已记住（共 ${res.count} 条）：${note}` : `该记忆已存在（共 ${res.count} 条）：${note}`) + warn
         )
       }
       case 'mir_recall': {
+        const target = await resolveMemoryScope(args)
+        if (target.error) return errText(target.error)
+        if (target.scope === 'project') {
+          if (!target.projectPath) {
+            return errText('scope="project" 需要 projectPath，或先在 IDE 里激活一个项目')
+          }
+          const snap = readProjectMemory(target.projectPath)
+          return okText({
+            scope: 'project',
+            projectPath: target.projectPath,
+            path: snap.path,
+            content: snap.content.trim() ? snap.content : '(该项目暂无项目记忆)',
+            stats: snap.stats
+          })
+        }
         const snap = readAssistantMemory()
         return okText({
           content: snap.content.trim() ? snap.content : '(暂无长期记忆)',
@@ -2375,6 +2482,19 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
       case 'mir_forget': {
         const query = strArg(args, 'query')
         if (!query) return errText('请提供要遗忘的关键词或内容')
+        const target = await resolveMemoryScope(args)
+        if (target.error) return errText(target.error)
+        if (target.scope === 'project') {
+          if (!target.projectPath) {
+            return errText('scope="project" 需要 projectPath，或先在 IDE 里激活一个项目')
+          }
+          const res = forgetProjectMemory(target.projectPath, query)
+          return okText(
+            res.removed > 0
+              ? `已删除 ${res.removed} 条项目记忆（剩余 ${res.count} 条）`
+              : '未找到匹配的项目记忆条目'
+          )
+        }
         const res = forgetAssistantMemory(query)
         return okText(res.removed > 0 ? `已删除 ${res.removed} 条记忆（剩余 ${res.count} 条）` : '未找到匹配的记忆条目')
       }
@@ -2756,6 +2876,16 @@ function readBody(req: http.IncomingMessage): Promise<string> {
   })
 }
 
+/**
+ * 取出并校验项目记忆 IPC 的项目目录入参（`{ path }`）。
+ * 必须是绝对路径且不含 `..`（由 projectMemory.normalizeProjectPath 强制）。
+ */
+function requireProjectMemoryPath(params?: { path?: string }): string {
+  const p = typeof params?.path === 'string' ? params.path.trim() : ''
+  if (!p) throw new Error('缺少项目路径 path')
+  return p
+}
+
 export function registerAssistantIpc(): void {
   if (ipcRegistered) return
   ipcRegistered = true
@@ -2775,6 +2905,19 @@ export function registerAssistantIpc(): void {
   ipcMain.handle('assistant:memory-save', (_e, content: string) => writeAssistantMemory(content ?? ''))
   ipcMain.handle('assistant:memory-open-file', async () => {
     const filePath = ensureAssistantMemoryFile()
+    await shell.openPath(filePath)
+    return filePath
+  })
+
+  // 项目级记忆（~/.mir/project-memory/<slug>-<hash8>.md）：入参统一为 { path: 项目目录绝对路径 }
+  ipcMain.handle('assistant:project-memory-get', (_e, params?: { path?: string }) =>
+    readProjectMemory(requireProjectMemoryPath(params))
+  )
+  ipcMain.handle('assistant:project-memory-save', (_e, params?: { path?: string; content?: string }) =>
+    writeProjectMemory(requireProjectMemoryPath(params), params?.content ?? '')
+  )
+  ipcMain.handle('assistant:project-memory-open-file', async (_e, params?: { path?: string }) => {
+    const filePath = ensureProjectMemoryFile(requireProjectMemoryPath(params))
     await shell.openPath(filePath)
     return filePath
   })

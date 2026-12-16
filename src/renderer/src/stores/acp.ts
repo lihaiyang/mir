@@ -307,9 +307,13 @@ export const useAcpStore = defineStore('acp', () => {
     return norm === base || norm.startsWith(`${base}/`)
   }
 
-  /** 某项目目录下的历史会话数（左栏「历史会话（N）」角标） */
-  function historyCountForProject(projectPath: string | undefined): number {
-    return history.value.filter((entry) => historyBelongsToProject(entry, projectPath)).length
+  /** 某项目目录下的历史会话数（左栏「历史会话（N）」角标）
+   * `opts.activeOnly` = true 时不计已归档会话（工作区顶栏的「会话 (N)」用这个口径，
+   * 默认 false 保留左栏既有行为）。 */
+  function historyCountForProject(projectPath: string | undefined, opts?: { activeOnly?: boolean }): number {
+    return history.value.filter(
+      (entry) => historyBelongsToProject(entry, projectPath) && (!opts?.activeOnly || !entry.archived)
+    ).length
   }
 
   /** Mirai 行（assistant-main / 助理工作区分支）的历史会话数 */
@@ -319,13 +323,21 @@ export const useAcpStore = defineStore('acp', () => {
 
   const scopedHistory = computed<AcpHistoryEntry[]>(() => {
     const scope = historyScope.value
-    if (scope.mode === 'assistant') return history.value.filter((h) => isAssistantGlobalSession(h))
-    if (scope.mode === 'project') {
-      const path = scope.projectPath ?? useProjectStore().activeProject?.path ?? null
+    return historyForScope(scope.mode, scope.projectPath)
+  })
+
+  /** 按指定范围筛选历史会话（不依赖全局 historyScope 状态，供浮层列表 / 工具栏共用） */
+  function historyForScope(
+    mode: HistoryScopeMode,
+    projectPath?: string | null
+  ): AcpHistoryEntry[] {
+    if (mode === 'assistant') return history.value.filter((h) => isAssistantGlobalSession(h))
+    if (mode === 'project') {
+      const path = projectPath ?? useProjectStore().activeProject?.path ?? null
       return history.value.filter((h) => historyBelongsToProject(h, path ?? undefined))
     }
     return history.value
-  })
+  }
 
   function runtimeFor(agentId: string): AcpAgentRuntimeInfo | undefined {
     return agents.value.find((a) => a.agentId === agentId)
@@ -2085,6 +2097,12 @@ export const useAcpStore = defineStore('acp', () => {
     await refreshHistory()
   }
 
+  /** 归档 / 取消归档一条历史会话（归档后仍保留在历史里，只是不计入「活跃会话数」） */
+  async function archiveSession(agentId: string, sessionId: string, archived: boolean): Promise<void> {
+    await window.electronAPI.acpArchiveSession(agentId, sessionId, archived)
+    await refreshHistory()
+  }
+
   async function authenticate(agentId: string, methodId: string): Promise<void> {
     await window.electronAPI.acpAuthenticate(agentId, methodId)
   }
@@ -2601,6 +2619,7 @@ export const useAcpStore = defineStore('acp', () => {
     projectHistory,
     historyScope,
     scopedHistory,
+    historyForScope,
     setHistoryScope,
     historyBelongsToProject,
     historyCountForProject,
@@ -2642,6 +2661,7 @@ export const useAcpStore = defineStore('acp', () => {
     closeSession,
     disconnectAgent,
     forgetSession,
+    archiveSession,
     authenticate,
     preloadLocalSnapshot,
     openLocalHistory,

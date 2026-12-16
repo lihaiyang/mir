@@ -12,7 +12,6 @@ import GitPanel from '../components/right/GitPanel.vue'
 import SearchPanel from '../components/right/SearchPanel.vue'
 import AcpChatTab from '../components/center/AcpChatTab.vue'
 import WorkflowTab from '../components/center/WorkflowTab.vue'
-import AcpAgentsPanel from '../components/right/AcpAgentsPanel.vue'
 import { registerTabType, registerRightPanel } from './registries'
 
 let registered = false
@@ -107,11 +106,6 @@ export function registerBuiltin(): void {
     icon: 'search',
     component: SearchPanel
   })
-  // 会话历史列表（智能体 + 历史会话）——曾于 12a1c52 被摘掉，导致桌面端零入口找不到历史会话
-  registerRightPanel({
-    id: 'acp-agents',
-    label: () => t('rightPane.acpAgents'),
-    icon: 'robot',
-    component: AcpAgentsPanel
-  })
+  // 注意：会话历史入口已改为「全局会话浮层」（composables/useSessionHistoryPopover + AcpSessionHistoryOverlay），
+  // 不再注册右栏 'acp-agents' 面板（v0.3.130 的注册是错位入口，历史列表改由左栏菜单 + 工作区顶栏「会话 (N)」打开）。
 }
