@@ -529,9 +529,9 @@ console.log('\n[P6] 工作区 Agent 会话页顶栏工具栏 / 会话侧栏 / �
   )
   const leftPaneSrc = read('src/renderer/src/components/left/LeftPane.vue')
   check(
-    'P6-19 左栏右键入口改为「导航到项目 acp-chat tab + 置开工作区会话侧栏」（不再改 rightActivePanel / 不再用全局浮层）',
-    /wsSessionSidebar\.openFor\(/.test(leftPaneSrc) &&
-      /useWorkspaceSessionSidebar/.test(leftPaneSrc) &&
+    'P6-19 左栏「历史会话」入口与侧栏导航已删除（不再改 rightActivePanel / 不再用全局浮层）',
+    !/wsSessionSidebar\.openFor\(/.test(leftPaneSrc) &&
+      !/useWorkspaceSessionSidebar/.test(leftPaneSrc) &&
       !/useSessionHistoryPopover/.test(leftPaneSrc) &&
       !/sessionHistoryPopover/.test(leftPaneSrc) &&
       !/rightActivePanel\s*=\s*'acp-agents'/.test(code(leftPaneSrc)) &&
@@ -737,15 +737,21 @@ console.log('\n[P6] 工作区 Agent 会话页顶栏工具栏 / 会话侧栏 / �
       /leftWidth, rightWidth, remoteSidebarWidth, workspaceSessionSidebarWidth,/.test(layoutSrc)
   )
   check(
-    'P6-41 左栏「历史会话（N）」：解析项目（最长前缀）+ 复用已有 acp-chat tab + openFor(project)',
-    /function resolveProjectIdByPath\(projectPath: string\)/.test(leftPaneSrc) &&
-      /sort\(\(a, b\) => \(b\.path \|\| ''\)\.length - \(a\.path \|\| ''\)\.length\)/.test(leftPaneSrc) &&
-      /async function openHistoryPanel\(projectPath: string \| null = null\)/.test(leftPaneSrc) &&
-      /activateView\(\{ kind: 'project', id: projectId \}, \{ userInitiated: true \}\)/.test(leftPaneSrc) &&
-      /tabStore\.getAllTabs\(projectId\)\.find\(\(tab\) => tab\.type === 'acp-chat'\)/.test(leftPaneSrc) &&
-      /tabStore\.addTab\(projectId, 'acp-chat'\)/.test(leftPaneSrc) &&
-      /await tabStore\.setActiveTab\(projectId, tabId\)/.test(leftPaneSrc) &&
-      /wsSessionSidebar\.openFor\(\{ scope: 'project', projectPath: targetPath \}\)/.test(leftPaneSrc)
+    'P6-41 左栏「历史会话（N）」「AI Agent 命令」菜单项与死代码已删除（弹窗文件不存在，其它菜单项保留）',
+    !existsSync(join(root, 'src/renderer/src/components/left/AgentCommandsModal.vue')) &&
+      !/AgentCommandsModal/.test(leftPaneSrc) &&
+      !/agentCommands/.test(leftPaneSrc) &&
+      !/sessionHistoryWithCount/.test(leftPaneSrc) &&
+      !/openHistoryPanel/.test(leftPaneSrc) &&
+      !/function resolveProjectIdByPath/.test(leftPaneSrc) &&
+      !/wsSessionSidebar/.test(leftPaneSrc) &&
+      !/useWorkspaceSessionSidebar/.test(leftPaneSrc) &&
+      !/agentProject/.test(leftPaneSrc) &&
+      /leftPane\.newAgentSession/.test(leftPaneSrc) &&
+      /contextMenu\.markAllAsRead/.test(leftPaneSrc) &&
+      /t\('common\.rename'\)/.test(leftPaneSrc) &&
+      /contextMenu\.removeFromList/.test(leftPaneSrc) &&
+      /startAgentForProject\(/.test(leftPaneSrc)
   )
   check(
     'P6-42 AcpSessionHistoryOverlay / useSessionHistoryPopover 已删除且全仓无残留引用',
@@ -840,25 +846,80 @@ console.log('\n[P6] 工作区 Agent 会话页顶栏工具栏 / 会话侧栏 / �
       acpStoreSrc.includes('historyCountForMirai')
   )
   check(
-    'P6-49 左栏 Mirai 行右键菜单不再有「历史会话（N）」（项目行仍保留），Mirai 入口行本身仍在',
-    (leftPaneSrc.match(/sessionHistoryWithCount/g) ?? []).length === 1 &&
+    'P6-49 左栏右键菜单不再有「历史会话（N）」与「AI Agent 命令」（项目行 / Mirai 行皆无），Mirai 入口行本身仍在',
+    (leftPaneSrc.match(/sessionHistoryWithCount/g) ?? []).length === 0 &&
+      (leftPaneSrc.match(/agentCommands/g) ?? []).length === 0 &&
       /function showMiraiMenu\(e: MouseEvent\)/.test(leftPaneSrc) &&
-      !/function showMiraiMenu[\s\S]{0,500}sessionHistoryWithCount/.test(leftPaneSrc) &&
-      /acpStore\.historyCountForProject\(project\.path\)/.test(leftPaneSrc) &&
+      !/function showMiraiMenu[\s\S]{0,500}(sessionHistoryWithCount|agentCommands)/.test(leftPaneSrc) &&
+      !/acpStore\.historyCountForProject\(/.test(leftPaneSrc) &&
+      !/historyCountForMirai\(\)/.test(leftPaneSrc) &&
       /leftPane\.mirWorkspace/.test(leftPaneSrc) &&
       /openRemoteSession\(\)/.test(leftPaneSrc) &&
-      /acpUnreadStore\.totalForMirai\(\)/.test(leftPaneSrc) &&
-      !/historyCountForMirai\(\)/.test(leftPaneSrc)
+      /acpUnreadStore\.totalForMirai\(\)/.test(leftPaneSrc)
   )
   check(
-    'P6-50 docs 同步：不再宣传「全部 / 当前项目 / Mirai」三档（已改为两档）+ 15.10 记录本次删除',
+    'P6-50 docs 同步：不再宣传「全部 / 当前项目 / Mirai」三档（已改为两档）+ 15.10 / 15.11 记录本次删除与复用',
     !/可切「全部 \/ 当前项目 \/ Mirai」/.test(docsSrc) &&
       !/范围芯片（全部 \/ 当前项目 \/ Mirai）/.test(docsSrc) &&
       /可切「全部 \/ 当前项目」/.test(docsSrc) &&
       /范围芯片（全部 \/ 当前项目）/.test(docsSrc) &&
       /### 15\.10 删除会话筛选的「Mirai」档/.test(docsSrc) &&
-      /openHistoryPanel\(projectPath\)/.test(docsSrc) &&
+      /### 15\.11 左栏菜单精简 \+ Mir 工作区复用 Agent 标签/.test(docsSrc) &&
+      !/openHistoryPanel/.test(docsSrc) &&
+      /左栏项目行右键「历史会话（N）」入口已于 v0\.3\.135 删除/.test(docsSrc) &&
+      /mir-workspace` 下复用已有 `acp-chat` tab（就地改绑新会话/.test(docsSrc) &&
       !/scope: mode, projectPath/.test(docsSrc)
+  )
+
+  /* --- 6.9 左栏菜单精简残留守卫 + Mir 工作区复用 Agent 标签 --- */
+  const projectsSrc = read('src/renderer/src/stores/projects.ts')
+  const terminalTabSrc = read('src/renderer/src/components/center/TerminalTab.vue')
+  check(
+    'P6-51 左栏菜单删项同步清理：弹窗文件不存在 / projects store 无命令字段与 action / TerminalTab 无启动事件 / i18n 两语言 key 均为 undefined',
+    !existsSync(join(root, 'src/renderer/src/components/left/AgentCommandsModal.vue')) &&
+      !/agentCommands|AgentCommand\b|updateProjectAgentCommands/.test(projectsSrc) &&
+      !/agent-launch|_agentHandler_/.test(terminalTabSrc) &&
+      dig(zh, 'leftPane.sessionHistoryWithCount') === undefined &&
+      dig(en, 'leftPane.sessionHistoryWithCount') === undefined &&
+      dig(zh, 'leftPane.agentCommands') === undefined &&
+      dig(en, 'leftPane.agentCommands') === undefined &&
+      dig(zh, 'agentCommands.title') === undefined &&
+      dig(en, 'agentCommands.title') === undefined
+  )
+  check(
+    'P6-52 mir-workspace 单例 Agent 面板：createSession 支持 reuseTab（默认 true）+ reuseMirWorkspaceChatTab 仅对该项目生效',
+    /async function createSession\([\s\S]{0,300}options\?: \{ reuseTab\?: boolean \}/.test(acpStoreSrc) &&
+      /const reuseTab = options\?\.reuseTab !== false/.test(acpStoreSrc) &&
+      /async function reuseMirWorkspaceChatTab\(/.test(acpStoreSrc) &&
+      /project\.id !== MIR_WORKSPACE_PROJECT_ID\) return false/.test(acpStoreSrc) &&
+      acpStoreSrc.includes(
+        'if (!(reuseTab && (await reuseMirWorkspaceChatTab(detail.sessionId, targetGroupId, targetProjectId))))'
+      ) &&
+      /tabStore\.updateTab\(project\.id, target\.id, \{[\s\S]{0,160}acpSessionId: sessionId,[\s\S]{0,160}title: detail\?\.agentName \|\| detail\?\.agentId/.test(
+        acpStoreSrc
+      ) &&
+      /await tabStore\.setActiveTab\(project\.id, target\.id\)/.test(acpStoreSrc) &&
+      /useProjectStore, MIR_WORKSPACE_PROJECT_ID/.test(acpStoreSrc)
+  )
+  check(
+    'P6-53 forkSession 显式传 reuseTab: false（分支会话保留源会话视图，不抢 tab）',
+    /async function forkSession\([\s\S]{0,500}\{ reuseTab: false \}/.test(acpStoreSrc)
+  )
+  check(
+    'P6-54 抽取 resolveChatProject 不改变 openChatTab：sessionId 去重仍在，decideSessionPick / onSidebarPick 未回退',
+    /function resolveChatProject\(sessionId: string, targetProjectId\?: string\): Project \| null/.test(acpStoreSrc) &&
+      /async function openChatTab\([\s\S]{0,900}resolveChatProject\(sessionId, targetProjectId\)[\s\S]{0,500}if \(tab\.type === 'acp-chat' && tab\.acpSessionId === sessionId\)/.test(
+        acpStoreSrc
+      ) &&
+      /export function decideSessionPick\(/.test(read('src/renderer/src/utils/sessionPick.ts')) &&
+      /async function onSidebarPick\(entry: AcpHistoryEntry\)/.test(chatTabSrc) &&
+      /decideSessionPick\(\{/.test(chatTabSrc)
+  )
+  check(
+    'P6-55 AcpChatTab 空壳标签自关守卫 + sessionId watch 复位 createError（mir-workspace 就地改绑不自关）',
+    /if \(emptyTab && props\.tab\.acpSessionId !== detail\.sessionId\)/.test(chatTabSrc) &&
+      /if \(props\.tab\.acpSessionId !== detail\.sessionId\) \{[\s\S]{0,160}tabStore\.closeTab/.test(chatTabSrc) &&
+      /watch\(\s*sessionId,\s*\n\s*\(_nextId, prevId\) => \{[\s\S]{0,200}createError\.value = ''/.test(chatTabSrc)
   )
 }
 

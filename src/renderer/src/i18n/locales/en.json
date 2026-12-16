@@ -48,9 +48,7 @@
     "removeTitle": "Remove \"{name}\"?",
     "removeProjectHint": "Files will not be deleted.",
     "removeWebPageHint": "This page will be removed from the list.",
-    "agentCommands": "AI Agent Commands",
     "newAgentSession": "New Agent Session",
-    "sessionHistoryWithCount": "Session history ({count})",
     "newFolder": "New Folder",
     "newFolderTitle": "New Folder",
     "parentDirectory": "Parent Directory",
@@ -505,15 +503,6 @@
     "downloadStateCompleted": "Completed",
     "downloadStateCancelled": "Cancelled",
     "downloadStateInterrupted": "Interrupted"
-  },
-  "agentCommands": {
-    "title": "AI Agent Commands",
-    "namePlaceholder": "Name (e.g. Claude Code)",
-    "commandPlaceholder": "Command (e.g. claude --project .)",
-    "descriptionPlaceholder": "Description (optional)",
-    "addCommand": "+ Add Command",
-    "noCommands": "No agent commands configured",
-    "launch": "Launch"
   },
   "contextMenu": {
     "removeFromList": "Remove from list",

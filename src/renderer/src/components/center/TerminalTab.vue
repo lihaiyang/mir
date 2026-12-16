@@ -194,18 +194,6 @@ async function initTerminal() {
     fitAddon.fit()
   }
 
-  // Handle agent launch events (only meaningful once a PTY actually exists)
-  const agentHandler = (e: Event) => {
-    const ev = e as CustomEvent<{ tabId: string; command: string; cwd: string }>
-    if (ptyReady && ev.detail.tabId === props.tab.id) {
-      setTimeout(() => {
-        window.electronAPI.ptyWrite(props.tab.id, ev.detail.command + '\n')
-      }, 500)
-    }
-  }
-  window.addEventListener('agent-launch', agentHandler)
-  ;(window as any)[`_agentHandler_${props.tab.id}`] = agentHandler
-
   // Respond to container resize (throttled to avoid jitter during drag)
   let rafPending = false
   resizeObserver = new ResizeObserver(() => {
@@ -228,11 +216,6 @@ async function initTerminal() {
     resizeObserver?.disconnect()
     term?.dispose()
     term = null
-    const handler = (window as any)[`_agentHandler_${props.tab.id}`]
-    if (handler) {
-      window.removeEventListener('agent-launch', handler)
-      delete (window as any)[`_agentHandler_${props.tab.id}`]
-    }
   }
 }
 

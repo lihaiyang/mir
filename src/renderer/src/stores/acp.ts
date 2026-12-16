@@ -34,7 +34,7 @@ import type {
 } from '@shared/acp'
 import i18n from '../i18n'
 import { useTabStore } from './tabs'
-import { useProjectStore } from './projects'
+import { useProjectStore, MIR_WORKSPACE_PROJECT_ID, type Project } from './projects'
 import { stripExplicitSilentMarkerLines } from '@shared/silentTurn'
 import { measureChatCompleteness, type ChatCompleteness } from '@shared/chatCompleteness'
 import { unwrapReactiveDeep } from '../utils/reactivePlain'
@@ -302,9 +302,8 @@ export const useAcpStore = defineStore('acp', () => {
     return norm === base || norm.startsWith(`${base}/`)
   }
 
-  /** 某项目目录下的历史会话数（左栏「历史会话（N）」角标）
-   * `opts.activeOnly` = true 时不计已归档会话（工作区顶栏的「会话 (N)」用这个口径，
-   * 默认 false 保留左栏既有行为）。 */
+  /** 某项目目录下的历史会话数（工作区顶栏「会话 (N)」角标）
+   * `opts.activeOnly` = true 时不计已归档会话（工作区顶栏的「会话 (N)」用这个口径）。 */
   function historyCountForProject(projectPath: string | undefined, opts?: { activeOnly?: boolean }): number {
     return history.value.filter(
       (entry) => historyBelongsToProject(entry, projectPath) && (!opts?.activeOnly || !entry.archived)
@@ -1810,13 +1809,19 @@ export const useAcpStore = defineStore('acp', () => {
     agentId: string,
     cwd?: string,
     targetGroupId?: string,
-    targetProjectId?: string
+    targetProjectId?: string,
+    options?: { reuseTab?: boolean }
   ): Promise<AcpSessionDetail> {
     const detail = await window.electronAPI.acpCreateSession(agentId, cwd ?? defaultCwd())
     ensureSessionState(detail)
     await refreshAgents()
     void refreshHistory()
-    await openChatTab(detail.sessionId, targetGroupId, targetProjectId)
+    // Mir 工作区（mir-workspace）视为单例 Agent 面板：默认复用已有 acp-chat tab 就地改绑新会话。
+    // forkSession 显式传 reuseTab:false，保住源会话的视图不被抢走。
+    const reuseTab = options?.reuseTab !== false
+    if (!(reuseTab && (await reuseMirWorkspaceChatTab(detail.sessionId, targetGroupId, targetProjectId)))) {
+      await openChatTab(detail.sessionId, targetGroupId, targetProjectId)
+    }
     return detail
   }
 
@@ -2455,7 +2460,7 @@ export const useAcpStore = defineStore('acp', () => {
   async function forkSession(sessionId: string): Promise<AcpSessionDetail | null> {
     const source = sessions.value[sessionId]
     if (!source) return null
-    const detail = await createSession(source.session.agentId, source.session.cwd || defaultCwd())
+    const detail = await createSession(source.session.agentId, source.session.cwd || defaultCwd(), undefined, undefined, { reuseTab: false })
     const recentSummary = source.items
       .filter((i): i is UserChatItem | AgentChatItem => i.kind === 'user' || i.kind === 'agent')
       .slice(-8)
@@ -2540,6 +2545,58 @@ export const useAcpStore = defineStore('acp', () => {
 
   /* ------------------------------ Tab 关联 ---------------------------- */
 
+  /** 解析聊天 Tab 归属项目：显式 targetProjectId 优先，其次按 session cwd 最长前缀，再回落激活项目 / 首个项目。 */
+  function resolveChatProject(sessionId: string, targetProjectId?: string): Project | null {
+    const projectStore = useProjectStore()
+    const state = sessions.value[sessionId]
+    const sessionCwd = state?.session.cwd
+    const matchedByCwd = sessionCwd
+      ? [...projectStore.projects]
+          .sort((a, b) => b.path.length - a.path.length)
+          .find((p) => sessionCwd === p.path || sessionCwd.startsWith(`${p.path}/`))
+      : undefined
+    return (
+      (targetProjectId ? projectStore.projects.find((p) => p.id === targetProjectId) : undefined) ??
+      matchedByCwd ??
+      projectStore.activeProject ??
+      projectStore.projects[0] ??
+      null
+    )
+  }
+
+  /**
+   * Mir 工作区（mir-workspace）单例 Agent 面板：复用该工作区已有的 acp-chat 标签，
+   * 把它的 acpSessionId / 标题就地改绑到新会话并激活。
+   *
+   * - 只对 `MIR_WORKSPACE_PROJECT_ID` 生效；普通项目返回 false，保持「一会话一 tab」不变；
+   * - 工作区里还没有 acp-chat 标签时返回 false，由调用方走 openChatTab 正常新建；
+   * - 优先复用当前激活的 acp-chat 标签，否则取 lastAccessedAt 最大的一个。
+   */
+  async function reuseMirWorkspaceChatTab(
+    sessionId: string,
+    targetGroupId?: string,
+    targetProjectId?: string
+  ): Promise<boolean> {
+    const project = resolveChatProject(sessionId, targetProjectId)
+    if (!project || project.id !== MIR_WORKSPACE_PROJECT_ID) return false
+    const tabStore = useTabStore()
+    const chatTabs = tabStore.getAllTabs(project.id).filter((tab) => tab.type === 'acp-chat')
+    if (chatTabs.length === 0) return false
+    const activeTab = tabStore.getActiveTab(project.id)
+    const target =
+      (activeTab && activeTab.type === 'acp-chat' ? activeTab : null) ??
+      [...chatTabs].sort((a, b) => (b.lastAccessedAt ?? 0) - (a.lastAccessedAt ?? 0))[0]
+    if (!target) return false
+    const detail = sessions.value[sessionId]?.session
+    if (targetGroupId) tabStore.focusPane(project.id, targetGroupId)
+    await tabStore.updateTab(project.id, target.id, {
+      acpSessionId: sessionId,
+      title: detail?.agentName || detail?.agentId || 'ACP'
+    })
+    await tabStore.setActiveTab(project.id, target.id)
+    return true
+  }
+
   /** 打开（或激活）某会话对应的聊天 Tab。返回被打开的 Tab。 */
   async function openChatTab(
     sessionId: string,
@@ -2548,21 +2605,10 @@ export const useAcpStore = defineStore('acp', () => {
     options?: { activate?: boolean }
   ) {
     const tabStore = useTabStore()
-    const projectStore = useProjectStore()
     // 重启恢复路径传 activate:false：只把 Tab 找出来/建出来，不抢用户当前焦点
     const activate = options?.activate !== false
     const state = sessions.value[sessionId]
-    const sessionCwd = state?.session.cwd
-    const matchedByCwd = sessionCwd
-      ? [...projectStore.projects]
-          .sort((a, b) => b.path.length - a.path.length)
-          .find((p) => sessionCwd === p.path || sessionCwd.startsWith(`${p.path}/`))
-      : undefined
-    const project =
-      (targetProjectId ? projectStore.projects.find((p) => p.id === targetProjectId) : undefined) ??
-      matchedByCwd ??
-      projectStore.activeProject ??
-      projectStore.projects[0]
+    const project = resolveChatProject(sessionId, targetProjectId)
     if (!project) return null
 
     for (const tab of tabStore.getAllTabs(project.id)) {

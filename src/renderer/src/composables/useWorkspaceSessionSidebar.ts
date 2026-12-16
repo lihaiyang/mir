@@ -8,7 +8,7 @@ import { reactive } from 'vue'
  * 全应用只维护一份，供：
  * - `WorkspaceChatToolbar.vue` 的「会话 (N)」按钮开合（toggle）；
  * - `AcpChatTab.vue` 渲染侧栏 + 列表（open / scope / requestId）；
- * - `LeftPane.vue` 的「历史会话（N）」入口导航后置开并带范围（openFor）。
+ * - `openFor()` 保留给需要显式指定范围的调用方（左栏「历史会话（N）」入口已于本版删除）。
  */
 export type WorkspaceSessionSidebarScope = 'all' | 'project'
 
@@ -19,10 +19,10 @@ export interface WorkspaceSessionSidebarState {
   open: boolean
   /**
    * 侧栏列表的默认范围：`null` 表示跟随当前 tab 的项目语境
-   * （有项目目录用 'project'，否则 'all'）；左栏「历史会话（N）」入口会显式指定。
+   * （有项目目录用 'project'，否则 'all'）；调用方可通过 openFor 显式指定。
    */
   scope: WorkspaceSessionSidebarScope | null
-  /** 左栏入口带来的目录过滤基准（仅 `scope='project'` 时有值） */
+  /** openFor 显式带入的目录过滤基准（仅 `scope='project'` 时有值） */
   projectPath: string
   /** 每次 openFor 自增，供组件 watch（同一范围重复打开时也能重新同步） */
   requestId: number
@@ -63,7 +63,7 @@ function setOpen(open: boolean): void {
 }
 
 /**
- * 置开侧栏并带上范围（左栏「历史会话（N）」入口）：
+ * 置开侧栏并带上范围：
  * 记 scope / projectPath，requestId 自增让已挂载的 AcpChatTab 侧栏列表重新对齐范围。
  */
 function openFor(opts: { scope?: WorkspaceSessionSidebarScope; projectPath?: string }): void {

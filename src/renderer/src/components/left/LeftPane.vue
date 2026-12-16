@@ -282,13 +282,6 @@
       </div>
     </div>
 
-    <!-- Agent commands modal -->
-    <AgentCommandsModal
-      v-if="agentProject"
-      :project="agentProject"
-      @close="agentProject = null"
-    />
-
     <!-- Confirm remove modal -->
     <div v-if="removingItem" class="modal-overlay" @click.self="removingItem = null">
       <div class="modal">
@@ -317,7 +310,6 @@ import { useAcpStore } from '../../stores/acp'
 import { useAcpUnreadStore } from '../../stores/acpUnread'
 import { useSettingsStore } from '../../stores/settings'
 import { useContextMenu, type MenuItemDef } from '../../composables/useContextMenu'
-import { useWorkspaceSessionSidebar } from '../../composables/useWorkspaceSessionSidebar'
 import { openSettings } from '../../composables/useGlobalActions'
 import {
   getAllGlobalViews,
@@ -325,7 +317,6 @@ import {
 } from '../../plugins/registries'
 import { activateView } from '../../utils/viewNavigation'
 import { unreadBadgeLabel } from '@shared/acpUnread'
-import AgentCommandsModal from './AgentCommandsModal.vue'
 import Icon from '../ui/Icon.vue'
 
 const { t } = useI18n()
@@ -339,46 +330,6 @@ const acpStore = useAcpStore()
 const acpUnreadStore = useAcpUnreadStore()
 const settingsStore = useSettingsStore()
 const { show: showMenu } = useContextMenu()
-const wsSessionSidebar = useWorkspaceSessionSidebar()
-
-/** 按目录路径解析归属项目（最长前缀优先，避免嵌套项目命中父目录） */
-function resolveProjectIdByPath(projectPath: string): string | null {
-  const norm = (projectPath || '').replace(/\\/g, '/').replace(/\/+$/, '')
-  if (!norm) return null
-  const matched = [...projectStore.projects]
-    .sort((a, b) => (b.path || '').length - (a.path || '').length)
-    .find((p) => {
-      const base = (p.path || '').replace(/\\/g, '/').replace(/\/+$/, '')
-      return Boolean(base) && (norm === base || norm.startsWith(`${base}/`))
-    })
-  return matched?.id ?? null
-}
-
-/**
- * 打开「历史会话」侧栏（左栏项目行右键的「历史会话（N）」入口）。
- *
- * 不再弹全局浮层，也不写 `layoutStore.rightActivePanel = 'acp-agents'`（面板已撤销）：
- * 先导航到目标项目的 acp-chat tab（同项目已有就复用，没有就新建一个空 tab，
- * 空态自带 Start session），再置开工作区会话侧栏并带上该入口的范围。
- *
- * 注：原 `mode = 'assistant'` 分支（Mirai 行右键的「历史会话（N）」）已随 `assistant` scope 删除，
- * Mirai 会话入口统一收敛到 Mirai 页（主会话 / 分支会话 / 任务会话三分区）。
- */
-async function openHistoryPanel(projectPath: string | null = null): Promise<void> {
-  const targetPath = projectPath ?? ''
-  const projectId: string | null = resolveProjectIdByPath(targetPath) ?? projectStore.activeProjectId
-  if (!projectId) return
-
-  activateView({ kind: 'project', id: projectId }, { userInitiated: true })
-  const existing = tabStore.getAllTabs(projectId).find((tab) => tab.type === 'acp-chat')
-  let tabId = existing?.id ?? ''
-  if (!tabId) {
-    const tab = await tabStore.addTab(projectId, 'acp-chat')
-    tabId = tab.id
-  }
-  await tabStore.setActiveTab(projectId, tabId)
-  wsSessionSidebar.openFor({ scope: 'project', projectPath: targetPath })
-}
 
 const remoteTooltip = computed(() => {
   const s = remoteStore.qqStatus
@@ -1055,7 +1006,6 @@ async function confirmNewFolder() {
 
 // Context menu
 const removingItem = ref<{ type: string; id: string; title: string; hint: string } | null>(null)
-const agentProject = ref<Project | null>(null)
 
 function groupList(group: ItemGroup): OrderedItem[] {
   return group === 'pinned' ? pinnedItems.value : unpinnedItems.value
@@ -1119,11 +1069,6 @@ function showItemMenu(e: MouseEvent, row: DisplayItem) {
     const project = item.data as Project
     showMenu(e, [
       { label: t('leftPane.newAgentSession'), icon: 'robot', action: () => { void startAgentForProject(project) } },
-      {
-        label: t('leftPane.sessionHistoryWithCount', { count: acpStore.historyCountForProject(project.path) }),
-        icon: 'timer',
-        action: () => { void openHistoryPanel(project.path) }
-      },
       // 该行有会话未读时才出现「全部已读」（清掉该项目 cwd 下所有会话的未读）
       ...(unreadOf(item) > 0
         ? [{
@@ -1134,7 +1079,6 @@ function showItemMenu(e: MouseEvent, row: DisplayItem) {
         : []),
       { label: t('common.rename'), icon: 'file-text', action: () => startEdit(item) },
       { label: pinLabel(item), icon: 'pin', action: () => projectStore.togglePin(item.orderKey) },
-      { label: t('leftPane.agentCommands'), icon: 'terminal', action: () => { agentProject.value = project } },
       { label: t('common.moveUp'), icon: 'arrow-up', disabled: row.idx === 0, action: () => moveWithinGroup(row, -1) },
       { label: t('common.moveDown'), icon: 'arrow-down', disabled: row.idx === groupSize - 1, action: () => moveWithinGroup(row, 1) },
       { separator: true },
