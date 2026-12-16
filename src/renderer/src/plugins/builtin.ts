@@ -12,6 +12,7 @@ import GitPanel from '../components/right/GitPanel.vue'
 import SearchPanel from '../components/right/SearchPanel.vue'
 import AcpChatTab from '../components/center/AcpChatTab.vue'
 import WorkflowTab from '../components/center/WorkflowTab.vue'
+import AcpAgentsPanel from '../components/right/AcpAgentsPanel.vue'
 import { registerTabType, registerRightPanel } from './registries'
 
 let registered = false
@@ -105,5 +106,12 @@ export function registerBuiltin(): void {
     label: () => t('rightPane.search'),
     icon: 'search',
     component: SearchPanel
+  })
+  // 会话历史列表（智能体 + 历史会话）——曾于 12a1c52 被摘掉，导致桌面端零入口找不到历史会话
+  registerRightPanel({
+    id: 'acp-agents',
+    label: () => t('rightPane.acpAgents'),
+    icon: 'robot',
+    component: AcpAgentsPanel
   })
 }

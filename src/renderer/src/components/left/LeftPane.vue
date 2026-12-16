@@ -316,6 +316,7 @@ import { useTabStore } from '../../stores/tabs'
 import { useAcpStore } from '../../stores/acp'
 import { useAcpUnreadStore } from '../../stores/acpUnread'
 import { useSettingsStore } from '../../stores/settings'
+import { useLayoutStore } from '../../stores/layout'
 import { useContextMenu, type MenuItemDef } from '../../composables/useContextMenu'
 import { openSettings } from '../../composables/useGlobalActions'
 import {
@@ -337,7 +338,19 @@ const remoteStore = useRemoteStore()
 const acpStore = useAcpStore()
 const acpUnreadStore = useAcpUnreadStore()
 const settingsStore = useSettingsStore()
+const layoutStore = useLayoutStore()
 const { show: showMenu } = useContextMenu()
+
+/**
+ * 打开右栏「会话历史」列表（acp-agents 面板）并按该行过滤。
+ * 左栏行右键的「历史会话（N）」入口——之前历史列表组件被摘掉注册后桌面端零入口。
+ */
+function openHistoryPanel(mode: 'project' | 'assistant', projectPath: string | null = null): void {
+  acpStore.setHistoryScope(mode, projectPath)
+  layoutStore.rightActivePanel = 'acp-agents'
+  layoutStore.rightCollapsed = false
+  layoutStore.persist()
+}
 
 const remoteTooltip = computed(() => {
   const s = remoteStore.qqStatus
@@ -392,6 +405,11 @@ function showMiraiMenu(e: MouseEvent): void {
   }
   items.push({ label: t('leftPane.mirWorkspace'), icon: 'layers', action: () => { void openMirWorkspace() } })
   items.push({ label: t('common.open'), icon: 'sparkles', action: () => openRemoteSession() })
+  items.push({
+    label: t('leftPane.sessionHistoryWithCount', { count: acpStore.historyCountForMirai() }),
+    icon: 'robot',
+    action: () => openHistoryPanel('assistant')
+  })
   showMenu(e, items)
 }
 
@@ -1078,6 +1096,11 @@ function showItemMenu(e: MouseEvent, row: DisplayItem) {
     const project = item.data as Project
     showMenu(e, [
       { label: t('leftPane.newAgentSession'), icon: 'robot', action: () => { void startAgentForProject(project) } },
+      {
+        label: t('leftPane.sessionHistoryWithCount', { count: acpStore.historyCountForProject(project.path) }),
+        icon: 'timer',
+        action: () => openHistoryPanel('project', project.path)
+      },
       // 该行有会话未读时才出现「全部已读」（清掉该项目 cwd 下所有会话的未读）
       ...(unreadOf(item) > 0
         ? [{

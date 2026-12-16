@@ -19,7 +19,7 @@
     <div v-if="actionError" class="acp-error" :title="actionError">{{ actionError }}</div>
 
     <!-- Empty state -->
-    <div v-if="rows.length === 0" class="acp-empty">
+    <div v-if="rows.length === 0 && acpStore.history.length === 0" class="acp-empty">
       <Icon name="robot" :size="24" />
       <div class="acp-empty-title">{{ t('acp.settings.noAgents') }}</div>
       <div class="acp-empty-hint">{{ t('acp.settings.description') }}</div>
@@ -115,8 +115,19 @@
       </div>
 
       <!-- History -->
-      <div v-if="historyGroups.length > 0" class="acp-section">
+      <div v-if="acpStore.history.length > 0" class="acp-section">
         <div class="acp-section-title">{{ t('acp.history') }}</div>
+        <!-- 过滤范围：全部 / 当前项目 / Mirai（助理工作区） -->
+        <div class="acp-history-filter">
+          <button
+            v-for="scope in historyScopeOptions"
+            :key="scope.mode"
+            type="button"
+            class="acp-filter-chip"
+            :class="{ active: acpStore.historyScope.mode === scope.mode }"
+            @click="setHistoryScope(scope.mode)"
+          >{{ scope.label }}</button>
+        </div>
         <div class="acp-history-search">
           <Icon name="search" :size="13" class="acp-search-icon" />
           <input
@@ -144,6 +155,9 @@
           </div>
         </div>
         <template v-else>
+          <div v-if="historyGroups.length === 0" class="acp-hint">
+            {{ t('acp.historyEmpty', 'No sessions in this scope') }}
+          </div>
           <div v-for="(group, index) in historyGroups" :key="group.agentId" class="acp-history-group">
           <div class="acp-history-head" @click="toggleHistory(group.agentId, index)">
             <Icon :name="isHistoryOpen(group.agentId, index) ? 'chevron-down' : 'chevron-right'" :size="11" />
@@ -524,7 +538,8 @@ const rows = computed<AgentRow[]>(() => {
 
 const historyGroups = computed<HistoryGroup[]>(() => {
   const map = new Map<string, AcpHistoryEntry[]>()
-  for (const entry of acpStore.projectHistory) {
+  // 走 scopedHistory：支持「全部 / 当前项目 / Mirai」三种过滤范围
+  for (const entry of acpStore.scopedHistory) {
     const list = map.get(entry.agentId)
     if (list) list.push(entry)
     else map.set(entry.agentId, [entry])
@@ -673,6 +688,19 @@ function historyTitle(entry: AcpHistoryEntry): string {
   return truncate(entry.title || entry.firstPrompt || t('acp.sessionsSection.unnamed'), 120)
 }
 
+/** 历史会话列表的过滤范围选项：全部 / 当前项目 / Mirai（助理工作区） */
+const historyScopeOptions = computed<
+  Array<{ mode: 'all' | 'project' | 'assistant'; label: string }>
+>(() => [
+  { mode: 'all', label: t('acp.historyFilter.all', '全部') },
+  { mode: 'project', label: t('acp.historyFilter.project', '当前项目') },
+  { mode: 'assistant', label: t('acp.historyFilter.assistant', 'Mirai') }
+])
+
+function setHistoryScope(mode: 'all' | 'project' | 'assistant'): void {
+  acpStore.setHistoryScope(mode, mode === 'project' ? (projectStore.activeProject?.path ?? null) : null)
+}
+
 function onChatSearchInput(): void {
   if (chatSearchTimer) clearTimeout(chatSearchTimer)
   const q = chatSearchQuery.value.trim()
@@ -721,7 +749,8 @@ async function restoreSession(entry: AcpHistoryEntry): Promise<void> {
   try {
     await acpStore.loadSession(entry.agentId, entry.sessionId, entry.cwd)
   } catch (e) {
-    // 若 Agent 不支持 session/load 或未连接，尝试回退到本地持久化历史（只读浏览）
+    // 若 Agent 不支持 session/load 或未连接，尝试回退到本地持久化历史（只读浏览）。
+    // 注意：失败路径**绝不能关 Tab / 删历史**，否则一次恢复失败就把唯一入口也弄没了。
     const loadedLocal = await acpStore.openLocalHistory(entry)
     if (!loadedLocal) {
       actionError.value = errorText(e)
@@ -1227,6 +1256,33 @@ onBeforeUnmount(() => {
 .acp-history-group {
   min-width: 0;
   margin-bottom: 2px;
+}
+/* 过滤范围芯片：轻量纯文字（选中才加底色），不抢列表的视觉重心 */
+.acp-history-filter {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin: 0 0 4px;
+}
+.acp-filter-chip {
+  padding: 2px 7px;
+  font-size: var(--text-3xs);
+  line-height: 1.4;
+  color: var(--text-faint);
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: background var(--transition-fast) ease, color var(--transition-fast) ease;
+}
+.acp-filter-chip:hover {
+  color: var(--text-primary);
+  background: var(--bg-tertiary);
+}
+.acp-filter-chip.active {
+  color: var(--text-primary);
+  background: var(--bg-tertiary);
+  font-weight: 600;
 }
 .acp-history-search {
   display: flex;

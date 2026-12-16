@@ -22,6 +22,8 @@ export interface ClosedTab {
     terminalCwd?: string
     browserUrl?: string
     filePath?: string
+    /** acp-chat Tab：重开时必须靠它把 Tab 挂回原会话（否则只能新建一个空会话） */
+    acpSessionId?: string
   }
   projectId: string
   closedAt: number
@@ -75,7 +77,17 @@ export const useRecentStore = defineStore('recent', () => {
     persistFiles()
   }
 
-  function tabClosed(tab: { type: string; title: string; terminalCwd?: string; browserUrl?: string; filePath?: string }, projectId: string) {
+  function tabClosed(
+    tab: {
+      type: string
+      title: string
+      terminalCwd?: string
+      browserUrl?: string
+      filePath?: string
+      acpSessionId?: string
+    },
+    projectId: string
+  ) {
     closedTabs.value.unshift({ tab, projectId, closedAt: Date.now() })
     if (closedTabs.value.length > MAX_CLOSED_TABS) {
       closedTabs.value = closedTabs.value.slice(0, MAX_CLOSED_TABS)
