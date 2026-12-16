@@ -54,7 +54,8 @@ export const ACTIVE_STATUSES: readonly AssistantTaskStatus[] = ['open', 'working
 export const MAX_DEPENDENCIES = 8
 export const CHECKLIST_MAX_ITEMS = 50
 export const CHECKLIST_TEXT_LIMIT = 200
-export const MAX_RECOVERY_ATTEMPTS = 3
+// 恢复次数上限单一来源在 recovery.ts（分类器与重启恢复共用同一常量）
+export { RECOVERY_MAX_ATTEMPTS as MAX_RECOVERY_ATTEMPTS } from './recovery'
 
 const TASK_ARCHIVE_WINDOW_MS = 24 * 60 * 60 * 1000
 const TASK_ARCHIVE_KEEP = 50
@@ -1102,7 +1103,9 @@ export class TaskStore {
       task.dependsOn = this.validateDependencies(taskId, patch.dependsOn)
       this.applyDependencyGate(task, at)
     }
-    task.recoveryCount = 0
+    // 注意：updateTask 只改元信息，不再清零 recoveryCount。
+    // 早期实现无条件清零会让「自动恢复计数」被任何一次元信息更新（例如自动重试前清理失效
+    // executorSessionId）抹掉，MAX_RECOVERY_ATTEMPTS 上限随之失效（死代码）。
     task.revision += 1
     task.updatedAt = at
     this.touchParentUpdatedAt(task.parentTaskId, at)
@@ -1163,6 +1166,12 @@ export class TaskStore {
       const reason = asString(options.blockedReason) || options.attention?.question || '等待确认'
       task.blockedReason = reason
       task.attention = options.attention ?? task.attention
+      // 注意：历史上 `options.failure` 只在 to === 'failed' 分支落账，导致所有
+      // `blocked(waitingOn='environment', failure.code='dispatch_failed' | 'dispatch_unconfirmed' |
+      // 'recovery_exhausted')` 的失败码被默默丢弃（自动恢复分类器因此读不到码）。
+      // 这里补上：blocked 携带 failure 则落账，不携带则清掉上一次的陈旧失败码
+      // （否则旧码会误导分类器把新阻塞当成可重试）。
+      task.failure = options.failure ?? null
     } else {
       task.blockedReason = ''
       task.attention = null
@@ -1201,6 +1210,13 @@ export class TaskStore {
       task.readyNotifiedAt = null
     }
 
+    // 离开 blocked 的失败态（open / paused / done / cancelled）时清掉上一次的失败信息：
+    // 否则 UI 的 `v-if="task.failure"` 红色「失败」卡片会一直挂到自动重试成功、甚至已完成的任务上。
+    // 仅 `to === 'failed'` 保留/重写 failure（上面已由 failed 分支落账）。
+    if (from === 'blocked' && to !== 'failed') {
+      task.failure = null
+    }
+
     if (to !== 'open') {
       task.readyAt = null
       task.readyNotifiedAt = null
@@ -1209,7 +1225,13 @@ export class TaskStore {
       this.applyDependencyGate(task, at)
     }
 
-    task.recoveryCount = 0
+    // recoveryCount 语义：自上次「终态」或「用户显式操作」以来累计的自动恢复次数。
+    // 只有终态迁移或用户显式操作才清零；系统/助手触发的 open↔blocked 流转一律保留计数，
+    // 否则 startupReconcile 的 bumpRecovery 后紧跟 transitionTask('open') 会把刚 +1 的计数
+    // 立刻抹回 0，MAX_RECOVERY_ATTEMPTS 上限永远触发不了（历史死代码缺陷）。
+    if (isTerminalStatus(to) || options.actor === 'user') {
+      task.recoveryCount = 0
+    }
     task.revision += 1
     task.updatedAt = at
     task.history.push({

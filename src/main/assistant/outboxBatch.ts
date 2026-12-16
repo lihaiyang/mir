@@ -56,6 +56,7 @@ const WAKE_KIND_PRIORITY: Record<string, number> = {
   permission_request: 10,
   watchdog_alert: 20,
   worker_error: 25,
+  auto_retry: 26,
   dispatch_failed: 30,
   dispatch_unconfirmed: 35,
   queue_blocked: 40,
@@ -119,6 +120,7 @@ function wakeKindTitle(wakeKind: string): string {
     worker_cancelled: 'Worker 已取消',
     ui_resume: '用户恢复任务',
     startup_recovery: '系统重启恢复',
+    auto_retry: '连接类失败已自动重试',
     worker_idle: 'Worker 空闲通知',
     ingress_event: '外部入站事件',
     queue_wake: '前置依赖就绪'
@@ -160,6 +162,7 @@ export function resolveWakeEntry(entry: OutboxEntry, store: Pick<TaskStore, 'get
     else if (wakeKind === 'permission_request') wakeLabel = `权限审批待确认${goalSnippet}`
     else if (wakeKind === 'ui_resume') wakeLabel = `任务已恢复执行${goalSnippet}`
     else if (wakeKind === 'startup_recovery') wakeLabel = '重启恢复 · 待核查未完成任务'
+    else if (wakeKind === 'auto_retry') wakeLabel = `已自动重试${goalSnippet}`
     return {
       entry,
       wakeKind,
