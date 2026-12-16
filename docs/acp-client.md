@@ -1347,6 +1347,10 @@ input/output 非零；更关键的是 `AcpSessionMetrics` 的落盘由**渲染�
   在飞那轮收尾后 `do/while` 补跑一轮，因此「聚焦在飞时改点另一行 / 在飞时切时间窗 /
   在飞时取消聚焦」的最终状态必然等于用户最后一次意图（`focus` / `days` / `summary` /
   `focusSummary` 全部对齐），过期结果不写脏（自测 U11-1/2/3）。
+  自测健壮性：U11 的放行循环有迭代上界（`MAX_DRAIN_ITERS=20`）与查询次数上界（`MAX_CALLS=8`），
+  补查不收敛时给可读 FAIL 而不是挂死（脚本另有 120s 硬超时看门狗）；时序推进统一用宏任务
+  `tick()`（`setTimeout(0)`），不依赖打包器内部 await 层数；U11-3 钉住 `currentFocusKey` 过期
+  校验分支（放行过期 focus 结果后 `focusSummary` 必须仍为 null）。
 
 #### 成本缺失说明（本期明确不做价目表）
 

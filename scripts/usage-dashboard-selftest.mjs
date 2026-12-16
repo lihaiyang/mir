@@ -23,14 +23,18 @@
  *      落盘 JSON 里不含这些键（源码级 + 数据级双断言）。
  *   U8 源码守卫：shutdown 刷盘已挂、IPC 已注册、preload / env.d.ts 已同步、
  *      resources.ts 已登记（含硬禁清理名单）、i18n 两文件 key 齐平、UI 无图表库依赖。
- *   U9 变异自证（`--mutation` 模式，本脚本自带）：在 /tmp 副本上改坏 5 处
- *      （按天分桶 / taskId 归并 / 保留策略 / legacy 回填标记 / store pending 合并），
- *      对应的 U 断言**必须变红**。
+ *   U9 变异自证（`--mutation` 模式，本脚本自带）：在 /tmp 副本上改坏 6 处
+ *      （按天分桶 / taskId 归并 / 保留策略 / legacy 回填标记 / store 补查环 /
+ *      focus 过期指纹校验），对应的 U 断言**必须变红**。
  *   U10 legacy 回填幂等 + 清空不回流：首次回填 1 条 → flush → 重启 → 回填 0 条（标记已落盘）；
  *      清空（不动旧 acp-token-stats.json）→ 重启 → 回填仍 0 条（账本里 legacyBackfilledAt 生效）。
  *   U11 store 并发（渲染器 stores/usage.ts 的 refresh 意图合并）：在飞期间改聚焦行 / 切时间窗 /
  *      取消聚焦 → 最终 focus / days / summary / focusSummary 与**最后一次意图**一致，
  *      且过期结果不写脏（旧实现 `if (inflight) return inflight` 会把第二次调用整个吞掉）。
+ *      **健壮性**：放行循环有迭代上界（`MAX_DRAIN_ITERS=20`）+ 查询次数上界（`MAX_CALLS=8`），
+ *      补查不收敛时给可读 FAIL 而不是挂死；时序推进用宏任务 `tick()`（setTimeout 0），
+ *      不依赖打包器内部的 await 层数；U11-3 还钉住 `currentFocusKey` 过期校验分支
+ *      （放行过期 focus 结果后 focusSummary 必须仍为 null）。
  *
  * 运行：
  *   node scripts/usage-dashboard-selftest.mjs            # 主闸（含变异自证，约 10s）
@@ -95,6 +99,13 @@ const MUTATIONS = [
     file: 'src/renderer/src/stores/usage.ts',
     patch: (src) => src.replace('        } while (pending)', '        } while (false)'),
     expect: 'U11-'
+  },
+  {
+    // 真实回归：focus 结果的过期指纹校验被去掉 → 取消聚焦后过期的 focusSummary 仍被写回（写脏）
+    name: 'M6 focus 过期指纹校验失效：if (currentFocusKey() === focusKey) 变成 if (true)（过期结果写脏）',
+    file: 'src/renderer/src/stores/usage.ts',
+    patch: (src) => src.replace('if (currentFocusKey() === focusKey) {', 'if (true) {'),
+    expect: 'U11-3'
   }
 ]
 
@@ -125,7 +136,12 @@ function runMutationSuite() {
       encoding: 'utf8',
       timeout: 180_000
     })
-    return { status: res.status, out: `${res.stdout || ''}${res.stderr || ''}` }
+    const timedOut = Boolean(res.error && res.error.code === 'ETIMEDOUT')
+    return {
+      status: res.status,
+      timedOut,
+      out: `${res.stdout || ''}${res.stderr || ''}${timedOut ? '\n[mutant gate] ETIMEDOUT' : ''}`
+    }
   }
 
   let controlRoot = null
@@ -185,6 +201,17 @@ if (MUTATION_ONLY) {
 /* ========================================================================== */
 /* 主闸                                                                       */
 /* ========================================================================== */
+
+/**
+ * 硬超时看门狗：任何分支（含 U11 的放行循环不收敛 / 变异子进程挂住）都不许把闸挂死。
+ * 正常一轮约 10–20s，120s 足够宽裕；命中即 exit 1（可读的 FAIL，而不是外部 ETIMEDOUT）。
+ */
+const HARD_TIMEOUT_MS = 120_000
+const watchdog = setTimeout(() => {
+  console.error(`[usage-dashboard:selftest] TIMEOUT after ${HARD_TIMEOUT_MS}ms（检测到挂起，强制失败）`)
+  process.exit(1)
+}, HARD_TIMEOUT_MS)
+watchdog.unref?.()
 
 const work = mkdtempSync(join(tmpdir(), 'mir-usage-selftest-'))
 const userData = join(work, 'userData')
@@ -1300,32 +1327,63 @@ function makeApiHarness() {
   return { calls, pendingResolvers, api }
 }
 
+/** 推进一个宏任务：比 `await Promise.resolve()` 更抗打包器内部 await 层数变化 */
+const tick = () => new Promise((r) => setTimeout(r, 0))
+
+/** 放行循环的迭代上界 / 单用例的查询次数上界（不收敛 → 可读 FAIL，而不是挂死） */
+const MAX_DRAIN_ITERS = 20
+const MAX_CALLS = 8
+
+/**
+ * 放行所有在飞请求直到收敛（每次放行后推进一个宏任务）。
+ *
+ * **必须有迭代上界**：没有上界时，一旦 `refresh()` 的补查环不收敛（例如把指纹校验改坏），
+ * 这个循环会永远有新请求冒出来 → 闸表现为「挂死 / ETIMEDOUT」，而不是一条可读的 FAIL。
+ */
+async function drainPending(h, label) {
+  let iters = 0
+  while (h.pendingResolvers.length > 0 && iters < MAX_DRAIN_ITERS) {
+    iters += 1
+    h.pendingResolvers.shift().resolve()
+    await tick()
+  }
+  assert(
+    iters < MAX_DRAIN_ITERS,
+    `${label}: 补查未在 ${MAX_DRAIN_ITERS} 轮内收敛（已发 ${h.calls.length} 次查询，仍有 ${h.pendingResolvers.length} 个在飞）`
+  )
+  assert(
+    h.calls.length <= MAX_CALLS,
+    `${label}: 查询次数应 ≤ ${MAX_CALLS}（补查有界），实际 ${h.calls.length} 次：${JSON.stringify(
+      h.calls.map((q) => (q.focus ? `focus:${q.focus.key}` : `base:${q.days}`))
+    )}`
+  )
+  return iters
+}
+
 await check('U11-1 聚焦在飞时改点另一行 → 最终 focusSummary 对应新行且非 null（旧实现会吞掉第二次调用）', async () => {
   const h = makeApiHarness()
   setActivePinia(createPinia())
   const store = usageStoreBundle.useUsageStore()
   store.days = 30
 
-  // 第 1 轮：点 s1 → base + focus:s1
+  // 第 1 轮：点 s1 → base 发出
   store.focusRow('session', 's1')
-  // base 返回
-  await Promise.resolve()
-  h.pendingResolvers.shift().resolve()
-  await Promise.resolve()
-  await Promise.resolve()
+  await tick()
+  eq(h.calls.map((q) => (q.focus ? `focus:${q.focus.key}` : 'base')), ['base'], '第 1 步只发 base')
+  h.pendingResolvers.shift().resolve() // base 返回
+  await tick()
+  eq(
+    h.calls.map((q) => (q.focus ? `focus:${q.focus.key}` : 'base')),
+    ['base', 'focus:s1'],
+    'base 返回后应立刻发 focus:s1'
+  )
   // 现在 focus:s1 在飞 → 立刻改点 s2
   store.focusRow('session', 's2')
   // 放行 focus:s1（已过期）
   h.pendingResolvers.shift().resolve()
-  await Promise.resolve()
-  await Promise.resolve()
-  // 补查应该已经发出：base + focus:s2
-  while (h.pendingResolvers.length > 0) {
-    h.pendingResolvers.shift().resolve()
-    await Promise.resolve()
-    await Promise.resolve()
-  }
-  await Promise.resolve()
+  await tick()
+  // 补查应该已经发出：base + focus:s2（迭代上界见 drainPending）
+  await drainPending(h, 'U11-1')
 
   const keys = h.calls.map((q) => (q.focus ? `focus:${q.focus.key}` : 'base'))
   assert(keys.includes('focus:s2'), `s2 的聚焦查询必须真的发出（实际序列：${JSON.stringify(keys)}）`)
@@ -1341,19 +1399,17 @@ await check('U11-2 在飞时 setDays → 最终 summary.days 等于新值（旧�
   store.days = 30
 
   void store.refresh()
+  await tick()
   // 首个 base 请求在飞 → 立刻切到 7 天
   store.setDays(7)
   // 放行首个（已过期的 days=30）请求
   h.pendingResolvers.shift().resolve()
-  await Promise.resolve()
-  await Promise.resolve()
+  await tick()
+  // 过期结果不得写脏：第一个 base（days=30）返回后 summary 必须仍是初始空态
+  // （fakeSummary 的 base 是 recordCount=2 / days=30；初始 emptySummary 是 recordCount=0）
+  eq(store.summary.recordCount, 0, '过期的 days=30 结果不得写脏 summary（仍为初始空态）')
   // 补查应发出 days=7
-  while (h.pendingResolvers.length > 0) {
-    h.pendingResolvers.shift().resolve()
-    await Promise.resolve()
-    await Promise.resolve()
-  }
-  await Promise.resolve()
+  await drainPending(h, 'U11-2')
 
   eq(store.days, 7, 'days 已是 7')
   eq(store.summary.days, 7, 'summary.days 必须跟上最后一次意图（旧实现停在 30）')
@@ -1361,8 +1417,6 @@ await check('U11-2 在飞时 setDays → 最终 summary.days 等于新值（旧�
     h.calls.some((q) => q.days === 7),
     `必须真的发出 days=7 的查询（实际：${JSON.stringify(h.calls.map((q) => q.days))}）`
   )
-  // 过期结果不得写脏：第一个 base（days=30）返回后不能覆盖成 30
-  assert(store.summary.days !== 30, '过期的 days=30 结果不得写脏 summary')
 })
 
 await check('U11-3 在飞时取消聚焦 → 最终 focus=null 且 focusSummary=null 且无残留脏数据', async () => {
@@ -1372,21 +1426,22 @@ await check('U11-3 在飞时取消聚焦 → 最终 focus=null 且 focusSummary=
   store.days = 30
 
   store.focusRow('session', 's1')
-  await Promise.resolve()
+  await tick()
   h.pendingResolvers.shift().resolve() // base
-  await Promise.resolve()
-  await Promise.resolve()
+  await tick()
+  eq(
+    h.calls.map((q) => (q.focus ? `focus:${q.focus.key}` : 'base')),
+    ['base', 'focus:s1'],
+    'base 返回后应立刻发 focus:s1'
+  )
   // focus:s1 在飞 → 取消聚焦
   store.clearFocus()
   h.pendingResolvers.shift().resolve() // 过期的 focus:s1
-  await Promise.resolve()
-  await Promise.resolve()
-  while (h.pendingResolvers.length > 0) {
-    h.pendingResolvers.shift().resolve()
-    await Promise.resolve()
-    await Promise.resolve()
-  }
-  await Promise.resolve()
+  await tick()
+  // 关键断言（覆盖 `if (currentFocusKey() === focusKey)` 的过期分支）：
+  // 放行过期 focus 结果之后、补查之前，focusSummary 必须仍为 null（不得写脏）
+  eq(store.focusSummary, null, '过期 focus 结果不得写脏 focusSummary（currentFocusKey 校验分支）')
+  await drainPending(h, 'U11-3')
 
   eq(store.focus, null, 'focus 已清空')
   eq(store.focusSummary, null, 'focusSummary 必须为 null（不得残留 s1 的脏数据）')
