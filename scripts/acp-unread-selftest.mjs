@@ -13,6 +13,8 @@
  *      - **统一口径** isUnreadCountable：origin=assistant 不计 / origin 缺失默认放行 /
  *        TTL 24h 过期不计 / 已归档不计 / cwd 无归属项目行不计；
  *      - totalUnreadInScope / totalUnreadForCwdInScope / totalUnreadForMiraiRow；
+ *      - isBranchRowUnreadCountable / branchRowUnreadCount：分支行局部口径（仅 origin=user
+ *        计，origin=assistant 不计、TTL/归档不计，**不做项目归属判定**）；
  *      - shouldClearUnreadOnSessionRemoved（N8：只有 'closed' 才清）。
  *   2. 主进程层（esbuild 打包 src/main/acp/unread.ts + electron-store stub）：
  *      - 去抖落盘（N4）：bump 后 store 还没写 → flushUnread 才写，且幂等；
@@ -30,7 +32,8 @@
  *        与 worker 一律不计；
  *      - 注入 scope 后：origin=assistant 不计项目行 / 不计全局 total、无归属 cwd 不计 total、
  *        TTL 过期不计、已归档不计；
- *      - totalForCwd 按 cwd 聚合、labelOf 复用 unreadBadgeLabel。
+ *      - totalForCwd 按 cwd 聚合、labelOf 复用 unreadBadgeLabel；
+ *      - branchRowUnread：仅 origin=user 的分支显示角标，不做项目归属判定。
  *   5. 源码结构守卫：事件桥只消费 prompt-end、广播 / IPC / 左栏 UI / 清零触发点齐全，
  *      且 AcpUnreadEntry 带 origin、resolveUnreadMeta 回传 origin、load() 后跑 hydrateAndPrune。
  *
@@ -152,6 +155,8 @@ try {
   const pure = bundle('src/shared/acpUnread.ts', join(work, 'acpUnread.cjs'))
   const {
     applyUnreadBump,
+    branchRowUnreadCount,
+    isBranchRowUnreadCountable,
     isUnreadCountable,
     normalizeCwdKey,
     pruneUnreadState,
@@ -432,6 +437,40 @@ try {
     assert.equal(totalUnreadForMiraiRow(entries, { now: 1000 + UNREAD_TTL_MS + 1 }), 0)
     assert.equal(totalUnreadForMiraiRow(entries, { now: 1000, archivedIds: new Set(['m']) }), 0)
     assert.equal(totalUnreadForMiraiRow(entries, { now: 1000, knownIds: new Set(['b1']) }), 0)
+  })
+
+  check('分支行角标口径：仅 origin=user 计，assistant 不计、TTL/归档不计、不做项目归属判定', () => {
+    const now = 10 * UNREAD_TTL_MS
+    // 分支会话的 cwd 是 assistant workspace：不属于左栏任何真实项目
+    const userBranch = {
+      sessionId: 'b-user',
+      count: 3,
+      lastTurnEndAt: now - 60_000,
+      cwd: '/home/u/.mir/assistant-workspace',
+      role: 'assistant-branch',
+      origin: 'user'
+    }
+    const autoBranch = { ...userBranch, sessionId: 'b-auto', origin: 'assistant' }
+    // 关键：即使传了 projectCwds，分支行也不做项目归属判定（否则角标全灭）
+    const opts = { now, projectCwds: ['/repo/app'] }
+    assert.equal(isBranchRowUnreadCountable(userBranch, opts), true)
+    assert.equal(branchRowUnreadCount([userBranch], 'b-user', opts), 3)
+    // Mirai 自动创建 / 派发的分支：不显示角标
+    assert.equal(isBranchRowUnreadCountable(autoBranch, opts), false)
+    assert.equal(branchRowUnreadCount([autoBranch], 'b-auto', opts), 0)
+    // TTL / 归档 / 历史里已不存在：同样不计
+    assert.equal(isBranchRowUnreadCountable(userBranch, { now: now + UNREAD_TTL_MS }), false)
+    assert.equal(branchRowUnreadCount([userBranch], 'b-user', { now, archivedIds: new Set(['b-user']) }), 0)
+    assert.equal(branchRowUnreadCount([userBranch], 'b-user', { now, knownIds: new Set(['other']) }), 0)
+    assert.equal(branchRowUnreadCount([userBranch], 'b-user', { now, knownIds: new Set(['b-user']) }), 3)
+    // count<=0 / 无 sessionId / 查不到那一条 / 空入参 → 0
+    assert.equal(branchRowUnreadCount([{ ...userBranch, count: 0 }], 'b-user', { now }), 0)
+    assert.equal(branchRowUnreadCount([userBranch], '', { now }), 0)
+    assert.equal(branchRowUnreadCount([userBranch], 'nope', { now }), 0)
+    assert.equal(isBranchRowUnreadCountable(null, { now }), false)
+    assert.equal(isBranchRowUnreadCountable(undefined, { now }), false)
+    // 老数据缺 origin → 默认放行（不误杀真实未读）
+    assert.equal(isBranchRowUnreadCountable({ ...userBranch, origin: undefined }, opts), true)
   })
 
   check('unreadBadgeLabel: >99 截断成 99+，<=0 返回空串', () => {
@@ -799,6 +838,32 @@ try {
     store.dispose()
   })
 
+  await checkAsync('渲染器 store：branchRowUnread 仅 origin=user 的分支显示角标，不做项目归属判定', async () => {
+    setActivePinia(createPinia())
+    const now = Date.now()
+    const entries = [
+      // 用户主动创建的分支（cwd 是 assistant workspace，不属于任何项目行）：要显示
+      entryOf('bu', 2, '/home/u/.mir/assistant-workspace', 'assistant-branch', 'user', now),
+      // Mirai 自动创建 / 派发的分支：不显示
+      entryOf('ba', 4, '/home/u/.mir/assistant-workspace', 'assistant-branch', 'assistant', now)
+    ]
+    globalThis.window = windowWith(snapshotOf(entries))
+    const store = useAcpUnreadStore()
+    await store.init({
+      history: () => historyOf(entries),
+      // 注入 projectCwds 后，分支行角标**不得**被项目归属判定判没
+      projectCwds: () => ['/repo/app']
+    })
+    assert.equal(store.branchRowUnread({ sessionId: 'bu' }), 2)
+    assert.equal(store.branchRowUnread({ sessionId: 'ba' }), 0)
+    assert.equal(store.branchRowUnread({ sessionId: 'nope' }), 0)
+    assert.equal(store.branchRowUnread(null), 0)
+    // 对照：同一份数据走项目行 / Mirai 行口径时确实被归属判定过滤掉（证明差异来自「不做归属判定」）
+    assert.equal(store.totalForCwd('/home/u/.mir/assistant-workspace'), 0)
+    assert.equal(store.totalForMirai(), 0)
+    store.dispose()
+  })
+
   await checkAsync('渲染器 store（注入 scope）：TTL 过期 / 已归档 / 历史里已不存在 的未读不再计入', async () => {
     setActivePinia(createPinia())
     const now = Date.now()
@@ -999,10 +1064,15 @@ try {
     assert.match(shared, /export const UNREAD_TTL_MS = 24 \* 60 \* 60 \* 1000/)
     assert.match(shared, /export function isUnreadCountable\(/)
     assert.match(shared, /export function totalUnreadForMiraiRow\(/)
+    assert.match(shared, /export function isBranchRowUnreadCountable\(/)
+    assert.match(shared, /export function branchRowUnreadCount\(/)
 
     // 三处聚合共用同一份判定（唯一口径）
     const store = read('src/renderer/src/stores/acpUnread.ts')
     assert.match(store, /totalUnreadForMiraiRow\(Object\.values\(entries\), scopeOptions\(\)\)/)
+    // 分支行局部口径：必须显式剔除 projectCwds（分支会话 cwd 不属于任何左栏项目）
+    assert.match(store, /delete opts\.projectCwds/)
+    assert.match(store, /branchRowUnreadCount\(Object\.values\(entries\), entry\.sessionId, opts\)/)
     const isCountableCalls = store.match(/isUnreadCountable\(entry, opts\)/g) ?? []
     assert.ok(isCountableCalls.length >= 2, `total 与 totalForCwd 都要接入同一过滤谓词（当前 ${isCountableCalls.length} 处）`)
     // 渲染器 store 不得静态 import 其它 pinia store（pinia 循环依赖 / 离线自测会被拖进 vue-i18n）
@@ -1265,6 +1335,27 @@ try {
     const remote = read('src/renderer/src/components/center/RemotePanel.vue')
     assert.match(remote, /\[remoteStore\.sessionId, remoteStore\.active\]/)
     assert.match(remote, /if \(active && sessionId\) void acpUnreadStore\.markRead\(sessionId\)/)
+
+    // 分支行角标必须走 branchRowUnread（局部口径：origin=assistant 不计、TTL/归档不计、
+    // 不做项目归属判定）；不得再直接用裸计数 unreadOfSession ——
+    // 否则 Mirai 自动创建的分支会冒出用户清不掉的角标。
+    assert.equal(
+      /unreadOfSession\(entry\.sessionId\)/.test(remote),
+      false,
+      '分支行角标不得再走裸计数 unreadOfSession(entry.sessionId)'
+    )
+    const branchBadges = remote.match(/v-if="branchRowUnread\(entry\) > 0"/g) ?? []
+    assert.equal(
+      branchBadges.length,
+      2,
+      `归档行与活跃行两处角标都要改走 branchRowUnread（当前 ${branchBadges.length} 处）`
+    )
+    assert.match(remote, /acpUnreadStore\.labelOf\(branchRowUnread\(entry\)\)/)
+    assert.match(remote, /t\('leftPane\.sessionUnread', \{ count: branchRowUnread\(entry\) \}\)/)
+    assert.match(
+      remote,
+      /function branchRowUnread\(entry: AcpHistoryEntry\): number \{\s*return acpUnreadStore\.branchRowUnread\(entry\)/
+    )
 
     const store = read('src/renderer/src/stores/acpUnread.ts')
     assert.match(store, /window\.addEventListener\('focus', onWindowFocus\)/)
