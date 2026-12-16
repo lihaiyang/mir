@@ -348,7 +348,7 @@ const ROOTS = { userData: '/fake/userData', home: '/fake/home', worktreeParent: 
 // ── N1：静态路径表是**精确条数**（运行期会多出 ~/.mir 未识别项，那是另一回事）──
 const EXPECTED_SPEC_IDS = [
   // 应用数据（userData 自有）
-  'mirState', 'mirStateTmp', 'acpChats', 'acpTokenStats', 'plugins', 'pluginData',
+  'mirState', 'mirStateTmp', 'acpChats', 'acpTokenStats', 'acpUsageLedger', 'plugins', 'pluginData',
   'userscripts', 'updateCache', 'hotUpdates', 'remoteGatewayLog', 'harnessConfig',
   // 助手数据
   'assistantTasks', 'assistantSchedules', 'assistantMemory', 'assistantMemoryArchive',
@@ -360,7 +360,7 @@ const EXPECTED_SPEC_IDS = [
   'cloudflaredBin', 'piAgentData', 'worktrees'
 ]
 const specs = shared.buildStorageSpecs(ROOTS)
-eq('静态路径表精确条数 = 33', specs.length, 33)
+eq('静态路径表精确条数 = 34', specs.length, 34)
 eq('条目 id 集合与白名单完全一致（多了/少了都会红）', specs.map((s) => s.id).sort(), [...EXPECTED_SPEC_IDS].sort())
 check('关键 id 全部在表内', EXPECTED_SPEC_IDS.every((id) => specs.some((s) => s.id === id)))
 eq('条目 id 唯一', new Set(specs.map((s) => s.id)).size, specs.length)
@@ -451,7 +451,7 @@ for (const id of ['worktrees', 'plugins', 'hotUpdates', 'browserPartitions', 'as
 
 // 硬禁 id：一个都不许出现在可清理集合里
 const FORBIDDEN_CLEAN_IDS = [
-  'mirState', 'acpChats', 'acpTokenStats', 'assistantTasks', 'assistantSchedules',
+  'mirState', 'acpChats', 'acpTokenStats', 'acpUsageLedger', 'assistantTasks', 'assistantSchedules',
   'pluginData', 'plugins', 'userscripts', 'remoteGatewayLog',
   'assistantMemory', 'assistantMemoryArchive', 'assistantWorkspace', 'mirWorkspaces',
   'ingressConfig', 'harnessConfig', 'harnessSessions',
@@ -469,6 +469,7 @@ const FORBIDDEN_CLEAN_PATHS = [
   '/fake/userData/mir-state.json',
   '/fake/userData/acp-chats',
   '/fake/userData/acp-token-stats.json',
+  '/fake/userData/acp-usage-ledger.json',
   '/fake/userData/assistant-tasks',
   '/fake/userData/assistant-schedules',
   '/fake/userData/plugin-data',
@@ -971,7 +972,11 @@ const FAKE_ROOTS = { userData: sUd, home: sHome, worktreeParent: sWt }
 const scan1 = await storage.scanStorage({ force: true, roots: FAKE_ROOTS, onProgress: (p) => progressLog.push(p) })
 const e1 = Object.fromEntries(scan1.entries.map((e) => [e.id, e]))
 
-eq('S1: 扫描条目数 = 33 静态 + 1 个 ~/.mir 未识别目录', scan1.entries.length, 34)
+eq(
+  'S1: 扫描条目数 = 静态表全部条目 + 1 个 ~/.mir 未识别目录',
+  scan1.entries.length,
+  shared.buildStorageSpecs(FAKE_ROOTS).length + 1
+)
 eq('S1: roots 全部来自注入的假 electron（没写死真路径）', [scan1.roots.userData, scan1.roots.home], [sUd, sHome])
 eq('S1: 单文件条目取文件大小', [e1['mirState'].bytes, e1['mirState'].files, e1['mirState'].exists], [1000, 1, true])
 eq(

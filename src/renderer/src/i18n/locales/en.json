@@ -2554,5 +2554,46 @@
         "loadFailed": "Failed to load remote control state: {message}",
         "configFailed": "Failed to save remote control settings: {message}"
       }
+    },
+    "usage": {
+      "title": "Cost & Usage",
+      "subtitle": "Token consumption and duration by session / task / agent / model (collected in the main process, including background sessions and workers)",
+      "refresh": "Refresh",
+      "clear": "Clear",
+      "clearConfirm": "This cannot be undone. Clear the local usage ledger?",
+      "empty": "No usage yet: it appears after one agent turn.",
+      "window": "Last {days} days",
+      "totalsLine": "{turns} turns · in {input} · out {output} · {duration} total",
+      "records": "{n} records",
+      "dim": {
+        "session": "Session",
+        "task": "Task",
+        "agent": "Agent",
+        "model": "Model"
+      },
+      "trend": {
+        "title": "Daily trend",
+        "tokens": "Tokens",
+        "duration": "Duration",
+        "empty": "No data in this window"
+      },
+      "col": {
+        "name": "Name",
+        "turns": "Turns",
+        "input": "In",
+        "output": "Out",
+        "total": "Total",
+        "duration": "Duration",
+        "share": "Share"
+      },
+      "costUnavailable": "Cost unavailable (agent did not report cost)",
+      "costValue": "{amount} {currency}",
+      "unreported": "Agents not reporting tokens: {agents}",
+      "unreportedHint": "Only turns and duration are counted (some agents omit usage in PromptResponse)",
+      "focusTitle": "{name} details",
+      "focusBack": "Back to all",
+      "focusEmpty": "No records in this scope",
+      "noTask": "No task",
+      "uncounted": "no tokens"
     }
 }

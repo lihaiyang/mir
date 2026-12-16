@@ -1246,3 +1246,147 @@ v0.3.135（§15.11 B）改的是「新建会话」链路（`createSession` → `
   1. 改绑**不守卫** `promptInFlight`：当前 tab 正在流式跑一轮时点选另一会话仍会就地改绑（只守卫 `pendingPermissions`）；
   2. 跨项目会话在侧栏「全部」档下点选时，会改绑**进当前项目标签**（标签的 `projectId` 不变，只是 `acpSessionId` 指到别的项目的会话）；
   3. `reopenAcpChatTab` / `duplicateTab` 的既存小问题不在本次范围。
+
+### 15.16 成本与用量看板（feat/usage-dashboard，v0.3.139 基线）
+
+**目标**：统计每个 ACP 会话 / 每个 Mirai 任务 / 每个 Agent / 每个模型的 token 消耗与耗时，
+提供可读看板（总量、排行、时间趋势），数据跨重启保留，且不影响会话与调度链路性能。
+
+#### 采集点（主进程侧，`src/main/acp/usageLedger.ts`）
+
+**为什么不复用 `tokenStats.ts`**：`src/main/acp/tokenStats.ts` 只在
+`sessionManager.startRun()` 里消费 `response.usage`（`sessionManager.ts:1351-1361`）且要求
+input/output 非零；更关键的是 `AcpSessionMetrics` 的落盘由**渲染进程**的
+`performSaveChat()` 驱动（`stores/acp.ts:952`）→ 渲染进程没打开过的后台会话 / Worker 会话统计不到。
+新模块改挂 `addAcpEventListener()`（`src/main/acp/events.ts:18`），在主进程侧独立采集。
+
+订阅的事件（全部是主进程侧低频事件）：
+
+| 事件 | 用途 |
+| --- | --- |
+| `prompt-start` | 记本轮起始时间戳 + `taskId`（用于推导 `durationMs`） |
+| `session-update` 的 `tool_call` / `tool_call_update` | 累计本轮 `toolCount` / `toolDurationMs`（按 `toolCallId` 配对起止）；**其余 `sessionUpdate` 立刻 return**（`agent_message_chunk` 每个 chunk 一条，绝不解析） |
+| `session-update` 的 `usage_update` | 累计本轮 `_meta.turn*` 字段（`turnUncachedInputTokens` / `turnCacheReadTokens` / `turnCacheWriteTokens` / `turnThinkingTokens` / `turnTextOrToolTokens`），给「只报 usage_update、不在 `PromptResponse.usage` 里报」的 Agent 兜底。**只改内存暂存态，绝不写盘**（每次 LLM step 都会发） |
+| `prompt-end` | 唯一触发「组装记录 + 落盘」的事件 |
+
+顺带补齐的缺口：`prompt-end` 在 **Agent 进程异常退出**路径（`sessionManager.ts` 的
+`handleAgentExit`）此前只有 `error` 没有 `durationMs`，现在用 `session.startedAt` 补上
+（只加字段，不改任何既有语义）。异常/取消路径的 `prompt-end` 现在也会记一条
+（`usageSource: 'none'`，只有轮次与耗时，**不伪造 token**）。
+
+#### 记录格式（`<userData>/acp-usage-ledger.json`）
+
+```jsonc
+{ "v": 1, "records": [ /* UsageTurnRecord[] */ ] }
+```
+
+`UsageTurnRecord`（`src/shared/usage.ts`）：
+
+| 字段 | 说明 |
+| --- | --- |
+| `v` | 格式版本（1） |
+| `id` | 记录唯一 id（`t-<at>-<sessionId>-<turnIndex>`；legacy 回填为 `legacy-<date>-<agent>-<model>-<session>`）。多实例归并按它去重 |
+| `at` / `date` | 轮次结束时间戳（ms）/ 本地日期键 `YYYY-MM-DD`（由 `at` 推导，不信任入参） |
+| `sessionId` / `agentId` / `agentName?` / `modelId?` | 会话与 Agent 标识（`agentId` 缺失落 `unknown`） |
+| `taskId?` | `prompt-end.taskId` → `prompt-start.taskId` → 任务账本按 `executorSessionId` 反查（`resolveUsageTaskBySession`，`taskCoordinator.ts`） |
+| `cwd?` / `role?` / `origin?` | 来自会话元信息（`getSessionDetail` → `getHistory` 兜底） |
+| `turns` | 轮次数（正常记录恒 1；legacy 回填是历史聚合值） |
+| `inputTokens` / `outputTokens` / `totalTokens` | token 用量（`totalTokens` 读侧重算） |
+| `cacheReadTokens?` / `cacheWriteTokens?` / `thinkingTokens?` | 有则记 |
+| `toolCount?` / `toolDurationMs?` | 本轮工具调用数与累计工具耗时 |
+| `durationMs` | 本轮耗时 |
+| `turnIndex?` | 会话内轮次序号（1 起，仅内存推导） |
+| `stopReason?` / `error?` | `error` **只存布尔**，不存错误正文 |
+| `usageSource` | `response` / `usage_update` / `none` / `legacy`（token 口径来源） |
+| `cost?` | **预留**：`{ amount, currency } \| null`。当前上游恒为 null（见下「成本缺失说明」） |
+
+**隐私**：落盘前一律经 `normalizeUsageRecord()` **白名单式重建**（只挑上表字段），
+任何额外字段（`text` / `prompt` / `apiKey` / `apiBase` / `rawInput` / `firstPrompt` /
+`desktopPromptPreview`）都会被丢弃；`usageLedger.ts` 连读都不读 `desktopPromptPreview` /
+`wakeDetail`。与 `src/main/remote/remoteLogger.ts` 的脱敏约定一致。
+**会话标题不落盘**（可能由首条 prompt 截断而来）：查询时由 `acp/index.ts` 注入的
+`sessionLabelResolver` 现查（`getSessionDetail().title` → `getHistory().title`）。
+
+#### 持久化 / 性能 / 并发
+
+- 写入**去抖 1.5s**（`SAVE_DEBOUNCE_MS`）+ **tmp + rename 原子替换**（沿用
+  `tokenStats.writeRecordsNow` 范式），紧凑 JSON（无 pretty-print）。
+- **多实例**：落盘前 `stat` 指纹比对（`mtimeMs` + `size`）；若被另一个实例改过，先读盘按
+  `id` 取并集归并（`mergeUsageRecords`）再写 —— append-only 语义下同 id 记录内容一致，
+  并集不会重复计数，比旧的「逐字段取大值」更稳。
+- **保留策略（关键改进）**：旧 `tokenStats.ts` 用 `MAX_RECORDS=2000` + `slice(-MAX_RECORDS)`
+  静默裁掉历史。新账本改为 `pruneUsageRecords()`：① 按天过期（`USAGE_RETENTION_DAYS = 90`）；
+  ② 条数兜底 `USAGE_MAX_RECORDS = 5000`，超限时按 `at` 升序裁掉**最旧**的（绝不裁最新的）。
+- **退出刷盘**：`flushUsageLedger()` + `disposeUsageLedger()` 挂在 `shutdownAcp()`
+  （`src/main/acp/index.ts`，由 `before-quit` 调用），与 `flushTokenStats()` / `flushUnread()` 同处。
+- **legacy 回填**：首次 `initUsageLedger()` 把旧 `acp-token-stats.json` 的聚合记录转成
+  `usageSource: 'legacy'` 记录（id 由内容确定性派生 → 幂等，反复调用不重复计数）。
+- **资源管理登记**：`src/shared/resources.ts` 新增 `acpUsageLedger` spec
+  （`<userData>/acp-usage-ledger.json`，`ownership: 'userData'`，**不带 `clean`**），
+  并把 `acp-usage-ledger.json` 加进 `CLEAN_PROTECTED_SUFFIXES`（硬禁清理）。
+
+#### 聚合口径（`src/shared/usage.ts` 的 `foldUsageRecords()`，纯函数）
+
+四个维度 + 按天趋势，全部来自同一份记录、同一处折叠（主进程调用，渲染侧不做二次折叠）：
+
+- `totals`：时间窗内所有记录累加（`turns / inputTokens / outputTokens / cache* / thinking / durationMs / toolCount / toolDurationMs`）。
+- `byDay`：覆盖时间窗内**每一天**（升序、零填充），**逐日求和恒等于 `totals`**（守恒断言见自测 U5-2）。
+- `bySession` / `byAgent` / `byModel`：覆盖时间窗内全部记录（模型缺失归 `unknown`），
+  行集合未截断时求和恒等于 `totals`（U5-3）；排序 = token 降序 → turns → durationMs → key。
+- `byTask`：**只含带 `taskId` 的记录**（未绑定任务的轮次不进任务维度，故其和 ≤ `totals`，U5-4）。
+- `share`：每行 token 占时间窗总量的比例。
+- `unreportedAgents`：时间窗内出现过、但从未上报 token 的 Agent id（UI 显式提示）。
+- `focus`（`UsageDashboardQuery.focus`）：看板详情用，只影响 `totals` / `byDay`，不改排行口径。
+
+#### 成本缺失说明（本期明确不做价目表）
+
+ACP 的 `PromptResponse.usage`（`@agentclientprotocol/sdk@0.21.1`，`types.gen.d.ts:3418`）
+只有 token；`UsageUpdate.cost`（`:5137`）是 `@experimental`，而 MIR 内置 Harness 把模型价目
+写死为 0（`src/agent/piEngine.ts:714`，且 `HarnessModelConfig`（`src/shared/harness.ts:33-48`）
+没有价格字段）→ **上游当前恒不报成本**。
+
+处理方式：记录里保留 `cost` 字段位并原样透传（有就记）；`foldUsageRecords` 给出
+`costAvailable` / `costTotal`（只有所有带 cost 的记录币种一致时才给出合计）；
+看板在 `costTotal === null` 时明确显示「成本暂不可用（Agent 未上报 cost）」，**绝不编造估算金额**。
+要真正算出成本，需另开子需求：给 `HarnessModelConfig` 加 `price{input,output,cacheRead,cacheWrite}`
+并在 `piEngine` 接 `calculateCost()`（`node_modules/@earendil-works/pi-ai/dist/models.d.ts:277` 已有）。
+
+#### IPC（沿用 `<域>:<动作>`）
+
+| preload | channel | 说明 |
+| --- | --- | --- |
+| `acpUsageDashboard(query?)` | `acp:usage-dashboard` | 只读视图，返回 `UsageDashboardSummary`。入参经 `sanitizeUsageQuery()` 白名单归一（`days` 1–365、`topN` 1–500、`focus.dimension` 枚举 + `key` 截断 200 字符） |
+| `acpUsageClear()` | `acp:usage-clear` | 唯一写通道：清空本地账本（立即落盘、不做外部归并） |
+
+老通道 `acp:get-token-stats` / `acp:clear-token-stats` **保持不变**（`tokenStats.ts` 一行未改），
+`getTokenStatsSummary()` 的返回结构也未变。
+
+#### 界面
+
+- 设置页 `ai.usage`：`src/renderer/src/components/TokenStatsSection.vue` 变为薄壳，
+  委托给新的 `src/renderer/src/components/UsageDashboard.vue`（文件名与路径保留，
+  `settings/modules/legacy.ts` 与 `settings/registry.ts` 的 `id: 'ai.usage'` 搜索锚点都不用改）。
+- Mirai 面板侧栏新增第 4 个 subtab「成本与用量」（`RemotePanel.vue`，`sectionTab` 联合类型
+  扩为 `'branches' | 'tasks' | 'schedules' | 'usage'`，localStorage key 复用
+  `mir:assistant-sidebar-section-tab`）；侧栏列出紧凑纯文字排行（名称 + token 合计），
+  点击 → 中间详情聚焦该条（明细 + 趋势）。
+- 趋势：**手写 SVG 柱状图**（`UsageTrend.vue` + 纯函数几何 `utils/usageTrend.ts`），
+  **不引任何图表库**（`package.json` 依赖零新增）。
+- 风格遵循用户偏好：纯文字轻量（无胶囊 / 无圆角徽章堆叠 / 无重边框 / 无阴影）、
+  列表紧凑、维度与时间窗切换都是下划线纯文字 tab。
+
+#### 已知限制
+
+1. **成本不可用**：见上；看板只显示「暂不可用」。
+2. **只报 `usage_update` 的 Agent**：`_meta.turn*` 是「本轮累计值」而非增量，
+   若同一轮内 `usage_update` 多次到达，以最后一次为准（覆盖而非累加）。若 Agent 两者都不报，
+   记录 `usageSource: 'none'`，只统计轮次与耗时。
+3. **`turnIndex` 不跨重启连续**：会话内轮次序号只在内存里推导（重启后从 1 重新计）。
+4. **legacy 回填只有「日」粒度**：旧 `acp-token-stats.json` 是 (date, agent, model, session) 聚合，
+   回填记录的 `at` 取当日**本地正午**（避免时区把 date 推到前一天），故 legacy 记录在按天趋势里
+   落在当天，但没有真实时刻分布。
+5. **`byTask` 需要 `taskId`**：未绑定任务的轮次（自由对话、主会话闲聊）只进会话/Agent/模型维度。
+   `executorSessionId` 反查先查活跃任务、再查归档任务；两者都没有时该轮次不进任务维度。
+6. **跨实例不做「增量合并」**：append-only + 按 id 取并集，两个实例同时写同一文件时由
+   tmp+rename 的最后写入者决定文件内容（但落盘前的指纹归并会先把对方记录读进来，故不会丢）。
+7. **不记录工具名 / 工具参数**：只有 `toolCount` / `toolDurationMs`（隐私红线）。

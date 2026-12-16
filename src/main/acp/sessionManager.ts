@@ -680,6 +680,10 @@ function handleAgentExit(runtime: AgentRuntime, exit: AgentExit): void {
         type: 'prompt-end',
         sessionId: session.detail.sessionId,
         error: 'agent process exited',
+        // 用量看板：这一轮确实跑过，必须带上耗时（此前只有 error，统计里会丢 duration）
+        ...(typeof session.startedAt === 'number'
+          ? { durationMs: Math.max(0, Date.now() - session.startedAt) }
+          : {}),
         ...(turnMeta?.source ? { source: turnMeta.source } : {}),
         ...(turnMeta?.wakeKind ? { wakeKind: turnMeta.wakeKind } : {}),
         ...(turnMeta?.taskId ? { taskId: turnMeta.taskId } : {}),
