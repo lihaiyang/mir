@@ -1260,6 +1260,73 @@ try {
     }
   })
 
+  check('守卫：列表行尾动作组绝对定位浮出（默认零占位），hover/聚焦按按钮宽让位', () => {
+    // 口径（v0.3.137 用户纠错后）：行尾按钮不再用 opacity 隐藏占位。
+    // opacity: 0 不脱离文档流 → 项目行每行常驻空白 20+9+20(动作组) + 9(行 gap) = 58px。
+    // 现在：动作组绝对定位零占位，hover / 键盘聚焦时行右内边距加宽同宽，
+    // 行内 flex 尾项（tab 数 / 未读角标）随 padding 左移 → 按钮紧贴角标左侧且永不压角标。
+    const pane = read('src/renderer/src/components/left/LeftPane.vue')
+    const item = ruleBlock(pane, '.left-item')
+    const actions = ruleBlock(pane, '.item-actions')
+
+    // 1) 零占位：必须脱离文档流（否则每行常驻空白）
+    assert.equal(decl(actions, 'position'), 'absolute', '.item-actions 必须 position: absolute（否则每行白占 58px）')
+    assert.equal(decl(actions, 'pointer-events'), 'none', '不可见的动作组必须 pointer-events: none（透明按钮不许可点）')
+    // 浮出锚点 = 行右内边距 → pin 右缘与改动前同列
+    const padRight = lenN(decl(item, 'padding'), 1)
+    assert.equal(
+      lenN(decl(actions, 'right'), 0),
+      padRight,
+      `.item-actions 的 right 必须等于行右内边距（${padRight}px），pin 右缘才能与角标同列`
+    )
+
+    // 2) hover 让位算式自洽（推导式，不写死魔法数字）
+    const btnW = lenN(decl(ruleBlock(pane, '.item-agent-btn'), 'width'), 0)
+    const pinW = lenN(decl(ruleBlock(pane, '.item-pin-btn'), 'width'), 0)
+    assert.equal(btnW, pinW, `机器人 / 置顶按钮必须等宽（当前 ${btnW}px / ${pinW}px）：让位算式按等宽推导`)
+    const groupGap = lenN(decl(actions, 'gap'), 0)
+    const rowGap = lenN(decl(item, 'gap'), 0)
+    const twoBtn = padRight + btnW * 2 + groupGap + rowGap // 项目行：机器人 + 置顶
+    const oneBtn = padRight + btnW + rowGap // 单按钮行（网页 / 浏览器）与 pinned 常驻 pin
+    assert.equal(
+      lenN(decl(ruleBlock(pane, '.left-item:hover'), 'padding-right'), 0),
+      twoBtn,
+      `.left-item:hover 的 padding-right 必须 = 行右内边距(${padRight}) + 按钮宽(${btnW})×2 + 组内 gap(${groupGap}) + 行 gap(${rowGap}) = ${twoBtn}px`
+    )
+    assert.equal(
+      lenN(decl(ruleBlock(pane, '.left-item:focus-within'), 'padding-right'), 0),
+      twoBtn,
+      `.left-item:focus-within 也必须让位 ${twoBtn}px（否则 Tab 聚焦隐藏按钮时会压字）`
+    )
+    assert.equal(
+      lenN(decl(ruleBlock(pane, '.left-item.pinned'), 'padding-right'), 0),
+      oneBtn,
+      `.left-item.pinned 必须常驻让出一列 pin = ${padRight} + ${btnW} + ${rowGap} = ${oneBtn}px`
+    )
+    // 基础块 padding 不得动（hover 只加 padding-right，hover 规则必须独立于基础块）
+    assert.equal(padRight, 10, `基础块行右内边距应保持 10px（当前 ${padRight}px）`)
+    // 源码顺序：.left-item.pinned（39px）必须写在 .left-item:hover（68px）之前
+    // ——两者特异性同为 0-2-0，后写的 hover 才能覆盖 pinned，否则 pinned 项目行 hover 时
+    // 只会让出 39px，浮出的机器人按钮会压在副标题上。
+    const pinnedAt = pane.indexOf('.left-item.pinned {')
+    const hoverAt = pane.indexOf('.left-item:hover {')
+    assert.ok(
+      pinnedAt > 0 && hoverAt > pinnedAt,
+      `.left-item.pinned 的让位规则必须写在 .left-item:hover 之前（当前 pinned@${pinnedAt} / hover@${hoverAt}）`
+    )
+
+    // 3) 可见三态必须恢复可点
+    for (const sel of ['.left-item:hover .item-actions', '.left-item:focus-within .item-actions', '.left-item.pinned .item-actions']) {
+      assert.equal(decl(ruleBlock(pane, sel), 'pointer-events'), 'auto', `${sel} 必须 pointer-events: auto`)
+    }
+    // 4) pinned 项目行未 hover 时机器人按钮仍不可见 → 不许可点（会压住副标题末尾）
+    assert.match(
+      pane,
+      /\.left-item\.pinned:not\(:hover\):not\(:focus-within\) \.item-agent-btn \{ pointer-events: none; \}/,
+      'pinned 项目行未 hover 时的隐形机器人按钮必须 pointer-events: none（否则点文字会误触发）'
+    )
+  })
+
   check('守卫：全局视图行的角标留在尾组之外（齿轮在角标左侧），红/灰 pill 样式不混', () => {
     const pane = read('src/renderer/src/components/left/LeftPane.vue')
     const badgeIdx = pane.indexOf('class="left-global-badge"')
