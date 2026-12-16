@@ -1407,6 +1407,10 @@ ACP 的 `PromptResponse.usage`（`@agentclientprotocol/sdk@0.21.1`，`types.gen.
 6. **跨实例不做「增量合并」**：append-only + 按 id 取并集，两个实例同时写同一文件时由
    tmp+rename 的最后写入者决定文件内容（但落盘前的指纹归并会先把对方记录读进来，故不会丢）。
 7. **不记录工具名 / 工具参数**：只有 `toolCount` / `toolDurationMs`（隐私红线）。
+8. **自测健壮性**：`usage-dashboard:selftest` 的 U8-6 原先把 `package.json` 的 version
+   硬编码成开发期基线（`eq(pkg.version, '0.3.139', '本次任务禁止改 version')`），
+   这会在每次正常发版升版时必然变红、与发版流程互斥；已改为只守「脚本已注册 +
+   已接入 `selftest` 聚合链 + version 是合法 semver」三件事。
 
 ### 15.17 跨会话长期知识库界面（feat/memory-knowledge-base）
 

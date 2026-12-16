@@ -1113,14 +1113,19 @@ await check('U8-5 UI：看板无图表库依赖，TokenStatsSection 委托给 Us
   assert(store.includes('acpUsageDashboard'), 'usage store 必须走 acpUsageDashboard IPC')
 })
 
-await check('U8-6 package.json 已接入 selftest 链（脚本 + 聚合），且 version 未改', () => {
+await check('U8-6 package.json 已接入 selftest 链（脚本 + 聚合），且 version 是合法 semver', () => {
   const pkg = JSON.parse(read('package.json'))
   eq(pkg.scripts['usage-dashboard:selftest'], 'node scripts/usage-dashboard-selftest.mjs', '脚本未注册')
   assert(
     String(pkg.scripts.selftest || '').includes('usage-dashboard:selftest'),
     'selftest 聚合链里缺 usage-dashboard:selftest'
   )
-  eq(pkg.version, '0.3.139', '本次任务禁止改 version')
+  // 只守 semver 合法性：开发期曾用 `eq(pkg.version, '0.3.139', '本次任务禁止改 version')`
+  // 防擅改版本，但那会在每次正常发版升版时必然变红，与发版流程互斥。
+  assert(
+    /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(String(pkg.version || '')),
+    `version 应为合法 semver: ${JSON.stringify(pkg.version)}`
+  )
 })
 
 await check('U8-8 docs/acp-client.md 有看板章节（采集点 / 记录格式 / 保留策略 / 成本缺失 / 已知限制）', () => {
