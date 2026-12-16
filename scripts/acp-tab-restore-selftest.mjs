@@ -19,7 +19,7 @@
  *   R4d 一个可用 Agent 都没有时，占位不得永停 loading（收敛为可恢复空态 + restoreAttempted）。
  *   R5 trimPerAgent 新上限（500）生效，且不裁掉「未归档 + 最近」条目。
  *   R6 源码结构守卫：App.vue 调用 restoreTabs / builtin.ts 不再注册 acp-agents 面板 /
- *      LeftPane 两处右键菜单都有「历史会话（N）」/ layout.ts 强制把老 'acp-agents' 值回落 files。
+ *      LeftPane 右键菜单不再有「历史会话（N）」（已于 v0.3.135 删除）/ layout.ts 强制把老 'acp-agents' 值回落 files。
  *
  * 运行：node scripts/acp-tab-restore-selftest.mjs（或 npm run acp-tab-restore:selftest）
  */
@@ -708,11 +708,12 @@ async function run() {
     const leftPaneSrc = readFileSync(join(root, 'src/renderer/src/components/left/LeftPane.vue'), 'utf8')
     const historyMenuCount = (leftPaneSrc.match(/sessionHistoryWithCount/g) ?? []).length
     check(
-      'R6-4 LeftPane 只在项目行右键菜单保留「历史会话（N）」（Mirai 行该项已随 assistant scope 删除，入口收敛到 Mirai 页）',
-      historyMenuCount === 1 &&
-        /historyCountForProject\(/.test(leftPaneSrc) &&
+      'R6-4 LeftPane 右键菜单不再有「历史会话（N）」（已于 v0.3.135 删除；Mirai 行菜单本身仍在）',
+      historyMenuCount === 0 &&
+        !/openHistoryPanel/.test(leftPaneSrc) &&
+        !/agentCommands/.test(leftPaneSrc) &&
+        !/AgentCommandsModal/.test(leftPaneSrc) &&
         !/historyCountForMirai\(\)/.test(leftPaneSrc) &&
-        !/openHistoryPanel\('assistant'\)/.test(leftPaneSrc) &&
         /function showMiraiMenu\(e: MouseEvent\)/.test(leftPaneSrc),
       `occurrences=${historyMenuCount}`
     )
@@ -735,6 +736,82 @@ async function run() {
       /<AcpSessionList/.test(panelSrc) &&
         /import AcpSessionList from/.test(panelSrc) &&
         !/historyScopeOptions/.test(panelSrc)
+    )
+  }
+
+  /* ==================== R7 mir-workspace 复用已有 acp-chat tab ==================== */
+  console.log('\n[R7] mir-workspace 新建 Agent 会话复用已有 agent 标签（就地改绑）/ 普通项目仍一会话一 tab / fork 例外')
+  {
+    installApi({ sessions: [], history: [], snapshots: {} })
+    const { projectStore, tabStore, acpStore } = bootstrapStores()
+    projectStore.projects = [
+      { id: 'p2', name: 'proj-002', path: '/tmp/proj-002' },
+      { id: 'p3', name: 'proj-003', path: '/tmp/proj-003' },
+      { id: 'mir-workspace', name: 'Mirai Workspace', path: '/tmp/home', virtual: 'mir-workspace' }
+    ]
+    projectStore.activeProjectId = 'mir-workspace'
+    await acpStore.init()
+
+    const first = await acpStore.startQuickSession('/tmp/home', undefined, 'mir-workspace')
+    let wsTabs = tabStore.getAllTabs('mir-workspace').filter((t) => t.type === 'acp-chat')
+    check(
+      'R7-1 mir-workspace 首次新建会话创建 1 个 acp-chat 标签',
+      Boolean(first) && wsTabs.length === 1 && wsTabs[0].acpSessionId === first.sessionId,
+      JSON.stringify({ tabs: wsTabs.map((t) => t.acpSessionId), first: first?.sessionId })
+    )
+    const firstTabId = wsTabs[0]?.id
+
+    const second = await acpStore.startQuickSession('/tmp/home', undefined, 'mir-workspace')
+    wsTabs = tabStore.getAllTabs('mir-workspace').filter((t) => t.type === 'acp-chat')
+    const active = tabStore.getActiveTab('mir-workspace')
+    check(
+      'R7-2 mir-workspace 再次新建会话复用同一个标签（不再新开），acpSessionId / 标题就地改绑并激活',
+      Boolean(second) &&
+        second.sessionId !== first.sessionId &&
+        wsTabs.length === 1 &&
+        wsTabs[0].id === firstTabId &&
+        wsTabs[0].acpSessionId === second.sessionId &&
+        wsTabs[0].title === second.agentName &&
+        active?.id === firstTabId,
+      JSON.stringify({
+        tabs: wsTabs.map((t) => ({ id: t.id, sid: t.acpSessionId, title: t.title })),
+        second: second?.sessionId,
+        active: active?.id
+      })
+    )
+
+    projectStore.activeProjectId = 'p2'
+    const p2a = await acpStore.startQuickSession('/tmp/proj-002', undefined, 'p2')
+    const p2b = await acpStore.startQuickSession('/tmp/proj-002', undefined, 'p2')
+    const p2Tabs = tabStore.getAllTabs('p2').filter((t) => t.type === 'acp-chat')
+    check(
+      'R7-3 普通项目仍一会话一 tab（两次新建产生 2 个标签，sessionId 互不相同）',
+      p2Tabs.length === 2 &&
+        new Set(p2Tabs.map((t) => t.acpSessionId)).size === 2 &&
+        p2Tabs.some((t) => t.acpSessionId === p2a.sessionId) &&
+        p2Tabs.some((t) => t.acpSessionId === p2b.sessionId),
+      JSON.stringify(p2Tabs.map((t) => t.acpSessionId))
+    )
+
+    const beforeForkCount = wsTabs.length
+    const forked = await acpStore.forkSession(second.sessionId)
+    await flush()
+    wsTabs = tabStore.getAllTabs('mir-workspace').filter((t) => t.type === 'acp-chat')
+    const sourceTab = wsTabs.find((t) => t.id === firstTabId)
+    check(
+      'R7-4 forkSession 在 mir-workspace 不就地改绑源标签（reuseTab:false：新开分支标签，源标签仍绑定源会话）',
+      Boolean(forked) &&
+        forked.sessionId !== second.sessionId &&
+        wsTabs.length === beforeForkCount + 1 &&
+        sourceTab?.acpSessionId === second.sessionId &&
+        wsTabs.some((t) => t.acpSessionId === forked.sessionId),
+      JSON.stringify({
+        before: beforeForkCount,
+        after: wsTabs.length,
+        source: sourceTab?.acpSessionId,
+        forked: forked?.sessionId,
+        all: wsTabs.map((t) => t.acpSessionId)
+      })
     )
   }
 }

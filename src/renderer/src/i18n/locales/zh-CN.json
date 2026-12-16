@@ -48,9 +48,7 @@
     "removeTitle": "确认移除 \"{name}\"？",
     "removeProjectHint": "不会删除文件。",
     "removeWebPageHint": "该页面将从列表中移除。",
-    "agentCommands": "AI Agent 命令",
     "newAgentSession": "新建 Agent 会话",
-    "sessionHistoryWithCount": "历史会话（{count}）",
     "newFolder": "新建文件夹",
     "newFolderTitle": "新建文件夹",
     "parentDirectory": "父目录",
@@ -505,15 +503,6 @@
     "downloadStateCompleted": "已完成",
     "downloadStateCancelled": "已取消",
     "downloadStateInterrupted": "已中断"
-  },
-  "agentCommands": {
-    "title": "AI Agent 命令",
-    "namePlaceholder": "名称（如 Claude Code）",
-    "commandPlaceholder": "命令（如 claude --project .）",
-    "descriptionPlaceholder": "描述（可选）",
-    "addCommand": "+ 添加命令",
-    "noCommands": "未配置任何 Agent 命令",
-    "launch": "启动"
   },
   "contextMenu": {
     "removeFromList": "从列表移除",

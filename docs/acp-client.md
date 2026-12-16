@@ -10,7 +10,7 @@
 
 [ACP（Agent Client Protocol）](https://agentclientprotocol.com) 是编辑器与编码 Agent 之间的双向 JSON-RPC 协议：编辑器侧（client）启动 Agent 子进程，Agent 通过协议上报消息流、思考、工具调用、计划、权限申请，并反向调用编辑器的文件系统与终端能力。
 
-参考实现 `formulahendry.acp-client` 把这个能力带进了 VS Code：侧边栏管理 Agent 与会话、Webview 聊天、工具调用卡片、权限确认、模式/模型切换、历史会话恢复、官方 Agent Registry 浏览。MIR 目前的 "Agent" 能力仅是一个命令启动器（`AgentCommandsModal.vue`，把 `opencode` 之类的 CLI 丢进终端 Tab），没有任何协议层打通。
+参考实现 `formulahendry.acp-client` 把这个能力带进了 VS Code：侧边栏管理 Agent 与会话、Webview 聊天、工具调用卡片、权限确认、模式/模型切换、历史会话恢复、官方 Agent Registry 浏览。MIR 在该功能落地前的 "Agent" 能力仅是一个命令启动器弹窗（把 `opencode` 之类的 CLI 丢进终端 Tab；该弹窗已于 v0.3.135 随左栏菜单精简删除），没有任何协议层打通。
 
 **目标**：在 MIR 内实现一等公民的 ACP 客户端能力——
 
@@ -316,7 +316,8 @@ Reducer 规则（对齐 ACP 语义）：
 | 按钮 | 行为 |
 | --- | --- |
 | `会话 (N)` | 展开下拉浮层（复用 `components/acp/AcpSessionList.vue`）：默认当前项目范围、可切「全部 / 当前项目」、可搜索；`N` = 当前项目未归档会话数 |
-| `＋ 新会话` | `acpStore.startQuickSession(cwd, undefined, projectId)`；当前 tab 还是空壳时复用（开完关掉空 tab） |
+| `＋ 新会话` | `acpStore.startQuickSession(cwd, undefined, projectId)`；普通项目当前 tab 还是空壳时复用（开完关掉空 tab） |
+| `＋ 新会话`（`mir-workspace`） | `mir-workspace` 下复用已有 `acp-chat` tab（就地改绑新会话的 `acpSessionId` / 标题并激活），不再每次新开；普通项目仍一会话一 tab（v0.3.135） |
 | `打开目录 · <项目名>` | `window.electronAPI.openPath(projectPath)`；虚拟项目 `mir-workspace` 隐藏 |
 | `记忆 (N)` | 打开 `MemoryEditorModal` 查看/编辑**项目记忆**（`assistant:project-memory-get/save/open-file`） |
 | `预览` | 就地预览幕布（`useMirPreviewStore`，与 Mirai 页同一个 store，互斥只挂一个实例） |
@@ -349,9 +350,9 @@ Mirai 页内嵌的 `<AcpChatTab :tab="remoteStore.remoteTab" hide-header-actions
 
 > v0.3.131 起 `plugins/builtin.ts` 不再 `registerRightPanel({ id: 'acp-agents', … })`（右栏只留 files/git/search），
 > 老版本持久化的 `rightActivePanel: 'acp-agents'` 由 `stores/layout.ts` 强制回落 `files`，避免右栏空白。
-> 历史会话入口统一为：① 左栏项目行右键「历史会话（N）」→ 导航到目标项目的 `acp-chat` tab 并置开工作区会话侧栏
-> （`composables/useWorkspaceSessionSidebar.ts` 的 `openFor({ scope, projectPath })`，`scope: 'all' \| 'project'`）；
-> ② 工作区 `acp-chat` tab 顶栏「会话 (N)」开合同一个左侧会话侧栏（`AcpChatTab.vue` 渲染）。两处都复用 `components/acp/AcpSessionList.vue`。
+> 历史会话入口统一为工作区 `acp-chat` tab 顶栏「会话 (N)」开合同一个左侧会话侧栏（`AcpChatTab.vue` 渲染，
+> 复用 `components/acp/AcpSessionList.vue`；`composables/useWorkspaceSessionSidebar.ts` 负责开关状态）。
+> 左栏项目行右键「历史会话（N）」入口已于 v0.3.135 删除（见 15.11）。
 > 面板文件保留（Agent 卡片 / 运行中会话 / registry 弹窗），历史区已改为嵌入同一个 `AcpSessionList`。
 - Agent 列表：状态点（idle/starting/ready/error）、displayName、命令摘要；行内操作（新建会话、断开、重启、查看 stderr）；
 - 每个 Agent 展开：运行中会话（点击打开/激活对应 Tab，显示 Turn 状态）+ 历史会话（来自 `acp:list-history` 与 Agent 的 `session/list`，支持恢复/复制 sessionId/忘记）；
@@ -366,7 +367,7 @@ Mirai 页内嵌的 `<AcpChatTab :tab="remoteStore.remoteTab" hide-header-actions
 
 ### 8.5 Tab / 面板注册与图标
 
-- `plugins/builtin.ts`：`registerTabType({ type: 'acp-chat', component: AcpChatTab, icon: 'message-square', defaultTitle })`；**不再注册右栏 `acp-agents` 面板**（v0.3.130 的注册是错位入口，右栏只留 files/git/search，旧持久化值由 `stores/layout.ts` 强制回落到 files）；会话历史改由「左栏行右键菜单 → 导航到项目 `acp-chat` tab + 置开工作区会话侧栏（`composables/useWorkspaceSessionSidebar.ts`）」与「工作区 Agent 会话页顶栏工具栏的 `会话 (N)` 开合左侧会话侧栏（`components/acp/WorkspaceChatToolbar.vue` + `AcpChatTab.vue` + `AcpSessionList.vue`）」提供；
+- `plugins/builtin.ts`：`registerTabType({ type: 'acp-chat', component: AcpChatTab, icon: 'message-square', defaultTitle })`；**不再注册右栏 `acp-agents` 面板**（v0.3.130 的注册是错位入口，右栏只留 files/git/search，旧持久化值由 `stores/layout.ts` 强制回落到 files）；会话历史改由「工作区 Agent 会话页顶栏工具栏的 `会话 (N)` 开合左侧会话侧栏（`components/acp/WorkspaceChatToolbar.vue` + `AcpChatTab.vue` + `AcpSessionList.vue`）」提供；左栏行右键菜单的历史入口已于 v0.3.135 删除（见 15.11）；
 - `Tab` 增加可选字段 `acpSessionId?: string`，由面板/`acp-store` 打开会话时写入；
 - 新图标写入 `components/ui/icons.ts`：`bot`、`message-square`、`sparkles`、`shield-check`、`terminal-square`、`plug`、`brain`、`list-checks`、`loader`。
 
@@ -691,8 +692,8 @@ composable 增加 `animateFirst` 选项，挂载时若「已开启 + 文本 ≥ 
   归档 / 遗忘 + 点选 `emit('pick', entry)`（组件不碰 tabStore，语义交给调用方）；
 - `WorkspaceChatToolbar` 的 `会话 (N)` 下拉：`scopeDefault = projectPath ? 'project' : 'all'`，点选走
   `decideSessionPick()` 三分支（切已有 tab / 空 tab 就地恢复 / 新开 tab）；
-- 左栏行右键「历史会话（N）」：不再写 `layoutStore.rightActivePanel = 'acp-agents'`（面板已撤销，只会把右栏顶成空白），
-  改为 `useWorkspaceSessionSidebar().openFor(...)`（见 15.9 会话侧栏迁移）；
+- 左栏行右键「历史会话（N）」：该入口已于 v0.3.135 连同菜单项与死代码整体删除（见 15.11）。本版之前它曾不再写
+  `layoutStore.rightActivePanel = 'acp-agents'`，而是改为 `useWorkspaceSessionSidebar().openFor(...)`（见 15.9 会话侧栏迁移）；
 - 右栏 `acp-agents` 注册从 `plugins/builtin.ts` 移除；`stores/layout.ts` 恢复老持久化值回落 `files`；
 - `acpStore` 新增 `historyForScope(mode, path)`（不依赖全局 scope 状态，`mode: 'all' | 'project'`）、`archiveSession()`；
   `historyCountForProject(path, { activeOnly })` 支持「不含已归档」口径（顶栏 `会话 (N)` 用它）。
@@ -736,12 +737,12 @@ P3 预算读写遗忘 / P4 注入段 / P5 IPC + 工具 scope 分发 / P6 UI 结�
   `doPersist()` 落盘，与 `remoteSidebarWidth` 同款）；拖拽走 `utils/dragShield` 的 `startDragShield({ cursor: 'col-resize' })`。
 - **点选逻辑复用**：侧栏里 `@pick` 直接复用原 `decideSessionPick()` 三分支（`onSidebarPick`：切已有 tab / 空 tab
   就地恢复 / 新开 acp-chat tab）；侧栏**没有** Esc 关闭与点击外部关闭（多个未激活 acp-chat tab 仍在挂载，避免抢键）。
-- **左栏「历史会话（N）」入口**：`LeftPane.vue` 的 `openHistoryPanel(projectPath)` 改为导航 + 置开侧栏——按 `projectPath` 最长前缀
+- **左栏「历史会话（N）」入口（已于 v0.3.135 删除，见 15.11）**：v0.3.133 曾把 `LeftPane.vue` 的历史入口改为导航 + 置开侧栏——按 `projectPath` 最长前缀
   解析项目，`activateView({ kind: 'project' })` 切过去，复用同项目已有
   `acp-chat` tab（没有就 `tabStore.addTab(projectId, 'acp-chat')` 建一个空 tab），再 `openFor({ scope: 'project', projectPath })`。
-  Mirai 行右键菜单的「历史会话（N）」项已删除（见 15.10）。
+  Mirai 行右键菜单的「历史会话（N）」项已删除（见 15.10）；项目行这一项也已于 v0.3.135 删除。
 - **已删除**：原来的「历史会话」全局浮层组件及其状态 composable（`App.vue` 的 import 与挂载同步清理），
-  会话列表只在工作区会话侧栏 / 左栏入口里展示。
+  会话列表只在工作区会话侧栏里展示（左栏入口已于 v0.3.135 删除，见 15.11）。
 - **自测**：`scripts/project-memory-selftest.mjs` P6 段（P6-10 / P6-19 / P6-20 / P6-23 / P6-33 改写 + P6-34～P6-41 新增）
   覆盖侧栏结构、`min-width:0`、工具栏接线、composable 行为（默认展开 / `'false'` 收起 / `openFor` 递增 requestId）、
   layout 宽度 clamp、左栏入口与文件删除后无残留引用。
@@ -761,10 +762,10 @@ P3 预算读写遗忘 / P4 注入段 / P5 IPC + 工具 scope 分发 / P6 UI 结�
     随收窄而变成死代码的全局 `historyScope` / `setHistoryScope` / `scopedHistory` 一并清除（唯一消费者 `AcpAgentsPanel.vue` 改传 `scope-default="all"`，
     与原先「全局 `historyScope.mode` 恒为 `'all'`」行为一致）。`isGlobalAssistantWorkspace` / `isAssistantGlobalSession` / `historyCountForMirai` /
     `historyCountForProject` **保留**（仍被 `projectHistory` / `historyBelongsToProject` / `projectSessionsForAgent` 复用）；
-  - `components/left/LeftPane.vue`：`openHistoryPanel(projectPath)` 收为单参数（删除 `assistant` 分支与 `ensureMirWorkspace()` 分支），
+  - `components/left/LeftPane.vue`：当时把历史面板入口收为单参数（删除 `assistant` 分支与 `ensureMirWorkspace()` 分支），
     Mirai 入口行右键菜单删除「历史会话（N）」项，保留「Mir 工作区」「打开 Mirai 页」与「全部已读」；
-    项目行右键的「历史会话（N）」不变（现在统一 `openFor({ scope: 'project', projectPath })`）；
-  - i18n：`zh-CN.json` / `en.json` 删除 `acp.historyFilter.assistant`（`leftPane.sessionHistoryWithCount` 仍被项目行使用，保留）。
+    项目行右键的「历史会话（N）」当时保留，**已于 v0.3.135 删除（见 15.11）**；
+  - i18n：`zh-CN.json` / `en.json` 删除 `acp.historyFilter.assistant`；历史会话计数 key 当时保留，**已于 v0.3.135 删除（见 15.11）**。
 - **为什么删掉 Mirai 行的「历史会话（N）」不是功能缺口**：Mirai 页 `RemotePanel.vue` 侧栏的 `displayedBranches` 已覆盖原 Mirai scope 的全部会话——
   主会话（顶栏主会话条 + `role === 'assistant-main'`）、助理工作区里的用户支线（`isAssistantGlobalWorkspace`）、任务会话
   （`taskSessionIds`，含 cwd 在真实项目目录的 worker）。唯一差别是「非默认 Agent 且 cwd 命中 `~/.mir/(assistant-workspace|workspaces/mir-*)`」的会话
@@ -772,3 +773,33 @@ P3 预算读写遗忘 / P4 注入段 / P5 IPC + 工具 scope 分发 / P6 UI 结�
 - **自测**：`scripts/project-memory-selftest.mjs` P6-38 / P6-41 改写为两档签名 + 新增 P6-44～P6-50
   （i18n key 不存在、`scopeOptions` 只有两项、全仓源码无 scope 值 `'assistant'`、死代码清除、Mirai 口径未被误删、左栏菜单项、
   docs 措辞）；`scripts/acp-tab-restore-selftest.mjs` R6-4 同步改写。
+
+### 15.11 左栏菜单精简 + Mir 工作区复用 Agent 标签（2026-11-13，v0.3.135）
+
+**A. 左栏右键菜单删除两项 + 死代码 / i18n / 自测清理**
+
+- `components/left/LeftPane.vue`：删除项目行右键菜单的「历史会话（N）」与「AI Agent 命令」两项（保留「新建 Agent 会话」「全部已读」「重命名」「固定/置顶」「上移/下移」「从列表移除」，虚拟项目行 / 浏览器行 / 网页行 / Mirai 行菜单不受影响）；同步删除随之成为死代码的历史面板入口函数、路径解析函数、命令弹窗状态 ref、work 区会话侧栏 import/实例与命令弹窗模板/import。
+- 删除整个左栏命令启动器弹窗组件文件（全仓已无引用）。
+- `stores/projects.ts`：删除 `Project` 上的命令列表字段、`AgentCommand` 接口、新增项目时的初始化与对应更新 action 及导出（其它 action 不变）。
+- `components/center/TerminalTab.vue`：删除命令弹窗触发的全局启动事件监听、cleanup 与 handler 缓存代码。
+- i18n（zh-CN / en 同步）：删除左栏这两项及命令弹窗整块文案 key；`i18n:check` 干净。
+- **有意保留的公共 API**：`composables/useWorkspaceSessionSidebar.ts` 的 `openFor()`（连同其写入的 `state.scope` / `state.projectPath` / `state.requestId`）不是死代码——左栏历史会话入口删除后它已无生产调用方（全仓源码只剩 composable 自身与自测），由 `scripts/project-memory-selftest.mjs` P6-38 覆盖并断言其存在与行为，后续审计不得当死代码删除。
+- 自测：`scripts/project-memory-selftest.mjs` P6-19 / P6-41 / P6-49 / P6-50 改写 + 新增反向守卫断言（左栏源码不含两项菜单与相关死代码、命令弹窗文件不存在、projects store 无命令字段/action、TerminalTab 无启动事件、i18n 两语言对应 key 为 undefined）；`scripts/acp-tab-restore-selftest.mjs` R6-4 改为 `historyMenuCount === 0` 并保留 `showMiraiMenu` 断言。
+
+**B. Mir 工作区新建 Agent 会话复用已有 agent 标签（就地改绑）**
+
+- 需求：在 Mir 工作区（`mir-workspace`）里新建 Agent 会话不再每次新开 `acp-chat` 标签，而是复用该工作区已有的 agent 标签。
+- `stores/acp.ts`：
+  - `createSession(agentId, cwd?, targetGroupId?, targetProjectId?, options?: { reuseTab?: boolean })`，`reuseTab` 默认 true；
+  - 抽出 `resolveChatProject(sessionId, targetProjectId?)`（原 `openChatTab` 的项目解析逻辑，不改变 `openChatTab` 原有行为，含 sessionId 去重）；
+  - 新增 `reuseMirWorkspaceChatTab(sessionId, targetGroupId?, targetProjectId?)`：仅当解析出的项目 `project.id === MIR_WORKSPACE_PROJECT_ID` 时生效；该工作区没有 `acp-chat` 标签返回 false 走原 `openChatTab` 新建；有则优先复用当前激活的 `acp-chat` 标签，否则取 `lastAccessedAt` 最大的一个，必要时 `focusPane`，随后 `tabStore.updateTab(project.id, target.id, { acpSessionId: sessionId, title: detail.agentName || detail.agentId })` 并 `setActiveTab`；返回 true 时 `createSession` 不再调 `openChatTab`；
+  - `forkSession` 显式传 `{ reuseTab: false }`（分支会话必须保留源会话视图，不能抢 tab）；
+  - 普通项目由 `project.id !== 'mir-workspace'` 严格收口，依旧「一会话一 tab」；
+  - **与 `decideSessionPick` 无关**：`utils/sessionPick.ts` 的点选三分支与 `AcpChatTab.vue` 的 `onSidebarPick` 均未改动，上一版「点会话侧栏历史行」行为不回退。
+- `components/center/AcpChatTab.vue`：
+  - 空态 `startSession()` / 顶栏 `onToolbarNewSession()` 关闭空壳标签前增加守卫（`props.tab.acpSessionId !== detail.sessionId`），避免 `mir-workspace` 复用目标正是当前空标签时把自己关掉；
+  - `sessionId` 的 watch 补 `createError.value = ''`，就地改绑或切换会话时复位上一个会话的错误态。
+- 其余入口（TabBar 机器人按钮 / 空面板启动卡 / 工具栏「＋ 新会话」/ 会话头新建 / 空态 `startSession`）都走 `startQuickSession` / `createSession`，由 store 层统一覆盖。
+- 自测：`scripts/project-memory-selftest.mjs` 新增源码守卫（`reuseMirWorkspaceChatTab`、`MIR_WORKSPACE_PROJECT_ID` 比较、`reuseTab` 参数、`forkSession` 传 `reuseTab: false`、`openChatTab` sessionId 去重仍在、`decideSessionPick` 未被改坏）；`scripts/acp-tab-restore-selftest.mjs` 新增 R7 行为自测（mir-workspace 第二次新建复用同一 tab、普通项目仍新开、fork 保持源 tab 并新开）。
+
+**门禁清单（本版）**：`npm run typecheck` → `npm run i18n:check` → `npm run build` → `npm run selftest`（含 `project-memory:selftest` / `acp-tab-restore:selftest`）→ 残留 grep（两项菜单 key、命令弹窗文件/组件、命令 store action、终端启动事件全仓 0 残留，自测反向断言与文档删除说明除外）→ 变异自证（逐项改坏关键点确认自测 FAIL）。

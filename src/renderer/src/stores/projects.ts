@@ -10,7 +10,6 @@ export interface Project {
   id: string
   name: string
   path: string
-  agentCommands?: AgentCommand[]
   /**
    * 内置「虚拟项目」标记。带此字段的条目不是真实目录项目：不可重命名/移除，
    * 图标与副标题也不同。之所以做成 projects 里的登记项（而不是新的 view kind），
@@ -22,13 +21,6 @@ export interface Project {
 
 /** Mir 工作区（常驻虚拟项目）的固定 id，跨会话稳定，便于工具与自测引用。 */
 export const MIR_WORKSPACE_PROJECT_ID = 'mir-workspace'
-
-export interface AgentCommand {
-  id: string
-  name: string
-  command: string
-  description?: string
-}
 
 export const useProjectStore = defineStore('projects', () => {
   const projects = ref<Project[]>([])
@@ -135,7 +127,7 @@ export const useProjectStore = defineStore('projects', () => {
 
   async function addProject(folderPath: string) {
     const name = folderPath.split('/').pop() || folderPath
-    const project: Project = { id: uuidv4(), name, path: folderPath, agentCommands: [] }
+    const project: Project = { id: uuidv4(), name, path: folderPath }
     projects.value.push(project)
     useTabStore().ensureProject(project.id)
     activeProjectId.value = project.id
@@ -273,16 +265,11 @@ export const useProjectStore = defineStore('projects', () => {
     await persist()
   }
 
-  async function updateProjectAgentCommands(id: string, commands: AgentCommand[]) {
-    const p = projects.value.find(p => p.id === id)
-    if (p) { p.agentCommands = commands; await persist() }
-  }
-
   return {
     projects, activeProjectId, activeProject, itemOrder, pinnedOrder,
     load, persist, persistOrder, persistPinned, addProject, removeProject,
     renameProject, ensureMirWorkspace, reorderItems, reorderItemsByKey, moveItem, addToOrder, removeFromOrder,
     isPinned, pinItem, unpinItem, togglePin, reorderPinnedByKey,
-    setActiveProject, updateProjectAgentCommands
+    setActiveProject
   }
 })

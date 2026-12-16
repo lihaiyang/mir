@@ -104,7 +104,7 @@
  *
  * 从右栏 `AcpAgentsPanel.vue` 的历史区抽出来，现在被三处复用：
  * 1. 工作区 Agent 会话页左侧会话侧栏（AcpChatTab，顶栏工具栏「会话 (N)」开合）；
- * 2. 左栏「历史会话（N）」导航到 acp-chat tab 后置开的同一个侧栏（useWorkspaceSessionSidebar）；
+ * 2. 工作区会话侧栏（useWorkspaceSessionSidebar；左栏「历史会话（N）」入口已于本版删除）；
  * 3. 老的右栏 AcpAgentsPanel（已不再注册，仅保留复用）。
  *
  * 组件只负责「展示 + 交互」，点选后做什么由调用方决定（emit('pick', entry)）——

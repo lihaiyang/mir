@@ -1303,6 +1303,8 @@ watch(loading, (value) => {
 watch(
   sessionId,
   (_nextId, prevId) => {
+    // 就地改绑（mir-workspace 复用同一 acp-chat tab）或切换会话时，复位上一个会话的错误提示
+    createError.value = ''
     if (prevId) {
       const prevState = acpStore.sessions[prevId]
       const editingItem = prevState?.queuedItems.find((q) => q.editing)
@@ -1596,7 +1598,10 @@ async function startSession(): Promise<void> {
     const detail = await acpStore.createSession(agentId, projectStore.activeProject?.path)
     if (acpStore.hasChatTab(detail.sessionId)) {
       // createSession opened (or focused) its own chat tab; drop this stale one.
-      tabStore.closeTab(props.tab.projectId, props.tab.id).catch(() => undefined)
+      // 例外：mir-workspace 复用目标可能正是本 tab（acpSessionId 已被就地改绑为 detail.sessionId），不能自关。
+      if (props.tab.acpSessionId !== detail.sessionId) {
+        tabStore.closeTab(props.tab.projectId, props.tab.id).catch(() => undefined)
+      }
     } else {
       // No tab could be opened automatically (e.g. no project) — reuse this tab.
       tabStore.updateTab(props.tab.projectId, props.tab.id, {
@@ -1712,14 +1717,14 @@ let wsSidebarResizeStartX = 0
 let wsSidebarResizeStartWidth = 268
 
 /**
- * 侧栏列表的默认范围：左栏「历史会话（N）」入口带了范围时用它，
- * 否则跟随当前 tab 的项目语境（有项目目录 → project，否则 all）。
+ * 侧栏列表的默认范围：openFor 显式带了范围时用它（左栏「历史会话（N）」入口已删除，
+ * 该入口不再调用），否则跟随当前 tab 的项目语境（有项目目录 → project，否则 all）。
  */
 const wsSidebarScopeDefault = computed<WorkspaceSessionSidebarScope>(() =>
   wsSidebar.state.scope ?? (toolbarProjectPath.value ? 'project' : 'all')
 )
 
-// 左栏入口每次 openFor 都会自增 requestId：同一范围重复打开时也把列表范围重新对齐
+// 每次 openFor 都会自增 requestId：同一范围重复打开时也把列表范围重新对齐
 watch(
   () => wsSidebar.state.requestId,
   () => {
@@ -1753,8 +1758,9 @@ function startWsSidebarResize(e: MouseEvent): void {
 
 /**
  * 顶栏「＋ 新会话」：
- * - 当前 tab 还是空会话（没有挂上任何 session）→ 复用：新会话由 openChatTab 开好 tab 后关掉这个空壳；
- * - 当前 tab 已有活跃会话 → 新开一个 acp-chat tab（startQuickSession 内部走 openChatTab）。
+ * - 普通项目：当前 tab 还是空会话 → 新会话由 openChatTab 开好 tab 后关掉这个空壳；
+ *   当前 tab 已有活跃会话 → 新开一个 acp-chat tab；
+ * - mir-workspace：store 层复用已有 acp-chat 标签就地改绑新会话（若复用的正是本 tab 则不关）。
  */
 async function onToolbarNewSession(): Promise<void> {
   if (creating.value) return
@@ -1769,7 +1775,8 @@ async function onToolbarNewSession(): Promise<void> {
       createError.value = t('acp.noAgentConfigured')
       return
     }
-    if (emptyTab) {
+    // mir-workspace 会把这个空 tab 本身就地改绑到新会话，此时不能再把它当空壳关掉
+    if (emptyTab && props.tab.acpSessionId !== detail.sessionId) {
       tabStore.closeTab(projectId, props.tab.id).catch(() => undefined)
     }
   } catch (error) {
