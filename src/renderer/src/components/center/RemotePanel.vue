@@ -150,7 +150,7 @@
           </div>
         </div>
 
-        <div class="sidebar-head" :class="{ 'sidebar-head--searching': searchExpanded && sectionTab !== 'schedules' }">
+        <div class="sidebar-head" :class="{ 'sidebar-head--searching': searchExpanded && !isGraphSectionTab(sectionTab) }">
           <template v-if="headShowsTabs">
             <div class="sidebar-tabs">
               <button
@@ -215,7 +215,7 @@
           <div class="sidebar-head-actions">
             <template v-if="headShowsTabs">
               <button
-                v-if="sectionTab !== 'schedules'"
+                v-if="!isGraphSectionTab(sectionTab)"
                 type="button"
                 class="sidebar-search-trigger"
                 :class="{ active: hasSearchQuery }"
@@ -318,6 +318,18 @@
                   type="button"
                   role="tab"
                   class="subtab-btn"
+                  :aria-selected="sectionTab === 'dag'"
+                  :class="{ active: sectionTab === 'dag' }"
+                  @click="setSectionTab('dag')"
+                >
+                  <span>{{ t('remote.taskDagTabLabel') }}</span>
+                  <span class="subtab-count">{{ dagTasks.length }}</span>
+                </button>
+                <button
+                  v-if="historyTab === 'active'"
+                  type="button"
+                  role="tab"
+                  class="subtab-btn"
                   :aria-selected="sectionTab === 'schedules'"
                   :class="{ active: sectionTab === 'schedules' }"
                   @click="setSectionTab('schedules')"
@@ -346,6 +358,16 @@
                 >
                   {{ showSubtasks ? t('remote.taskTopLevelOnly') : t('remote.taskShowSubtasks') }}
                 </button>
+                <button
+                  type="button"
+                  class="sidebar-new-btn"
+                  title="刷新任务列表"
+                  @click="refreshTasks()"
+                >
+                  刷新
+                </button>
+              </div>
+              <div v-else-if="sectionTab === 'dag'" class="sidebar-task-actions">
                 <button
                   type="button"
                   class="sidebar-new-btn"
@@ -746,6 +768,42 @@
               </button>
             </template>
 
+            <template v-else-if="sectionTab === 'dag'">
+              <div v-if="dagTasks.length === 0" class="history-empty">
+                {{ t('remote.taskDagEmpty') }}
+              </div>
+              <div v-else class="history-list">
+                <div
+                  v-for="task in dagTasks"
+                  :key="task.taskId"
+                  role="button"
+                  tabindex="0"
+                  class="session-item task-list-item"
+                  :class="{ active: task.taskId === remoteStore.selectedTaskId }"
+                  :style="taskRowStyle(task)"
+                  @click="openTaskDetail(task.taskId)"
+                  @keydown.enter="openTaskDetail(task.taskId)"
+                  @keydown.space.prevent="openTaskDetail(task.taskId)"
+                >
+                  <div class="session-item-main">
+                    <div class="session-item-top">
+                      <StatusBadge
+                        kind="task"
+                        :status="taskDisplayStatus(task)"
+                        :attention-kind="taskDisplayAttentionKind(task)"
+                        :title="taskBadgeTitle(task)"
+                      />
+                      <span class="session-title" :title="task.goal">{{ task.goal }}</span>
+                    </div>
+                    <div class="session-meta session-meta--task">
+                      <span class="history-cwd">{{ taskMetaText(task) }}</span>
+                      <span v-if="task.dependsOn.length > 0">{{ t('remote.taskDagDepCount', { count: task.dependsOn.length }) }}</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </template>
+
             <template v-else>
               <div v-if="schedulesStore.sortedJobs.length === 0" class="history-empty">
                 {{ t('schedules.emptyList') }}
@@ -810,6 +868,12 @@
           @open-session="openWorkerSession"
           @select-task="openTaskDetail"
           @action="onTaskAction"
+        />
+        <TaskDagView
+          v-else-if="remoteStore.taskDagOpen"
+          :tasks="dagTasks"
+          @select-task="openTaskDetail"
+          @close="closeTaskDag"
         />
         <AcpChatTab
           v-else-if="remoteStore.sessionId"
@@ -880,6 +944,7 @@ import Icon from '../ui/Icon.vue'
 import StatusBadge from '../ui/StatusBadge.vue'
 import AcpChatTab from './AcpChatTab.vue'
 import AssistantTaskDetail from './AssistantTaskDetail.vue'
+import TaskDagView from './TaskDagView.vue'
 import AssistantSchedulesPanel from './AssistantSchedulesPanel.vue'
 import MirPreviewDrawer from './MirPreviewDrawer.vue'
 import MemoryEditorModal from './MemoryEditorModal.vue'
@@ -890,6 +955,23 @@ const TASK_SHOW_SUBTASKS_KEY = 'mir:assistant-task-show-subtasks'
 const MANUALLY_ARCHIVED_TASKS_KEY = 'mir:assistant-manually-archived-tasks'
 const MANUALLY_ARCHIVED_TASKS_LIMIT = 200
 const TASK_ARCHIVE_GRACE_MS = 2 * 60 * 60 * 1000
+
+/**
+ * 侧栏分区 Tab：分支会话 / 任务 / 依赖图(DAG) / 定时任务。
+ *
+ * 抽成具名类型（而非模板与脚本两处内联字面量）是为了让「新增 Tab」只改一处：
+ * 之前 `'schedules'` 的特判散在搜索框 placeholder / 搜索按钮显隐 / `headShowsTabs` /
+ * `openSearch` / `setHistoryTab` 共 5 处，新增 Tab 必漏改。
+ */
+type AssistantSidebarSectionTab = 'branches' | 'tasks' | 'dag' | 'schedules'
+
+/**
+ * 不吃侧栏关键词搜索的分区（图表类）。
+ * 这些分区下搜索按钮隐藏、搜索框不展示，也不再触发归档关键词拉取。
+ */
+function isGraphSectionTab(tab: AssistantSidebarSectionTab): boolean {
+  return tab === 'dag' || tab === 'schedules'
+}
 
 const { t, locale } = useI18n()
 const acpStore = useAcpStore()
@@ -949,8 +1031,10 @@ let sidebarResizeStartX = 0
 let sidebarResizeStartWidth = 268
 const historyTab = ref<'active' | 'archived'>('active')
 const storedSectionTab = localStorage.getItem(SECTION_TAB_STORAGE_KEY)
-const sectionTab = ref<'branches' | 'tasks' | 'schedules'>(
-  storedSectionTab === 'tasks' || storedSectionTab === 'schedules' ? storedSectionTab : 'branches'
+const sectionTab = ref<AssistantSidebarSectionTab>(
+  storedSectionTab === 'tasks' || storedSectionTab === 'dag' || storedSectionTab === 'schedules'
+    ? storedSectionTab
+    : 'branches'
 )
 const showSubtasks = ref(localStorage.getItem(TASK_SHOW_SUBTASKS_KEY) === 'true')
 function toggleShowSubtasks(): void {
@@ -973,7 +1057,7 @@ const searchExpanded = ref(false)
 const searchInputRef = ref<HTMLInputElement | null>(null)
 const hasSearchQuery = computed(() => searchQuery.value.trim().length > 0)
 /** 头部是否显示「进行中/已归档」tab（否则显示内联搜索框） */
-const headShowsTabs = computed(() => !searchExpanded.value || sectionTab.value === 'schedules')
+const headShowsTabs = computed(() => !searchExpanded.value || isGraphSectionTab(sectionTab.value))
 /**
  * 窄侧栏（≤220px）才压缩行内留白，把省下来的宽度让给标题。
  *
@@ -1134,7 +1218,7 @@ function clearSearchQuery(): void {
 }
 
 function openSearch(): void {
-  if (sectionTab.value === 'schedules') return
+  if (isGraphSectionTab(sectionTab.value)) return
   searchExpanded.value = true
   void nextTick(() => {
     searchInputRef.value?.focus()
@@ -1283,6 +1367,19 @@ function taskDisplayAttentionKind(task: AssistantTaskView): 'question' | 'approv
   if (rollup && rollup.blocked > 0) return rollup.blockedAttentionKind
   return undefined
 }
+
+/**
+ * 依赖图视图的**唯一**数据源：既用于侧栏 subtab 计数，也直接传给
+ * `<TaskDagView :tasks="dagTasks">`（两处必须同一口径，否则会出现「Tab 显示 3、
+ * 图里画 10」）。
+ *
+ * 与 `allMergedTasks`（热存 + 已加载归档）同源，但只保留未终态或仍在宽限期内的
+ * 任务，避免历史归档把图撑爆；`TaskDagView` 内部还有 MAX_GRAPH_NODES=200 的第二道护栏。
+ */
+const dagTasks = computed<AssistantTaskView[]>(() => {
+  const now = nowTick.value
+  return remoteStore.allMergedTasks.filter((t) => isTaskInActiveView(t, now))
+})
 
 const blockedTaskCount = computed(
   () => tasksSnapshot.value.tasks.filter((t) => taskDisplayStatus(t) === 'blocked').length
@@ -1557,6 +1654,7 @@ function scheduleMetaText(job: ScheduleJob): string {
 async function pickHistory(sessionId: string): Promise<void> {
   schedulesStore.closeEditor()
   remoteStore.selectTask(null)
+  remoteStore.setTaskDagOpen(false)
   switchError.value = ''
   try {
     await remoteStore.switchSession(sessionId)
@@ -1708,6 +1806,8 @@ async function openMemoryFile(): Promise<void> {
 
 async function refreshTasks(): Promise<void> {
   await remoteStore.refreshTasks()
+  // 只有 `tasks` 分区会展示归档列表（`dag` subtab 仅在 historyTab === 'active' 时可见，
+  // 且 setHistoryTab('archived') 会把 dag 切回 branches），因此这里只判 tasks。
   if (historyTab.value === 'archived' && sectionTab.value === 'tasks') {
     await remoteStore.loadColdTasks({ query: searchQuery.value.trim() || undefined })
   }
@@ -1722,7 +1822,7 @@ async function loadMoreColdTasks(): Promise<void> {
 
 function setHistoryTab(tab: 'active' | 'archived'): void {
   historyTab.value = tab
-  if (tab === 'archived' && sectionTab.value === 'schedules') {
+  if (tab === 'archived' && isGraphSectionTab(sectionTab.value)) {
     setSectionTab('branches')
   }
   if (tab === 'archived' && sectionTab.value === 'tasks') {
@@ -1730,10 +1830,16 @@ function setHistoryTab(tab: 'active' | 'archived'): void {
   }
 }
 
-function setSectionTab(tab: 'branches' | 'tasks' | 'schedules'): void {
+function setSectionTab(tab: AssistantSidebarSectionTab): void {
   sectionTab.value = tab
   localStorage.setItem(SECTION_TAB_STORAGE_KEY, tab)
-  if (tab === 'tasks') {
+  // 依赖图视图与侧栏分区保持同步：只有 'dag' 分区才打开图视图。
+  remoteStore.setTaskDagOpen(tab === 'dag')
+  if (tab === 'dag') {
+    // 进图前收口其它主区视图，避免「图 + 详情 / 定时编辑」叠在同一位置
+    schedulesStore.closeEditor()
+    remoteStore.selectTask(null)
+  } else if (tab === 'tasks') {
     void refreshTasks()
     if (historyTab.value === 'archived') {
       void remoteStore.loadColdTasks({ query: searchQuery.value.trim() || undefined })
@@ -1744,6 +1850,12 @@ function setSectionTab(tab: 'branches' | 'tasks' | 'schedules'): void {
   }
 }
 
+/** 关闭依赖图：主区回落聊天，侧栏同步切回「任务」分区（避免高亮与主区不一致） */
+function closeTaskDag(): void {
+  remoteStore.setTaskDagOpen(false)
+  if (sectionTab.value === 'dag') setSectionTab('tasks')
+}
+
 function openTaskDetail(taskId: string): void {
   schedulesStore.closeEditor()
   remoteStore.selectTask(taskId)
@@ -1751,11 +1863,13 @@ function openTaskDetail(taskId: string): void {
 
 function openScheduleDetail(jobId: string): void {
   remoteStore.selectTask(null)
+  remoteStore.setTaskDagOpen(false)
   schedulesStore.selectSchedule(jobId)
 }
 
 function openCreateSchedule(): void {
   remoteStore.selectTask(null)
+  remoteStore.setTaskDagOpen(false)
   schedulesStore.startCreate()
 }
 
@@ -1890,6 +2004,9 @@ async function onTaskAction(
 
 onMounted(() => {
   schedulesStore.init()
+  // 恢复上次停留的分区：上次停在 DAG 时把主区图视图一并打开，避免刷新后侧栏高亮 dag
+  // 但主区仍显示聊天区。
+  if (sectionTab.value === 'dag') remoteStore.setTaskDagOpen(true)
   void refreshMemory()
   void refreshTasks()
   pollTimer = setInterval(() => {
