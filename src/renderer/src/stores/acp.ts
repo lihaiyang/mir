@@ -636,7 +636,7 @@ export const useAcpStore = defineStore('acp', () => {
           state.promptInFlight = false
           finishStreaming(state)
           // 剥离本轮已结束流式的 AgentChatItem 中独立成行的显式静默标记（如 `__SILENT__`），
-          // 若剥离后为空串则移除该空项，避免持久化到 acp-chats/<sessionId>.json 或在历史回放中出现。
+          // 若剥离后为空串则移除该空项，避免持久化到 acp-chats/<sessionId>.jsonl 或在历史回放中出现。
           for (let i = state.items.length - 1; i >= 0; i -= 1) {
             const item = state.items[i]
             if (item.kind === 'user' || (item.kind === 'notice' && item.wakeMeta)) break
@@ -1363,7 +1363,7 @@ export const useAcpStore = defineStore('acp', () => {
   }
 
   /**
-   * 从本地 `acp-chats/<sessionId>.json` 秒开预加载会话历史：
+   * 从本地 `acp-chats/<sessionId>.jsonl` 秒开预加载会话历史：
    * - 若前端尚无该 session，先创建 `status: 'loading'` 的占位态并立即填入历史消息；
    * - 若已有该 session 且已有消息，不覆盖也不清空；
    * - 供主会话启动/切回时与后台 `remoteEnsureSession()` 并行，让历史在 <300ms 内首屏可见。

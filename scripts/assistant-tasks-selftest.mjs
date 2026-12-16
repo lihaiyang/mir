@@ -814,6 +814,66 @@ async function run() {
     'maxChars below 200 should be clamped to 200'
   )
 
+  // 9b. 同一个会话换成新格式 .jsonl（v0.3.136 起 acp-chats 的持久化格式）：
+  //     readAgentConversation 的读路径必须与 legacy .json 完全一致（双读兼容回归网）
+  const testSessionIdJsonl = 'selftest-read-agent-limit-jsonl'
+  const jsonlItems = [
+    { id: 'm1', kind: 'agent', at: 1001, text: midText },
+    { id: 'm2', kind: 'agent', at: 1002, text: longText }
+  ]
+  {
+    // 自建 JSONL：定宽 meta 首行 + 一行一 item（不依赖被测实现）
+    const lines = jsonlItems.map((item) => JSON.stringify(item))
+    const itemsBytes = lines.reduce((sum, line) => sum + Buffer.byteLength(line) + 1, 0)
+    const width = 2048
+    const meta = {
+      $mir: 'acp-chat',
+      v: 1,
+      sessionId: testSessionIdJsonl,
+      agentId: 'mir-harness',
+      agentName: 'MIR Harness',
+      cwd: workDir,
+      createdAt: 1000,
+      updatedAt: Date.now(),
+      itemCount: jsonlItems.length,
+      sizeAtMeta: width + itemsBytes,
+      completeness: { messageCount: 2, toolCount: 0, totalChars: midText.length + longText.length },
+      instanceId: 'selftest-writer',
+      instancePid: 1111
+    }
+    const head = Buffer.alloc(width, 0x20)
+    const metaJson = JSON.stringify(meta)
+    head.write(metaJson, 0, Buffer.byteLength(metaJson), 'utf8')
+    head[width - 1] = 0x0a
+    writeFileSync(
+      join(chatsDir, `${testSessionIdJsonl}.jsonl`),
+      Buffer.concat([head, Buffer.from(lines.map((l) => l + '\n').join(''), 'utf8')])
+    )
+  }
+  const jsonlRead = readAgentConversation(testSessionIdJsonl, 20)
+  assert(jsonlRead.messages.length === 2, 'jsonl: readAgentConversation should return 2 messages')
+  assert(
+    jsonlRead.messages[0].text === midText &&
+      jsonlRead.messages[0].text.length === 4200 &&
+      !jsonlRead.messages[0].truncated &&
+      jsonlRead.messages[0].totalChars === undefined,
+    'jsonl: message >1500 and <=8000 should be returned completely without truncation'
+  )
+  assert(
+    jsonlRead.messages[1].text === longText.slice(0, 8000) &&
+      jsonlRead.messages[1].text.length === 8000 &&
+      jsonlRead.messages[1].truncated === true &&
+      jsonlRead.messages[1].totalChars === 9500,
+    'jsonl: message >8000 should be truncated at 8000 with truncated=true and totalChars=9500'
+  )
+  assert(
+    jsonlRead.messages[0].text === defaultRead.messages[0].text &&
+      jsonlRead.messages[1].text === defaultRead.messages[1].text &&
+      jsonlRead.messages[1].truncated === defaultRead.messages[1].truncated &&
+      jsonlRead.messages[1].totalChars === defaultRead.messages[1].totalChars,
+    'jsonl 与 legacy 的 readAgentConversation 结果应完全一致'
+  )
+
   // 8. IM 回复引用桌面端用户消息格式化（formatImReplyWithDesktopQuote）
   const imFormatMod = await import(pathToFileURL(bundle('src/main/remote/imFormat.ts', 'imFormat.mjs')).href)
   const { formatImReplyWithDesktopQuote } = imFormatMod

@@ -135,7 +135,7 @@ function makeSnapshot(sessionId, agentId, cwd, count = 3) {
  * state 字段：
  *   sessions         acpGetState() 带回的内存会话（重启场景 = []）
  *   history          acpListHistory() 的历史条目
- *   snapshots        sessionId -> acp-chats 本地快照（模拟磁盘上的 acp-chats/*.json）
+ *   snapshots        sessionId -> acp-chats 本地快照（模拟磁盘上的 acp-chats/*.jsonl）
  *   loadSessionFails true 时 acpLoadSession 抛错（模拟 Agent 起不来）
  */
 function installApi(state) {
@@ -369,6 +369,8 @@ async function run() {
   }
 
   /* ==================== R3 恢复失败：Tab 保留 + 本地快照兜底 ==================== */
+  // 注：磁盘格式（acp-chats/*.jsonl）对渲染进程完全不透明 —— 本脚本只通过
+  // acpLoadChatItemsWindow / acpSaveChatItems 这两个 IPC 打交道，不感知 JSONL 内部结构
   console.log('\n[R3] loadSession 失败但本地 acp-chats 存在：Tab 保留、items 非空')
   {
     const calls = installApi({

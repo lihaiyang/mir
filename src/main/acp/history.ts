@@ -6,7 +6,7 @@
  *
  * 注意：`firstPrompt` 只保存**摘要**（≤ FIRST_PROMPT_MAX_CHARS 个 code point + 尾部省略号）。
  * 历史条目只用于会话列表展示与关键词命中，完整首条 prompt（以及整段对话正文）
- * 本来就落在 `<userData>/acp-chats/<sessionId>.json` 里，需要全文时从那里取
+ * 本来就落在 `<userData>/acp-chats/<sessionId>.jsonl` 里（旧格式 `.json` 仍兼容读取），需要全文时从那里取
  * （`queryHistory` 的 content 命中、聊天记录面板展示都走 acp-chats）。
  *
  * 已知取舍：`queryHistory` 的 `matchedIn: 'firstPrompt'` 只能命中摘要（前 200 字符）；

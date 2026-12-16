@@ -953,7 +953,7 @@ export async function loadSession(
   try {
     const mcpServers = await resolveSessionMcpServers(agentId, role, options?.extraMcpServers)
 
-    // 性能优化：若 Agent 支持 session/resume 且本地 acp-chats/<sessionId>.json 已有非空快照，
+    // 性能优化：若 Agent 支持 session/resume 且本地 acp-chats/<sessionId>.jsonl 已有非空快照，
     // 优先走 resumeSession 跳过逐条 replayHistory()（Agent 侧仍会 seedEngineHistory 恢复完整模型上下文）；
     // 若不支持、本地无快照或 resumeSession 失败，则自动降级走原有的 connection.loadSession(...)。
     let response: SessionConfigSource

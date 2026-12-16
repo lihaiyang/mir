@@ -110,6 +110,10 @@ import {
   shutdownAcpState
 } from './sessionManager'
 
+// 存量 acp-chats 旧格式（.json → .jsonl）后台迁移入口：由 src/main/index.ts 在窗口创建完成后调用
+// （内部自带 20s 延迟 + 单飞 + 节流，避开首屏恢复）。这里只是转出去，不改变 ACP 的任何行为。
+export { startChatStoreMigration } from './chatStore'
+
 let registered = false
 let disposeMonitorListener: (() => void) | null = null
 let disposeUnreadListener: (() => void) | null = null
