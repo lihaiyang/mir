@@ -355,21 +355,18 @@ function resolveProjectIdByPath(projectPath: string): string | null {
 }
 
 /**
- * 打开「历史会话」侧栏（左栏行右键的「历史会话（N）」入口）。
+ * 打开「历史会话」侧栏（左栏项目行右键的「历史会话（N）」入口）。
  *
  * 不再弹全局浮层，也不写 `layoutStore.rightActivePanel = 'acp-agents'`（面板已撤销）：
  * 先导航到目标项目的 acp-chat tab（同项目已有就复用，没有就新建一个空 tab，
  * 空态自带 Start session），再置开工作区会话侧栏并带上该入口的范围。
+ *
+ * 注：原 `mode = 'assistant'` 分支（Mirai 行右键的「历史会话（N）」）已随 `assistant` scope 删除，
+ * Mirai 会话入口统一收敛到 Mirai 页（主会话 / 分支会话 / 任务会话三分区）。
  */
-async function openHistoryPanel(mode: 'project' | 'assistant', projectPath: string | null = null): Promise<void> {
+async function openHistoryPanel(projectPath: string | null = null): Promise<void> {
   const targetPath = projectPath ?? ''
-  let projectId: string | null
-  if (mode === 'assistant') {
-    const workspace = await projectStore.ensureMirWorkspace()
-    projectId = workspace.id
-  } else {
-    projectId = resolveProjectIdByPath(targetPath) ?? projectStore.activeProjectId
-  }
+  const projectId: string | null = resolveProjectIdByPath(targetPath) ?? projectStore.activeProjectId
   if (!projectId) return
 
   activateView({ kind: 'project', id: projectId }, { userInitiated: true })
@@ -380,7 +377,7 @@ async function openHistoryPanel(mode: 'project' | 'assistant', projectPath: stri
     tabId = tab.id
   }
   await tabStore.setActiveTab(projectId, tabId)
-  wsSessionSidebar.openFor({ scope: mode, projectPath: mode === 'project' ? targetPath : '' })
+  wsSessionSidebar.openFor({ scope: 'project', projectPath: targetPath })
 }
 
 const remoteTooltip = computed(() => {
@@ -436,11 +433,6 @@ function showMiraiMenu(e: MouseEvent): void {
   }
   items.push({ label: t('leftPane.mirWorkspace'), icon: 'layers', action: () => { void openMirWorkspace() } })
   items.push({ label: t('common.open'), icon: 'sparkles', action: () => openRemoteSession() })
-  items.push({
-    label: t('leftPane.sessionHistoryWithCount', { count: acpStore.historyCountForMirai() }),
-    icon: 'robot',
-    action: () => { void openHistoryPanel('assistant') }
-  })
   showMenu(e, items)
 }
 
@@ -1130,7 +1122,7 @@ function showItemMenu(e: MouseEvent, row: DisplayItem) {
       {
         label: t('leftPane.sessionHistoryWithCount', { count: acpStore.historyCountForProject(project.path) }),
         icon: 'timer',
-        action: () => { void openHistoryPanel('project', project.path) }
+        action: () => { void openHistoryPanel(project.path) }
       },
       // 该行有会话未读时才出现「全部已读」（清掉该项目 cwd 下所有会话的未读）
       ...(unreadOf(item) > 0

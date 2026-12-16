@@ -721,8 +721,7 @@
     "history": "历史会话",
     "historyFilter": {
       "all": "全部",
-      "project": "当前项目",
-      "assistant": "Mirai"
+      "project": "当前项目"
     },
     "workspaceToolbar": {
       "sessions": "会话",

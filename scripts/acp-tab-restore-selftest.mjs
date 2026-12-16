@@ -708,8 +708,12 @@ async function run() {
     const leftPaneSrc = readFileSync(join(root, 'src/renderer/src/components/left/LeftPane.vue'), 'utf8')
     const historyMenuCount = (leftPaneSrc.match(/sessionHistoryWithCount/g) ?? []).length
     check(
-      'R6-4 LeftPane 的 Mirai 行与项目行右键菜单都有「历史会话（N）」',
-      historyMenuCount >= 2 && /historyCountForMirai\(\)/.test(leftPaneSrc) && /historyCountForProject\(/.test(leftPaneSrc),
+      'R6-4 LeftPane 只在项目行右键菜单保留「历史会话（N）」（Mirai 行该项已随 assistant scope 删除，入口收敛到 Mirai 页）',
+      historyMenuCount === 1 &&
+        /historyCountForProject\(/.test(leftPaneSrc) &&
+        !/historyCountForMirai\(\)/.test(leftPaneSrc) &&
+        !/openHistoryPanel\('assistant'\)/.test(leftPaneSrc) &&
+        /function showMiraiMenu\(e: MouseEvent\)/.test(leftPaneSrc),
       `occurrences=${historyMenuCount}`
     )
 

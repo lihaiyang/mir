@@ -10,7 +10,7 @@ import { reactive } from 'vue'
  * - `AcpChatTab.vue` 渲染侧栏 + 列表（open / scope / requestId）；
  * - `LeftPane.vue` 的「历史会话（N）」入口导航后置开并带范围（openFor）。
  */
-export type WorkspaceSessionSidebarScope = 'all' | 'project' | 'assistant'
+export type WorkspaceSessionSidebarScope = 'all' | 'project'
 
 export const WORKSPACE_SESSION_SIDEBAR_STORAGE_KEY = 'mir:workspace-session-sidebar-open'
 
@@ -22,7 +22,7 @@ export interface WorkspaceSessionSidebarState {
    * （有项目目录用 'project'，否则 'all'）；左栏「历史会话（N）」入口会显式指定。
    */
   scope: WorkspaceSessionSidebarScope | null
-  /** 左栏入口带来的目录过滤基准（`scope='assistant'` 时为空串） */
+  /** 左栏入口带来的目录过滤基准（仅 `scope='project'` 时有值） */
   projectPath: string
   /** 每次 openFor 自增，供组件 watch（同一范围重复打开时也能重新同步） */
   requestId: number

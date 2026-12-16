@@ -121,7 +121,7 @@
           class="acp-history-embed"
           :project-path="projectStore.activeProject?.path"
           :project-id="projectStore.activeProjectId ?? undefined"
-          :scope-default="acpStore.historyScope.mode"
+          scope-default="all"
           :closable="false"
           compact
           @pick="restoreSession"
