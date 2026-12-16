@@ -102,6 +102,7 @@ import {
   updateQueuedInput,
   reorderQueuedInputs,
   promoteQueuedInput,
+  refreshHarnessSessionConfig,
   setQueuedInputEditing,
   setConfigOption,
   setMode,
@@ -218,10 +219,12 @@ export function registerAcpIpc(): void {
   /* ------------------------ 内置 Agent（MIR Harness）配置 ------------------------ */
 
   ipcMain.handle('acp:get-harness-config', (): HarnessConfigSnapshot => readHarnessConfig())
-  ipcMain.handle(
-    'acp:set-harness-config',
-    (_event, raw: unknown): HarnessConfigSnapshot => saveHarnessConfig(raw)
-  )
+  ipcMain.handle('acp:set-harness-config', (_event, raw: unknown): HarnessConfigSnapshot => {
+    const snapshot = saveHarnessConfig(raw)
+    // 保存成功后异步通知运行中的 mir-harness 重读配置并推新 configOptions（不 await，不拖慢保存响应）
+    void refreshHarnessSessionConfig()
+    return snapshot
+  })
   // 设置界面填完接口地址后「从接口拉取模型」：主进程发请求，渲染器只负责合并列表。
   ipcMain.handle(
     'acp:discover-harness-models',

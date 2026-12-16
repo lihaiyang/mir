@@ -163,6 +163,8 @@ const EXT_RETRY_NOW = 'mir/session/retry_now'
 const EXT_INPUT_DELIVERED = 'mir/session/input_delivered'
 const EXT_INPUT_QUEUE = 'mir/session/input_queue'
 const EXT_RETRY_STATUS = 'mir/retry_status'
+/** 扩展通知：设置里保存了模型 / 接口配置，MIR 让 Agent 重读配置并推新 configOptions */
+const EXT_CONFIG_RELOAD = 'mir/config/reload'
 
 /** 明确叫停：命中即硬打断（零成本，不调模型） */
 const PREEMPT_PATTERNS: readonly RegExp[] = [
@@ -787,8 +789,46 @@ export class HarnessAgent implements Agent {
     throw new RequestError(-32601, `未知的扩展方法：${method}`)
   }
 
-  async extNotification(method: string, _params: Record<string, unknown>): Promise<void> {
+  async extNotification(method: string, params: Record<string, unknown>): Promise<void> {
+    if (method === EXT_CONFIG_RELOAD) {
+      await this.reloadConfigForSessions(params)
+      return
+    }
     debug(`忽略未知扩展通知 ${method}`)
+  }
+
+  /**
+   * 处理 mir/config/reload：重读磁盘配置，把受影响会话的 configOptions 重新推给客户端。
+   * 会话级 configOptions 是创建时快照，不推的话设置里改完模型要新建 / 重开会话才更新。
+   */
+  private async reloadConfigForSessions(params: Record<string, unknown>): Promise<void> {
+    const sessionId = typeof params?.sessionId === 'string' ? params.sessionId : ''
+    let config: HarnessConfig
+    try {
+      config = this.loadConfig('mir/config/reload')
+    } catch (error) {
+      log(`配置刷新失败：${describeError(error)}`)
+      return
+    }
+    const targets = sessionId
+      ? [this.sessions.get(sessionId)].filter((session): session is HarnessSession => Boolean(session))
+      : [...this.sessions.values()]
+    const choices = modelChoices(config)
+
+    for (const session of targets) {
+      // 配置里删掉了当前会话正在用的模型：收敛到新默认模型，避免带着未知值去请求
+      if (!choices.some((choice) => choice.value === session.config.model)) {
+        if (session.config.model !== config.model) {
+          session.config = { ...session.config, model: config.model }
+          session.updatedAt = Date.now()
+          await this.persist(session)
+          log(`session ${session.sessionId} 模型已失效，收敛到配置默认模型 ${config.model}`)
+        }
+      }
+      const configOptions = this.configOptionsFor(session, config)
+      await this.emitQuiet(session, { sessionUpdate: 'config_option_update', configOptions })
+    }
+    debug(`mir/config/reload sessions=${targets.length} model=${config.model}`)
   }
 
   private async submitInput(params: Record<string, unknown>): Promise<{

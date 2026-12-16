@@ -158,6 +158,8 @@ const EXT_RETRY_NOW = 'mir/session/retry_now'
 const EXT_INPUT_DELIVERED = 'mir/session/input_delivered'
 const EXT_INPUT_QUEUE = 'mir/session/input_queue'
 const EXT_RETRY_STATUS = 'mir/retry_status'
+/** ACP 扩展通知：MIR Harness 配置已保存，让 Agent 重读配置并推新 configOptions */
+const EXT_CONFIG_RELOAD = 'mir/config/reload'
 
 function newInputId(): string {
   return `in_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
@@ -2311,6 +2313,88 @@ export async function setModel(sessionId: string, modelId: string): Promise<void
 }
 
 /* -------------------------------------------------------------------------- */
+/* MIR Harness 配置热刷新（mir/config/reload）                                   */
+/* -------------------------------------------------------------------------- */
+
+/** 连续保存设置时的合并防抖窗口（毫秒）：防抖窗口内的多次保存只发一轮通知 */
+const HARNESS_CONFIG_REFRESH_DEBOUNCE_MS = 150
+/** 只有内置 MIR Harness 认识 mir/config/reload，不要广播给其它 ACP Agent */
+const HARNESS_AGENT_ID = 'mir-harness'
+
+const harnessConfigRefresh = {
+  timer: null as NodeJS.Timeout | null,
+  sessionIds: new Set<string>(),
+  refreshAll: false,
+  inFlight: null as Promise<void> | null
+}
+
+async function sendHarnessConfigReload(refreshAll: boolean, sessionIds: Set<string>): Promise<void> {
+  const targets: Array<{ sessionId: string; connection: AcpConnection }> = []
+  for (const session of sessions.values()) {
+    if (session.agentId !== HARNESS_AGENT_ID) continue
+    const sessionId = session.detail.sessionId
+    if (!refreshAll && !sessionIds.has(sessionId)) continue
+    const connection = agents.get(session.agentId)?.connection
+    if (!connection) continue
+    targets.push({ sessionId, connection })
+  }
+  await Promise.all(
+    targets.map(async ({ sessionId, connection }) => {
+      try {
+        await connection.extNotification(EXT_CONFIG_RELOAD, { sessionId })
+      } catch (error) {
+        // 老版本 / 断开中的 Agent 不认识该通知：逐条静默失败，绝不阻塞保存
+        debugOnce(`mir/config/reload ${sessionId} 失败: ${errorMessage(error)}`)
+      }
+    })
+  )
+}
+
+function drainHarnessSessionConfigRefresh(): Promise<void> {
+  if (harnessConfigRefresh.inFlight) return harnessConfigRefresh.inFlight
+  if (!harnessConfigRefresh.refreshAll && harnessConfigRefresh.sessionIds.size === 0) {
+    return Promise.resolve()
+  }
+  const refreshAll = harnessConfigRefresh.refreshAll
+  const sessionIds = new Set(harnessConfigRefresh.sessionIds)
+  harnessConfigRefresh.refreshAll = false
+  harnessConfigRefresh.sessionIds.clear()
+
+  const run = sendHarnessConfigReload(refreshAll, sessionIds).finally(() => {
+    harnessConfigRefresh.inFlight = null
+    // 发送期间又攒下了新的刷新请求：定时器还没触发就交给定时器，已触发过则立刻补一轮
+    if (
+      !harnessConfigRefresh.timer &&
+      (harnessConfigRefresh.refreshAll || harnessConfigRefresh.sessionIds.size > 0)
+    ) {
+      void drainHarnessSessionConfigRefresh()
+    }
+  })
+  harnessConfigRefresh.inFlight = run
+  return run
+}
+
+/**
+ * MIR 设置里保存了 MIR Harness 配置后调用：通知运行中的 mir-harness 会话
+ * 重读配置并推新的 configOptions（修复「改完模型设置，harness 模型列表不刷新，需重启」）。
+ * 不重建 runtime、不走 setConfigOption（避免污染 sessionPrefs）；防抖 + in-flight 合并，
+ * 连续保存只发一轮；逐条 try/catch 静默失败，向前兼容旧 Agent。
+ */
+export function refreshHarnessSessionConfig(sessionId?: string): void {
+  if (typeof sessionId === 'string' && sessionId) {
+    harnessConfigRefresh.sessionIds.add(sessionId)
+  } else {
+    harnessConfigRefresh.refreshAll = true
+  }
+  if (harnessConfigRefresh.timer) clearTimeout(harnessConfigRefresh.timer)
+  harnessConfigRefresh.timer = setTimeout(() => {
+    harnessConfigRefresh.timer = null
+    void drainHarnessSessionConfigRefresh()
+  }, HARNESS_CONFIG_REFRESH_DEBOUNCE_MS)
+  if (typeof harnessConfigRefresh.timer.unref === 'function') harnessConfigRefresh.timer.unref()
+}
+
+/* -------------------------------------------------------------------------- */
 /* session/update 归约                                                          */
 /* -------------------------------------------------------------------------- */
 
@@ -2765,6 +2849,13 @@ export function shutdownAcpState(): void {
 
   agents.clear()
   sessions.clear()
+  if (harnessConfigRefresh.timer) {
+    clearTimeout(harnessConfigRefresh.timer)
+    harnessConfigRefresh.timer = null
+  }
+  harnessConfigRefresh.sessionIds.clear()
+  harnessConfigRefresh.refreshAll = false
+  harnessConfigRefresh.inFlight = null
   if (monitorTimer) {
     clearTimeout(monitorTimer)
     monitorTimer = null
