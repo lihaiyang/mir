@@ -20,6 +20,13 @@
  *   R5 trimPerAgent 新上限（500）生效，且不裁掉「未归档 + 最近」条目。
  *   R6 源码结构守卫：App.vue 调用 restoreTabs / builtin.ts 不再注册 acp-agents 面板 /
  *      LeftPane 右键菜单不再有「历史会话（N）」（已于 v0.3.135 删除）/ layout.ts 强制把老 'acp-agents' 值回落 files。
+ *   R7 新建 Agent 会话一律新开 acp-chat 标签（mir-workspace 也不再复用，v0.3.135 的复用已回退）；
+ *      普通项目仍一会话一 tab；forkSession 新开分支标签。
+ *   R8 切换已有会话 = 复用当前 agent 标签（就地改绑）：decideSessionPick 的 rebind-here 分支 /
+ *      shouldReuseChatTab 仅 mir-workspace 为真 / 源码守卫（onSidebarPick 接线、改绑先于 loadSession、
+ *      pendingPermissions 守卫、createSession 不再复用、ChatComposer 清草稿）/ 共用存活判定
+ *      （planChatRebind：改绑到仍存活的会话只 updateTab + setActiveTab、不重发 session/load；
+ *      loading / closed / 未知仍调 1 次 loadSession）/ store 层反事实对照 + loadSession 并发去重。
  *
  * 运行：node scripts/acp-tab-restore-selftest.mjs（或 npm run acp-tab-restore:selftest）
  */
@@ -741,8 +748,8 @@ async function run() {
     )
   }
 
-  /* ==================== R7 mir-workspace 复用已有 acp-chat tab ==================== */
-  console.log('\n[R7] mir-workspace 新建 Agent 会话复用已有 agent 标签（就地改绑）/ 普通项目仍一会话一 tab / fork 例外')
+  /* ==================== R7 新建会话一律新开标签 ==================== */
+  console.log('\n[R7] 新建 Agent 会话一律新开 acp-chat 标签（含 mir-workspace）/ 普通项目一会话一 tab / fork 新开')
   {
     installApi({ sessions: [], history: [], snapshots: {} })
     const { projectStore, tabStore, acpStore } = bootstrapStores()
@@ -767,16 +774,16 @@ async function run() {
     wsTabs = tabStore.getAllTabs('mir-workspace').filter((t) => t.type === 'acp-chat')
     const active = tabStore.getActiveTab('mir-workspace')
     check(
-      'R7-2 mir-workspace 再次新建会话复用同一个标签（不再新开），acpSessionId / 标题就地改绑并激活',
+      'R7-2 mir-workspace 再次新建会话新开一个标签（不再复用已有标签，v0.3.135 的复用已回退）',
       Boolean(second) &&
         second.sessionId !== first.sessionId &&
-        wsTabs.length === 1 &&
-        wsTabs[0].id === firstTabId &&
-        wsTabs[0].acpSessionId === second.sessionId &&
-        wsTabs[0].title === second.agentName &&
-        active?.id === firstTabId,
+        wsTabs.length === 2 &&
+        wsTabs.some((t) => t.id === firstTabId && t.acpSessionId === first.sessionId) &&
+        wsTabs.some((t) => t.acpSessionId === second.sessionId) &&
+        active?.acpSessionId === second.sessionId,
       JSON.stringify({
         tabs: wsTabs.map((t) => ({ id: t.id, sid: t.acpSessionId, title: t.title })),
+        first: first?.sessionId,
         second: second?.sessionId,
         active: active?.id
       })
@@ -801,19 +808,361 @@ async function run() {
     wsTabs = tabStore.getAllTabs('mir-workspace').filter((t) => t.type === 'acp-chat')
     const sourceTab = wsTabs.find((t) => t.id === firstTabId)
     check(
-      'R7-4 forkSession 在 mir-workspace 不就地改绑源标签（reuseTab:false：新开分支标签，源标签仍绑定源会话）',
+      'R7-4 forkSession 新开分支标签，源标签仍绑定源会话（不抢源会话的视图）',
       Boolean(forked) &&
         forked.sessionId !== second.sessionId &&
         wsTabs.length === beforeForkCount + 1 &&
-        sourceTab?.acpSessionId === second.sessionId &&
+        sourceTab?.acpSessionId === first.sessionId &&
         wsTabs.some((t) => t.acpSessionId === forked.sessionId),
       JSON.stringify({
         before: beforeForkCount,
         after: wsTabs.length,
         source: sourceTab?.acpSessionId,
+        first: first.sessionId,
         forked: forked?.sessionId,
         all: wsTabs.map((t) => t.acpSessionId)
       })
+    )
+  }
+
+  /* ============ R8 切换已有会话 = 复用当前 agent 标签（就地改绑） ============ */
+  console.log('\n[R8] 切换已有会话复用当前 agent 标签（就地改绑）；普通项目仍新开 / loadSession 并发去重')
+  {
+    /* --- R8.1 纯函数：decideSessionPick / shouldReuseChatTab / planChatRebind --- */
+    const pick = bundle(join(root, 'src/renderer/src/utils/sessionPick.ts'), join(work, 'sessionPick.cjs'))
+    const liveness = bundle(
+      join(root, 'src/renderer/src/utils/acpSessionLiveness.ts'),
+      join(work, 'acpSessionLiveness.cjs')
+    )
+    check(
+      'R8-1 shouldReuseChatTab：仅 mir-workspace 为 true（普通项目 false）',
+      pick.shouldReuseChatTab('mir-workspace') === true && pick.shouldReuseChatTab('p2') === false,
+      JSON.stringify({ ws: pick.shouldReuseChatTab('mir-workspace'), p2: pick.shouldReuseChatTab('p2') })
+    )
+    const rebindAction = JSON.stringify(
+      pick.decideSessionPick({
+        openTabs: [],
+        currentProjectId: 'mir-workspace',
+        hasSession: true,
+        reuseCurrentTab: true
+      })
+    )
+    check(
+      "R8-2 点选分支③'：hasSession + reuseCurrentTab → rebind-here（就地改绑当前标签）",
+      rebindAction === JSON.stringify({ kind: 'rebind-here' }),
+      rebindAction
+    )
+    const defaultAction = JSON.stringify(
+      pick.decideSessionPick({ openTabs: [], currentProjectId: 'p2', hasSession: true })
+    )
+    const explicitFalse = JSON.stringify(
+      pick.decideSessionPick({ openTabs: [], currentProjectId: 'p2', hasSession: true, reuseCurrentTab: false })
+    )
+    check(
+      'R8-3 reuseCurrentTab 缺省 / false → 仍是 open-new-tab（普通项目行为 100% 不变）',
+      defaultAction === JSON.stringify({ kind: 'open-new-tab' }) &&
+        explicitFalse === JSON.stringify({ kind: 'open-new-tab' }),
+      JSON.stringify({ defaultAction, explicitFalse })
+    )
+    const emptyTabAction = JSON.stringify(
+      pick.decideSessionPick({
+        openTabs: [],
+        currentProjectId: 'mir-workspace',
+        hasSession: false,
+        reuseCurrentTab: true
+      })
+    )
+    check(
+      'R8-4 hasSession:false → restore-here（空 tab 就地恢复，不受 reuseCurrentTab 影响）',
+      emptyTabAction === JSON.stringify({ kind: 'restore-here' }),
+      emptyTabAction
+    )
+    const activateAction = JSON.stringify(
+      pick.decideSessionPick({
+        openTabs: [{ projectId: 'mir-workspace', tabId: 't9' }],
+        currentProjectId: 'mir-workspace',
+        hasSession: true,
+        reuseCurrentTab: true
+      })
+    )
+    check(
+      'R8-5 分支①（activate）优先于 rebind：已在某个 tab 打开的会话仍然切过去',
+      activateAction === JSON.stringify({ kind: 'activate', projectId: 'mir-workspace', tabId: 't9' }),
+      activateAction
+    )
+
+    /* --- R8.2 源码守卫（组件层在 Node 里跑不了） --- */
+    const chatTabSrc = readFileSync(join(root, 'src/renderer/src/components/center/AcpChatTab.vue'), 'utf8')
+    check(
+      'R8-6 onSidebarPick 用 shouldReuseChatTab(props.tab.projectId) 决定 reuseCurrentTab，并处理 rebind-here',
+      /reuseCurrentTab: shouldReuseChatTab\(props\.tab\.projectId\)/.test(chatTabSrc) &&
+        /action\.kind === 'restore-here' \|\| action\.kind === 'rebind-here'/.test(chatTabSrc),
+      ''
+    )
+    const rebindBody = chatTabSrc.slice(chatTabSrc.indexOf('async function openIntoCurrentTab'))
+    const updateIdx = rebindBody.indexOf('.updateTab(')
+    const loadIdx = rebindBody.indexOf('acpStore.loadSession(')
+    check(
+      'R8-7 改绑分支：updateTab(acpSessionId: entry.sessionId) 在 loadSession 之前（openChatTab 才能找回本 tab）',
+      updateIdx > 0 &&
+        loadIdx > updateIdx &&
+        /acpSessionId: entry\.sessionId/.test(rebindBody.slice(updateIdx, loadIdx)),
+      JSON.stringify({ updateIdx, loadIdx })
+    )
+    check(
+      'R8-8 改绑前守卫 pendingPermissions.length > 0（挂起权限时不改绑，避免权限卡片消失旧会话静默卡死）',
+      /pendingPermissions = [^\n]*\n\s*if \(pendingPermissions\.length > 0\) return false/.test(rebindBody),
+      ''
+    )
+    check(
+      'R8-9 改绑目标固定为点击发生所在的当前 tab（props.tab，而非「激活的 / lastAccessedAt 最大的」标签）',
+      /\.updateTab\(props\.tab\.projectId, props\.tab\.id, \{[\s\S]{0,120}acpSessionId: entry\.sessionId/.test(rebindBody) &&
+        !/lastAccessedAt/.test(rebindBody),
+      ''
+    )
+    const acpStoreSrc = readFileSync(join(root, 'src/renderer/src/stores/acp.ts'), 'utf8')
+    check(
+      'R8-10 createSession 不再复用已有标签（reuseMirWorkspaceChatTab / reuseTab 已删除，新建一律 openChatTab）',
+      !/reuseMirWorkspaceChatTab/.test(acpStoreSrc) &&
+        !/reuseTab/.test(acpStoreSrc) &&
+        /async function createSession\([\s\S]{0,600}await openChatTab\(detail\.sessionId, targetGroupId, targetProjectId\)/.test(
+          acpStoreSrc
+        ),
+      ''
+    )
+    check(
+      'R8-11 loadSession 并发去重（loadInFlight Map 按 sessionId 复用同一个 Promise）',
+      /const loadInFlight = new Map<string, Promise<AcpSessionDetail>>\(\)/.test(acpStoreSrc) &&
+        /const inflight = loadInFlight\.get\(sessionId\)/.test(acpStoreSrc) &&
+        /loadInFlight\.set\(sessionId, task\)/.test(acpStoreSrc),
+      ''
+    )
+    const composerSrc = readFileSync(join(root, 'src/renderer/src/components/center/acp/ChatComposer.vue'), 'utf8')
+    check(
+      'R8-12 ChatComposer 的 sessionId watch 清空草稿与附图（改绑后 A 会话草稿不带到 B 会话）',
+      /watch\(\s*\n\s*\(\) => props\.sessionId,[\s\S]{0,900}?text\.value = ''[\s\S]{0,200}?images\.value = \[\]/.test(
+        composerSrc
+      ),
+      ''
+    )
+
+    /* --- R8.2b 共用存活判定（改绑到仍存活的会话不得重发 session/load） --- */
+    check(
+      'R8-13 纯函数 planChatRebind：存活（active / interrupted）→ rebind-only；loading / closed / 未知 → load',
+      liveness.planChatRebind({ session: { status: 'active' } }) === 'rebind-only' &&
+        liveness.planChatRebind({ session: { status: 'interrupted' } }) === 'rebind-only' &&
+        liveness.planChatRebind({ session: { status: 'loading' } }) === 'load' &&
+        liveness.planChatRebind({ session: { status: 'closed' } }) === 'load' &&
+        liveness.planChatRebind(undefined) === 'load' &&
+        liveness.planChatRebind({}) === 'load' &&
+        liveness.isAcpSessionStatusAlive('active') === true &&
+        liveness.isAcpSessionStatusAlive('interrupted') === true &&
+        liveness.isAcpSessionStatusAlive('loading') === false &&
+        liveness.isAcpSessionStatusAlive('closed') === false &&
+        liveness.isAcpSessionStatusAlive(undefined) === false,
+      JSON.stringify({
+        active: liveness.planChatRebind({ session: { status: 'active' } }),
+        loading: liveness.planChatRebind({ session: { status: 'loading' } }),
+        closed: liveness.planChatRebind({ session: { status: 'closed' } }),
+        unknown: liveness.planChatRebind(undefined)
+      })
+    )
+    const stripComments = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
+    const rebindFnSrc = chatTabSrc.slice(
+      chatTabSrc.indexOf('async function openIntoCurrentTab'),
+      chatTabSrc.indexOf('async function onSidebarPick')
+    )
+    const planIdx = rebindFnSrc.indexOf('planChatRebind(acpStore.sessions[entry.sessionId])')
+    const branchIdx = rebindFnSrc.indexOf("=== 'rebind-only'")
+    const branchReturnIdx = rebindFnSrc.indexOf('return true', branchIdx)
+    const loadCallIdx = rebindFnSrc.indexOf('acpStore.loadSession(')
+    const branchCode = stripComments(rebindFnSrc.slice(branchIdx, branchReturnIdx))
+    check(
+      'R8-14 组件改绑走共用存活判定：planChatRebind → rebind-only 分支只 setActiveTab（无 loadSession），loadSession 只在分支之后',
+      planIdx > 0 &&
+        branchIdx > planIdx &&
+        branchReturnIdx > branchIdx &&
+        loadCallIdx > branchReturnIdx &&
+        /setActiveTab\(/.test(branchCode) &&
+        !/loadSession/.test(branchCode),
+      JSON.stringify({ planIdx, branchIdx, branchReturnIdx, loadCallIdx })
+    )
+    check(
+      'R8-15 restoreTabSession 复用同一份存活判定（不再内联 loading/closed 双条件，避免两处判定分叉）',
+      /if \(existing && isAcpSessionStatusAlive\(existing\.session\.status\)\) \{\s*\n\s*return existing\.session/.test(
+        acpStoreSrc
+      ) &&
+        !/existing\.session\.status !== 'loading' && existing\.session\.status !== 'closed'/.test(acpStoreSrc) &&
+        /import \{ isAcpSessionStatusAlive \} from '\.\.\/utils\/acpSessionLiveness'/.test(acpStoreSrc),
+      ''
+    )
+
+    /* --- R8.3 行为对照：mir-workspace 就地改绑不新开 / 普通项目仍新开 / fork 新开 / 并发去重 --- */
+    const calls = installApi({ sessions: [], history: [], snapshots: {} })
+    const b = bootstrapStores()
+    b.projectStore.projects = [
+      { id: 'p2', name: 'proj-002', path: '/tmp/proj-002' },
+      { id: 'mir-workspace', name: 'Mirai Workspace', path: '/tmp/home', virtual: 'mir-workspace' }
+    ]
+    b.projectStore.activeProjectId = 'mir-workspace'
+    await b.acpStore.init()
+
+    const tabA = await b.tabStore.addTab('mir-workspace', 'acp-chat', { acpSessionId: 'ws-a', title: 'A 会话' })
+    await b.tabStore.setActiveTab('mir-workspace', tabA.id)
+    const wsCountBefore = b.tabStore.getAllTabs('mir-workspace').filter((t) => t.type === 'acp-chat').length
+    // 复刻组件 openIntoCurrentTab 的顺序：先把本 tab 改绑到目标会话，再 loadSession
+    await b.tabStore.updateTab('mir-workspace', tabA.id, { acpSessionId: 'ws-b', title: 'B 会话' })
+    await b.acpStore.loadSession('mir-harness', 'ws-b', '/tmp/home', { projectId: 'mir-workspace' })
+    let wsTabs = b.tabStore.getAllTabs('mir-workspace').filter((t) => t.type === 'acp-chat')
+    check(
+      'R8-16 mir-workspace 切另一会话：acp-chat 标签数不变（就地改绑到同一个标签）',
+      wsCountBefore === 1 &&
+        wsTabs.length === 1 &&
+        wsTabs[0].id === tabA.id &&
+        wsTabs[0].acpSessionId === 'ws-b',
+      JSON.stringify({ before: wsCountBefore, tabs: wsTabs.map((t) => ({ id: t.id, sid: t.acpSessionId })) })
+    )
+
+    // 反事实对照：同一项目不做改绑直接 loadSession → 仍会新开一个标签（证明上一条断言不是空转）
+    await b.acpStore.loadSession('mir-harness', 'ws-c', '/tmp/home', { projectId: 'mir-workspace' })
+    wsTabs = b.tabStore.getAllTabs('mir-workspace').filter((t) => t.type === 'acp-chat')
+    check(
+      'R8-17 反事实：不改绑直接 loadSession 仍新开标签（标签数 1 → 2）',
+      wsTabs.length === 2 && wsTabs.some((t) => t.acpSessionId === 'ws-c'),
+      JSON.stringify(wsTabs.map((t) => t.acpSessionId))
+    )
+
+    // 普通项目：切另一会话仍新开标签（一会话一 tab 不变）
+    const p2Tab = await b.tabStore.addTab('p2', 'acp-chat', { acpSessionId: 'p2-a', title: 'P2 A' })
+    await b.acpStore.loadSession('mir-harness', 'p2-b', '/tmp/proj-002', { projectId: 'p2' })
+    const p2Tabs = b.tabStore.getAllTabs('p2').filter((t) => t.type === 'acp-chat')
+    check(
+      'R8-18 普通项目同操作仍新开标签（2 个标签，sessionId 互不相同）',
+      p2Tabs.length === 2 &&
+        p2Tabs.some((t) => t.id === p2Tab.id && t.acpSessionId === 'p2-a') &&
+        p2Tabs.some((t) => t.acpSessionId === 'p2-b'),
+      JSON.stringify(p2Tabs.map((t) => t.acpSessionId))
+    )
+
+    // fork：新开分支标签，源标签不动
+    const wsBeforeFork = b.tabStore.getAllTabs('mir-workspace').filter((t) => t.type === 'acp-chat').length
+    const forked = await b.acpStore.forkSession('ws-b')
+    await flush()
+    wsTabs = b.tabStore.getAllTabs('mir-workspace').filter((t) => t.type === 'acp-chat')
+    check(
+      'R8-19 fork 新开标签（源标签仍绑定源会话）',
+      Boolean(forked) &&
+        wsTabs.length === wsBeforeFork + 1 &&
+        wsTabs.some((t) => t.id === tabA.id && t.acpSessionId === 'ws-b') &&
+        wsTabs.some((t) => t.acpSessionId === forked.sessionId),
+      JSON.stringify({ before: wsBeforeFork, after: wsTabs.length, all: wsTabs.map((t) => t.acpSessionId) })
+    )
+
+    // 并发去重：同一 sessionId 的两次 loadSession 只向主进程发一次 session/load（否则历史重复回放）
+    const [dup1, dup2] = await Promise.all([
+      b.acpStore.loadSession('mir-harness', 'dup-s', '/tmp/home', { projectId: 'mir-workspace' }),
+      b.acpStore.loadSession('mir-harness', 'dup-s', '/tmp/home', { projectId: 'mir-workspace' })
+    ])
+    const dupCalls = calls.loadSession.filter((c) => c.sessionId === 'dup-s')
+    check(
+      'R8-20 同一 sessionId 并发 loadSession 只发一次 session/load，且两次调用共享同一份结果',
+      dupCalls.length === 1 && Boolean(dup1) && dup1 === dup2,
+      JSON.stringify({ calls: dupCalls.length, same: dup1 === dup2 })
+    )
+
+    /* --- R8.4 行为：改绑到仍存活的会话不重发 session/load；不存活 / 未知才 load --- */
+    const calls2 = installApi({ sessions: [], history: [], snapshots: {} })
+    const c = bootstrapStores()
+    c.projectStore.projects = [
+      { id: 'p2', name: 'proj-002', path: '/tmp/proj-002' },
+      { id: 'mir-workspace', name: 'Mirai Workspace', path: '/tmp/home', virtual: 'mir-workspace' }
+    ]
+    c.projectStore.activeProjectId = 'mir-workspace'
+    await c.acpStore.init()
+
+    const entryOf = (sessionId) => ({
+      agentId: 'mir-harness',
+      sessionId,
+      cwd: '/tmp/home',
+      title: sessionId
+    })
+    // 复刻 AcpChatTab.openIntoCurrentTab 的流程（组件层在 Node 里跑不了），存活判定用同一份 planChatRebind
+    const rebindCurrentTab = async (tabId, entry) => {
+      const plan = liveness.planChatRebind(c.acpStore.sessions[entry.sessionId])
+      await c.tabStore.updateTab('mir-workspace', tabId, {
+        acpSessionId: entry.sessionId,
+        title: entry.title || entry.agentId
+      })
+      if (plan === 'rebind-only') {
+        await c.tabStore.setActiveTab('mir-workspace', tabId)
+        return 'rebind-only'
+      }
+      await c.acpStore.loadSession(entry.agentId, entry.sessionId, entry.cwd, {
+        projectId: 'mir-workspace'
+      })
+      return 'load'
+    }
+    const countLoads = (sid) => calls2.loadSession.filter((x) => x.sessionId === sid).length
+    const wsChatTabs = () => c.tabStore.getAllTabs('mir-workspace').filter((t) => t.type === 'acp-chat')
+
+    // 场景准备：s-a 已挂在活着的 Agent 上（status active），标签 tab1 绑它
+    await c.acpStore.loadSession('mir-harness', 's-a', '/tmp/home', { projectId: 'mir-workspace' })
+    const tab1 = wsChatTabs()[0]
+    check(
+      'R8-21 场景准备：s-a 存活（status active）、标签数 1、已 load 过 1 次',
+      Boolean(tab1) &&
+        c.acpStore.sessions['s-a']?.session?.status === 'active' &&
+        countLoads('s-a') === 1 &&
+        wsChatTabs().length === 1,
+      JSON.stringify({ status: c.acpStore.sessions['s-a']?.session?.status, loads: countLoads('s-a') })
+    )
+
+    // B：改绑到未知（不存活）会话 s-b → 仍调 1 次 loadSession
+    const planB = await rebindCurrentTab(tab1.id, entryOf('s-b'))
+    check(
+      'R8-22 改绑到未知（不存活）会话 → 仍调 1 次 loadSession，标签数不变',
+      planB === 'load' && countLoads('s-b') === 1 && wsChatTabs().length === 1,
+      JSON.stringify({ plan: planB, loads: countLoads('s-b'), tabs: wsChatTabs().length })
+    )
+
+    // C：A→B→A，回到仍存活的 s-a → 只 updateTab + setActiveTab，loadSession 增量 0
+    const beforeAlive = calls2.loadSession.length
+    const planA = await rebindCurrentTab(tab1.id, entryOf('s-a'))
+    const tabsAfterAlive = wsChatTabs()
+    check(
+      'R8-23 改绑到仍存活的会话：loadSession 调用增量 0（只 updateTab + setActiveTab），标签数与绑定不变',
+      planA === 'rebind-only' &&
+        calls2.loadSession.length === beforeAlive &&
+        countLoads('s-a') === 1 &&
+        tabsAfterAlive.length === 1 &&
+        tabsAfterAlive[0].id === tab1.id &&
+        tabsAfterAlive[0].acpSessionId === 's-a' &&
+        c.tabStore.getActiveTab('mir-workspace')?.id === tab1.id,
+      JSON.stringify({
+        plan: planA,
+        before: beforeAlive,
+        after: calls2.loadSession.length,
+        tabs: tabsAfterAlive.map((t) => t.acpSessionId),
+        active: c.tabStore.getActiveTab('mir-workspace')?.id
+      })
+    )
+
+    // D：closed / loading 都不算存活 → 各再调 1 次 loadSession
+    c.acpStore.sessions['s-a'].session.status = 'closed'
+    const beforeClosed = countLoads('s-a')
+    const planClosed = await rebindCurrentTab(tab1.id, entryOf('s-a'))
+    check(
+      'R8-24 改绑到 closed 会话 → 仍调 1 次 loadSession（增量 1）',
+      planClosed === 'load' && countLoads('s-a') === beforeClosed + 1,
+      JSON.stringify({ plan: planClosed, before: beforeClosed, after: countLoads('s-a') })
+    )
+    c.acpStore.sessions['s-a'].session.status = 'loading'
+    const beforeLoading = countLoads('s-a')
+    const planLoading = await rebindCurrentTab(tab1.id, entryOf('s-a'))
+    check(
+      'R8-25 改绑到 loading 占位会话 → 仍调 1 次 loadSession（增量 1）',
+      planLoading === 'load' && countLoads('s-a') === beforeLoading + 1,
+      JSON.stringify({ plan: planLoading, before: beforeLoading, after: countLoads('s-a') })
     )
   }
 }

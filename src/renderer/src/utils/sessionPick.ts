@@ -1,11 +1,15 @@
 /**
  * 工作区 Agent 会话页顶栏「会话 (N)」浮层的点选决策（纯函数，无 Vue / Pinia 依赖，便于自测）。
  *
- * 三个分支（见 AcpChatTab.onToolbarPickSession）：
+ * 分支（见 AcpChatTab.onSidebarPick）：
  * ① 该 session 已经在某个 acp-chat tab 打开 → 切过去（同项目的优先，跨项目由调用方切 activeProject）；
  * ② 当前 tab 还是空会话（没挂 session）→ 就地恢复，不再新开 tab；
- * ③ 当前 tab 已有活跃会话 → 新开一个 acp-chat tab。
+ * ③' 当前 tab 已有活跃会话 + `reuseCurrentTab`（Mir 工作区 mir-workspace）→ `rebind-here`：
+ *    就地改绑当前 tab 到被点选的会话（复用同一个 agent 标签）；
+ * ③ 当前 tab 已有活跃会话 + 普通项目 → 新开一个 acp-chat tab（一会话一 tab）。
  */
+
+import { MIR_WORKSPACE_PROJECT_ID } from '../stores/tabEviction'
 
 export interface OpenAcpTabRef {
   projectId: string
@@ -15,7 +19,16 @@ export interface OpenAcpTabRef {
 export type SessionPickAction =
   | { kind: 'activate'; projectId: string; tabId: string }
   | { kind: 'restore-here' }
+  | { kind: 'rebind-here' }
   | { kind: 'open-new-tab' }
+
+/**
+ * 该项目是否「点选历史会话时就地复用当前 agent 标签」：只有 Mir 工作区（mir-workspace）是。
+ * 普通项目保持「一会话一 tab」，不受影响。
+ */
+export function shouldReuseChatTab(projectId: string): boolean {
+  return projectId === MIR_WORKSPACE_PROJECT_ID
+}
 
 /** ① 在已打开的 acp-chat tab 里挑一个：同项目优先，否则取第一个 */
 export function pickOpenTab(
@@ -26,18 +39,21 @@ export function pickOpenTab(
   return openTabs.find((t) => t.projectId === currentProjectId) ?? openTabs[0]
 }
 
-/** 决定点选一条历史会话后要做什么（①②③） */
+/** 决定点选一条历史会话后要做什么（①②③'③） */
 export function decideSessionPick(input: {
   openTabs: readonly OpenAcpTabRef[]
   currentProjectId: string
   /** 当前 tab 是否已经挂上了活跃 session */
   hasSession: boolean
+  /** 是否允许就地改绑当前 tab（Mir 工作区为 true；缺省 false → 普通项目行为不变） */
+  reuseCurrentTab?: boolean
 }): SessionPickAction {
   const existing = pickOpenTab(input.openTabs, input.currentProjectId)
   if (existing) {
     return { kind: 'activate', projectId: existing.projectId, tabId: existing.tabId }
   }
-  return input.hasSession ? { kind: 'open-new-tab' } : { kind: 'restore-here' }
+  if (!input.hasSession) return { kind: 'restore-here' }
+  return input.reuseCurrentTab ? { kind: 'rebind-here' } : { kind: 'open-new-tab' }
 }
 
 /** 顶栏工具栏是否渲染：Mirai 页内嵌实例（hideHeaderActions）与 __remote__ 项目不渲染 */

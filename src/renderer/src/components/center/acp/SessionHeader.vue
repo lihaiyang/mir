@@ -233,6 +233,8 @@ const props = defineProps<{
   busy: boolean
   metrics?: AcpSessionMetrics
   hideActions?: boolean
+  /** 所属项目 ID：新建会话时显式透传，避免 store 按 cwd 猜错项目 */
+  projectId?: string
 }>()
 
 const emit = defineEmits<{ cancel: [] }>()
@@ -561,7 +563,7 @@ function disconnect(): void {
 }
 
 function newSession(): void {
-  acpStore.createSession(props.session.agentId, props.session.cwd).catch(() => undefined)
+  acpStore.createSession(props.session.agentId, props.session.cwd, undefined, props.projectId).catch(() => undefined)
 }
 
 function openAcpSettings(): void {

@@ -830,6 +830,21 @@ watch(
     expandedIds.value = new Set()
     draggingId.value = null
     dropTarget.value = null
+    // 就地改绑（同一个标签切换会话）后，A 会话打了一半的字 / 附图 / 弹层状态不能带到 B 会话
+    text.value = ''
+    cursorPos.value = 0
+    images.value = []
+    dragOver.value = false
+    activeIndex.value = 0
+    dismissed.value = false
+    mentionDismissed.value = false
+    mentionItems.value = []
+    mentionLoading.value = false
+    cancelMentionFetch()
+    void nextTick(() => {
+      resize()
+      syncCursor()
+    })
   }
 )
 

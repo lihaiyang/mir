@@ -34,8 +34,9 @@ import type {
 } from '@shared/acp'
 import i18n from '../i18n'
 import { useTabStore } from './tabs'
-import { useProjectStore, MIR_WORKSPACE_PROJECT_ID, type Project } from './projects'
+import { useProjectStore, type Project } from './projects'
 import { stripExplicitSilentMarkerLines } from '@shared/silentTurn'
+import { isAcpSessionStatusAlive } from '../utils/acpSessionLiveness'
 import { measureChatCompleteness, type ChatCompleteness } from '@shared/chatCompleteness'
 import { unwrapReactiveDeep } from '../utils/reactivePlain'
 
@@ -1809,19 +1810,15 @@ export const useAcpStore = defineStore('acp', () => {
     agentId: string,
     cwd?: string,
     targetGroupId?: string,
-    targetProjectId?: string,
-    options?: { reuseTab?: boolean }
+    targetProjectId?: string
   ): Promise<AcpSessionDetail> {
     const detail = await window.electronAPI.acpCreateSession(agentId, cwd ?? defaultCwd())
     ensureSessionState(detail)
     await refreshAgents()
     void refreshHistory()
-    // Mir 工作区（mir-workspace）视为单例 Agent 面板：默认复用已有 acp-chat tab 就地改绑新会话。
-    // forkSession 显式传 reuseTab:false，保住源会话的视图不被抢走。
-    const reuseTab = options?.reuseTab !== false
-    if (!(reuseTab && (await reuseMirWorkspaceChatTab(detail.sessionId, targetGroupId, targetProjectId)))) {
-      await openChatTab(detail.sessionId, targetGroupId, targetProjectId)
-    }
+    // 新建会话一律新开一个 acp-chat 标签（v0.3.135 的 mir-workspace 复用已回退）：
+    // 只有用户手动点「新建 Agent」才新开标签；切换已有会话则在组件层就地改绑当前标签。
+    await openChatTab(detail.sessionId, targetGroupId, targetProjectId)
     return detail
   }
 
@@ -1849,7 +1846,33 @@ export const useAcpStore = defineStore('acp', () => {
     return createSession(agentId, cwd, targetGroupId, targetProjectId)
   }
 
+  /**
+   * 正在进行的 loadSession（同一 sessionId 的并发调用共享同一个 Promise）。
+   *
+   * 典型并发：侧栏就地改绑自己调 `loadSession()` 的同时，`tabVisible` watch 触发
+   * `restoreTabSession()` → 又调一次 `loadSession()`；没有去重会向主进程发两次 `session/load`
+   * （历史消息被重复回放）。
+   */
+  const loadInFlight = new Map<string, Promise<AcpSessionDetail>>()
+
   async function loadSession(
+    agentId: string,
+    sessionId: string,
+    cwd?: string,
+    options?: { activate?: boolean; projectId?: string }
+  ): Promise<AcpSessionDetail> {
+    const inflight = loadInFlight.get(sessionId)
+    if (inflight) return inflight
+    const task = runLoadSession(agentId, sessionId, cwd, options)
+    loadInFlight.set(sessionId, task)
+    try {
+      return await task
+    } finally {
+      loadInFlight.delete(sessionId)
+    }
+  }
+
+  async function runLoadSession(
     agentId: string,
     sessionId: string,
     cwd?: string,
@@ -1986,9 +2009,10 @@ export const useAcpStore = defineStore('acp', () => {
     if (inflight) return inflight
     if (restoreAttempted.has(sessionId)) return null
     const existing = sessions.value[sessionId]
-    // 已经挂在活着的 Agent 上（active / idle / interrupted）就不重复 load；
+    // 已经挂在活着的 Agent 上（active / interrupted）就不重复 load；
     // 只有 loading（占位 / 本地快照）与 closed（上次失败或未挂载）才需要恢复。
-    if (existing && existing.session.status !== 'loading' && existing.session.status !== 'closed') {
+    // 判定口径与 AcpChatTab.openIntoCurrentTab 共用 utils/acpSessionLiveness，避免两处分叉。
+    if (existing && isAcpSessionStatusAlive(existing.session.status)) {
       return existing.session
     }
     const meta = restoreMetaFor(sessionId, options?.projectId)
@@ -2460,7 +2484,7 @@ export const useAcpStore = defineStore('acp', () => {
   async function forkSession(sessionId: string): Promise<AcpSessionDetail | null> {
     const source = sessions.value[sessionId]
     if (!source) return null
-    const detail = await createSession(source.session.agentId, source.session.cwd || defaultCwd(), undefined, undefined, { reuseTab: false })
+    const detail = await createSession(source.session.agentId, source.session.cwd || defaultCwd())
     const recentSummary = source.items
       .filter((i): i is UserChatItem | AgentChatItem => i.kind === 'user' || i.kind === 'agent')
       .slice(-8)
@@ -2562,39 +2586,6 @@ export const useAcpStore = defineStore('acp', () => {
       projectStore.projects[0] ??
       null
     )
-  }
-
-  /**
-   * Mir 工作区（mir-workspace）单例 Agent 面板：复用该工作区已有的 acp-chat 标签，
-   * 把它的 acpSessionId / 标题就地改绑到新会话并激活。
-   *
-   * - 只对 `MIR_WORKSPACE_PROJECT_ID` 生效；普通项目返回 false，保持「一会话一 tab」不变；
-   * - 工作区里还没有 acp-chat 标签时返回 false，由调用方走 openChatTab 正常新建；
-   * - 优先复用当前激活的 acp-chat 标签，否则取 lastAccessedAt 最大的一个。
-   */
-  async function reuseMirWorkspaceChatTab(
-    sessionId: string,
-    targetGroupId?: string,
-    targetProjectId?: string
-  ): Promise<boolean> {
-    const project = resolveChatProject(sessionId, targetProjectId)
-    if (!project || project.id !== MIR_WORKSPACE_PROJECT_ID) return false
-    const tabStore = useTabStore()
-    const chatTabs = tabStore.getAllTabs(project.id).filter((tab) => tab.type === 'acp-chat')
-    if (chatTabs.length === 0) return false
-    const activeTab = tabStore.getActiveTab(project.id)
-    const target =
-      (activeTab && activeTab.type === 'acp-chat' ? activeTab : null) ??
-      [...chatTabs].sort((a, b) => (b.lastAccessedAt ?? 0) - (a.lastAccessedAt ?? 0))[0]
-    if (!target) return false
-    const detail = sessions.value[sessionId]?.session
-    if (targetGroupId) tabStore.focusPane(project.id, targetGroupId)
-    await tabStore.updateTab(project.id, target.id, {
-      acpSessionId: sessionId,
-      title: detail?.agentName || detail?.agentId || 'ACP'
-    })
-    await tabStore.setActiveTab(project.id, target.id)
-    return true
   }
 
   /** 打开（或激活）某会话对应的聊天 Tab。返回被打开的 Tab。 */

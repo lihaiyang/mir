@@ -858,16 +858,17 @@ console.log('\n[P6] 工作区 Agent 会话页顶栏工具栏 / 会话侧栏 / �
       /acpUnreadStore\.totalForMirai\(\)/.test(leftPaneSrc)
   )
   check(
-    'P6-50 docs 同步：不再宣传「全部 / 当前项目 / Mirai」三档（已改为两档）+ 15.10 / 15.11 记录本次删除与复用',
+    'P6-50 docs 同步：不再宣传「全部 / 当前项目 / Mirai」三档（已改为两档）+ 15.10 / 15.11 / 15.14 记录删除与复用口径',
     !/可切「全部 \/ 当前项目 \/ Mirai」/.test(docsSrc) &&
       !/范围芯片（全部 \/ 当前项目 \/ Mirai）/.test(docsSrc) &&
       /可切「全部 \/ 当前项目」/.test(docsSrc) &&
       /范围芯片（全部 \/ 当前项目）/.test(docsSrc) &&
       /### 15\.10 删除会话筛选的「Mirai」档/.test(docsSrc) &&
       /### 15\.11 左栏菜单精简 \+ Mir 工作区复用 Agent 标签/.test(docsSrc) &&
+      /### 15\.14 切换已有会话复用当前 agent 标签/.test(docsSrc) &&
       !/openHistoryPanel/.test(docsSrc) &&
       /左栏项目行右键「历史会话（N）」入口已于 v0\.3\.135 删除/.test(docsSrc) &&
-      /mir-workspace` 下复用已有 `acp-chat` tab（就地改绑新会话/.test(docsSrc) &&
+      /新建也新开标签（v0\.3\.135 的复用已回退，见 15\.14）/.test(docsSrc) &&
       !/scope: mode, projectPath/.test(docsSrc)
   )
 
@@ -887,39 +888,74 @@ console.log('\n[P6] 工作区 Agent 会话页顶栏工具栏 / 会话侧栏 / �
       dig(en, 'agentCommands.title') === undefined
   )
   check(
-    'P6-52 mir-workspace 单例 Agent 面板：createSession 支持 reuseTab（默认 true）+ reuseMirWorkspaceChatTab 仅对该项目生效',
-    /async function createSession\([\s\S]{0,300}options\?: \{ reuseTab\?: boolean \}/.test(acpStoreSrc) &&
-      /const reuseTab = options\?\.reuseTab !== false/.test(acpStoreSrc) &&
-      /async function reuseMirWorkspaceChatTab\(/.test(acpStoreSrc) &&
-      /project\.id !== MIR_WORKSPACE_PROJECT_ID\) return false/.test(acpStoreSrc) &&
-      acpStoreSrc.includes(
-        'if (!(reuseTab && (await reuseMirWorkspaceChatTab(detail.sessionId, targetGroupId, targetProjectId))))'
-      ) &&
-      /tabStore\.updateTab\(project\.id, target\.id, \{[\s\S]{0,160}acpSessionId: sessionId,[\s\S]{0,160}title: detail\?\.agentName \|\| detail\?\.agentId/.test(
+    'P6-52 新建一律新开标签：createSession 不再复用已有标签（reuseMirWorkspaceChatTab / reuseTab 已删除），改走 openChatTab',
+    !/reuseMirWorkspaceChatTab/.test(acpStoreSrc) &&
+      !/reuseTab/.test(acpStoreSrc) &&
+      /async function createSession\([\s\S]{0,600}await openChatTab\(detail\.sessionId, targetGroupId, targetProjectId\)/.test(
         acpStoreSrc
-      ) &&
-      /await tabStore\.setActiveTab\(project\.id, target\.id\)/.test(acpStoreSrc) &&
-      /useProjectStore, MIR_WORKSPACE_PROJECT_ID/.test(acpStoreSrc)
+      )
   )
   check(
-    'P6-53 forkSession 显式传 reuseTab: false（分支会话保留源会话视图，不抢 tab）',
-    /async function forkSession\([\s\S]{0,500}\{ reuseTab: false \}/.test(acpStoreSrc)
+    'P6-53 切换已有会话 = 复用当前 agent 标签：shouldReuseChatTab 仅 mir-workspace 为真，reuseCurrentTab → rebind-here',
+    pick.shouldReuseChatTab('mir-workspace') === true &&
+      pick.shouldReuseChatTab('p2') === false &&
+      JSON.stringify(
+        pick.decideSessionPick({
+          openTabs: [],
+          currentProjectId: 'mir-workspace',
+          hasSession: true,
+          reuseCurrentTab: true
+        })
+      ) === JSON.stringify({ kind: 'rebind-here' }) &&
+      JSON.stringify(pick.decideSessionPick({ openTabs: [], currentProjectId: 'p2', hasSession: true })) ===
+        JSON.stringify({ kind: 'open-new-tab' })
   )
   check(
-    'P6-54 抽取 resolveChatProject 不改变 openChatTab：sessionId 去重仍在，decideSessionPick / onSidebarPick 未回退',
+    'P6-54 抽取 resolveChatProject 不改变 openChatTab：sessionId 去重仍在；onSidebarPick 改绑接线（守卫 + 改绑先于 loadSession）',
     /function resolveChatProject\(sessionId: string, targetProjectId\?: string\): Project \| null/.test(acpStoreSrc) &&
       /async function openChatTab\([\s\S]{0,900}resolveChatProject\(sessionId, targetProjectId\)[\s\S]{0,500}if \(tab\.type === 'acp-chat' && tab\.acpSessionId === sessionId\)/.test(
         acpStoreSrc
       ) &&
       /export function decideSessionPick\(/.test(read('src/renderer/src/utils/sessionPick.ts')) &&
+      /export function shouldReuseChatTab\(projectId: string\): boolean/.test(
+        read('src/renderer/src/utils/sessionPick.ts')
+      ) &&
       /async function onSidebarPick\(entry: AcpHistoryEntry\)/.test(chatTabSrc) &&
-      /decideSessionPick\(\{/.test(chatTabSrc)
+      /decideSessionPick\(\{/.test(chatTabSrc) &&
+      /reuseCurrentTab: shouldReuseChatTab\(props\.tab\.projectId\)/.test(chatTabSrc) &&
+      /action\.kind === 'restore-here' \|\| action\.kind === 'rebind-here'/.test(chatTabSrc) &&
+      /if \(pendingPermissions\.length > 0\) return false/.test(chatTabSrc) &&
+      (() => {
+        const fn = chatTabSrc.slice(chatTabSrc.indexOf('async function openIntoCurrentTab'))
+        const upd = fn.indexOf('.updateTab(')
+        const load = fn.indexOf('acpStore.loadSession(')
+        return upd > 0 && load > upd && /acpSessionId: entry\.sessionId/.test(fn.slice(upd, load))
+      })()
   )
+  const composerSrc = read('src/renderer/src/components/center/acp/ChatComposer.vue')
   check(
-    'P6-55 AcpChatTab 空壳标签自关守卫 + sessionId watch 复位 createError（mir-workspace 就地改绑不自关）',
+    'P6-55 AcpChatTab 空壳标签自关守卫 + sessionId watch 复位 createError + forkSession 不带 reuseTab + ChatComposer 改绑清草稿',
     /if \(emptyTab && props\.tab\.acpSessionId !== detail\.sessionId\)/.test(chatTabSrc) &&
       /if \(props\.tab\.acpSessionId !== detail\.sessionId\) \{[\s\S]{0,160}tabStore\.closeTab/.test(chatTabSrc) &&
-      /watch\(\s*sessionId,\s*\n\s*\(_nextId, prevId\) => \{[\s\S]{0,200}createError\.value = ''/.test(chatTabSrc)
+      /watch\(\s*sessionId,\s*\n\s*\(_nextId, prevId\) => \{[\s\S]{0,200}createError\.value = ''/.test(chatTabSrc) &&
+      /async function forkSession\([\s\S]{0,400}const detail = await createSession\(source\.session\.agentId, source\.session\.cwd \|\| defaultCwd\(\)\)/.test(
+        acpStoreSrc
+      ) &&
+      /watch\(\s*\n\s*\(\) => props\.sessionId,[\s\S]{0,900}?text\.value = ''[\s\S]{0,200}?images\.value = \[\]/.test(
+        composerSrc
+      )
+  )
+  const livenessSrc = read('src/renderer/src/utils/acpSessionLiveness.ts')
+  check(
+    'P6-56 会话存活判定共用一处：utils/acpSessionLiveness（planChatRebind）→ restoreTabSession 与 openIntoCurrentTab 均引用它',
+    /export function isAcpSessionStatusAlive\(/.test(livenessSrc) &&
+      /export function planChatRebind\(/.test(livenessSrc) &&
+      /import \{ isAcpSessionStatusAlive \} from '\.\.\/utils\/acpSessionLiveness'/.test(acpStoreSrc) &&
+      /if \(existing && isAcpSessionStatusAlive\(existing\.session\.status\)\)/.test(acpStoreSrc) &&
+      !/existing\.session\.status !== 'loading' && existing\.session\.status !== 'closed'/.test(acpStoreSrc) &&
+      /import \{ planChatRebind \} from '\.\.\/\.\.\/utils\/acpSessionLiveness'/.test(chatTabSrc) &&
+      /const plan = planChatRebind\(acpStore\.sessions\[entry\.sessionId\]\)/.test(chatTabSrc) &&
+      /if \(plan === 'rebind-only'\)/.test(chatTabSrc)
   )
 }
 
