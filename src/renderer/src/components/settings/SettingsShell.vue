@@ -368,7 +368,8 @@ const navGroups = computed<Array<{ titleKey: string; items: NavItem[] }>>(() => 
         icon: 'layers',
         badge: mcpCount.value > 0 ? String(mcpCount.value) : undefined
       },
-      { route: 'ai.usage', labelKey: 'settingsV2.nav.aiUsage', icon: 'activity' }
+      { route: 'ai.usage', labelKey: 'settingsV2.nav.aiUsage', icon: 'activity' },
+      { route: 'ai.memory', labelKey: 'settingsV2.nav.memory', icon: 'bookmark' }
     ]
   },
   {

@@ -1407,3 +1407,109 @@ ACP 的 `PromptResponse.usage`（`@agentclientprotocol/sdk@0.21.1`，`types.gen.
 6. **跨实例不做「增量合并」**：append-only + 按 id 取并集，两个实例同时写同一文件时由
    tmp+rename 的最后写入者决定文件内容（但落盘前的指纹归并会先把对方记录读进来，故不会丢）。
 7. **不记录工具名 / 工具参数**：只有 `toolCount` / `toolDurationMs`（隐私红线）。
+
+### 15.17 跨会话长期知识库界面（feat/memory-knowledge-base）
+
+**需求**：为 Mirai 的长期记忆增加可视化界面 —— 查看、搜索、编辑、删除 `~/.mir/assistant-memory.md`（全局核心记忆）、
+`~/.mir/assistant-memory-archive/<slug>.md`（归档主题）与 `~/.mir/project-memory/<slug>-<hash8>.md`（项目记忆），
+**文件格式与预算规则与 `mir_remember` / `mir_recall` / `mir_forget` / `mir_memory_archive` 完全兼容**。
+
+**方案（三层，不复制第二套落盘实现）**
+
+| 层 | 文件 | 职责 |
+| --- | --- | --- |
+| 共享纯函数 | `src/shared/memoryDoc.ts` | 解析 / 预算统计 / 条目级 diff / 搜索 / 归档标题 + 全部 IPC 契约类型。零 electron、零 fs，渲染进程与自测都能直接加载 |
+| 主进程 | `src/main/assistant/memoryLibrary.ts` | 索引聚合、归档 CRUD、条目级写回（原子写 + revision 乐观锁 + 预算守卫） |
+| 渲染进程 | `src/renderer/src/components/settings/pages/MemoryLibraryPage.vue` | 设置页 `ai.memory`：侧栏 Tab（全局记忆 / 归档主题 / 项目记忆）+ 264px 紧凑列表 + 中间详情 + 搜索高亮 |
+
+**口径等价性（关键约束）**：`inspectMemoryDoc()` 与 `memory.ts:127-174` 的 `inspect()`、`applyEntryOp(add)` 与
+`remember()`（`memory.ts:282-298`）、`applyEntryOp(delete)` 与 `forget()`（`memory.ts:344` 的 `\n{3,} → \n\n`）
+必须**逐字段 / 逐字节等价**，由 `scripts/memory-library-selftest.mjs` M1 / M4 / M5 做等价性自证（同一批样例分别过两套实现比对）。
+条目口径严格沿用 `memory.ts:116-125`（非空且不以 `#` 开头的行 = 条目），`chars` 为去掉末尾 `\n` 后的 Unicode code point 数。
+
+**IPC 清单**（全部挂 `assistant:` 前缀，`registerAssistantIpc()` `bridge.ts:2904-2923` 之后追加）
+
+| 通道 | 入参 | 说明 |
+| --- | --- | --- |
+| `assistant:memory-library-index` | — | `{ global, archives, projects, budgets }`，每项带 `revision` |
+| `assistant:memory-archive-read` | `{ slug }` | 归档全文 + revision + chars/bytes |
+| `assistant:memory-archive-write` | `{ slug, content, revision? }` | 带 revision 时做冲突检测；原子写 |
+| `assistant:memory-archive-delete` | `{ slug }` | 整篇删除（归档是「长内容外置」的独立文件） |
+| `assistant:memory-entry-apply` | `{ scope, slug?, projectKey?, revision?, op, force? }` | 条目级 add/update/delete |
+| `assistant:memory-reveal` | `{ scope, slug?, projectKey? }` | `shell.showItemInFolder` 定位文件 |
+
+preload 对应 `assistantMemoryLibraryIndex` / `assistantMemoryArchiveRead|Write|Delete` / `assistantMemoryEntryApply` /
+`assistantMemoryReveal`（`src/preload/index.ts:598+`）；`env.d.ts:365-395` 同步类型（顺手把 `readAssistantMemory()` 运行时
+本来就返回的 `stats` 补进类型声明）。
+
+**不新增 bridge 工具**：知识库是纯 UI 能力，`mir_*` 工具集不变 → `MAIN_ALLOWED_TOOLS` 与
+`scripts/assistant-bridge-tools-selftest.mjs` 的守恒断言零改动。
+
+**预算与冲突语义**
+
+- **条目级写入走预算守卫**：`global` 3600 字 / 25 条 / 单条 350 字；`project` 2000 / 15 / 300。超限默认**拒绝**
+  （`reason: 'over-budget'`），只有显式 `force: true` 才写入 —— 与 `remember()`（`memory.ts:304-309`）同语义。
+  **UI 入口**：`MemoryLibraryPage.vue` 的 `applyOp` 收到 `reason === 'over-budget'` 时弹 `window.confirm`
+  （文案 `settingsV2.memory.budget.forceConfirm`，提示「超预算的条目在注入时会被截断」），用户确认后以 `force: true` 重试 ——
+  「仍然写入」不是死参数（自测 M11-29 / M11-30 锁死）。
+- **归档不参与注入预算**：归档不注入 system prompt，预算守卫恒不触发（用 `UNBOUNDED_BUDGET` 只做体积统计）。
+- **revision 乐观锁**：`revision = sha256(content)`。渲染侧带回旧 revision，主侧重读比对不一致即返回
+  `{ ok:false, conflict:true, content, revision }`，**绝不静默覆盖**；UI 提示「重新加载后再保存」。
+  **`null` 语义**：`revision` 的类型是 `string | null | undefined`，**`null` 与 `undefined` 一律归一为「不做乐观锁校验」**
+  （`const expectedRevision = revision ?? undefined`），不再把 `null` 当「与当前 revision 不等」的冲突；
+  非法**字符串**仍算冲突（自测 M7-8 / M7-9 / M7-10 / M7-11 锁死，含反例对照）。
+- **条目级 `expectedText`**：`update` / `delete` 还额外校验目标行文本，防止行号漂移改错条目。
+- **条目必须单行**：`memory.ts` 的条目是单行语义（`promptSlice` 按行判条目，`memory.ts:187-196`），
+  插入换行会把后半段算成新条目并打破预算统计 → `applyEntryOp` 直接拒绝 `multiline-text`。
+- **原子写**：tmp + `fsyncSync` + `renameSync`（照抄 `taskStore.ts:123-135`），权限沿用目标文件 mode，新建 `0o600`；
+  **失败路径清理 `.tmp`**（write/rename 两条路径都 `unlinkSync(temp)`，不留垃圾文件，自测 M11-33）。
+- **归档 slug 安全**：复用 `memory.ts:413-419` 的 `assertArchiveSlug`（本次仅把它改为 `export`，行为零变化），
+  拒绝 `../x` / `a/b` / 空串 / `.hidden` / 超长。**自测断言错误原因**（非「归档不存在」）：
+  slug 正则被放宽后 `a/b` 仍会因为「不存在」抛错 → 只断言「抛了错」是假绿（M8-9b / M8-9c / M8-10 + 反例 M8-10b）。
+- **项目记忆归属**：扫 `~/.mir/project-memory/`，用 `getStore().get('projects')` 反算 `projectMemoryKey(path)` 匹配项目名，
+  **显式跳过 `virtual` 项目**（`mir-workspace` 的 path 是用户 home，对齐 `utils/sessionPick.ts:74-86`）；
+  反查不到的「孤儿」文件按文件名展示，仍可读可编辑可删。
+
+**界面（沿用用户偏好）**
+
+- 新增设置路由 `ai.memory`（分组 `settingsV2.groups.aiEngine`），同步改齐 4 处：`stores/ui.ts` 的
+  `SettingsRoute` / `VALID_SETTINGS_ROUTES` / `legacyMap`，以及 `components/settings/modules/index.ts` 的
+  `LEGACY_MODULES`（`layout: 'page'`，组件自包含 `SettingPage`，与 `system.resources` 同构）；
+  另加 `SettingsShell.vue` navGroups 导航项与 `settings/registry.ts` 搜索条目（含拼音 keywords）。
+- 骨架照搬 `UserscriptsPage.vue`：`SettingPage width="wide" compact` + `.ml-layout` 两栏（列表 264px）+ 行选中用
+  **铺满整行的真实 `<button class="ml-row-select">`**（无障碍写法同源）。
+- 预算**纯文字**呈现：`3573/3600 字 · 24/25 条 · 最长 262/350`（无胶囊、无进度条重边框）。
+- 搜索高亮走 `splitHighlightSegments` + `v-for` + `<mark>`，**禁止 `v-html`**（自测有源码守卫）。
+- 章节列表 `v-for` 的 key 用 **`section.lineIndex`**（同名重复章节 `## A` × 2 的 `heading` 会重复 → 不能做 key）。
+- 归档 Markdown 编辑复用 `utils/monacoModels.ts` 的 `acquireModel/releaseModel`（引用计数防泄漏），
+  未保存态用 `SettingDirtyBar`；删除归档需二次确认。
+- 归档正文里已存在的**字面量 `\n` 两字符**（结构位：后跟另一个 `\n` 转义 / `#` / `-` / `*` / 空白 / 行尾）
+  **原样呈现与回写**，绝不自动"修好"，仅加一行只读提示（`hasLiteralNewlineEscape`）。
+  实测现网 28 个归档文件：宽口径（任意 `\n`）命中 3 个，其中 `release-hotupdate-verification.md` 是 shell 格式串
+  （`"%{http_code} %{size_download}\n"`）误报；结构位口径命中 2 个（`daxiang-userscript-ui.md` / `user-pace-preference.md`），
+  且不误报 `C:\new` 类 Windows 路径。
+
+**自测**：`npm run memory-library:selftest`（`scripts/memory-library-selftest.mjs`，184 条断言，已挂进 `npm run selftest`
+紧跟 `project-memory:selftest`）—— M1 等价性自证（含 90% 软告警阈值临界档：chars 3239/3240、entries 22/23、
+longest 314/315，project 1799/1800、13/14、269/270）/ M2 解析 / M3 update / M4 delete≡forget 逐字节 /
+M5 add 分类插入 / M6 预算守卫（global 与 project 共 6 档）/ M7 revision 冲突 + `null` 语义收口 /
+M8 归档 CRUD + slug 安全（**断言错误原因**，不是只看抛没抛）/ M9 索引形状 / M10 IPC 注册 /
+M11 源码守卫（`memory.ts` 导出签名、路由 4 处、i18n 齐平、禁 `v-html`、v-for key 唯一、force UI 入口、`.tmp` 清理）/
+M12 Vite SSR 渲染页面（含同名重复章节）/ M13 变异自证 **5 组**（slug 校验、预算阈值、delete 空行折叠、
+**90% 告警阈值 0.9→0.5**、**slug 正则放宽允许 `/`** → 对应断言必须变红）。
+
+**自测盲区教训（返工修掉的两处假绿）**：
+
+1. **只断言「抛了错」是假绿**：`assertArchiveSlug('a/b')` 的正则被放宽后，`deleteMemoryArchive('a/b')` 仍会因
+   「归档不存在」抛错 → 必须断言**抛错原因**（或直接调 `assertArchiveSlug`）；
+2. **阈值只有一半覆盖等于没覆盖**：只测「超限被拒」无法发现 90% 软告警阈值被改坏 → 必须同时测
+   50% / 89.99% / 恰好 90% 三档，并断言 `warnings` 为空数组与文案逐字一致（且与 `memory.ts inspect()` 比对）。
+
+**已知限制**
+
+1. 项目记忆的「孤儿」文件（不在 `mir-state.json` 的 projects 里）无法反解真实路径，只能按 `<slug>-<hash8>` 展示；
+2. 归档没有 frontmatter，标题是启发式取（`# ` → `## ` → 首个 bullet → 首个非空行），截断 60 字符；
+3. 归档列表 / 项目记忆列表只在主进程按 mtime 排序，不做跨文件全文检索索引（搜索只在当前范围做内存级全文匹配）；
+4. 不做记忆版本历史 / 回收站（删除即删，归档删除有二次确认）；
+5. 条目级编辑不支持多行条目（与 `memory.ts` 单行口径一致，属设计约束而非缺陷）；
+6. `hasLiteralNewlineEscape` 是启发式（结构位判定），极端写作（如正文里直接写 `\n` 加空格）可能漏报；它只控制**提示横幅**，不影响读写语义。

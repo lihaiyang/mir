@@ -410,7 +410,7 @@ export function forgetAssistantMemory(query: string): AssistantMemorySnapshot & 
 /* 归档记忆（按主题存放于 ~/.mir/assistant-memory-archive/<slug>.md，不自动注入） */
 /* -------------------------------------------------------------------------- */
 
-function assertArchiveSlug(slug: string): string {
+export function assertArchiveSlug(slug: string): string {
   const clean = slug.trim()
   if (!ARCHIVE_SLUG_RE.test(clean) || clean.includes('..')) {
     throw new Error(`非法的归档标识 "${slug}"，仅允许字母、数字、点、下划线与连字符`)

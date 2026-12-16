@@ -601,6 +601,29 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('assistant:project-memory-save', { path, content }),
   assistantProjectMemoryOpenFile: (path: string): Promise<string> =>
     ipcRenderer.invoke('assistant:project-memory-open-file', { path }),
+  // 跨会话长期知识库（索引 / 归档 CRUD / 条目级操作）
+  assistantMemoryLibraryIndex: (): Promise<import('@shared/memoryDoc').MemoryLibraryIndex> =>
+    ipcRenderer.invoke('assistant:memory-library-index'),
+  assistantMemoryArchiveRead: (slug: string): Promise<import('@shared/memoryDoc').MemoryArchiveDoc> =>
+    ipcRenderer.invoke('assistant:memory-archive-read', { slug }),
+  assistantMemoryArchiveWrite: (
+    slug: string,
+    content: string,
+    revision?: string
+  ): Promise<import('@shared/memoryDoc').MemoryDocWriteResult> =>
+    ipcRenderer.invoke('assistant:memory-archive-write', { slug, content, revision }),
+  assistantMemoryArchiveDelete: (slug: string): Promise<{ ok: boolean; slug: string; path: string }> =>
+    ipcRenderer.invoke('assistant:memory-archive-delete', { slug }),
+  assistantMemoryEntryApply: (
+    req: import('@shared/memoryDoc').MemoryEntryApplyRequest
+  ): Promise<import('@shared/memoryDoc').MemoryDocWriteResult> =>
+    ipcRenderer.invoke('assistant:memory-entry-apply', req),
+  assistantMemoryReveal: (req: {
+    scope: import('@shared/memoryDoc').MemoryLibraryScope
+    slug?: string
+    projectKey?: string
+  }): Promise<{ ok: boolean; path: string }> =>
+    ipcRenderer.invoke('assistant:memory-reveal', req),
   assistantTasksList: (): Promise<AssistantTasksSnapshot> => ipcRenderer.invoke('assistant:tasks-list'),
   assistantTasksHistory: (opts?: {
     query?: string
