@@ -80,6 +80,12 @@
     重试 prompt 里附「可用 `mir_read_agent(sessionId='<旧 id>')` 读回上一轮进度」。
   - 任务缺 `executorCwd` 时无法新建会话 → 直接升级转人工，不浪费重试次数。
   - **绝不调用** `retrySessionNow`（重启后必然抛「会话不存在」）。
+  - 顶层 `try/catch + console.warn`（参照 `pumpOutbox`）：本函数由 30s `tickTimer` 以
+    `void sweepRecoverableBlocked()` 调用，仓库无全局 `unhandledRejection` 处理，任何抛错都不得
+    变成未处理 rejection；抛错时返回空结果并释放单飞锁。
+- 重启路径耗尽同样唤醒：`reconcileWorkingTasksOnStartup` 返回的 `exhausted` 经
+  `enqueueStartupExhaustedWake` 入队 `assistant_wake(kind='dispatch_failed')`（与 sweep 升级同渠道），
+  避免第 4 次重启把任务置 `blocked(waitingOn='user')` 后无人知晓。
 - `outboxBatch.ts`：`WAKE_KIND_PRIORITY.auto_retry = 26`（低于 `dispatch_failed=30`、高于
   `watchdog_alert=20`），并补 `wakeKindTitle` / `wakeLabel`。
 - 被取代步骤收敛：`supersedeBlockedSiblings({ store?, newTaskId, parentTaskId, isSessionLive? })`
@@ -98,9 +104,14 @@
 
 1. 退出过程（`isShuttingDown()`）中：不写 `blocked`、不入队告警、不做自动重试巡检。
 2. `recoveryCount` 只在终态迁移或 `actor='user'` 时归零。
+   补充：`failure` 只在 `blocked` / `failed` 态有效——`transitionTask` 在
+   `from === 'blocked' && to !== 'failed'`（open / paused / done / cancelled）时清掉 `failure`，
+   否则 UI 的 `v-if="task.failure"` 红色「失败」卡片会一直挂到自动重试成功、甚至已完成的任务上。
 3. 分类器只读账本字段；同一条 `blocked` 记录在重启前后判定一致（自测做 JSON 往返校验）。
+   `waitingOn === 'environment'` 是 retryable 的**必要**条件（`dependency` / `worker` / `assistant` /
+   `none` 即使带 `dispatch_failed` + `ACP connection closed` 也不得判 retryable）。
 4. 自动重试上限 3 次（`30s / 2min / 8min` 退避），耗尽后 `waitingOn='user'` + `recovery_exhausted`，
-   不再自动重试。
+   不再自动重试，且必须唤醒主会话（sweep 升级与重启耗尽两条路径一致）。
 5. 派发失败回滚（`rollbackNewTask`）不得触发兄弟步骤收敛。
 
 ## 5. 已知遗留风险

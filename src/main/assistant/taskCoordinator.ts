@@ -520,6 +520,47 @@ export function reconcileWorkingTasksOnStartup(s: TaskStore, now = Date.now()): 
   return { recoverLines, orchestratorParentIds, exhausted }
 }
 
+export interface StartupExhaustedWakeDeps {
+  store?: TaskStore
+  outbox?: AssistantOutbox
+  /** `reconcileWorkingTasksOnStartup` 返回的 exhausted 任务 ID 列表 */
+  exhausted: readonly string[]
+  now?: number
+}
+
+/**
+ * 重启恢复达到上限（第 4 次重启）时的主会话唤醒：
+ * 沿用 sweep 升级路径的 `dispatch_failed` 通道与文案风格，避免任务被置为
+ * `blocked(waitingOn='user')` 后无人知晓（无唤醒 = 静默沉底）。
+ * 返回实际入队的条目数。
+ */
+export function enqueueStartupExhaustedWake(deps: StartupExhaustedWakeDeps): number {
+  const ids = deps.exhausted.filter((id) => typeof id === 'string' && id.trim())
+  if (ids.length === 0) return 0
+  const s = deps.store ?? ensureTaskCoordinator().store
+  const ob = deps.outbox ?? ensureTaskCoordinator().outbox
+  const now = deps.now ?? Date.now()
+  const lines = ids.map((id) => {
+    const t = s.getTask(id)
+    if (!t) return `- ${id} | 任务记录不存在`
+    return `- ${t.taskId} | 目标=${t.goal} | 原会话=${t.executorSessionId ?? '无'} | 原因=${t.blockedReason || '已达自动恢复上限'}`
+  })
+  const res = ob.enqueue({
+    kind: 'assistant_wake',
+    dedupeKey: `startup_recovery_exhausted:${Math.floor(now / 1000)}`,
+    payload: {
+      kind: 'dispatch_failed',
+      ...(ids.length === 1 ? { taskId: ids[0] } : {}),
+      text: [
+        `[自动恢复失败] MIR 重启后以下任务已达自动恢复上限（${MAX_RECOVERY_ATTEMPTS}/${MAX_RECOVERY_ATTEMPTS}），已转为等待用户确认（waitingOn=user），不再自动恢复：`,
+        ...lines,
+        '请向用户汇报并等待指示（或由用户在看板手动重试 / 取消）。'
+      ].join('\n')
+    }
+  })
+  return res.created ? 1 : 0
+}
+
 function startupReconcile(): void {
   const { store: s, outbox: o } = ensureTaskCoordinator()
   s.archiveClosedTasks()
@@ -542,7 +583,7 @@ function startupReconcile(): void {
   }
 
   // 2. 重启时原工作子进程已销毁，未完成的 working 任务不可能仍在执行：统计 recoveryCount，超过上限阻塞，否则生成恢复提示
-  const { recoverLines, orchestratorParentIds } = reconcileWorkingTasksOnStartup(s)
+  const { recoverLines, orchestratorParentIds, exhausted } = reconcileWorkingTasksOnStartup(s)
 
   for (const parentId of orchestratorParentIds) {
     try {
@@ -550,6 +591,11 @@ function startupReconcile(): void {
     } catch {
       // ignore
     }
+  }
+
+  // 2b. 达到恢复上限的任务必须唤醒主会话（与 sweep 升级路径一致，不得静默沉底）
+  if (exhausted.length > 0) {
+    enqueueStartupExhaustedWake({ store: s, outbox: o, exhausted })
   }
 
   // 3. 补齐尚未发出就绪通知的依赖任务
@@ -927,42 +973,49 @@ function buildAutoRetryPrompt(
 export async function sweepRecoverableBlocked(deps: RecoverySweepDeps = {}): Promise<RecoverySweepResult> {
   if (recoverySweepInFlight) return recoverySweepInFlight
   const run = (async (): Promise<RecoverySweepResult> => {
-    const now = deps.now ?? Date.now()
-    const empty: RecoverySweepResult = { retried: [], escalated: [], skipped: 0 }
-    // 计划内退出中不做任何重派（重启后由 startupReconcile 接管）
-    if (isShuttingDown()) return empty
-    if (!deps.force && now - lastRecoverySweepAt < RECOVERY_SWEEP_COOLDOWN_MS) return empty
-    lastRecoverySweepAt = now
+    // 顶层 try/catch：本函数由 30s tickTimer 以 `void sweepRecoverableBlocked()` 调用，
+    // 仓库无全局 unhandledRejection 处理，任何抛错都会变成未处理 rejection（参照 pumpOutbox 模式）。
+    try {
+      const now = deps.now ?? Date.now()
+      const empty: RecoverySweepResult = { retried: [], escalated: [], skipped: 0 }
+      // 计划内退出中不做任何重派（重启后由 startupReconcile 接管）
+      if (isShuttingDown()) return empty
+      if (!deps.force && now - lastRecoverySweepAt < RECOVERY_SWEEP_COOLDOWN_MS) return empty
+      lastRecoverySweepAt = now
 
-    const s = deps.store ?? ensureTaskCoordinator().store
-    const ob = deps.outbox ?? ensureTaskCoordinator().outbox
-    const isSessionLive = deps.isSessionLive ?? defaultSessionLive
-    const dispatch = deps.dispatch ?? dispatchAssistantTask
-    const pump = deps.pump ?? ((reason: string) => void pumpOutbox(reason))
-    const result: RecoverySweepResult = { retried: [], escalated: [], skipped: 0 }
+      const s = deps.store ?? ensureTaskCoordinator().store
+      const ob = deps.outbox ?? ensureTaskCoordinator().outbox
+      const isSessionLive = deps.isSessionLive ?? defaultSessionLive
+      const dispatch = deps.dispatch ?? dispatchAssistantTask
+      const pump = deps.pump ?? ((reason: string) => void pumpOutbox(reason))
+      const result: RecoverySweepResult = { retried: [], escalated: [], skipped: 0 }
 
-    for (const task of s.allTasks()) {
-      if (task.status !== 'blocked') continue
-      const decision = decideBlockedRecovery(task, now)
-      if (decision.action === 'skip') {
-        result.skipped += 1
-        continue
-      }
+      for (const task of s.allTasks()) {
+        if (task.status !== 'blocked') continue
+        const decision = decideBlockedRecovery(task, now)
+        if (decision.action === 'skip') {
+          result.skipped += 1
+          continue
+        }
 
-      if (decision.action === 'escalate') {
-        if (escalateBlockedTask(s, ob, task, decision, now)) result.escalated.push(task.taskId)
+        if (decision.action === 'escalate') {
+          if (escalateBlockedTask(s, ob, task, decision, now)) result.escalated.push(task.taskId)
+          else result.skipped += 1
+          continue
+        }
+
+        const outcome = await retryBlockedTask(s, ob, task, decision, now, isSessionLive, dispatch, pump)
+        if (outcome === 'retried') result.retried.push(task.taskId)
+        else if (outcome === 'escalated') result.escalated.push(task.taskId)
         else result.skipped += 1
-        continue
       }
 
-      const outcome = await retryBlockedTask(s, ob, task, decision, now, isSessionLive, dispatch, pump)
-      if (outcome === 'retried') result.retried.push(task.taskId)
-      else if (outcome === 'escalated') result.escalated.push(task.taskId)
-      else result.skipped += 1
+      if (result.escalated.length > 0) pump('recovery-escalated')
+      return result
+    } catch (err) {
+      console.warn('[taskCoordinator] sweepRecoverableBlocked failed:', err)
+      return { retried: [], escalated: [], skipped: 0 }
     }
-
-    if (result.escalated.length > 0) pump('recovery-escalated')
-    return result
   })()
   recoverySweepInFlight = run.finally(() => {
     recoverySweepInFlight = null

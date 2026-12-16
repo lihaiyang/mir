@@ -1210,6 +1210,13 @@ export class TaskStore {
       task.readyNotifiedAt = null
     }
 
+    // 离开 blocked 的失败态（open / paused / done / cancelled）时清掉上一次的失败信息：
+    // 否则 UI 的 `v-if="task.failure"` 红色「失败」卡片会一直挂到自动重试成功、甚至已完成的任务上。
+    // 仅 `to === 'failed'` 保留/重写 failure（上面已由 failed 分支落账）。
+    if (from === 'blocked' && to !== 'failed') {
+      task.failure = null
+    }
+
     if (to !== 'open') {
       task.readyAt = null
       task.readyNotifiedAt = null

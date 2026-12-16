@@ -2382,6 +2382,78 @@ async function run() {
     )
   }
 
+  // 15.1b waitingOn 必要条件对抗用例：`waitingOn === 'environment'` 是 retryable 的必要条件
+  // （变异 `if (waitingOn === 'environment')` → `if (true)` 必须被这里抓红）
+  const nonEnvironmentCases = ['dependency', 'worker', 'assistant', 'none', '']
+  for (const waitingOn of nonEnvironmentCases) {
+    const out = classifyDispatchFailure({
+      status: 'blocked',
+      waitingOn,
+      failure: { code: 'dispatch_failed', message: 'ACP connection closed', at: 1000 },
+      lastTurn: { error: 'agent process exited with code 1' },
+      recoveryCount: 0
+    })
+    assert(
+      out.cls !== 'retryable' && out.maxAttempts === 0 && out.backoffMs === 0,
+      `15.1b waitingOn='${waitingOn}' must never be classified retryable even with retryable failure codes/messages, got ${JSON.stringify(out)}`
+    )
+    // 同样不得被 decideBlockedRecovery 选为重试/升级
+    const decision = decideBlockedRecovery(
+      {
+        status: 'blocked',
+        waitingOn,
+        failure: { code: 'dispatch_failed', message: 'ACP connection closed', at: 1000 },
+        recoveryCount: 0
+      },
+      10_000_000
+    )
+    assert(
+      decision.action === 'skip' && decision.cls !== 'retryable',
+      `15.1b waitingOn='${waitingOn}' must be skipped by decideBlockedRecovery, got ${JSON.stringify(decision)}`
+    )
+  }
+  // 同样：`failure.code` 在非 environment 阻塞下不能触发 retryable（审批 / 用户确认优先）
+  const needsHumanWithRetryableCode = [
+    {
+      label: 'waitingOn=approval + dispatch_unconfirmed',
+      input: {
+        status: 'blocked',
+        waitingOn: 'approval',
+        failure: { code: 'dispatch_unconfirmed', message: 'ACP connection closed', at: 1000 },
+        recoveryCount: 0
+      },
+      keyword: '权限审批'
+    },
+    {
+      label: 'waitingOn=user + session_removed',
+      input: {
+        status: 'blocked',
+        waitingOn: 'user',
+        failure: { code: 'session_removed', message: 'agent process exited with code 1', at: 1000 },
+        recoveryCount: 0
+      },
+      keyword: '用户'
+    },
+    {
+      label: 'stopReason=cancelled + ACP connection closed',
+      input: {
+        status: 'blocked',
+        waitingOn: 'environment',
+        failure: { code: 'dispatch_failed', message: 'ACP connection closed', at: 1000 },
+        lastTurn: { stopReason: 'cancelled', error: 'ACP connection closed' },
+        recoveryCount: 0
+      },
+      keyword: '中止'
+    }
+  ]
+  for (const item of needsHumanWithRetryableCode) {
+    const out = classifyDispatchFailure(item.input)
+    assert(
+      out.cls === 'needs_human' && out.maxAttempts === 0 && out.reason.includes(item.keyword),
+      `15.1b adversarial case [${item.label}] must stay needs_human (not retryable), got ${JSON.stringify(out)}`
+    )
+  }
+
   // 退避序列 30s → 2min → 8min，按 recoveryCount 取
   assert(
     RECOVERY_BACKOFF_MS.length === 3 &&
@@ -2580,6 +2652,7 @@ async function run() {
   const limitStore = new TaskStore(limitDir)
   const limitTask = limitStore.createTask({ goal: '15.3 第 4 次重启触发上限', stage: 'implement', executorCwd: '/Users/x/proj' })
   const restartTrace = []
+  let lastExhausted = []
   for (let i = 1; i <= 4; i += 1) {
     limitStore.transitionTask(limitTask.taskId, 'working', {
       actor: 'assistant',
@@ -2588,6 +2661,7 @@ async function run() {
       attempt: { count: i, lastRequestId: `req_restart_${i}`, startedAt: 1_000 * i, confirmedAt: null }
     })
     const outcome = reconcileWorkingTasksOnStartup(limitStore, 1_000 * i + 500)
+    lastExhausted = outcome.exhausted
     const snap = limitStore.getTask(limitTask.taskId)
     restartTrace.push({
       i,
@@ -2612,6 +2686,159 @@ async function run() {
       restartTrace[3].exhausted === 1 &&
       restartTrace[3].recoverLines === 0,
     `15.3 restart #4 must hit MAX_RECOVERY_ATTEMPTS and block for human, got ${JSON.stringify(restartTrace[3])}`
+  )
+
+  // 15.3b 重启路径耗尽必须唤醒主会话（N2）：与 sweep 升级路径共用 dispatch_failed 通道
+  const exhaustedOutbox = new AssistantOutbox(limitDir, () => 9_999_999)
+  const exhaustedEnqueued = coordinatorMod.enqueueStartupExhaustedWake({
+    store: limitStore,
+    outbox: exhaustedOutbox,
+    exhausted: lastExhausted,
+    now: 9_999_999
+  })
+  const exhaustedEntries = exhaustedOutbox.all()
+  assert(
+    lastExhausted.length === 1 && exhaustedEnqueued === 1 && exhaustedEntries.length === 1,
+    `15.3b startup exhausted wake should enqueue exactly 1 entry, got exhausted=${JSON.stringify(lastExhausted)} enqueued=${exhaustedEnqueued} entries=${exhaustedEntries.length}`
+  )
+  const exhaustedEntry = exhaustedEntries[0]
+  assert(
+    exhaustedEntry.kind === 'assistant_wake' &&
+      exhaustedEntry.payload.kind === 'dispatch_failed' &&
+      exhaustedEntry.payload.taskId === limitTask.taskId,
+    `15.3b startup exhausted wake must use the dispatch_failed channel, got ${JSON.stringify(exhaustedEntry.payload)}`
+  )
+  assert(
+    exhaustedEntry.payload.text.includes('[自动恢复失败]') &&
+      exhaustedEntry.payload.text.includes('15.3 第 4 次重启触发上限') &&
+      exhaustedEntry.payload.text.includes('上限') &&
+      exhaustedEntry.payload.text.includes('waitingOn=user'),
+    `15.3b startup exhausted wake text must report the exhausted task, got ${exhaustedEntry.payload.text}`
+  )
+  // 幂等：同一时间桶去重、空列表不入队
+  assert(
+    coordinatorMod.enqueueStartupExhaustedWake({
+      store: limitStore,
+      outbox: exhaustedOutbox,
+      exhausted: lastExhausted,
+      now: 9_999_999
+    }) === 0 && exhaustedOutbox.all().length === 1,
+    '15.3b startup exhausted wake should be deduped within the same time bucket'
+  )
+  assert(
+    coordinatorMod.enqueueStartupExhaustedWake({ store: limitStore, outbox: exhaustedOutbox, exhausted: [] }) === 0,
+    '15.3b empty exhausted list must not enqueue anything'
+  )
+  // 静态守卫：startupReconcile 必须解构 exhausted 并调用唤醒
+  assert(
+    exitGuardSrc.includes('const { recoverLines, orchestratorParentIds, exhausted } = reconcileWorkingTasksOnStartup(s)') &&
+      exitGuardSrc.includes('enqueueStartupExhaustedWake({ store: s, outbox: o, exhausted })'),
+    '15.3b startupReconcile must destructure exhausted and enqueue the startup exhausted wake'
+  )
+
+  // 15.3c 离开 blocked 必须清掉 failure（N1）：避免已完成/已重派任务仍显示红色失败卡片
+  const clearDir = join(workDir, 'failure-clear-state')
+  const clearStore = new TaskStore(clearDir)
+  const clearTask = clearStore.createTask({ goal: '15.3c 离开 blocked 清 failure', stage: 'implement', executorCwd: '/Users/x/proj' })
+  clearStore.transitionTask(clearTask.taskId, 'working', {
+    actor: 'assistant',
+    waitingOn: 'worker',
+    executorSessionId: 'sess-clear',
+    attempt: { count: 1, lastRequestId: 'req_clear', startedAt: 1_000, confirmedAt: null }
+  })
+  const blockClear = () =>
+    clearStore.transitionTask(clearTask.taskId, 'blocked', {
+      actor: 'system',
+      waitingOn: 'environment',
+      blockedReason: '派发执行异常：ACP connection closed',
+      failure: { code: 'dispatch_failed', message: 'ACP connection closed', at: 2_000 }
+    })
+  assert(blockClear().failure?.code === 'dispatch_failed', '15.3c blocked must persist failure.code')
+  // blocked → open：failure 必须清掉（否则自动重试后仍挂红色失败卡片）
+  const clearedOnOpen = clearStore.transitionTask(clearTask.taskId, 'open', { actor: 'system', reason: '自动重试' })
+  assert(
+    clearedOnOpen.failure === null,
+    `15.3c blocked→open must clear failure, got ${JSON.stringify(clearedOnOpen.failure)}`
+  )
+  // open → working → blocked → open → working → done：全程不得再出现 failure
+  clearStore.transitionTask(clearTask.taskId, 'working', {
+    actor: 'assistant',
+    waitingOn: 'worker',
+    attempt: { count: 2, lastRequestId: 'req_clear_2', startedAt: 3_000, confirmedAt: null }
+  })
+  assert(blockClear().failure?.code === 'dispatch_failed', '15.3c re-block must persist failure.code again')
+  clearStore.transitionTask(clearTask.taskId, 'open', { actor: 'system', reason: '自动重试' })
+  clearStore.transitionTask(clearTask.taskId, 'working', {
+    actor: 'assistant',
+    waitingOn: 'worker',
+    attempt: { count: 3, lastRequestId: 'req_clear_3', startedAt: 4_000, confirmedAt: null }
+  })
+  const doneTask = clearStore.transitionTask(clearTask.taskId, 'done', { actor: 'assistant', summary: '自动重试后成功' })
+  assert(
+    doneTask.status === 'done' && doneTask.failure === null && doneTask.resolution?.kind === 'done',
+    `15.3c auto-retried then completed task must not carry failure, got status=${doneTask.status} failure=${JSON.stringify(doneTask.failure)}`
+  )
+  // blocked → done / cancelled / paused 同样不得残留 failure
+  const clearTask2 = clearStore.createTask({ goal: '15.3c blocked 直接关单', stage: 'implement', executorCwd: '/Users/x/proj' })
+  clearStore.transitionTask(clearTask2.taskId, 'working', {
+    actor: 'assistant',
+    waitingOn: 'worker',
+    executorSessionId: 'sess-clear-2',
+    attempt: { count: 1, lastRequestId: 'req_clear_2b', startedAt: 1_000, confirmedAt: null }
+  })
+  clearStore.transitionTask(clearTask2.taskId, 'blocked', {
+    actor: 'system',
+    waitingOn: 'environment',
+    blockedReason: '派发执行异常：ACP connection closed',
+    failure: { code: 'dispatch_failed', message: 'ACP connection closed', at: 2_000 }
+  })
+  const pausedFromBlocked = clearStore.transitionTask(clearTask2.taskId, 'paused', {
+    actor: 'user',
+    waitingOn: 'user',
+    reason: '用户暂停'
+  })
+  assert(
+    pausedFromBlocked.failure === null,
+    `15.3c blocked→paused must clear failure, got ${JSON.stringify(pausedFromBlocked.failure)}`
+  )
+  clearStore.transitionTask(clearTask2.taskId, 'open', { actor: 'user', reason: '用户恢复' })
+  clearStore.transitionTask(clearTask2.taskId, 'blocked', {
+    actor: 'system',
+    waitingOn: 'environment',
+    blockedReason: '派发执行异常：ACP connection closed',
+    failure: { code: 'dispatch_failed', message: 'ACP connection closed', at: 3_000 }
+  })
+  const cancelledFromBlocked = clearStore.transitionTask(clearTask2.taskId, 'cancelled', {
+    actor: 'user',
+    reason: '用户取消',
+    waiver: '用户取消无需 checklist'
+  })
+  assert(
+    cancelledFromBlocked.failure === null,
+    `15.3c blocked→cancelled must clear failure, got ${JSON.stringify(cancelledFromBlocked.failure)}`
+  )
+  // blocked → failed 必须保留/重写 failure（不得被上面的一行误清）
+  const failedTask2 = clearStore.createTask({ goal: '15.3c blocked → failed', stage: 'implement', executorCwd: '/Users/x/proj' })
+  clearStore.transitionTask(failedTask2.taskId, 'working', {
+    actor: 'assistant',
+    waitingOn: 'worker',
+    executorSessionId: 'sess-clear-3',
+    attempt: { count: 1, lastRequestId: 'req_clear_3b', startedAt: 1_000, confirmedAt: null }
+  })
+  clearStore.transitionTask(failedTask2.taskId, 'blocked', {
+    actor: 'system',
+    waitingOn: 'environment',
+    blockedReason: '派发执行异常：ACP connection closed',
+    failure: { code: 'dispatch_failed', message: 'ACP connection closed', at: 2_000 }
+  })
+  const failedFromBlocked = clearStore.transitionTask(failedTask2.taskId, 'failed', {
+    actor: 'user',
+    reason: '用户标为失败',
+    failure: { code: 'user_marked_failed', message: '用户标为失败', at: 5_000 }
+  })
+  assert(
+    failedFromBlocked.failure?.code === 'user_marked_failed',
+    `15.3c blocked→failed must keep/rewrite failure, got ${JSON.stringify(failedFromBlocked.failure)}`
   )
 
   // 15.4 sweepRecoverableBlocked：退避（30s/2min/8min）与耗尽升级（假时间注入）
@@ -2827,6 +3054,65 @@ async function run() {
     duringExit.retried.length === 0 && dispatchCalls.length === 3 &&
       sweepStore.getTask(exitBlockedTask.taskId).status === 'blocked',
     `15.4 sweep must be a no-op while shutting down, got ${JSON.stringify(duringExit)} calls=${dispatchCalls.length}`
+  )
+
+  // 15.4b sweep 顶层 try/catch（N3）：store 抛错不得变成未处理 rejection
+  // （tick 以 `void sweepRecoverableBlocked()` 调用，仓库无全局 unhandledRejection 处理）
+  const throwingStore = {
+    allTasks: () => sweepStore.allTasks(),
+    getTask: (id) => sweepStore.getTask(id),
+    transitionTask: (...args) => sweepStore.transitionTask(...args),
+    updateTask: (...args) => sweepStore.updateTask(...args),
+    queueTokenFor: (task) => sweepStore.queueTokenFor(task),
+    bumpRecovery: () => {
+      throw new Error('simulated bumpRecovery disk error')
+    }
+  }
+  const dispatchCallsBeforeThrow = dispatchCalls.length
+  let throwOutcome = null
+  let throwRejected = null
+  try {
+    throwOutcome = await sweepRecoverableBlocked({
+      store: throwingStore,
+      outbox: sweepOutbox,
+      now: T3 + 5_000_000,
+      force: true,
+      isSessionLive: () => false,
+      dispatch: fakeDispatch,
+      pump: () => {}
+    })
+  } catch (err) {
+    throwRejected = err
+  }
+  assert(
+    throwRejected === null,
+    `15.4b sweepRecoverableBlocked must swallow store errors instead of rejecting, got ${throwRejected}`
+  )
+  assert(
+    throwOutcome &&
+      throwOutcome.retried.length === 0 &&
+      throwOutcome.escalated.length === 0 &&
+      throwOutcome.skipped === 0 &&
+      dispatchCalls.length === dispatchCallsBeforeThrow,
+    `15.4b errored sweep must return an empty result and skip dispatching, got ${JSON.stringify(throwOutcome)} calls=${dispatchCalls.length}`
+  )
+  // 抛错后单飞锁必须释放（下一次巡检仍可正常执行）
+  coordinatorMod.resetShutdownState()
+  const afterThrowSweep = await sweepRecoverableBlocked(sweepDeps(T3 + 6_000_000))
+  assert(
+    afterThrowSweep && Array.isArray(afterThrowSweep.retried),
+    '15.4b sweep single-flight lock must be released after an errored run'
+  )
+  // 静态守卫：sweepRecoverableBlocked 必须有顶层 try/catch + console.warn
+  const sweepSrcStart = exitGuardSrc.indexOf('export async function sweepRecoverableBlocked')
+  const sweepSrcEnd = exitGuardSrc.indexOf('/** 重试次数耗尽', sweepSrcStart)
+  const sweepSrc = exitGuardSrc.slice(sweepSrcStart, sweepSrcEnd)
+  assert(
+    sweepSrcStart > 0 &&
+      sweepSrcEnd > sweepSrcStart &&
+      sweepSrc.includes('} catch (err) {') &&
+      sweepSrc.includes("console.warn('[taskCoordinator] sweepRecoverableBlocked failed:'"),
+    '15.4b sweepRecoverableBlocked must wrap its body in a top-level try/catch with console.warn'
   )
 
   // 15.5 同父任务下被等价新步骤取代的 blocked 兄弟步骤自动 cancelled
