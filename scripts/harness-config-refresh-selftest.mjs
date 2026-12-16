@@ -19,12 +19,12 @@
  * 6. 主进程侧静态守卫：只在保存成功且仅针对 mir-harness 触发刷新，逐条静默失败，带防抖。
  *
  * 运行方式：
- *   npm run build
- *   timeout 120 node scripts/harness-config-refresh-selftest.mjs
+ *   npm run harness:config-refresh-selftest
+ *   （构建产物 out/main/agent/index.js 缺失时脚本会自动先跑一次 `npm run build`）
  *
  * 退出码：全部通过 0，否则 1。
  */
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -420,12 +420,34 @@ function checkMainProcessGuards() {
 
 /* --------------------------------- 主流程 --------------------------------- */
 
+/**
+ * 自测跑的是构建产物 out/main/agent/index.js（与 harness 其它自测一致）。
+ * 但本脚本挂在 `npm run selftest` 链上，而 CI 的 Selftest 步骤在 Build 之前跑，
+ * 所以产物缺失时这里自己补一次构建，保证这条链在任何执行顺序下都可用。
+ */
+function ensureAgentBundle() {
+  if (existsSync(agentEntry)) return true
+  process.stdout.write(`\n未找到 ${agentEntry}，先执行 \`npm run build\` 生成构建产物…\n`)
+  const built = spawnSync('npm', ['run', '--silent', 'build'], {
+    cwd: repoRoot,
+    stdio: 'inherit',
+    env: process.env
+  })
+  if (built.status !== 0 || !existsSync(agentEntry)) {
+    process.stderr.write(
+      `\n构建失败（status=${built.status ?? 'null'}），无法运行本自测。\n` +
+        `可先手动执行 \`npm run build\` 排查。\n`
+    )
+    return false
+  }
+  return true
+}
+
 async function main() {
   const startedAt = Date.now()
   process.stdout.write(`MIR Harness 配置热刷新回归自测\n仓库：${repoRoot}\n入口：${agentEntry}\n`)
 
-  if (!existsSync(agentEntry)) {
-    process.stderr.write(`\n找不到 ${agentEntry}\n请先执行 \`npm run build\` 再跑本脚本。\n`)
+  if (!ensureAgentBundle()) {
     process.exit(1)
   }
 
