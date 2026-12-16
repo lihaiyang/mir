@@ -127,7 +127,7 @@ VSIX 的做法是「一个 Agent 只能有一个活动会话」（`agentSessions
 │   plugins/builtin.ts           注册 tab 类型 'acp-chat'（不再注册右栏面板）    │
 │   components/acp/WorkspaceChatToolbar.vue   工作区会话页顶栏工具栏           │
 │   components/acp/AcpSessionList.vue         会话列表（范围/搜索/分组/归档）   │
-│   components/acp/AcpSessionHistoryOverlay.vue 全局「历史会话」浮层（App 挂载） │
+│   composables/useWorkspaceSessionSidebar.ts 工作区会话侧栏开关/范围（模块级）   │
 └────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -349,8 +349,9 @@ Mirai 页内嵌的 `<AcpChatTab :tab="remoteStore.remoteTab" hide-header-actions
 
 > v0.3.131 起 `plugins/builtin.ts` 不再 `registerRightPanel({ id: 'acp-agents', … })`（右栏只留 files/git/search），
 > 老版本持久化的 `rightActivePanel: 'acp-agents'` 由 `stores/layout.ts` 强制回落 `files`，避免右栏空白。
-> 历史会话入口统一为：① 左栏行右键「历史会话（N）」→ `useSessionHistoryPopover()` 全局浮层（`AcpSessionHistoryOverlay.vue`，`App.vue` 挂载）；
-> ② 工作区 `acp-chat` tab 顶栏「会话 (N)」下拉。两处都复用 `components/acp/AcpSessionList.vue`。
+> 历史会话入口统一为：① 左栏行右键「历史会话（N）」→ 导航到目标项目的 `acp-chat` tab 并置开工作区会话侧栏
+> （`composables/useWorkspaceSessionSidebar.ts` 的 `openFor({ scope, projectPath })`）；
+> ② 工作区 `acp-chat` tab 顶栏「会话 (N)」开合同一个左侧会话侧栏（`AcpChatTab.vue` 渲染）。两处都复用 `components/acp/AcpSessionList.vue`。
 > 面板文件保留（Agent 卡片 / 运行中会话 / registry 弹窗），历史区已改为嵌入同一个 `AcpSessionList`。
 - Agent 列表：状态点（idle/starting/ready/error）、displayName、命令摘要；行内操作（新建会话、断开、重启、查看 stderr）；
 - 每个 Agent 展开：运行中会话（点击打开/激活对应 Tab，显示 Turn 状态）+ 历史会话（来自 `acp:list-history` 与 Agent 的 `session/list`，支持恢复/复制 sessionId/忘记）；
@@ -365,7 +366,7 @@ Mirai 页内嵌的 `<AcpChatTab :tab="remoteStore.remoteTab" hide-header-actions
 
 ### 8.5 Tab / 面板注册与图标
 
-- `plugins/builtin.ts`：`registerTabType({ type: 'acp-chat', component: AcpChatTab, icon: 'message-square', defaultTitle })`；**不再注册右栏 `acp-agents` 面板**（v0.3.130 的注册是错位入口，右栏只留 files/git/search，旧持久化值由 `stores/layout.ts` 强制回落到 files）；会话历史改由「左栏行右键菜单 → `useSessionHistoryPopover` 全局浮层（`components/acp/AcpSessionHistoryOverlay.vue`，App.vue 挂载）」与「工作区 Agent 会话页顶栏工具栏的 `会话 (N)` 下拉（`components/acp/WorkspaceChatToolbar.vue` + `AcpSessionList.vue`）」提供；
+- `plugins/builtin.ts`：`registerTabType({ type: 'acp-chat', component: AcpChatTab, icon: 'message-square', defaultTitle })`；**不再注册右栏 `acp-agents` 面板**（v0.3.130 的注册是错位入口，右栏只留 files/git/search，旧持久化值由 `stores/layout.ts` 强制回落到 files）；会话历史改由「左栏行右键菜单 → 导航到项目 `acp-chat` tab + 置开工作区会话侧栏（`composables/useWorkspaceSessionSidebar.ts`）」与「工作区 Agent 会话页顶栏工具栏的 `会话 (N)` 开合左侧会话侧栏（`components/acp/WorkspaceChatToolbar.vue` + `AcpChatTab.vue` + `AcpSessionList.vue`）」提供；
 - `Tab` 增加可选字段 `acpSessionId?: string`，由面板/`acp-store` 打开会话时写入；
 - 新图标写入 `components/ui/icons.ts`：`bot`、`message-square`、`sparkles`、`shield-check`、`terminal-square`、`plug`、`brain`、`list-checks`、`loader`。
 
@@ -691,7 +692,7 @@ composable 增加 `animateFirst` 选项，挂载时若「已开启 + 文本 ≥ 
 - `WorkspaceChatToolbar` 的 `会话 (N)` 下拉：`scopeDefault = projectPath ? 'project' : 'all'`，点选走
   `decideSessionPick()` 三分支（切已有 tab / 空 tab 就地恢复 / 新开 tab）；
 - 左栏行右键「历史会话（N）」：不再写 `layoutStore.rightActivePanel = 'acp-agents'`（面板已撤销，只会把右栏顶成空白），
-  改为 `useSessionHistoryPopover().open(...)` → `App.vue` 全局挂载的 `AcpSessionHistoryOverlay.vue`；
+  改为 `useWorkspaceSessionSidebar().openFor(...)`（见 15.9 会话侧栏迁移）；
 - 右栏 `acp-agents` 注册从 `plugins/builtin.ts` 移除；`stores/layout.ts` 恢复老持久化值回落 `files`；
 - `acpStore` 新增 `historyForScope(mode, path)`（不依赖全局 `historyScope`）、`archiveSession()`；
   `historyCountForProject(path, { activeOnly })` 支持「不含已归档」口径（顶栏 `会话 (N)` 用它）。
@@ -715,3 +716,31 @@ composable 增加 `animateFirst` 选项，挂载时若「已开启 + 文本 ≥ 
 
 自测：`npm run project-memory:selftest`（`scripts/project-memory-selftest.mjs`，P1 key 计算 / P2 不写进仓库 /
 P3 预算读写遗忘 / P4 注入段 / P5 IPC + 工具 scope 分发 / P6 UI 结构与三分支决策），已接入 `npm run selftest` 链。
+
+### 15.9 工作区会话侧栏（2026-11-11，v0.3.133）
+
+用户需求：「工作区里的 mir harness 如果点击了会话按钮，不要下拉一个菜单出来，而是像 mirai 主会话一样展开一个左边的侧边栏。」
+
+- **顶栏「会话 (N)」不再下拉浮层**：`WorkspaceChatToolbar.vue` 删除 `.ws-popover` / `<AcpSessionList>` / document 级
+  mousedown+Esc 监听，按钮改为 `wsSidebar.toggle()`，高亮绑 `wsSidebar.state.open`，title 随开合切换
+  （`acp.workspaceToolbar.sidebarShowTitle` / `sidebarHideTitle`，中英齐平）。
+- **共用开关状态**：`composables/useWorkspaceSessionSidebar.ts` 模块级 reactive 单例，localStorage key
+  `mir:workspace-session-sidebar-open`（默认展开，只有显式存过 `'false'` 才收起，与 Mirai 侧栏一致），
+  `toggle()` / `setOpen()` / `openFor({ scope, projectPath })`（`openFor` 自增 `requestId`，供组件重新对齐列表范围）。
+- **侧栏骨架**：`AcpChatTab.vue` 的 `.acp-chat-body` 改为横向 flex（`aside.ws-session-sidebar` + `.ws-sidebar-splitter` +
+  `div.acp-chat-main`，聊天列显式 `min-width: 0`），`MirPreviewDrawer` 仍挂在 `.acp-chat-body` 下横跨整个 body（与
+  Mirai `RemotePanel.vue` 同构）；`MirPreviewDrawer`/侧栏均受 `showWorkspaceToolbar` 守卫（Mirai 内嵌实例不渲染）。
+  侧栏 / 拖拽条骨架样式提到 `assets/main.css` 的 `.mir-session-sidebar` / `.mir-session-splitter`，与 Mirai 主页共用
+  （border-right 1px `--border-subtle`、背景 `--bg-secondary`、拖拽条 6px 带 -3px 负 margin + hairline `::after`）。
+- **宽度持久化**：`stores/layout.ts` 新增 `workspaceSessionSidebarWidth`（默认 268，`load()` 夹取 200–480，
+  `doPersist()` 落盘，与 `remoteSidebarWidth` 同款）；拖拽走 `utils/dragShield` 的 `startDragShield({ cursor: 'col-resize' })`。
+- **点选逻辑复用**：侧栏里 `@pick` 直接复用原 `decideSessionPick()` 三分支（`onSidebarPick`：切已有 tab / 空 tab
+  就地恢复 / 新开 acp-chat tab）；侧栏**没有** Esc 关闭与点击外部关闭（多个未激活 acp-chat tab 仍在挂载，避免抢键）。
+- **左栏「历史会话（N）」入口**：`LeftPane.vue` 的 `openHistoryPanel()` 改为导航 + 置开侧栏——按 `projectPath` 最长前缀
+  解析项目（`assistant` → 虚拟项目 `mir-workspace`），`activateView({ kind: 'project' })` 切过去，复用同项目已有
+  `acp-chat` tab（没有就 `tabStore.addTab(projectId, 'acp-chat')` 建一个空 tab），再 `openFor({ scope: mode, projectPath })`。
+- **已删除**：原来的「历史会话」全局浮层组件及其状态 composable（`App.vue` 的 import 与挂载同步清理），
+  会话列表只在工作区会话侧栏 / 左栏入口里展示。
+- **自测**：`scripts/project-memory-selftest.mjs` P6 段（P6-10 / P6-19 / P6-20 / P6-23 / P6-33 改写 + P6-34～P6-41 新增）
+  覆盖侧栏结构、`min-width:0`、工具栏接线、composable 行为（默认展开 / `'false'` 收起 / `openFor` 递增 requestId）、
+  layout 宽度 clamp、左栏入口与文件删除后无残留引用。

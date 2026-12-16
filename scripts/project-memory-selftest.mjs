@@ -399,7 +399,7 @@ module.exports = {
 }
 
 /* ============================== P6 UI 结构 + 行为守卫 ============================== */
-console.log('\n[P6] 工作区 Agent 会话页顶栏工具栏 / 会话浮层 / 入口迁移 / i18n')
+console.log('\n[P6] 工作区 Agent 会话页顶栏工具栏 / 会话侧栏 / 入口迁移 / i18n')
 {
   const read = (rel) => readFileSync(join(root, rel), 'utf8')
   /** 去掉 // 与 /* *\/ 注释（源码守卫只看真代码，不看注释） */
@@ -463,12 +463,19 @@ console.log('\n[P6] 工作区 Agent 会话页顶栏工具栏 / 会话浮层 / �
     /<AcpChatTab[\s\S]{0,200}hide-header-actions/.test(remotePanelSrc)
   )
 
-  /* --- 6.3 会话浮层：复用 AcpSessionList + 三分支点选 --- */
+  /* --- 6.3 会话侧栏：列表复用 AcpSessionList + 三分支点选 --- */
   check(
-    'P6-10 顶栏会话浮层复用 AcpSessionList 且默认当前项目范围',
-    /import AcpSessionList from/.test(toolbarSrc) &&
-      /<AcpSessionList/.test(toolbarSrc) &&
-      /:scope-default="projectPath \? 'project' : 'all'"/.test(toolbarSrc)
+    'P6-10 顶栏「会话 (N)」改为开合左侧会话侧栏（不再有 .ws-popover / togglePopover）',
+    /useWorkspaceSessionSidebar/.test(toolbarSrc) &&
+      /wsSidebar\.toggle\(\)/.test(toolbarSrc) &&
+      /:class="\{ 'mir-tool-btn--primary': wsSidebar\.state\.open \}"/.test(toolbarSrc) &&
+      /sidebarHideTitle/.test(toolbarSrc) &&
+      /sidebarShowTitle/.test(toolbarSrc) &&
+      !/ws-popover/.test(toolbarSrc) &&
+      !/togglePopover/.test(toolbarSrc) &&
+      !/popoverOpen/.test(toolbarSrc) &&
+      !/<AcpSessionList/.test(toolbarSrc) &&
+      !/pick-session/.test(toolbarSrc)
   )
   const listSrc = read('src/renderer/src/components/acp/AcpSessionList.vue')
   check(
@@ -509,7 +516,7 @@ console.log('\n[P6] 工作区 Agent 会话页顶栏工具栏 / 会话浮层 / �
       /tabStore\s*\n?\s*\.updateTab\(props\.tab\.projectId, props\.tab\.id, \{\s*\n?\s*acpSessionId: entry\.sessionId/.test(chatTabSrc)
   )
 
-  /* --- 6.4 入口迁移：右栏 acp-agents 撤销 / layout 回落 / 左栏右键走同一浮层 --- */
+  /* --- 6.4 入口迁移：右栏 acp-agents 撤销 / layout 回落 / 左栏右键导航 + 置开侧栏 --- */
   const builtinSrc = read('src/renderer/src/plugins/builtin.ts')
   check(
     'P6-17 builtin.ts 不再注册 acp-agents 右栏面板',
@@ -522,15 +529,20 @@ console.log('\n[P6] 工作区 Agent 会话页顶栏工具栏 / 会话浮层 / �
   )
   const leftPaneSrc = read('src/renderer/src/components/left/LeftPane.vue')
   check(
-    'P6-19 左栏右键入口改为同一全局浮层（不再改 rightActivePanel）',
-    /sessionHistoryPopover\.open\(/.test(leftPaneSrc) &&
+    'P6-19 左栏右键入口改为「导航到项目 acp-chat tab + 置开工作区会话侧栏」（不再改 rightActivePanel / 不再用全局浮层）',
+    /wsSessionSidebar\.openFor\(/.test(leftPaneSrc) &&
+      /useWorkspaceSessionSidebar/.test(leftPaneSrc) &&
+      !/useSessionHistoryPopover/.test(leftPaneSrc) &&
+      !/sessionHistoryPopover/.test(leftPaneSrc) &&
       !/rightActivePanel\s*=\s*'acp-agents'/.test(code(leftPaneSrc)) &&
       !/useLayoutStore\(\)/.test(code(leftPaneSrc))
   )
   const appSrc = read('src/renderer/src/App.vue')
   check(
-    'P6-20 App.vue 全局挂载 AcpSessionHistoryOverlay',
-    /<AcpSessionHistoryOverlay/.test(appSrc) && /import AcpSessionHistoryOverlay from/.test(appSrc)
+    'P6-20 App.vue 不再挂载全局会话浮层（侧栏由 AcpChatTab 自己渲染）',
+    !/<AcpSessionHistoryOverlay/.test(appSrc) &&
+      !/import AcpSessionHistoryOverlay from/.test(appSrc) &&
+      !/useSessionHistoryPopover/.test(appSrc)
   )
 
   /* --- 6.5 i18n / 样式 / 文档 --- */
@@ -538,6 +550,9 @@ console.log('\n[P6] 工作区 Agent 会话页顶栏工具栏 / 会话浮层 / �
   const en = JSON.parse(read('src/renderer/src/i18n/locales/en.json'))
   const keys = [
     'acp.workspaceToolbar.sessions',
+    'acp.workspaceToolbar.sessionsTitle',
+    'acp.workspaceToolbar.sidebarShowTitle',
+    'acp.workspaceToolbar.sidebarHideTitle',
     'acp.workspaceToolbar.newSession',
     'acp.workspaceToolbar.openDir',
     'acp.workspaceToolbar.memory',
@@ -560,10 +575,11 @@ console.log('\n[P6] 工作区 Agent 会话页顶栏工具栏 / 会话浮层 / �
 
   const docsSrc = read('docs/acp-client.md')
   check(
-    'P6-23 docs/acp-client.md 记录顶栏工具栏 / 会话浮层 / 项目记忆',
+    'P6-23 docs/acp-client.md 记录顶栏工具栏 / 会话侧栏 / 项目记忆',
     /WorkspaceChatToolbar/.test(docsSrc) &&
       /AcpSessionList/.test(docsSrc) &&
-      /AcpSessionHistoryOverlay/.test(docsSrc) &&
+      /useWorkspaceSessionSidebar/.test(docsSrc) &&
+      !/AcpSessionHistoryOverlay|useSessionHistoryPopover/.test(docsSrc) &&
       /project-memory/.test(docsSrc)
   )
 
@@ -626,10 +642,132 @@ console.log('\n[P6] 工作区 Agent 会话页顶栏工具栏 / 会话浮层 / �
       /memoryCount\.value = snap\.count/.test(toolbarSrc)
   )
   check(
-    'P6-33 AcpSessionList 不再声明未使用的 projectId prop（两处调用同步清理）',
-    !/projectId\?: string/.test(listSrc) &&
-      !/:project-id=/.test(toolbarSrc) &&
-      !/:project-id=/.test(read('src/renderer/src/components/acp/AcpSessionHistoryOverlay.vue'))
+    'P6-33 AcpSessionList 不再声明未使用的 projectId prop（工具栏与侧栏调用同步清理）',
+    !/projectId\?: string/.test(listSrc) && !/:project-id=/.test(toolbarSrc)
+  )
+
+  /* --- 6.7 工作区会话侧栏（v0.3.133：顶栏「会话 (N)」不再下拉，改为左侧栏） --- */
+  const sidebarComposablePath = 'src/renderer/src/composables/useWorkspaceSessionSidebar.ts'
+  const sidebarComposableSrc = read(sidebarComposablePath)
+  check(
+    'P6-34 AcpChatTab 渲染会话侧栏（受 showWorkspaceToolbar 守卫）且聊天列有 min-width:0',
+    /<aside\s+v-if="showWorkspaceToolbar && wsSidebar\.state\.open"\s+class="ws-session-sidebar mir-session-sidebar"/.test(
+      chatTabSrc
+    ) &&
+      /<AcpSessionList[\s\S]{0,260}:project-path="toolbarProjectPath"/.test(chatTabSrc) &&
+      /:scope-default="wsSidebarScopeDefault"/.test(chatTabSrc) &&
+      /@pick="onSidebarPick"/.test(chatTabSrc) &&
+      /\.acp-chat-main\s*\{[^}]*min-width:\s*0/.test(chatTabSrc) &&
+      /\.acp-chat-body\s*\{[^}]*flex-direction:\s*row/.test(chatTabSrc)
+  )
+  check(
+    'P6-35 AcpChatTab 侧栏分栏条走 startDragShield + 宽度 clamp 200–480 + doPersist 落盘',
+    /ws-sidebar-splitter mir-session-splitter/.test(chatTabSrc) &&
+      /startDragShield\(\{ cursor: 'col-resize', onEnd: stopWsSidebarResize \}\)/.test(chatTabSrc) &&
+      /Math\.max\(200, Math\.min\(480, Math\.round\(wsSidebarResizeStartWidth \+ delta\)\)\)/.test(chatTabSrc) &&
+      /void layout\.doPersist\(\)/.test(chatTabSrc) &&
+      /layout\.workspaceSessionSidebarWidth \+ 'px'/.test(chatTabSrc)
+  )
+  check(
+    'P6-36 侧栏点选复用 decideSessionPick 三分支（onSidebarPick 接线）',
+    /async function onSidebarPick\(entry: AcpHistoryEntry\)/.test(chatTabSrc) &&
+      /decideSessionPick\(\{/.test(chatTabSrc) &&
+      /action\.kind === 'restore-here'/.test(chatTabSrc) &&
+      !/onToolbarPickSession/.test(chatTabSrc)
+  )
+  // 行为自测：模块级单例的默认值 / toggle 落盘 / openFor 递增 requestId
+  const sidebarStorageKey = 'mir:workspace-session-sidebar-open'
+  const makeFakeStorage = (initial) => {
+    const map = new Map(Object.entries(initial ?? {}))
+    const storage = {
+      getItem: (k) => (map.has(k) ? map.get(k) : null),
+      setItem: (k, v) => {
+        map.set(k, String(v))
+      },
+      removeItem: (k) => {
+        map.delete(k)
+      }
+    }
+    return storage
+  }
+  globalThis.localStorage = makeFakeStorage()
+  const wsSidebarMod = bundle(join(root, sidebarComposablePath), join(work, 'wsSidebarOpen.cjs'))
+  const wsSidebar = wsSidebarMod.useWorkspaceSessionSidebar()
+  check(
+    'P6-37 侧栏默认展开 + localStorage key 与 Mirai 侧栏区分（mir:workspace-session-sidebar-open）',
+    wsSidebar.state.open === true &&
+      wsSidebarMod.WORKSPACE_SESSION_SIDEBAR_STORAGE_KEY === sidebarStorageKey &&
+      /localStorage\.getItem\(WORKSPACE_SESSION_SIDEBAR_STORAGE_KEY\) !== 'false'/.test(sidebarComposableSrc)
+  )
+  wsSidebar.toggle()
+  const afterToggleOff = globalThis.localStorage.getItem(sidebarStorageKey)
+  wsSidebar.toggle()
+  const afterToggleOn = globalThis.localStorage.getItem(sidebarStorageKey)
+  wsSidebar.setOpen(false)
+  wsSidebar.openFor({ scope: 'assistant', projectPath: '' })
+  const firstOpenFor = { ...wsSidebar.state }
+  wsSidebar.openFor({ scope: 'project', projectPath: '/tmp/demo' })
+  const secondOpenFor = { ...wsSidebar.state }
+  check(
+    'P6-38 toggle 取反并落盘 localStorage（false/true），openFor 置开 + 记 scope/projectPath + 递增 requestId',
+    afterToggleOff === 'false' &&
+      afterToggleOn === 'true' &&
+      firstOpenFor.open === true &&
+      firstOpenFor.scope === 'assistant' &&
+      firstOpenFor.projectPath === '' &&
+      firstOpenFor.requestId === 1 &&
+      secondOpenFor.scope === 'project' &&
+      secondOpenFor.projectPath === '/tmp/demo' &&
+      secondOpenFor.requestId === 2 &&
+      globalThis.localStorage.getItem(sidebarStorageKey) === 'true'
+  )
+  globalThis.localStorage = makeFakeStorage({ [sidebarStorageKey]: 'false' })
+  const wsSidebarClosedMod = bundle(join(root, sidebarComposablePath), join(work, 'wsSidebarClosed.cjs'))
+  check(
+    'P6-39 只有显式存过 \'false\' 时侧栏默认收起（与 Mirai 侧栏一致）',
+    wsSidebarClosedMod.useWorkspaceSessionSidebar().state.open === false
+  )
+  check(
+    'P6-40 layoutStore 新增 workspaceSessionSidebarWidth（默认 268 / clamp 200–480 / doPersist 落盘）',
+    /const workspaceSessionSidebarWidth = ref\(268\)/.test(layoutSrc) &&
+      /if \(typeof l\.workspaceSessionSidebarWidth === 'number' && Number\.isFinite\(l\.workspaceSessionSidebarWidth\)\) \{\s*\n\s*workspaceSessionSidebarWidth\.value = Math\.max\(200, Math\.min\(480, Math\.round\(l\.workspaceSessionSidebarWidth\)\)\)/.test(
+        layoutSrc
+      ) &&
+      /workspaceSessionSidebarWidth: workspaceSessionSidebarWidth\.value,/.test(layoutSrc) &&
+      /leftWidth, rightWidth, remoteSidebarWidth, workspaceSessionSidebarWidth,/.test(layoutSrc)
+  )
+  check(
+    'P6-41 左栏「历史会话（N）」：解析项目（最长前缀 / assistant → mir-workspace）+ 复用已有 acp-chat tab + openFor',
+    /function resolveProjectIdByPath\(projectPath: string\)/.test(leftPaneSrc) &&
+      /sort\(\(a, b\) => \(b\.path \|\| ''\)\.length - \(a\.path \|\| ''\)\.length\)/.test(leftPaneSrc) &&
+      /const workspace = await projectStore\.ensureMirWorkspace\(\)/.test(leftPaneSrc) &&
+      /activateView\(\{ kind: 'project', id: projectId \}, \{ userInitiated: true \}\)/.test(leftPaneSrc) &&
+      /tabStore\.getAllTabs\(projectId\)\.find\(\(tab\) => tab\.type === 'acp-chat'\)/.test(leftPaneSrc) &&
+      /tabStore\.addTab\(projectId, 'acp-chat'\)/.test(leftPaneSrc) &&
+      /await tabStore\.setActiveTab\(projectId, tabId\)/.test(leftPaneSrc) &&
+      /wsSessionSidebar\.openFor\(\{ scope: mode, projectPath: mode === 'project' \? targetPath : '' \}\)/.test(leftPaneSrc)
+  )
+  check(
+    'P6-42 AcpSessionHistoryOverlay / useSessionHistoryPopover 已删除且全仓无残留引用',
+    !existsSync(join(root, 'src/renderer/src/components/acp/AcpSessionHistoryOverlay.vue')) &&
+      !existsSync(join(root, 'src/renderer/src/composables/useSessionHistoryPopover.ts')) &&
+      !/AcpSessionHistoryOverlay|useSessionHistoryPopover/.test(appSrc) &&
+      !/AcpSessionHistoryOverlay|useSessionHistoryPopover/.test(leftPaneSrc) &&
+      !/AcpSessionHistoryOverlay|useSessionHistoryPopover/.test(toolbarSrc) &&
+      !/AcpSessionHistoryOverlay|useSessionHistoryPopover/.test(docsSrc) &&
+      !/AcpSessionHistoryOverlay|useSessionHistoryPopover/.test(read('src/renderer/src/plugins/builtin.ts')) &&
+      !/AcpSessionHistoryOverlay|useSessionHistoryPopover/.test(listSrc)
+  )
+  check(
+    'P6-43 main.css 提供共用会话侧栏 / 分栏条骨架（.mir-session-sidebar / .mir-session-splitter）',
+    /\.mir-session-sidebar \{[^}]*border-right: 1px solid var\(--border-subtle\)[^}]*background: var\(--bg-secondary\)/.test(
+      cssSrc
+    ) &&
+      /\.mir-session-splitter \{[^}]*width: 6px[^}]*margin-left: -3px/.test(cssSrc) &&
+      /\.mir-session-splitter::after \{/.test(cssSrc) &&
+      /\.mir-session-splitter\.dragging::after \{/.test(cssSrc) &&
+      /class="session-sidebar mir-session-sidebar"/.test(remotePanelSrc) &&
+      /class="sidebar-splitter mir-session-splitter"/.test(remotePanelSrc)
   )
 }
 

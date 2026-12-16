@@ -317,7 +317,7 @@ import { useAcpStore } from '../../stores/acp'
 import { useAcpUnreadStore } from '../../stores/acpUnread'
 import { useSettingsStore } from '../../stores/settings'
 import { useContextMenu, type MenuItemDef } from '../../composables/useContextMenu'
-import { useSessionHistoryPopover } from '../../composables/useSessionHistoryPopover'
+import { useWorkspaceSessionSidebar } from '../../composables/useWorkspaceSessionSidebar'
 import { openSettings } from '../../composables/useGlobalActions'
 import {
   getAllGlobalViews,
@@ -339,23 +339,48 @@ const acpStore = useAcpStore()
 const acpUnreadStore = useAcpUnreadStore()
 const settingsStore = useSettingsStore()
 const { show: showMenu } = useContextMenu()
-const sessionHistoryPopover = useSessionHistoryPopover()
+const wsSessionSidebar = useWorkspaceSessionSidebar()
+
+/** 按目录路径解析归属项目（最长前缀优先，避免嵌套项目命中父目录） */
+function resolveProjectIdByPath(projectPath: string): string | null {
+  const norm = (projectPath || '').replace(/\\/g, '/').replace(/\/+$/, '')
+  if (!norm) return null
+  const matched = [...projectStore.projects]
+    .sort((a, b) => (b.path || '').length - (a.path || '').length)
+    .find((p) => {
+      const base = (p.path || '').replace(/\\/g, '/').replace(/\/+$/, '')
+      return Boolean(base) && (norm === base || norm.startsWith(`${base}/`))
+    })
+  return matched?.id ?? null
+}
 
 /**
- * 打开「历史会话」全局浮层并按该行过滤（左栏行右键的「历史会话（N）」入口）。
+ * 打开「历史会话」侧栏（左栏行右键的「历史会话（N）」入口）。
  *
- * 注意：v0.3.130 这里写的是 `layoutStore.rightActivePanel = 'acp-agents'`，但右栏面板已撤销，
- * 只会把右栏顶成空白。现在统一走模块级单例浮层（App.vue 全局挂载 AcpSessionHistoryOverlay）。
+ * 不再弹全局浮层，也不写 `layoutStore.rightActivePanel = 'acp-agents'`（面板已撤销）：
+ * 先导航到目标项目的 acp-chat tab（同项目已有就复用，没有就新建一个空 tab，
+ * 空态自带 Start session），再置开工作区会话侧栏并带上该入口的范围。
  */
-function openHistoryPanel(mode: 'project' | 'assistant', projectPath: string | null = null): void {
-  acpStore.setHistoryScope(mode, projectPath)
-  sessionHistoryPopover.open({
-    scope: mode,
-    projectPath: projectPath ?? '',
-    projectId: projectPath
-      ? (projectStore.projects.find((p) => p.path === projectPath)?.id ?? '')
-      : ''
-  })
+async function openHistoryPanel(mode: 'project' | 'assistant', projectPath: string | null = null): Promise<void> {
+  const targetPath = projectPath ?? ''
+  let projectId: string | null
+  if (mode === 'assistant') {
+    const workspace = await projectStore.ensureMirWorkspace()
+    projectId = workspace.id
+  } else {
+    projectId = resolveProjectIdByPath(targetPath) ?? projectStore.activeProjectId
+  }
+  if (!projectId) return
+
+  activateView({ kind: 'project', id: projectId }, { userInitiated: true })
+  const existing = tabStore.getAllTabs(projectId).find((tab) => tab.type === 'acp-chat')
+  let tabId = existing?.id ?? ''
+  if (!tabId) {
+    const tab = await tabStore.addTab(projectId, 'acp-chat')
+    tabId = tab.id
+  }
+  await tabStore.setActiveTab(projectId, tabId)
+  wsSessionSidebar.openFor({ scope: mode, projectPath: mode === 'project' ? targetPath : '' })
 }
 
 const remoteTooltip = computed(() => {
@@ -414,7 +439,7 @@ function showMiraiMenu(e: MouseEvent): void {
   items.push({
     label: t('leftPane.sessionHistoryWithCount', { count: acpStore.historyCountForMirai() }),
     icon: 'robot',
-    action: () => openHistoryPanel('assistant')
+    action: () => { void openHistoryPanel('assistant') }
   })
   showMenu(e, items)
 }
@@ -1105,7 +1130,7 @@ function showItemMenu(e: MouseEvent, row: DisplayItem) {
       {
         label: t('leftPane.sessionHistoryWithCount', { count: acpStore.historyCountForProject(project.path) }),
         icon: 'timer',
-        action: () => openHistoryPanel('project', project.path)
+        action: () => { void openHistoryPanel('project', project.path) }
       },
       // 该行有会话未读时才出现「全部已读」（清掉该项目 cwd 下所有会话的未读）
       ...(unreadOf(item) > 0

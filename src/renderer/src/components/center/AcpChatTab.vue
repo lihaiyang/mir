@@ -8,13 +8,40 @@
       :agent-name="agentName"
       :busy="busy"
       :status="sessionStatus"
-      :current-session-id="sessionId"
       :creating="creating"
       @new-session="onToolbarNewSession"
-      @pick-session="onToolbarPickSession"
     />
 
     <div class="acp-chat-body">
+      <!-- 会话侧栏（与 Mirai 主页一致：点顶栏「会话 (N)」展开/收起；Mirai 内嵌实例不渲染） -->
+      <aside
+        v-if="showWorkspaceToolbar && wsSidebar.state.open"
+        class="ws-session-sidebar mir-session-sidebar"
+        :style="{ width: layout.workspaceSessionSidebarWidth + 'px' }"
+        :aria-label="t('acp.workspaceToolbar.sessionsTitle', '当前项目的会话列表')"
+      >
+        <div class="ws-session-sidebar-head">
+          <span class="ws-session-sidebar-title">{{ t('acp.workspaceToolbar.sessions', '会话') }}</span>
+        </div>
+        <AcpSessionList
+          ref="sidebarListRef"
+          class="ws-session-sidebar-list"
+          :project-path="toolbarProjectPath"
+          :scope-default="wsSidebarScopeDefault"
+          :current-session-id="session?.sessionId"
+          :closable="false"
+          @pick="onSidebarPick"
+        />
+      </aside>
+      <div
+        v-if="showWorkspaceToolbar && wsSidebar.state.open"
+        class="ws-sidebar-splitter mir-session-splitter"
+        :class="{ dragging: wsSidebarResizing }"
+        @mousedown="startWsSidebarResize"
+      />
+
+      <!-- 聊天主列：min-width:0 必须保留，否则长内容会把侧栏挤没或撑出横向滚动 -->
+      <div class="acp-chat-main">
       <template v-if="session">
       <SessionHeader
         :session="session"
@@ -342,6 +369,7 @@
         </div>
       </template>
     </EmptyPaneHint>
+      </div>
 
       <!-- 工作区侧就地预览幕布（Mirai 页由 RemotePanel 自己挂载，两边都只允许存在一个实例） -->
       <MirPreviewDrawer v-if="showWorkspaceToolbar && isActiveTabInProject" />
@@ -361,12 +389,16 @@ import PermissionCard from './acp/PermissionCard.vue'
 import ChatComposer from './acp/ChatComposer.vue'
 import SessionHeader from './acp/SessionHeader.vue'
 import WorkspaceChatToolbar from '../acp/WorkspaceChatToolbar.vue'
+import AcpSessionList from '../acp/AcpSessionList.vue'
 import MirPreviewDrawer from './MirPreviewDrawer.vue'
 import LiveStepDuration from './acp/LiveStepDuration.vue'
 import { ACP_VIEW_ENTERED_AT_KEY } from './acp/useSmoothReveal'
 import { decideSessionPick, shouldShowWorkspaceToolbar } from '../../utils/sessionPick'
+import { useWorkspaceSessionSidebar, type WorkspaceSessionSidebarScope } from '../../composables/useWorkspaceSessionSidebar'
+import { startDragShield } from '../../utils/dragShield'
 import { useAcpStore, type ChatItem, type NoticeChatItem } from '../../stores/acp'
 import { useAcpUnreadStore } from '../../stores/acpUnread'
+import { useLayoutStore } from '../../stores/layout'
 import { useProjectStore } from '../../stores/projects'
 import { useTabStore } from '../../stores/tabs'
 import { useRemoteStore, REMOTE_PROJECT_ID } from '../../stores/remote'
@@ -391,6 +423,7 @@ const props = defineProps<{ tab: Tab; hideHeaderActions?: boolean }>()
 const { t, locale } = useI18n()
 const acpStore = useAcpStore()
 const acpUnreadStore = useAcpUnreadStore()
+const layout = useLayoutStore()
 const projectStore = useProjectStore()
 const tabStore = useTabStore()
 const remoteStore = useRemoteStore()
@@ -1449,6 +1482,7 @@ onUnmounted(() => {
   scrollFrame = 0
   if (scrollBottomFrame !== 0) cancelAnimationFrame(scrollBottomFrame)
   scrollBottomFrame = 0
+  window.removeEventListener('mousemove', onWsSidebarResizeMove)
 })
 
 onDeactivated(() => {
@@ -1669,6 +1703,54 @@ const toolbarProjectPath = computed(() => {
   return project?.path ?? ''
 })
 
+/* --------------------------- 工作区会话侧栏 --------------------------- */
+
+const wsSidebar = useWorkspaceSessionSidebar()
+const sidebarListRef = ref<InstanceType<typeof AcpSessionList> | null>(null)
+const wsSidebarResizing = ref(false)
+let wsSidebarResizeStartX = 0
+let wsSidebarResizeStartWidth = 268
+
+/**
+ * 侧栏列表的默认范围：左栏「历史会话（N）」入口带了范围时用它，
+ * 否则跟随当前 tab 的项目语境（有项目目录 → project，否则 all）。
+ */
+const wsSidebarScopeDefault = computed<WorkspaceSessionSidebarScope>(() =>
+  wsSidebar.state.scope ?? (toolbarProjectPath.value ? 'project' : 'all')
+)
+
+// 左栏入口每次 openFor 都会自增 requestId：同一范围重复打开时也把列表范围重新对齐
+watch(
+  () => wsSidebar.state.requestId,
+  () => {
+    if (!wsSidebar.state.open) return
+    const scope = wsSidebar.state.scope
+    if (scope) sidebarListRef.value?.setScope(scope)
+  }
+)
+
+function onWsSidebarResizeMove(e: MouseEvent): void {
+  if (!wsSidebarResizing.value) return
+  const delta = e.clientX - wsSidebarResizeStartX
+  layout.workspaceSessionSidebarWidth = Math.max(200, Math.min(480, Math.round(wsSidebarResizeStartWidth + delta)))
+}
+
+function stopWsSidebarResize(): void {
+  if (!wsSidebarResizing.value) return
+  wsSidebarResizing.value = false
+  window.removeEventListener('mousemove', onWsSidebarResizeMove)
+  void layout.doPersist()
+}
+
+function startWsSidebarResize(e: MouseEvent): void {
+  e.preventDefault()
+  wsSidebarResizing.value = true
+  wsSidebarResizeStartX = e.clientX
+  wsSidebarResizeStartWidth = layout.workspaceSessionSidebarWidth
+  window.addEventListener('mousemove', onWsSidebarResizeMove)
+  startDragShield({ cursor: 'col-resize', onEnd: stopWsSidebarResize })
+}
+
 /**
  * 顶栏「＋ 新会话」：
  * - 当前 tab 还是空会话（没有挂上任何 session）→ 复用：新会话由 openChatTab 开好 tab 后关掉这个空壳；
@@ -1698,12 +1780,12 @@ async function onToolbarNewSession(): Promise<void> {
 }
 
 /**
- * 顶栏「会话 (N)」浮层里点选一条历史会话，三分支：
+ * 会话侧栏里点选一条历史会话，三分支（与旧顶栏浮层完全一致）：
  * ① 该 session 已经在某个 tab 打开 → 切过去（跨项目先切 activeProject，setActiveTab 不会切项目）；
  * ② 当前 tab 是空会话 / 未连接 → 就地恢复（先把本 tab 的 acpSessionId 指过去，再 loadSession）；
  * ③ 当前 tab 已有活跃会话 → 新开一个 acp-chat tab。
  */
-async function onToolbarPickSession(entry: AcpHistoryEntry): Promise<void> {
+async function onSidebarPick(entry: AcpHistoryEntry): Promise<void> {
   createError.value = ''
   const openTabs: Array<{ projectId: string; tabId: string }> = []
   for (const project of projectStore.projects) {
@@ -1785,14 +1867,53 @@ async function switchToNewTab(type: 'editor' | 'terminal' | 'browser'): Promise<
   background: var(--bg-primary);
 }
 
-/* 顶栏以下的整块区域：就地预览幕布（position:absolute; top:0）相对它定位，
-   这样幕布不会盖住顶栏工具栏（与 Mirai 页 RemotePanel 里的层次一致）。 */
+/* 顶栏以下的整块区域：左侧会话侧栏 + 分栏条 + 聊天主列（横向 flex，与 Mirai 主页
+   .remote-body 同构）；就地预览幕布（position:absolute; top:0）相对它定位，横跨整个 body。 */
 .acp-chat-body {
   position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
+  flex-direction: row;
+}
+
+/* 聊天主列：min-width:0 必须保留——否则长内容（代码块/表格）会把侧栏或分屏挤爆。 */
+.acp-chat-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
   flex-direction: column;
+  position: relative;
+}
+
+/* 侧栏骨架（flex 纵向 / border-right / bg-secondary）来自 assets/main.css 的
+   .mir-session-sidebar，与 Mirai 主页侧栏共用；这里只补内部布局。 */
+.ws-session-sidebar {
+  overflow: hidden;
+}
+
+.ws-session-sidebar-head {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  padding: 8px 10px 0;
+  min-width: 0;
+}
+
+.ws-session-sidebar-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-session-sidebar :deep(.session-list) {
+  flex: 1;
+  min-height: 0;
+  background: transparent;
 }
 
 .chat-banner {

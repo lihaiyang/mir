@@ -493,3 +493,47 @@ input::placeholder, textarea::placeholder { color: var(--text-faint); }
   opacity: 0.5;
   cursor: not-allowed;
 }
+
+/* -------------------------------------------------------------------------- */
+/* 会话侧栏 + 分栏拖拽条骨架（Mirai 主页与工作区 Agent 会话页共用）                 */
+/* 原先只存在于 RemotePanel.vue 的 scoped 样式里，跨组件无法复用；提到全局后两处      */
+/* 视觉参数（border-right 1px --border-subtle / --bg-secondary / splitter 6px     */
+/* 带 -3px 负 margin）完全一致。                                                 */
+/* -------------------------------------------------------------------------- */
+.mir-session-sidebar {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--border-subtle);
+  background: var(--bg-secondary);
+}
+
+.mir-session-splitter {
+  position: relative;
+  width: 6px;
+  margin-left: -3px;
+  cursor: col-resize;
+  background: transparent;
+  flex-shrink: 0;
+  z-index: 2;
+}
+
+.mir-session-splitter::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 2px;
+  height: 24px;
+  border-radius: 999px;
+  background: var(--border-hairline);
+  transition: background var(--transition-fast) ease, height var(--transition-fast) ease;
+}
+
+.mir-session-splitter:hover::after,
+.mir-session-splitter.dragging::after {
+  background: var(--accent-strong);
+  height: 56px;
+}

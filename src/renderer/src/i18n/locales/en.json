@@ -727,6 +727,8 @@
     "workspaceToolbar": {
       "sessions": "Sessions",
       "sessionsTitle": "Show sessions of this project",
+      "sidebarShowTitle": "Expand the session sidebar of this project",
+      "sidebarHideTitle": "Collapse the session sidebar",
       "newSession": "New session",
       "newSessionTitle": "Start a new agent session in this project",
       "openDir": "Open folder",
