@@ -153,7 +153,13 @@ export interface UsageDashboardQuery {
   days?: number
   /** 单维度 Top N，默认 USAGE_TOP_N */
   topN?: number
-  /** 只看某一维度下的某一条（详情面板用）：只影响 totals/byDay，不影响排行本身 */
+  /**
+   * 聚焦过滤（详情面板用）：**只保留命中该维度 key 的记录**，因此
+   * `totals` / `byDay` / `bySession` / `byTask` / `byAgent` / `byModel` **全部**按过滤后的
+   * 记录集折叠（排行也跟着变）—— 这是实现语义，别按「只影响 totals/byDay」理解。
+   * 需要「完整排行 + 聚焦明细」并存时，调用方应发两次查询：不带 focus 的一次给排行/侧栏，
+   * 带 focus 的一次只用于详情面板（渲染侧 `stores/usage.ts` 就是这么做的）。
+   */
   focus?: { dimension: UsageDimension; key: string }
 }
 

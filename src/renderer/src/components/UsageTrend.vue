@@ -46,7 +46,7 @@
  * 用量趋势（手写 SVG 柱状图，零依赖）。
  *
  * 刻意不引图表库：数据形态就是「近 N 天 × 一个数值」，用 `<rect>` 逐日画柱即可，
- * 引 d3 / chart.js 只会把渲染包体积抬上去（取舍见 docs/usage-dashboard.md）。
+ * 引 d3 / chart.js 只会把渲染包体积抬上去（取舍见 docs/acp-client.md §15.16）。
  * 几何计算在 `utils/usageTrend.ts`（纯函数，自测直接断言）。
  */
 import { computed } from 'vue'

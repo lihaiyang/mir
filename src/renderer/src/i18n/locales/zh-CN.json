@@ -2575,6 +2575,7 @@
         "title": "按天趋势",
         "tokens": "Token",
         "duration": "耗时",
+        "peak": "峰值",
         "empty": "时间窗内无数据"
       },
       "col": {
@@ -2583,8 +2584,7 @@
         "input": "输入",
         "output": "输出",
         "total": "合计",
-        "duration": "耗时",
-        "share": "占比"
+        "duration": "耗时"
       },
       "costUnavailable": "成本暂不可用（Agent 未上报 cost）",
       "costValue": "{amount} {currency}",

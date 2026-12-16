@@ -69,6 +69,14 @@ const SAVE_DEBOUNCE_MS = 1500
 interface PersistedLedger {
   v: number
   records: UsageTurnRecord[]
+  /**
+   * legacy 回填标记（ms）：一旦落盘，重启后不再回填旧 `acp-token-stats.json`。
+   *
+   * 为什么必须落盘：进程内的 `legacyBackfilled` 只活一个进程 —— 用户点「清空」后账本被清成
+   * 0 条，但旧 `acp-token-stats.json` 还在；重启后再跑 `backfillLegacyTokenStats()` 就会把
+   * 历史记录又灌回来（清空形同虚设）。清空时同步写这个标记即可永久关闭回填。
+   */
+  legacyBackfilledAt?: number
 }
 
 /** 会话元信息（用于给记录补 cwd / role / origin；由 acp/index.ts 注入，避免直接 import sessionManager） */
@@ -122,8 +130,10 @@ let sessionLabelResolver: SessionLabelResolver | null = null
 const turns = new Map<string, TurnScratch>()
 /** 每会话轮次序号（1 起，仅内存） */
 const sessionTurnIndex = new Map<string, number>()
-/** 当前进程内是否已做过 legacy 回填（一次性） */
+/** 当前进程内是否已做过 legacy 回填（一次性；跨进程由文件里的 legacyBackfilledAt 兜底） */
 let legacyBackfilled = false
+/** 落盘的 legacy 回填标记（null = 未落盘 / 从未回填过）；随记录一起读写 */
+let legacyBackfilledAt: number | null = null
 
 function ledgerPath(): string {
   return join(app.getPath('userData'), LEDGER_FILE)
@@ -150,27 +160,37 @@ function sameStamp(
   return a.mtimeMs === b.mtimeMs && a.size === b.size
 }
 
-function readRecordsFromDisk(): UsageTurnRecord[] {
+/** 读盘：记录 + legacy 回填标记（坏文件当空，下次落盘会用内存态覆盖重建） */
+function readLedgerFromDisk(): { records: UsageTurnRecord[]; legacyBackfilledAt: number | null } {
   const file = ledgerPath()
-  if (!existsSync(file)) return []
+  if (!existsSync(file)) return { records: [], legacyBackfilledAt: null }
   try {
     const parsed = JSON.parse(readFileSync(file, 'utf-8')) as PersistedLedger
-    if (!parsed || !Array.isArray(parsed.records)) return []
+    if (!parsed || !Array.isArray(parsed.records)) return { records: [], legacyBackfilledAt: null }
     const out: UsageTurnRecord[] = []
     for (const raw of parsed.records) {
       const rec = normalizeUsageRecord(raw)
       if (rec) out.push(rec)
     }
-    return out
+    const marker =
+      typeof parsed.legacyBackfilledAt === 'number' && Number.isFinite(parsed.legacyBackfilledAt)
+        ? parsed.legacyBackfilledAt
+        : null
+    return { records: out, legacyBackfilledAt: marker }
   } catch {
-    // 坏文件（半截写入 / 手工编辑出错）：当空处理，下次落盘会用内存态覆盖重建
-    return []
+    return { records: [], legacyBackfilledAt: null }
   }
+}
+
+function readRecordsFromDisk(): UsageTurnRecord[] {
+  return readLedgerFromDisk().records
 }
 
 function loadRecords(): UsageTurnRecord[] {
   if (!recordsCache) {
-    recordsCache = readRecordsFromDisk()
+    const disk = readLedgerFromDisk()
+    recordsCache = disk.records
+    legacyBackfilledAt = disk.legacyBackfilledAt
     lastSyncedStamp = fileStamp(ledgerPath())
   }
   return recordsCache
@@ -186,14 +206,23 @@ function writeRecordsNow(options: { mergeExternal?: boolean } = {}): void {
   const file = ledgerPath()
   const currentStamp = fileStamp(file)
   if (mergeExternal && !sameStamp(currentStamp, lastSyncedStamp)) {
-    const remote = readRecordsFromDisk()
-    if (remote.length > 0) recordsCache = mergeUsageRecords(loadRecords(), remote)
+    const remote = readLedgerFromDisk()
+    if (remote.records.length > 0) recordsCache = mergeUsageRecords(loadRecords(), remote.records)
+    // 另一个实例已经打过 legacy 标记（或清空过）→ 采用它，避免本实例把历史又灌回来
+    if (remote.legacyBackfilledAt !== null) {
+      legacyBackfilledAt = Math.max(legacyBackfilledAt ?? 0, remote.legacyBackfilledAt)
+    }
   }
   const pruned = pruneUsageRecords(loadRecords(), Date.now(), {
     retentionDays: USAGE_RETENTION_DAYS
   })
+  const payload: PersistedLedger = {
+    v: USAGE_RECORD_VERSION,
+    records: pruned,
+    ...(legacyBackfilledAt !== null ? { legacyBackfilledAt } : {})
+  }
   const tmp = `${file}.tmp`
-  writeFileSync(tmp, JSON.stringify({ v: USAGE_RECORD_VERSION, records: pruned }), 'utf-8')
+  writeFileSync(tmp, JSON.stringify(payload), 'utf-8')
   renameSync(tmp, file)
   recordsCache = pruned
   dirty = false
@@ -273,22 +302,34 @@ function trackUsageUpdate(sessionId: string, update: unknown, at: number): void 
   const cacheRead = nonNegInt(meta.turnCacheReadTokens)
   const cacheWrite = nonNegInt(meta.turnCacheWriteTokens)
   const thinking = nonNegInt(meta.turnThinkingTokens)
+  const totalOutput = nonNegInt(meta.totalOutputTokens)
   if (
     stepCount === undefined &&
     uncached === undefined &&
     cacheRead === undefined &&
     cacheWrite === undefined &&
-    thinking === undefined
+    thinking === undefined &&
+    totalOutput === undefined
   ) {
     return
   }
   // turn* 字段是**本轮累计值**（不是增量）：直接覆盖而不是累加。
   // input 侧：uncached + cacheRead + cacheWrite（与 computeStepMetrics 的 totalInput 同口径，
   // 见 src/agent/piEngine.ts:176-180）；output 侧：textOrTool + thinking。
+  //
+  // output 兜底：只发 `turnUncachedInputTokens + totalOutputTokens`（不带 turnTextOrToolTokens）
+  // 的 Agent，此前会把 output 记成 0。缺 turnTextOrToolTokens 时回落
+  // `totalOutputTokens - thinkingTokens`（负数归零）—— thinking 已包含在 totalOutput 里，
+  // 相减即得 text/tool 部分，再加回 thinking 就是总 output。
   const textOrTool = nonNegInt(meta.turnTextOrToolTokens)
+  const fallbackTextOrTool =
+    textOrTool === undefined && totalOutput !== undefined
+      ? Math.max(0, totalOutput - (thinking ?? 0))
+      : undefined
+  const resolvedTextOrTool = textOrTool ?? fallbackTextOrTool
   scratch.usageSeen = true
   scratch.usageInputTokens = (uncached ?? 0) + (cacheRead ?? 0) + (cacheWrite ?? 0)
-  scratch.usageOutputTokens = (textOrTool ?? 0) + (thinking ?? 0)
+  scratch.usageOutputTokens = (resolvedTextOrTool ?? 0) + (thinking ?? 0)
   if (cacheRead !== undefined) scratch.usageCacheReadTokens = cacheRead
   if (cacheWrite !== undefined) scratch.usageCacheWriteTokens = cacheWrite
   if (thinking !== undefined) scratch.usageThinkingTokens = thinking
@@ -323,8 +364,9 @@ export function handleUsageEvent(event: AcpEvent, now: number = Date.now()): voi
   }
 
   if (event.type === 'session-removed') {
-    // 会话没了：丢弃该会话的轮次暂存态（避免 map 无限增长）
+    // 会话没了：轮次暂存态与轮次序号一起清（两者都是 per-session map，只清一个会泄漏）
     turns.delete(event.sessionId)
+    sessionTurnIndex.delete(event.sessionId)
     return
   }
 
@@ -443,6 +485,9 @@ interface LegacyStatsRecord {
 export function backfillLegacyTokenStats(): number {
   if (legacyBackfilled) return 0
   legacyBackfilled = true
+  // 先把磁盘上的标记读上来：清空 / 上次回填都会落盘 → 重启后直接跳过（清空不再回流）
+  loadRecords()
+  if (legacyBackfilledAt !== null) return 0
   const file = legacyStatsPath()
   if (!existsSync(file)) return 0
   let parsed: { records?: LegacyStatsRecord[] }
@@ -486,7 +531,10 @@ export function backfillLegacyTokenStats(): number {
     existing.add(id)
     added += 1
   }
-  if (added > 0) scheduleSave()
+  // 只要旧文件存在且解析成功就打标（含「记录已全部存在、added=0」的幂等重跑场景），
+  // 让下一次启动直接跳过回填。
+  legacyBackfilledAt = Date.now()
+  scheduleSave()
   return added
 }
 
@@ -570,6 +618,9 @@ export function getUsageDashboard(
 /** 清空账本（用户主动操作：立即落盘，不做外部归并） */
 export function clearUsageLedger(): void {
   recordsCache = []
+  // 清空同时永久关闭 legacy 回填（否则重启后 backfill 会把旧 acp-token-stats.json 又灌回来）
+  legacyBackfilled = true
+  legacyBackfilledAt = Date.now()
   dirty = true
   try {
     writeRecordsNow({ mergeExternal: false })
@@ -584,6 +635,7 @@ export function resetUsageLedgerCacheForTest(): void {
   dirty = false
   lastSyncedStamp = null
   legacyBackfilled = false
+  legacyBackfilledAt = null
   turns.clear()
   sessionTurnIndex.clear()
   if (saveTimer) {

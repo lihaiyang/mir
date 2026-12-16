@@ -2575,6 +2575,7 @@
         "title": "Daily trend",
         "tokens": "Tokens",
         "duration": "Duration",
+        "peak": "peak",
         "empty": "No data in this window"
       },
       "col": {
@@ -2583,8 +2584,7 @@
         "input": "In",
         "output": "Out",
         "total": "Total",
-        "duration": "Duration",
-        "share": "Share"
+        "duration": "Duration"
       },
       "costUnavailable": "Cost unavailable (agent did not report cost)",
       "costValue": "{amount} {currency}",

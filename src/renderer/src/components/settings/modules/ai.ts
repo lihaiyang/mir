@@ -2,7 +2,9 @@
  * [Phase2-A] AI & Engine 新页面注册位（`ai.models` / `ai.agents` / `ai.mcp` / `ai.usage`）。
  *
  * 工作流 A 已落地 `ai.models` / `ai.mcp` / `ai.agents` 三个 Master-Detail 新页面；
- * `ai.usage` 仍走 legacy（TokenStatsSection 未参与本次重塑）。
+ * `ai.usage` 仍走 legacy 注册（`modules/legacy.ts` 的 `LegacyAiUsageModule`），但其渲染的
+ * `TokenStatsSection.vue` 自「成本与用量看板」落地后已是薄壳，内容整体委托给看板
+ * （`components/UsageDashboard.vue`，见 docs/acp-client.md §15.16）。
  *
  * 这里只登记**要覆盖的字段**（合并语义 `{ ...legacy, ...override }`，override 优先）：
  * 三个新页面都沿用 legacy 的 `layout: 'page'`，因此组件内部**自包含** `SettingPage`

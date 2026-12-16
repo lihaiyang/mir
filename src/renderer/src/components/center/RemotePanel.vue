@@ -329,6 +329,7 @@
                   <span class="subtab-count">{{ schedulesStore.enabledCount }}</span>
                 </button>
                 <button
+                  v-if="historyTab === 'active'"
                   type="button"
                   role="tab"
                   class="subtab-btn"
@@ -1769,6 +1770,10 @@ async function loadMoreColdTasks(): Promise<void> {
 function setHistoryTab(tab: 'active' | 'archived'): void {
   historyTab.value = tab
   if (tab === 'archived' && sectionTab.value === 'schedules') {
+    setSectionTab('branches')
+  }
+  // 用量看板与 schedules 一致：只属于「进行中」态（归档态下 tab 按钮也不渲染）
+  if (tab === 'archived' && sectionTab.value === 'usage') {
     setSectionTab('branches')
   }
   if (tab === 'archived' && sectionTab.value === 'tasks') {

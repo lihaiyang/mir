@@ -1297,7 +1297,7 @@ input/output 非零；更关键的是 `AcpSessionMetrics` 的落盘由**渲染�
 | `durationMs` | 本轮耗时 |
 | `turnIndex?` | 会话内轮次序号（1 起，仅内存推导） |
 | `stopReason?` / `error?` | `error` **只存布尔**，不存错误正文 |
-| `usageSource` | `response` / `usage_update` / `none` / `legacy`（token 口径来源） |
+| `usageSource` | `response` / `usage_update` / `none` / `legacy`（token 口径来源）。`usage_update` 口径下 output 优先取 `_meta.turnTextOrToolTokens + turnThinkingTokens`，缺 `turnTextOrToolTokens` 时回落 `totalOutputTokens - thinkingTokens`（负数归零） |
 | `cost?` | **预留**：`{ amount, currency } \| null`。当前上游恒为 null（见下「成本缺失说明」） |
 
 **隐私**：落盘前一律经 `normalizeUsageRecord()` **白名单式重建**（只挑上表字段），
@@ -1321,6 +1321,9 @@ input/output 非零；更关键的是 `AcpSessionMetrics` 的落盘由**渲染�
   （`src/main/acp/index.ts`，由 `before-quit` 调用），与 `flushTokenStats()` / `flushUnread()` 同处。
 - **legacy 回填**：首次 `initUsageLedger()` 把旧 `acp-token-stats.json` 的聚合记录转成
   `usageSource: 'legacy'` 记录（id 由内容确定性派生 → 幂等，反复调用不重复计数）。
+  回填标记 `legacyBackfilledAt` **落盘在账本文件里**（不是只存进程内）：`clearUsageLedger()`
+  会同时打标并落盘，因此「清空 → 重启 → 不再回流」；未清空场景下重复回填也因标记 + 确定性 id
+  双重保护而不重复计数（对应自测 U10-1 / U10-2 / U10-3）。
 - **资源管理登记**：`src/shared/resources.ts` 新增 `acpUsageLedger` spec
   （`<userData>/acp-usage-ledger.json`，`ownership: 'userData'`，**不带 `clean`**），
   并把 `acp-usage-ledger.json` 加进 `CLEAN_PROTECTED_SUFFIXES`（硬禁清理）。
@@ -1336,7 +1339,10 @@ input/output 非零；更关键的是 `AcpSessionMetrics` 的落盘由**渲染�
 - `byTask`：**只含带 `taskId` 的记录**（未绑定任务的轮次不进任务维度，故其和 ≤ `totals`，U5-4）。
 - `share`：每行 token 占时间窗总量的比例。
 - `unreportedAgents`：时间窗内出现过、但从未上报 token 的 Agent id（UI 显式提示）。
-- `focus`（`UsageDashboardQuery.focus`）：看板详情用，只影响 `totals` / `byDay`，不改排行口径。
+- `focus`（`UsageDashboardQuery.focus`）：**过滤语义** —— 只保留命中该维度 key 的记录，因此
+  `totals` / `byDay` / 四个维度排行**全部**按过滤后的记录集折叠（排行也会跟着变）。
+  需要「完整排行 + 聚焦明细」并存时发两次查询：不带 `focus` 的一次给排行 / 侧栏，
+  带 `focus` 的一次只喂详情面板（渲染侧 `stores/usage.ts` 的 `summary` 与 `focusSummary` 即此分工）。
 
 #### 成本缺失说明（本期明确不做价目表）
 
@@ -1369,7 +1375,9 @@ ACP 的 `PromptResponse.usage`（`@agentclientprotocol/sdk@0.21.1`，`types.gen.
 - Mirai 面板侧栏新增第 4 个 subtab「成本与用量」（`RemotePanel.vue`，`sectionTab` 联合类型
   扩为 `'branches' | 'tasks' | 'schedules' | 'usage'`，localStorage key 复用
   `mir:assistant-sidebar-section-tab`）；侧栏列出紧凑纯文字排行（名称 + token 合计），
-  点击 → 中间详情聚焦该条（明细 + 趋势）。
+  点击 → 中间详情聚焦该条（明细 + 趋势）。该 tab 与 `schedules` 一致：只在「进行中」态出现，
+  切到「已归档」会被强制切回 `branches`。聚焦后侧栏与排行仍用**未过滤**的 `summary`
+  （不会塌成 1 行），详情面板才用带 `focus` 的 `focusSummary`。
 - 趋势：**手写 SVG 柱状图**（`UsageTrend.vue` + 纯函数几何 `utils/usageTrend.ts`），
   **不引任何图表库**（`package.json` 依赖零新增）。
 - 风格遵循用户偏好：纯文字轻量（无胶囊 / 无圆角徽章堆叠 / 无重边框 / 无阴影）、
@@ -1379,8 +1387,9 @@ ACP 的 `PromptResponse.usage`（`@agentclientprotocol/sdk@0.21.1`，`types.gen.
 
 1. **成本不可用**：见上；看板只显示「暂不可用」。
 2. **只报 `usage_update` 的 Agent**：`_meta.turn*` 是「本轮累计值」而非增量，
-   若同一轮内 `usage_update` 多次到达，以最后一次为准（覆盖而非累加）。若 Agent 两者都不报，
-   记录 `usageSource: 'none'`，只统计轮次与耗时。
+   若同一轮内 `usage_update` 多次到达，以最后一次为准（覆盖而非累加）。output 在缺
+   `turnTextOrToolTokens` 时回落 `totalOutputTokens - thinkingTokens`（负数归零）。
+   若 Agent 两者都不报，记录 `usageSource: 'none'`，只统计轮次与耗时。
 3. **`turnIndex` 不跨重启连续**：会话内轮次序号只在内存里推导（重启后从 1 重新计）。
 4. **legacy 回填只有「日」粒度**：旧 `acp-token-stats.json` 是 (date, agent, model, session) 聚合，
    回填记录的 `at` 取当日**本地正午**（避免时区把 date 推到前一天），故 legacy 记录在按天趋势里

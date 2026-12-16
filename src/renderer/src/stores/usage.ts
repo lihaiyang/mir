@@ -6,6 +6,11 @@
  *
  * 口径唯一来源是 `src/shared/usage.ts` 的 `foldUsageRecords()`（纯函数，主进程侧调用），
  * 渲染侧**不做任何二次折叠** —— 避免出现「主进程算一套、界面算另一套」的漂移。
+ *
+ * 聚焦（focus）走**两次查询**：`summary` 永远是不带 focus 的完整结果（侧栏列表 / 排行 /
+ * 总趋势都用它，点一行不会把列表塌成 1 行），`focusSummary` 才是按 focus 过滤后的结果
+ * （只喂给详情面板）。主进程的 focus 语义是「过滤掉不命中的记录」（见 shared/usage.ts 的
+ * `UsageDashboardQuery.focus` JSDoc），所以两者必须分开存。
  */
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
@@ -77,18 +82,17 @@ export const useUsageStore = defineStore('usage', () => {
   const dimension = ref<UsageDimension>(readDimension())
   /** 聚焦的维度行（详情面板用）：null = 全部 */
   const focus = ref<{ dimension: UsageDimension; key: string } | null>(null)
+  /** 完整结果（**不带** focus）：侧栏列表 / 排行 / 总趋势都读它 */
   const summary = ref<UsageDashboardSummary>(emptySummary(days.value))
+  /** 聚焦结果（带 focus 过滤）：只喂给详情面板；无 focus 时为 null */
+  const focusSummary = ref<UsageDashboardSummary | null>(null)
   const loading = ref(false)
   const loaded = ref(false)
 
   let inflight: Promise<void> | null = null
 
   function buildQuery(): UsageDashboardQuery {
-    return {
-      days: days.value,
-      topN: 100,
-      ...(focus.value ? { focus: focus.value } : {})
-    }
+    return { days: days.value, topN: 100 }
   }
 
   async function refresh(): Promise<void> {
@@ -96,8 +100,22 @@ export const useUsageStore = defineStore('usage', () => {
     loading.value = true
     inflight = (async () => {
       try {
-        const res = await window.electronAPI.acpUsageDashboard(buildQuery())
-        summary.value = res ?? emptySummary(days.value)
+        const base = await window.electronAPI.acpUsageDashboard(buildQuery())
+        summary.value = base ?? emptySummary(days.value)
+        const focusNow = focus.value
+        if (focusNow) {
+          const focused = await window.electronAPI.acpUsageDashboard({
+            ...buildQuery(),
+            focus: focusNow
+          })
+          // 聚焦期间用户可能已经换了 focus / 取消了聚焦 → 丢弃过期结果
+          focusSummary.value =
+            focus.value && focus.value.dimension === focusNow.dimension && focus.value.key === focusNow.key
+              ? (focused ?? null)
+              : null
+        } else {
+          focusSummary.value = null
+        }
         loaded.value = true
       } catch (e) {
         console.warn('[usage] load failed', e)
@@ -139,7 +157,7 @@ export const useUsageStore = defineStore('usage', () => {
     }
   }
 
-  /** 当前维度对应的排行行（全量结果，不受 topN 截断影响的部分也一并返回） */
+  /** 当前维度对应的排行行（**未过滤**全量结果；点行聚焦不会让列表塌成 1 行） */
   const rows = computed<UsageDimensionRow[]>(() => {
     const s = summary.value
     if (dimension.value === 'task') return s.byTask
@@ -182,6 +200,7 @@ export const useUsageStore = defineStore('usage', () => {
     dimension,
     focus,
     summary,
+    focusSummary,
     loading,
     loaded,
     rows,

@@ -101,7 +101,9 @@
         </span>
       </div>
 
-      <!-- 聚焦详情（侧栏点行 → 中间详情：这里给该行明细 + 其趋势） -->
+      <!-- 聚焦详情（侧栏点行 → 中间详情：这里给该行明细 + 其趋势）
+           数据来自 focusSummary（带 focus 过滤的第二次查询），排行/总趋势仍用未过滤的 summary，
+           所以点一行不会让排行塌成 1 行。 -->
       <div v-if="usage.focus" class="ud-focus">
         <div class="ud-focus-head">
           <span class="ud-focus-title">
@@ -111,12 +113,12 @@
             {{ t('usage.focusBack', '返回全部') }}
           </button>
         </div>
-        <div v-if="summary.recordCount === 0" class="ud-empty ud-empty--inline">
+        <div v-if="!usage.focusSummary || usage.focusSummary.recordCount === 0" class="ud-empty ud-empty--inline">
           {{ t('usage.focusEmpty', '该范围内暂无记录') }}
         </div>
         <template v-else>
-          <div class="ud-totals-main">{{ totalsLine }}</div>
-          <UsageTrend :buckets="summary.byDay" :metric="trendMetric" />
+          <div class="ud-totals-main">{{ focusTotalsLine }}</div>
+          <UsageTrend :buckets="usage.focusSummary.byDay" :metric="trendMetric" />
         </template>
       </div>
 
@@ -200,6 +202,19 @@ const totalsLine = computed(() =>
     }
   })
 )
+
+const focusTotalsLine = computed(() => {
+  const t0 = usage.focusSummary?.totals
+  if (!t0) return ''
+  return t('usage.totalsLine', '{turns} 轮 · 输入 {input} · 输出 {output} · 总耗时 {duration}', {
+    named: {
+      turns: formatExactNumber(t0.turns),
+      input: fmtTokens(t0.inputTokens),
+      output: fmtTokens(t0.outputTokens),
+      duration: fmtDur(t0.durationMs)
+    }
+  })
+})
 
 const focusName = computed(() => usage.focusedRow?.label ?? usage.focus?.key ?? '')
 

@@ -2,7 +2,7 @@
 /**
  * usage-dashboard:selftest — 成本与用量看板回归自测（防回归闸）。
  *
- * 覆盖 9 组断言（全部纯 Node + 临时 userData，不启动 Electron、不碰真实数据）：
+ * 覆盖 10 组断言（全部纯 Node + 临时 userData，不启动 Electron、不碰真实数据）：
  *
  *   U1 采集：`handleUsageEvent` 模拟 prompt-start / session-update / prompt-end 三条路径 ——
  *      成功带 usage、异常带 error（也要有 durationMs）、**无 usage 的 Agent**（只有轮次与耗时）；
@@ -23,8 +23,10 @@
  *      落盘 JSON 里不含这些键（源码级 + 数据级双断言）。
  *   U8 源码守卫：shutdown 刷盘已挂、IPC 已注册、preload / env.d.ts 已同步、
  *      resources.ts 已登记（含硬禁清理名单）、i18n 两文件 key 齐平、UI 无图表库依赖。
- *   U9 变异自证（`--mutation` 模式，本脚本自带）：在 /tmp 副本上改坏 3 处
- *      （按天分桶 / taskId 归并 / 保留策略），对应的 U 断言**必须变红**。
+ *   U9 变异自证（`--mutation` 模式，本脚本自带）：在 /tmp 副本上改坏 4 处
+ *      （按天分桶 / taskId 归并 / 保留策略 / legacy 回填标记），对应的 U 断言**必须变红**。
+ *   U10 legacy 回填幂等 + 清空不回流：首次回填 1 条 → flush → 重启 → 回填 0 条（标记已落盘）；
+ *      清空（不动旧 acp-token-stats.json）→ 重启 → 回填仍 0 条（账本里 legacyBackfilledAt 生效）。
  *
  * 运行：
  *   node scripts/usage-dashboard-selftest.mjs            # 主闸（含变异自证，约 10s）
@@ -72,6 +74,12 @@ const MUTATIONS = [
     file: 'src/shared/usage.ts',
     patch: (src) => src.replace('kept = [...kept].sort((a, b) => a.at - b.at).slice(-maxRecords)', 'kept = [...kept].sort((a, b) => a.at - b.at).slice(0, maxRecords)'),
     expect: 'U4-'
+  },
+  {
+    name: 'M4 legacy 回填标记失效：清空后重启又把历史灌回来（清空回流）',
+    file: 'src/main/acp/usageLedger.ts',
+    patch: (src) => src.replace('  if (legacyBackfilledAt !== null) return 0', '  // marker check removed'),
+    expect: 'U10-'
   }
 ]
 
@@ -365,6 +373,83 @@ await check('U1-5 usage_update._meta.turn* 兜底：只报 usage_update 的 Agen
   eq(row.reportedTokens, true, 'reportedTokens')
 })
 
+await check('U1-8 usage_update 只给 turnUncachedInputTokens + totalOutputTokens 时 output 不丢（回落 totalOutputTokens - thinkingTokens）', () => {
+  // 场景 A：无 turnTextOrToolTokens，但有 totalOutputTokens 与 thinking → output = (40-5)+5 = 40
+  ledger.handleUsageEvent({ type: 'prompt-start', sessionId: 'sess-u2' }, T0 + 6500)
+  ledger.handleUsageEvent(
+    {
+      type: 'session-update',
+      sessionId: 'sess-u2',
+      update: {
+        sessionUpdate: 'usage_update',
+        used: 10,
+        size: 100,
+        _meta: { turnUncachedInputTokens: 30, turnThinkingTokens: 5, totalOutputTokens: 40 }
+      }
+    },
+    T0 + 6550
+  )
+  ledger.handleUsageEvent(
+    { type: 'prompt-end', sessionId: 'sess-u2', stopReason: 'end_turn', durationMs: 300 },
+    T0 + 6850
+  )
+  const s = ledger.getUsageDashboard({ days: 1 })
+  const row = s.bySession.find((r) => r.key === 'sess-u2')
+  assert(row, 'sess-u2 行应存在')
+  eq([row.inputTokens, row.outputTokens], [30, 40], 'output 回落 totalOutputTokens - thinking + thinking')
+
+  // 场景 B：thinking > totalOutputTokens → 负数归零，只保留 thinking
+  ledger.handleUsageEvent({ type: 'prompt-start', sessionId: 'sess-u3' }, T0 + 6900)
+  ledger.handleUsageEvent(
+    {
+      type: 'session-update',
+      sessionId: 'sess-u3',
+      update: {
+        sessionUpdate: 'usage_update',
+        used: 10,
+        size: 100,
+        _meta: { turnUncachedInputTokens: 10, turnThinkingTokens: 9, totalOutputTokens: 3 }
+      }
+    },
+    T0 + 6950
+  )
+  ledger.handleUsageEvent(
+    { type: 'prompt-end', sessionId: 'sess-u3', stopReason: 'end_turn', durationMs: 100 },
+    T0 + 7050
+  )
+  const s2 = ledger.getUsageDashboard({ days: 1 })
+  const row3 = s2.bySession.find((r) => r.key === 'sess-u3')
+  eq([row3.inputTokens, row3.outputTokens], [10, 9], '负数归零：textOrTool=0，output 只剩 thinking')
+})
+
+await check('U1-9 session-removed 同时清掉 sessionTurnIndex（per-session map 不泄漏）', () => {
+  ledger.handleUsageEvent({ type: 'prompt-start', sessionId: 'sess-idx' }, T0 + 9500)
+  ledger.handleUsageEvent(
+    { type: 'prompt-end', sessionId: 'sess-idx', stopReason: 'end_turn', durationMs: 10 },
+    T0 + 9510
+  )
+  ledger.handleUsageEvent({ type: 'prompt-start', sessionId: 'sess-idx' }, T0 + 9600)
+  ledger.handleUsageEvent(
+    { type: 'prompt-end', sessionId: 'sess-idx', stopReason: 'end_turn', durationMs: 10 },
+    T0 + 9610
+  )
+  ledger.flushUsageLedger()
+  const before = ledger.readUsageLedgerFromDiskForTest().filter((r) => r.sessionId === 'sess-idx')
+  eq(before.map((r) => r.turnIndex), [1, 2], '前两轮 turnIndex = 1,2')
+
+  ledger.handleUsageEvent({ type: 'session-removed', sessionId: 'sess-idx', reason: 'closed' }, T0 + 9700)
+  ledger.handleUsageEvent({ type: 'prompt-start', sessionId: 'sess-idx' }, T0 + 9800)
+  ledger.handleUsageEvent(
+    { type: 'prompt-end', sessionId: 'sess-idx', stopReason: 'end_turn', durationMs: 10 },
+    T0 + 9810
+  )
+  ledger.flushUsageLedger()
+  const after = ledger.readUsageLedgerFromDiskForTest()
+    .filter((r) => r.sessionId === 'sess-idx')
+    .sort((a, b) => a.at - b.at)
+  eq(after.map((r) => r.turnIndex), [1, 2, 1], 'session-removed 后轮次序号从 1 重新开始（index 已清）')
+})
+
 await check('U1-6 durationMs 缺省时用 prompt-start 起止时间推导', () => {
   ledger.handleUsageEvent({ type: 'prompt-start', sessionId: 'sess-d' }, T0 + 7000)
   ledger.handleUsageEvent({ type: 'prompt-end', sessionId: 'sess-d', stopReason: 'end_turn' }, T0 + 8250)
@@ -387,6 +472,8 @@ await check('U1-7 session-removed 丢弃该会话的轮次暂存态（map 不无
 /* ========================================================================== */
 console.log('\n[U2] taskId 归并：事件自带 + executorSessionId 反查')
 
+// U1 的 flush 已经把记录落盘 → 这里连磁盘一起清，保证 U2 从干净状态开始
+rmSync(ledgerFile, { force: true })
 ledger.resetUsageLedgerCacheForTest()
 ledger.setUsageSessionMetaResolver(() => ({ agentId: 'mir-harness', agentName: 'MIR Harness', role: 'worker' }))
 ledger.setUsageTaskResolver((sessionId) =>
@@ -1014,6 +1101,74 @@ await check('U8-7 采集点挂在 addAcpEventListener（覆盖后台会话），
   assert(/prompt-end/.test(src), '必须消费 prompt-end')
   assert(!/session-update[\s\S]{0,120}scheduleSave\(/.test(src), 'session-update 绝不能触发落盘')
   assert(!/session-update'[\s\S]{0,80}writeRecordsNow/.test(src), 'session-update 绝不能触发写盘')
+})
+
+/* ========================================================================== */
+/* U10 legacy 回填与清空不回流                                                  */
+/* ========================================================================== */
+console.log('\n[U10] legacy 回填幂等 + 清空后重启不回流')
+
+const legacyStatsFile = join(userData, 'acp-token-stats.json')
+const recentLegacyDate = usage.localDateKey(Date.now() - 5 * 24 * 60 * 60 * 1000)
+
+await check('U10-1 首次回填：旧 acp-token-stats.json 的聚合记录转成 legacy 记录', () => {
+  // 先把 tokenStats 的待写定时器排空（U6-1 曾 recordTokenUsage，1s 去抖），避免它稍后覆盖本夹具
+  tokenStats.flushTokenStats()
+  rmSync(ledgerFile, { force: true })
+  ledger.resetUsageLedgerCacheForTest()
+  writeFileSync(
+    legacyStatsFile,
+    JSON.stringify({
+      records: [
+        {
+          date: recentLegacyDate,
+          agentId: 'mir-harness',
+          agentName: 'MIR Harness',
+          modelId: 'm1',
+          sessionId: 'legacy-sess-1',
+          turns: 3,
+          inputTokens: 100,
+          outputTokens: 50,
+          durationMs: 1234,
+          updatedAt: T0
+        }
+      ]
+    }),
+    'utf-8'
+  )
+  const added = ledger.backfillLegacyTokenStats()
+  eq(added, 1, '首次回填条数')
+  const s = ledger.getUsageDashboard({ days: 30 })
+  eq(s.totals.turns, 3, 'legacy turns 计入')
+  eq([s.totals.inputTokens, s.totals.outputTokens], [100, 50], 'legacy token 计入')
+})
+
+await check('U10-2 未清空场景：重启后不再重复回填（标记落盘 + 确定性 id 双重保护）', () => {
+  ledger.flushUsageLedger()
+  // 模拟重启：内存态清空、磁盘文件保留
+  ledger.resetUsageLedgerCacheForTest()
+  const added = ledger.backfillLegacyTokenStats()
+  eq(added, 0, '重启后不应再次回填')
+  const s = ledger.getUsageDashboard({ days: 30 })
+  eq(s.totals.turns, 3, '记录不重复计数')
+})
+
+await check('U10-3 清空 → 重启 → legacy 记录不再回流（清空标记已落盘）', () => {
+  ledger.clearUsageLedger()
+  eq(ledger.getUsageDashboard({ days: 30 }).recordCount, 0, '清空后 0 条')
+  // 旧 acp-token-stats.json 仍在（清空不动它），所以回流只能靠「标记」拦住
+  assert(existsSync(legacyStatsFile), '旧 acp-token-stats.json 仍存在（未被删除）')
+  // 模拟重启
+  ledger.resetUsageLedgerCacheForTest()
+  const added = ledger.backfillLegacyTokenStats()
+  eq(added, 0, '清空后重启不得再回填 legacy')
+  eq(ledger.getUsageDashboard({ days: 30 }).recordCount, 0, '账本仍为 0 条（无回流）')
+  // 标记确实写在账本文件里（不是靠进程内布尔蒙过去的）
+  const raw = JSON.parse(readFileSync(ledgerFile, 'utf-8'))
+  assert(
+    typeof raw.legacyBackfilledAt === 'number' && raw.legacyBackfilledAt > 0,
+    '账本文件里必须落盘 legacyBackfilledAt 标记'
+  )
 })
 
 /* ========================================================================== */
