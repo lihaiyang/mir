@@ -1021,6 +1021,7 @@ async function run() {
     resolveWakeEntry,
     sortResolvedWakeEntries,
     pumpOutboxEntries,
+    getWakePriority,
     OUTBOX_WAKE_BATCH_MAX_SIZE
   } = outboxBatchMod
 
@@ -2231,6 +2232,699 @@ async function run() {
     `14.8 unknown taskId must still return task_missing first, got: ${JSON.stringify(resMissing)}`
   )
 
+
+  // ------------------------------------------------------------------
+  // 15. 任务自动恢复：分类器 / 退出不写 blocked / recoveryCount 上限 / 退避重试 / 兄弟步骤收敛
+  // ------------------------------------------------------------------
+  const recoveryMod = await import(
+    pathToFileURL(bundle('src/main/assistant/recovery.ts', 'recovery.mjs')).href
+  )
+  const {
+    classifyDispatchFailure,
+    decideBlockedRecovery,
+    retryBackoffMs,
+    RECOVERY_BACKOFF_MS,
+    RECOVERY_MAX_ATTEMPTS,
+    isSupersedableBlockedTask
+  } = recoveryMod
+  const shutdownStateMod = await import(
+    pathToFileURL(bundle('src/main/assistant/shutdownState.ts', 'shutdownState.mjs')).href
+  )
+  const {
+    handleDispatchFailure,
+    handleWorkerSessionRemoved,
+    reconcileWorkingTasksOnStartup,
+    sweepRecoverableBlocked,
+    supersedeBlockedSiblings
+  } = coordinatorMod
+
+  // 15.1 可重试失败分类器判定表（纯函数，仅读账本字段）
+  const retryableCases = [
+    {
+      label: 'ACP connection closed（本次事故根因）',
+      input: {
+        status: 'blocked',
+        waitingOn: 'environment',
+        failure: { code: 'dispatch_failed', message: '派发执行异常：ACP connection closed', at: 1000 },
+        attempt: { count: 1 },
+        recoveryCount: 0
+      }
+    },
+    {
+      label: 'session_removed',
+      input: {
+        status: 'blocked',
+        waitingOn: 'environment',
+        failure: { code: 'session_removed', message: 'worker session closed', at: 1000 }
+      }
+    },
+    {
+      label: 'dispatch_unconfirmed（60s 无确认）',
+      input: {
+        status: 'blocked',
+        waitingOn: 'environment',
+        failure: { code: 'dispatch_unconfirmed', message: '派发后 60 秒内未收到执行确认', at: 1000 }
+      }
+    },
+    {
+      label: 'agent 进程异常退出（exit code）',
+      input: {
+        status: 'blocked',
+        waitingOn: 'environment',
+        failure: { code: 'dispatch_failed', message: 'agent process exited with code 1', at: 1000 }
+      }
+    },
+    {
+      label: 'ECONNRESET',
+      input: {
+        status: 'blocked',
+        waitingOn: 'environment',
+        failure: { code: 'dispatch_failed', message: 'write ECONNRESET', at: 1000 }
+      }
+    },
+    {
+      label: 'EPIPE',
+      input: {
+        status: 'blocked',
+        waitingOn: 'environment',
+        failure: { code: 'dispatch_failed', message: 'write EPIPE', at: 1000 }
+      }
+    },
+    {
+      label: 'agent did not respond to initialize',
+      input: {
+        status: 'blocked',
+        waitingOn: 'environment',
+        failure: { code: 'dispatch_failed', message: 'spawn failed', at: 1000 },
+        lastTurn: { error: 'agent did not respond to initialize' }
+      }
+    }
+  ]
+  for (const item of retryableCases) {
+    const out = classifyDispatchFailure(item.input)
+    assert(
+      out.cls === 'retryable' && out.maxAttempts === RECOVERY_MAX_ATTEMPTS,
+      `15.1 retryable case [${item.label}] should classify retryable, got ${JSON.stringify(out)}`
+    )
+    // 重启后仍可判：只依赖账本字段，JSON 往返后结论不变
+    const roundTripped = classifyDispatchFailure(JSON.parse(JSON.stringify(item.input)))
+    assert(
+      roundTripped.cls === out.cls && roundTripped.reason === out.reason,
+      `15.1 retryable case [${item.label}] must classify identically after JSON round-trip`
+    )
+  }
+
+  const needsHumanCases = [
+    { label: 'waitingOn=approval', input: { status: 'blocked', waitingOn: 'approval', blockedReason: '等待权限审批' } },
+    {
+      label: 'stopReason=cancelled（用户中止）',
+      input: {
+        status: 'blocked',
+        waitingOn: 'environment',
+        failure: { code: 'dispatch_failed', message: 'ACP connection closed', at: 1000 },
+        lastTurn: { stopReason: 'cancelled' }
+      }
+    },
+    { label: 'waitingOn=user', input: { status: 'blocked', waitingOn: 'user', blockedReason: '等待用户确认' } },
+    {
+      label: '未识别的环境阻塞（保守转人工）',
+      input: {
+        status: 'blocked',
+        waitingOn: 'environment',
+        failure: { code: 'dispatch_failed', message: '未知的神秘错误 xyz', at: 1000 }
+      }
+    }
+  ]
+  for (const item of needsHumanCases) {
+    const out = classifyDispatchFailure(item.input)
+    assert(
+      out.cls === 'needs_human' && out.maxAttempts === 0 && out.backoffMs === 0,
+      `15.1 needs_human case [${item.label}] should classify needs_human with maxAttempts=0, got ${JSON.stringify(out)}`
+    )
+  }
+
+  const fatalCases = [
+    { label: 'session_missing', code: 'session_missing' },
+    { label: 'workspace_missing', code: 'workspace_missing' },
+    { label: 'task_blocked', code: 'task_blocked' },
+    { label: 'invalid_transition', code: 'invalid_transition' },
+    { label: 'recovery_exhausted', code: 'recovery_exhausted' }
+  ]
+  for (const item of fatalCases) {
+    const out = classifyDispatchFailure({
+      status: 'blocked',
+      waitingOn: 'environment',
+      failure: { code: item.code, message: 'ACP connection closed', at: 1000 }
+    })
+    assert(
+      out.cls === 'fatal' && out.maxAttempts === 0,
+      `15.1 fatal case [${item.label}] should classify fatal (even when message looks retryable), got ${JSON.stringify(out)}`
+    )
+  }
+
+  // 退避序列 30s → 2min → 8min，按 recoveryCount 取
+  assert(
+    RECOVERY_BACKOFF_MS.length === 3 &&
+      RECOVERY_BACKOFF_MS[0] === 30_000 &&
+      RECOVERY_BACKOFF_MS[1] === 120_000 &&
+      RECOVERY_BACKOFF_MS[2] === 480_000,
+    `15.1 backoff sequence must be 30s/2min/8min, got ${JSON.stringify(RECOVERY_BACKOFF_MS)}`
+  )
+  assert(
+    retryBackoffMs(0) === 30_000 && retryBackoffMs(1) === 120_000 && retryBackoffMs(2) === 480_000 && retryBackoffMs(9) === 480_000,
+    '15.1 retryBackoffMs should clamp to the last backoff step'
+  )
+
+  // 15.2 计划内退出（isShuttingDown）时不得把任务写成 blocked
+  assert(shutdownStateMod.isShuttingDown() === false, '15.2 shutdown state should start as not shutting down')
+  shutdownStateMod.markShuttingDown('apply-update')
+  assert(
+    shutdownStateMod.isShuttingDown() === true && shutdownStateMod.getShutdownReason() === 'apply-update',
+    '15.2 markShuttingDown should flip isShuttingDown and record the reason'
+  )
+  shutdownStateMod.resetShutdownState()
+  assert(shutdownStateMod.isShuttingDown() === false, '15.2 resetShutdownState should clear the flag')
+
+  const exitDir = join(workDir, 'shutdown-exit-state')
+  const exitStore = new TaskStore(exitDir)
+  const exitOutbox = new AssistantOutbox(exitDir, () => 1_000_000)
+  const makeWorkingTask = (store, goal, sessionId, requestId) => {
+    const created = store.createTask({ goal, stage: 'implement', executorCwd: '/Users/x/proj' })
+    store.transitionTask(created.taskId, 'working', {
+      actor: 'assistant',
+      waitingOn: 'worker',
+      executorSessionId: sessionId,
+      executorCwd: '/Users/x/proj',
+      attempt: { count: 1, lastRequestId: requestId, startedAt: 1_000, confirmedAt: null }
+    })
+    return created.taskId
+  }
+
+  const exitTaskId = makeWorkingTask(exitStore, '15.2 退出中不应写 blocked', 'sess-exit-1', 'req_exit_1')
+  const keptOutcome = handleDispatchFailure({
+    store: exitStore,
+    outbox: exitOutbox,
+    taskId: exitTaskId,
+    requestId: 'req_exit_1',
+    sessionId: 'sess-exit-1',
+    message: 'ACP connection closed',
+    now: 2_000,
+    shuttingDown: true,
+    shutdownReason: 'apply-update',
+    pump: () => {}
+  })
+  const exitTask = exitStore.getTask(exitTaskId)
+  assert(keptOutcome === 'kept_working', `15.2 shutting down should keep working, got ${keptOutcome}`)
+  assert(
+    exitTask.status === 'working' && exitTask.failure === null && exitTask.waitingOn === 'worker',
+    `15.2 shutting down must not write blocked, got status=${exitTask.status} waitingOn=${exitTask.waitingOn} failure=${JSON.stringify(exitTask.failure)}`
+  )
+  assert(
+    exitTask.lastTurn && exitTask.lastTurn.stopReason === 'process_exit' && exitTask.lastTurn.error.includes('ACP connection closed'),
+    `15.2 shutting down should leave a process_exit trace in lastTurn, got ${JSON.stringify(exitTask.lastTurn)}`
+  )
+  assert(
+    exitOutbox.all().every((e) => e.payload.kind !== 'dispatch_failed'),
+    '15.2 shutting down must not enqueue a dispatch_failed wake'
+  )
+
+  // 重启后由 startupReconcile 接管：working → open + recoveryCount+1（而不是沉底在 blocked）
+  const exitRestart = reconcileWorkingTasksOnStartup(exitStore, 3_000)
+  const exitAfterRestart = exitStore.getTask(exitTaskId)
+  assert(
+    exitAfterRestart.status === 'open' && exitAfterRestart.recoveryCount === 1 && exitRestart.recoverLines.length === 1,
+    `15.2 restarted reconcile should reopen the kept-working task with recoveryCount=1, got status=${exitAfterRestart.status} recoveryCount=${exitAfterRestart.recoveryCount} lines=${exitRestart.recoverLines.length}`
+  )
+
+  // 非计划内退出：同样的异常必须写成 blocked(environment) + dispatch_failed 唤醒
+  const failTaskId = makeWorkingTask(exitStore, '15.2 真实派发失败应写 blocked', 'sess-fail-1', 'req_fail_1')
+  const blockedOutcome = handleDispatchFailure({
+    store: exitStore,
+    outbox: exitOutbox,
+    taskId: failTaskId,
+    requestId: 'req_fail_1',
+    sessionId: 'sess-fail-1',
+    message: 'ACP connection closed',
+    now: 4_000,
+    shuttingDown: false,
+    pump: () => {}
+  })
+  const failedTask = exitStore.getTask(failTaskId)
+  assert(blockedOutcome === 'blocked', `15.2 non-shutdown failure should write blocked, got ${blockedOutcome}`)
+  assert(
+    failedTask.status === 'blocked' && failedTask.waitingOn === 'environment' && failedTask.failure?.code === 'dispatch_failed',
+    `15.2 non-shutdown failure should be blocked(environment, dispatch_failed), got ${JSON.stringify({ status: failedTask.status, waitingOn: failedTask.waitingOn, failure: failedTask.failure })}`
+  )
+  assert(
+    exitOutbox.all().some((e) => e.kind === 'assistant_wake' && e.payload.kind === 'dispatch_failed'),
+    '15.2 non-shutdown failure should enqueue a dispatch_failed wake'
+  )
+
+  // session-removed：计划内退出跳过，非退出时写 blocked + session_removed 失败码
+  const removedTaskId = makeWorkingTask(exitStore, '15.2 会话关闭（退出中）', 'sess-rm-1', 'req_rm_1')
+  const removedDuringExit = handleWorkerSessionRemoved({
+    store: exitStore,
+    outbox: exitOutbox,
+    sessionId: 'sess-rm-1',
+    shuttingDown: true
+  })
+  assert(
+    removedDuringExit.length === 0 && exitStore.getTask(removedTaskId).status === 'working',
+    `15.2 session-removed during shutdown must keep working, got ${JSON.stringify(removedDuringExit)} / ${exitStore.getTask(removedTaskId).status}`
+  )
+  const removedTaskId2 = makeWorkingTask(exitStore, '15.2 会话关闭（正常）', 'sess-rm-2', 'req_rm_2')
+  const removedNormal = handleWorkerSessionRemoved({
+    store: exitStore,
+    outbox: exitOutbox,
+    sessionId: 'sess-rm-2',
+    shuttingDown: false
+  })
+  const rmTask = exitStore.getTask(removedTaskId2)
+  assert(
+    removedNormal.length === 1 && rmTask.status === 'blocked' && rmTask.failure?.code === 'session_removed',
+    `15.2 normal session-removed should block with code=session_removed, got ${JSON.stringify({ ids: removedNormal, status: rmTask.status, failure: rmTask.failure })}`
+  )
+  assert(
+    classifyDispatchFailure(rmTask).cls === 'retryable',
+    '15.2 session_removed block must be classified retryable'
+  )
+
+  // 15.2b 静态守卫：taskCoordinator 的 catch 分支必须传 isShuttingDown()，不得无条件写 blocked
+  const exitGuardSrc = readFileSync(join(root, 'src/main/assistant/taskCoordinator.ts'), 'utf8')
+  assert(
+    exitGuardSrc.includes('shuttingDown: isShuttingDown()'),
+    '15.2b dispatch failure handler must pass isShuttingDown()'
+  )
+  const sessionRemovedIdx = exitGuardSrc.indexOf("if (event.type === 'session-removed')")
+  const sessionRemovedHead = exitGuardSrc.slice(sessionRemovedIdx, sessionRemovedIdx + 400)
+  assert(
+    sessionRemovedIdx > 0 && sessionRemovedHead.includes('if (isShuttingDown()) return'),
+    '15.2b session-removed branch must bail out while shutting down'
+  )
+  const beforeQuitSrc = readFileSync(join(root, 'src/main/index.ts'), 'utf8')
+  const beforeQuitIdx = beforeQuitSrc.indexOf("app.on('before-quit'")
+  const shutdownAcpIdx = beforeQuitSrc.indexOf('\n  shutdownAcp()', beforeQuitIdx)
+  const markIdx = beforeQuitSrc.indexOf('\n    markShuttingDown(', beforeQuitIdx)
+  assert(
+    beforeQuitIdx > 0 && markIdx > 0 && shutdownAcpIdx > 0 && markIdx < shutdownAcpIdx,
+    `15.2b markShuttingDown() must be called before shutdownAcp() in before-quit, got mark=${markIdx} shutdownAcp=${shutdownAcpIdx}`
+  )
+
+  // 15.3 recoveryCount 不再被无条件清零，MAX_RECOVERY_ATTEMPTS 上限真正生效
+  const countDir = join(workDir, 'recovery-count-state')
+  const countStore = new TaskStore(countDir)
+  const countTask = countStore.createTask({ goal: '15.3 recoveryCount 语义', stage: 'implement', executorCwd: '/Users/x/proj' })
+  countStore.transitionTask(countTask.taskId, 'working', {
+    actor: 'assistant',
+    executorSessionId: 'sess-count',
+    waitingOn: 'worker',
+    attempt: { count: 1, lastRequestId: 'req_count', startedAt: 1_000 }
+  })
+  countStore.bumpRecovery(countTask.taskId)
+  assert(countStore.getTask(countTask.taskId).recoveryCount === 1, '15.3 bumpRecovery should reach 1')
+  countStore.transitionTask(countTask.taskId, 'open', { actor: 'system', reason: '重启恢复' })
+  assert(
+    countStore.getTask(countTask.taskId).recoveryCount === 1,
+    `15.3 system transition must preserve recoveryCount, got ${countStore.getTask(countTask.taskId).recoveryCount}`
+  )
+  countStore.updateTask(countTask.taskId, { executorSessionId: null })
+  assert(
+    countStore.getTask(countTask.taskId).recoveryCount === 1,
+    `15.3 updateTask must not reset recoveryCount, got ${countStore.getTask(countTask.taskId).recoveryCount}`
+  )
+  countStore.transitionTask(countTask.taskId, 'blocked', {
+    actor: 'system',
+    waitingOn: 'environment',
+    blockedReason: '派发执行异常：ACP connection closed',
+    failure: { code: 'dispatch_failed', message: 'ACP connection closed', at: 1_000 }
+  })
+  assert(
+    countStore.getTask(countTask.taskId).recoveryCount === 1,
+    `15.3 blocked transition must preserve recoveryCount, got ${countStore.getTask(countTask.taskId).recoveryCount}`
+  )
+  // 用户显式操作与终态才清零
+  countStore.transitionTask(countTask.taskId, 'open', { actor: 'user', reason: '用户手动重开' })
+  assert(
+    countStore.getTask(countTask.taskId).recoveryCount === 0,
+    `15.3 user actor must reset recoveryCount, got ${countStore.getTask(countTask.taskId).recoveryCount}`
+  )
+  countStore.bumpRecovery(countTask.taskId)
+  countStore.transitionTask(countTask.taskId, 'cancelled', { actor: 'system', reason: '终态清零验证' })
+  assert(
+    countStore.getTask(countTask.taskId).recoveryCount === 0,
+    `15.3 terminal transition must reset recoveryCount, got ${countStore.getTask(countTask.taskId).recoveryCount}`
+  )
+
+  // 第 4 次重启触发上限（前 3 次：working → open，第 4 次：blocked(waitingOn='user')）
+  const limitDir = join(workDir, 'recovery-limit-state')
+  const limitStore = new TaskStore(limitDir)
+  const limitTask = limitStore.createTask({ goal: '15.3 第 4 次重启触发上限', stage: 'implement', executorCwd: '/Users/x/proj' })
+  const restartTrace = []
+  for (let i = 1; i <= 4; i += 1) {
+    limitStore.transitionTask(limitTask.taskId, 'working', {
+      actor: 'assistant',
+      executorSessionId: `sess-restart-${i}`,
+      waitingOn: 'worker',
+      attempt: { count: i, lastRequestId: `req_restart_${i}`, startedAt: 1_000 * i, confirmedAt: null }
+    })
+    const outcome = reconcileWorkingTasksOnStartup(limitStore, 1_000 * i + 500)
+    const snap = limitStore.getTask(limitTask.taskId)
+    restartTrace.push({
+      i,
+      status: snap.status,
+      waitingOn: snap.waitingOn,
+      recoveryCount: snap.recoveryCount,
+      failureCode: snap.failure?.code ?? null,
+      recoverLines: outcome.recoverLines.length,
+      exhausted: outcome.exhausted.length
+    })
+  }
+  for (let i = 0; i < 3; i += 1) {
+    assert(
+      restartTrace[i].status === 'open' && restartTrace[i].recoveryCount === i + 1 && restartTrace[i].exhausted === 0,
+      `15.3 restart #${i + 1} should reopen with recoveryCount=${i + 1}, got ${JSON.stringify(restartTrace[i])}`
+    )
+  }
+  assert(
+    restartTrace[3].status === 'blocked' &&
+      restartTrace[3].waitingOn === 'user' &&
+      restartTrace[3].failureCode === 'recovery_exhausted' &&
+      restartTrace[3].exhausted === 1 &&
+      restartTrace[3].recoverLines === 0,
+    `15.3 restart #4 must hit MAX_RECOVERY_ATTEMPTS and block for human, got ${JSON.stringify(restartTrace[3])}`
+  )
+
+  // 15.4 sweepRecoverableBlocked：退避（30s/2min/8min）与耗尽升级（假时间注入）
+  const sweepStateDir = join(workDir, 'recovery-sweep-state')
+  const sweepStore = new TaskStore(sweepStateDir)
+  const sweepOutbox = new AssistantOutbox(sweepStateDir, () => 1_000_000)
+  const dispatchCalls = []
+  const sessionAtDispatch = []
+  const fakeDispatch = async (params) => {
+    const cur = sweepStore.getTask(params.taskId)
+    sessionAtDispatch.push(cur?.executorSessionId ?? null)
+    dispatchCalls.push(params)
+    sweepStore.transitionTask(params.taskId, 'working', {
+      actor: 'assistant',
+      waitingOn: 'worker',
+      executorSessionId: 'sess-auto-new',
+      executorCwd: '/Users/x/proj',
+      attempt: { count: (cur?.attempt.count ?? 0) + 1, lastRequestId: `req_auto_${dispatchCalls.length}`, startedAt: 0, confirmedAt: null }
+    })
+    return { ok: true, dispatched: true, sessionId: 'sess-auto-new', requestId: `req_auto_${dispatchCalls.length}`, message: 'ok' }
+  }
+  const sweepDeps = (now) => ({
+    store: sweepStore,
+    outbox: sweepOutbox,
+    now,
+    force: true,
+    isSessionLive: () => false,
+    dispatch: fakeDispatch,
+    pump: () => {}
+  })
+
+  const sweepTask = sweepStore.createTask({ goal: '15.4 自动重试退避与上限', stage: 'implement', executorCwd: '/Users/x/proj' })
+  const blockAt = (at) => {
+    sweepStore.transitionTask(sweepTask.taskId, 'blocked', {
+      actor: 'system',
+      waitingOn: 'environment',
+      blockedReason: '派发执行异常：ACP connection closed',
+      failure: { code: 'dispatch_failed', message: 'ACP connection closed', at }
+    })
+  }
+  const goWorking = () => {
+    sweepStore.transitionTask(sweepTask.taskId, 'working', {
+      actor: 'assistant',
+      waitingOn: 'worker',
+      executorSessionId: 'sess-dead',
+      attempt: { count: 1, lastRequestId: 'req_manual', startedAt: 0, confirmedAt: null }
+    })
+  }
+
+  // 第 1 次：退避 30s
+  const T0 = 5_000_000
+  goWorking()
+  blockAt(T0)
+  const skip1 = await sweepRecoverableBlocked(sweepDeps(T0 + 10_000))
+  assert(
+    skip1.retried.length === 0 && skip1.skipped === 1 && dispatchCalls.length === 0,
+    `15.4 retry must wait for the 30s backoff, got ${JSON.stringify(skip1)} calls=${dispatchCalls.length}`
+  )
+  const retry1 = await sweepRecoverableBlocked(sweepDeps(T0 + 30_001))
+  assert(
+    retry1.retried.length === 1 && retry1.retried[0] === sweepTask.taskId && dispatchCalls.length === 1,
+    `15.4 first retry should fire after 30s backoff, got ${JSON.stringify(retry1)} calls=${dispatchCalls.length}`
+  )
+  const afterRetry1 = sweepStore.getTask(sweepTask.taskId)
+  assert(
+    afterRetry1.status === 'working' && afterRetry1.recoveryCount === 1,
+    `15.4 first retry should bump recoveryCount to 1 and go working, got ${afterRetry1.status}/${afterRetry1.recoveryCount}`
+  )
+  assert(
+    sessionAtDispatch[0] === null,
+    `15.4 dead executorSessionId must be cleared before re-dispatch (otherwise session_missing), got ${sessionAtDispatch[0]}`
+  )
+  assert(
+    dispatchCalls[0].cwd === '/Users/x/proj' && dispatchCalls[0].prompt.includes('自动重试 1/3'),
+    `15.4 re-dispatch must pass cwd and a 1/3 retry prompt, got ${JSON.stringify(dispatchCalls[0])}`
+  )
+  assert(
+    sweepOutbox.all().some((e) => e.kind === 'assistant_wake' && e.payload.kind === 'auto_retry'),
+    '15.4 auto retry must enqueue an auto_retry wake for the main session'
+  )
+
+  // 第 2 次：退避 2min
+  const T1 = T0 + 40_000
+  blockAt(T1)
+  const skip2 = await sweepRecoverableBlocked(sweepDeps(T1 + 119_000))
+  assert(
+    skip2.retried.length === 0 && dispatchCalls.length === 1,
+    `15.4 second retry must wait for the 2min backoff, got ${JSON.stringify(skip2)} calls=${dispatchCalls.length}`
+  )
+  const retry2 = await sweepRecoverableBlocked(sweepDeps(T1 + 120_001))
+  assert(
+    retry2.retried.length === 1 && sweepStore.getTask(sweepTask.taskId).recoveryCount === 2,
+    `15.4 second retry should fire after 2min backoff, got ${JSON.stringify(retry2)} count=${sweepStore.getTask(sweepTask.taskId).recoveryCount}`
+  )
+
+  // 第 3 次：退避 8min
+  const T2 = T1 + 130_000
+  blockAt(T2)
+  const skip3 = await sweepRecoverableBlocked(sweepDeps(T2 + 479_000))
+  assert(
+    skip3.retried.length === 0 && dispatchCalls.length === 2,
+    `15.4 third retry must wait for the 8min backoff, got ${JSON.stringify(skip3)} calls=${dispatchCalls.length}`
+  )
+  const retry3 = await sweepRecoverableBlocked(sweepDeps(T2 + 480_001))
+  assert(
+    retry3.retried.length === 1 && sweepStore.getTask(sweepTask.taskId).recoveryCount === 3,
+    `15.4 third retry should fire after 8min backoff, got ${JSON.stringify(retry3)} count=${sweepStore.getTask(sweepTask.taskId).recoveryCount}`
+  )
+
+  // 第 4 次：次数耗尽 → 升级为 waitingOn='user' 并不再自动重试
+  const T3 = T2 + 500_000
+  blockAt(T3)
+  const escalate = await sweepRecoverableBlocked(sweepDeps(T3 + 600_000))
+  const escalatedTask = sweepStore.getTask(sweepTask.taskId)
+  assert(
+    escalate.escalated.length === 1 && escalate.retried.length === 0 && dispatchCalls.length === 3,
+    `15.4 exhausted retries must escalate instead of dispatching again, got ${JSON.stringify(escalate)} calls=${dispatchCalls.length}`
+  )
+  assert(
+    escalatedTask.status === 'blocked' &&
+      escalatedTask.waitingOn === 'user' &&
+      escalatedTask.failure?.code === 'recovery_exhausted' &&
+      escalatedTask.blockedReason.includes('自动重试 3 次仍失败'),
+    `15.4 escalated task must be blocked(waitingOn=user, recovery_exhausted), got ${JSON.stringify({ status: escalatedTask.status, waitingOn: escalatedTask.waitingOn, failure: escalatedTask.failure, blockedReason: escalatedTask.blockedReason })}`
+  )
+  assert(
+    sweepOutbox.all().filter((e) => e.payload.kind === 'dispatch_failed').length >= 1,
+    '15.4 escalation must wake the main session via the dispatch_failed channel'
+  )
+  // 已升级的任务不再被重复巡检
+  const afterEscalate = await sweepRecoverableBlocked(sweepDeps(T3 + 900_000))
+  assert(
+    afterEscalate.escalated.length === 0 && afterEscalate.retried.length === 0 && dispatchCalls.length === 3,
+    `15.4 escalated task must not be swept again, got ${JSON.stringify(afterEscalate)}`
+  )
+
+  // needs_human / fatal 的 blocked 任务不得被自动重试
+  const humanTask = sweepStore.createTask({ goal: '15.4 等待用户确认', stage: 'implement', executorCwd: '/Users/x/proj' })
+  sweepStore.transitionTask(humanTask.taskId, 'blocked', {
+    actor: 'user',
+    waitingOn: 'user',
+    blockedReason: '等待用户拍板'
+  })
+  const fatalTask = sweepStore.createTask({ goal: '15.4 结构性失败', stage: 'implement', executorCwd: '/Users/x/proj' })
+  sweepStore.transitionTask(fatalTask.taskId, 'blocked', {
+    actor: 'system',
+    waitingOn: 'environment',
+    blockedReason: '目标会话不存在',
+    failure: { code: 'session_missing', message: 'ACP connection closed', at: T3 + 900_000 }
+  })
+  const nonRetryable = await sweepRecoverableBlocked(sweepDeps(T3 + 2_000_000))
+  assert(
+    nonRetryable.retried.length === 0 && dispatchCalls.length === 3,
+    `15.4 needs_human/fatal blocked tasks must never be auto retried, got ${JSON.stringify(nonRetryable)}`
+  )
+
+  // 重派时遇到不可重试的失败（如 workspace_missing）→ 直接转人工并唤醒，不静默沉底
+  const failingStateDir = join(workDir, 'recovery-failing-dispatch-state')
+  const failingStore = new TaskStore(failingStateDir)
+  const failingOutbox = new AssistantOutbox(failingStateDir, () => 1_000_000)
+  const failingTask = failingStore.createTask({
+    goal: '15.4 重派遇不可重试失败',
+    stage: 'implement',
+    executorCwd: '/Users/x/proj'
+  })
+  failingStore.transitionTask(failingTask.taskId, 'working', {
+    actor: 'assistant',
+    waitingOn: 'worker',
+    executorSessionId: 'sess-fatal',
+    attempt: { count: 1, lastRequestId: 'req_fatal', startedAt: 0, confirmedAt: null }
+  })
+  failingStore.transitionTask(failingTask.taskId, 'blocked', {
+    actor: 'system',
+    waitingOn: 'environment',
+    blockedReason: '派发执行异常：ACP connection closed',
+    failure: { code: 'dispatch_failed', message: 'ACP connection closed', at: 6_000_000 }
+  })
+  const fatalSweep = await sweepRecoverableBlocked({
+    store: failingStore,
+    outbox: failingOutbox,
+    now: 6_100_000,
+    force: true,
+    isSessionLive: () => false,
+    dispatch: async () => ({ ok: false, code: 'workspace_missing', message: '目录不存在：/Users/x/proj' }),
+    pump: () => {}
+  })
+  const fatalAfter = failingStore.getTask(failingTask.taskId)
+  assert(
+    fatalSweep.escalated.length === 1 &&
+      fatalAfter.status === 'blocked' &&
+      fatalAfter.waitingOn === 'user' &&
+      fatalAfter.failure?.code === 'recovery_exhausted' &&
+      fatalAfter.blockedReason.includes('不可重试'),
+    `15.4 non-retryable re-dispatch failure must escalate to human, got ${JSON.stringify({ sweep: fatalSweep, status: fatalAfter.status, waitingOn: fatalAfter.waitingOn, failure: fatalAfter.failure, blockedReason: fatalAfter.blockedReason })}`
+  )
+  assert(
+    failingOutbox.all().some((e) => e.payload.kind === 'dispatch_failed'),
+    '15.4 non-retryable re-dispatch failure must wake the main session'
+  )
+
+  // 退出中（isShuttingDown）不得自动重试
+  const exitBlockedTask = sweepStore.createTask({ goal: '15.4 退出中不重试', stage: 'implement', executorCwd: '/Users/x/proj' })
+  sweepStore.transitionTask(exitBlockedTask.taskId, 'blocked', {
+    actor: 'system',
+    waitingOn: 'environment',
+    blockedReason: '派发执行异常：ACP connection closed',
+    failure: { code: 'dispatch_failed', message: 'ACP connection closed', at: T3 + 3_000_000 }
+  })
+  coordinatorMod.markShuttingDown('user-quit')
+  const duringExit = await sweepRecoverableBlocked(sweepDeps(T3 + 4_000_000))
+  coordinatorMod.resetShutdownState()
+  assert(
+    duringExit.retried.length === 0 && dispatchCalls.length === 3 &&
+      sweepStore.getTask(exitBlockedTask.taskId).status === 'blocked',
+    `15.4 sweep must be a no-op while shutting down, got ${JSON.stringify(duringExit)} calls=${dispatchCalls.length}`
+  )
+
+  // 15.5 同父任务下被等价新步骤取代的 blocked 兄弟步骤自动 cancelled
+  const supDir = join(workDir, 'supersede-state')
+  const supStore = new TaskStore(supDir)
+  const supParent = supStore.createTask({ goal: '15.5 需求父任务', kind: 'requirement' })
+  const makeBlockedSibling = (goal, failureCode, sessionId, checklist) => {
+    const created = supStore.createTask({
+      goal,
+      kind: 'step',
+      stage: 'implement',
+      parentTaskId: supParent.taskId,
+      executorCwd: '/Users/x/proj',
+      ...(checklist ? { checklist } : {})
+    })
+    supStore.transitionTask(created.taskId, 'working', {
+      actor: 'assistant',
+      waitingOn: 'worker',
+      executorSessionId: sessionId,
+      attempt: { count: 1, lastRequestId: `req_${created.taskId}`, startedAt: 1_000, confirmedAt: null }
+    })
+    supStore.transitionTask(created.taskId, 'blocked', {
+      actor: 'system',
+      waitingOn: 'environment',
+      blockedReason: `派发执行异常：${failureCode}`,
+      failure: { code: failureCode, message: failureCode, at: 2_000 }
+    })
+    return created.taskId
+  }
+  const deadSibling = makeBlockedSibling('15.5 旧步骤（会话已失效）', 'dispatch_failed', 'sess-dead-9')
+  const unconfirmedSibling = makeBlockedSibling('15.5 旧步骤（未确认）', 'dispatch_unconfirmed', 'sess-dead-10', ['待办一', '待办二'])
+  const liveSibling = makeBlockedSibling('15.5 兄弟步骤（会话仍存活）', 'dispatch_failed', 'sess-live-9')
+  const otherFailureSibling = makeBlockedSibling('15.5 兄弟步骤（结构性失败）', 'task_blocked', 'sess-dead-11')
+  assert(
+    supStore.toView(supParent).rollup.blockedCount === 4,
+    `15.5 rollup should start with 4 blocked children, got ${supStore.toView(supParent).rollup.blockedCount}`
+  )
+  const newStep = supStore.createTask({
+    goal: '15.5 等价新步骤',
+    kind: 'step',
+    stage: 'implement',
+    parentTaskId: supParent.taskId,
+    executorCwd: '/Users/x/proj'
+  })
+  const superseded = supersedeBlockedSiblings({
+    store: supStore,
+    newTaskId: newStep.taskId,
+    parentTaskId: supParent.taskId,
+    isSessionLive: (sid) => sid === 'sess-live-9'
+  })
+  assert(
+    superseded.length === 2 && superseded.includes(deadSibling) && superseded.includes(unconfirmedSibling),
+    `15.5 only dead-session retryable blocked siblings should be superseded, got ${JSON.stringify(superseded)}`
+  )
+  for (const id of [deadSibling, unconfirmedSibling]) {
+    const t = supStore.getTask(id)
+    assert(t.status === 'cancelled', `15.5 superseded sibling ${id} should be cancelled, got ${t.status}`)
+    assert(
+      t.resolution?.supersededBy === newStep.taskId &&
+        typeof t.resolution.reason === 'string' &&
+        t.resolution.reason.includes(`被等价新步骤 ${newStep.taskId} 取代`),
+      `15.5 superseded sibling should record supersededBy + reason, got ${JSON.stringify(t.resolution)}`
+    )
+  }
+  assert(
+    supStore.getTask(liveSibling).status === 'blocked' && supStore.getTask(otherFailureSibling).status === 'blocked',
+    `15.5 live-session / non-dispatch-failure siblings must stay blocked, got live=${supStore.getTask(liveSibling).status} other=${supStore.getTask(otherFailureSibling).status}`
+  )
+  assert(
+    supStore.toView(supParent).rollup.blockedCount === 2 && supStore.toView(supParent).rollup.cancelledCount === 2,
+    `15.5 rollup should drop superseded blocked steps, got blocked=${supStore.toView(supParent).rollup.blockedCount} cancelled=${supStore.toView(supParent).rollup.cancelledCount}`
+  )
+  // 新步骤不在收敛集合内（自已被排除）
+  assert(!superseded.includes(newStep.taskId), '15.5 the new step itself must never be superseded')
+  // 非可收敛失败码 / 无 parentTaskId 的判定
+  assert(
+    isSupersedableBlockedTask({ status: 'blocked', failure: { code: 'session_removed' }, executorSessionId: null }, () => true) === true,
+    '15.5 session_removed with no session should be supersedable'
+  )
+  assert(
+    isSupersedableBlockedTask({ status: 'working', failure: { code: 'dispatch_failed' }, executorSessionId: null }, () => false) === false,
+    '15.5 non-blocked task must never be supersedable'
+  )
+  assert(
+    supersedeBlockedSiblings({ store: supStore, newTaskId: newStep.taskId, parentTaskId: null }).length === 0,
+    '15.5 supersede should be a no-op without parentTaskId'
+  )
+  // 静态守卫：派发成功路径必须调用 supersedeBlockedSiblings
+  assert(
+    exitGuardSrc.includes('supersedeBlockedSiblings({ newTaskId: updated.taskId, parentTaskId: updated.parentTaskId })'),
+    '15.5 dispatchAssistantTask must converge superseded blocked siblings after a successful dispatch'
+  )
+
+  // 15.6 auto_retry 唤醒优先级：低于 dispatch_failed(30) 高于 watchdog_alert(20)
+  assert(
+    getWakePriority({ kind: 'assistant_wake', payload: { kind: 'auto_retry' } }) === 26,
+    '15.6 auto_retry wake priority should be 26 (between dispatch_failed=30 and watchdog_alert=20)'
+  )
 
   console.log('✓ assistant-tasks-selftest passed all assertions!')
 }

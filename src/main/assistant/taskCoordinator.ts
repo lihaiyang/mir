@@ -50,6 +50,8 @@ import {
 import { AssistantOutbox, OUTBOX_TICK_MS, type OutboxEntry } from './outbox'
 import { pumpOutboxEntries } from './outboxBatch'
 import { MiraiIngressService } from './ingress'
+import { decideBlockedRecovery, classifyDispatchFailure, isSupersedableBlockedTask, type BlockedRecoveryDecision } from './recovery'
+import { getShutdownReason, isShuttingDown, readShutdownRecord } from './shutdownState'
 import { isTerminalStatus, MAX_RECOVERY_ATTEMPTS, TaskStore, TaskStoreError } from './taskStore'
 import {
   AssistantWatchdog,
@@ -58,9 +60,18 @@ import {
 } from './watchdog'
 
 export { buildBatchedWakePrompt } from './outboxBatch'
+// 供自测 / 其他主进程模块直接引用退出标记（同一模块实例）
+export {
+  getShutdownReason,
+  isShuttingDown,
+  markShuttingDown,
+  resetShutdownState
+} from './shutdownState'
 
 const WORKER_IDLE_THROTTLE_MS = 15_000
 const DISPATCH_CONFIRM_TIMEOUT_MS = 60_000
+/** 自动重试巡检的全局冷却（单飞之外的降频保护；逐任务退避由 recovery.ts 负责） */
+const RECOVERY_SWEEP_COOLDOWN_MS = 10_000
 export const BRANCH_AUTO_ARCHIVE_GRACE_MS = 2 * 60 * 60 * 1000
 export const BRANCH_KEEP_RECENT = 5
 const BRANCH_ARCHIVE_SWEEP_INTERVAL_MS = 60_000
@@ -76,6 +87,9 @@ let lastArchiveSweepAt = 0
 let pumping: Promise<void> | null = null
 let pumpAgain = false
 let initialized = false
+/** 自动重试巡检单飞句柄 + 上次巡检时间（冷却） */
+let recoverySweepInFlight: Promise<RecoverySweepResult> | null = null
+let lastRecoverySweepAt = 0
 
 /** 记录每个 Worker 会话本轮正在累积的文本，用于 prompt-end 生成摘要 */
 const workerReplyBuffer = new Map<string, string>()
@@ -344,6 +358,8 @@ export function initTaskCoordinator(): void {
   if (!tickTimer) {
     tickTimer = setInterval(() => {
       void pumpOutbox('tick')
+      // 连接类 blocked 任务的自动重试巡检（单飞 + 冷却；逐任务退避/上限判定在 recovery.ts）
+      void sweepRecoverableBlocked()
       const now = Date.now()
       if (now - lastArchiveSweepAt >= BRANCH_ARCHIVE_SWEEP_INTERVAL_MS) {
         lastArchiveSweepAt = now
@@ -445,6 +461,65 @@ function onAgentMonitorUpdate(entries: AgentMonitorEntry[]): void {
   }
 }
 
+export interface StartupRecoveryOutcome {
+  recoverLines: string[]
+  orchestratorParentIds: string[]
+  /** 已达自动恢复上限、被置为 blocked(waitingOn='user') 的任务 */
+  exhausted: string[]
+}
+
+/**
+ * 启动恢复的「working 任务」处理（导出供自测直接验证上限语义）：
+ * 原 Worker 子进程已随重启销毁，`working` 任务不可能仍在执行，因此：
+ * - `recoveryCount >= MAX_RECOVERY_ATTEMPTS` → 置 `blocked(waitingOn='user')` + `recovery_exhausted`；
+ * - 否则 `bumpRecovery` 后回退 `open`（**必须**保留计数，依赖 taskStore 的 recoveryCount 语义）。
+ */
+export function reconcileWorkingTasksOnStartup(s: TaskStore, now = Date.now()): StartupRecoveryOutcome {
+  const workingOrOpen = s
+    .allTasks()
+    .filter((t) => t.status === 'working' || (t.status === 'open' && t.waitingOn !== 'dependency'))
+
+  const recoverLines: string[] = []
+  const orchestratorParentIds: string[] = []
+  const exhausted: string[] = []
+
+  for (const task of workingOrOpen) {
+    if (task.status !== 'working') continue
+    if (task.kind === 'requirement' && !task.executorSessionId) {
+      orchestratorParentIds.push(task.taskId)
+      continue
+    }
+    if (task.recoveryCount >= MAX_RECOVERY_ATTEMPTS) {
+      try {
+        s.transitionTask(task.taskId, 'blocked', {
+          actor: 'system',
+          waitingOn: 'user',
+          blockedReason: `自动恢复已达上限（${MAX_RECOVERY_ATTEMPTS}/${MAX_RECOVERY_ATTEMPTS}），需用户确认是否重派`,
+          failure: { code: 'recovery_exhausted', message: 'automatic recovery limit reached', at: now }
+        })
+        exhausted.push(task.taskId)
+      } catch {
+        // ignore
+      }
+      continue
+    }
+    s.bumpRecovery(task.taskId)
+    try {
+      s.transitionTask(task.taskId, 'open', {
+        actor: 'system',
+        reason: '应用重启：原 Worker 会话进程已退出，待核查后决定是否继续'
+      })
+    } catch {
+      // ignore
+    }
+    recoverLines.push(
+      `- ${task.taskId} | 原状态=working | 目标=${task.goal} | 原会话=${task.executorSessionId ?? '无'}`
+    )
+  }
+
+  return { recoverLines, orchestratorParentIds, exhausted }
+}
+
 function startupReconcile(): void {
   const { store: s, outbox: o } = ensureTaskCoordinator()
   s.archiveClosedTasks()
@@ -467,43 +542,7 @@ function startupReconcile(): void {
   }
 
   // 2. 重启时原工作子进程已销毁，未完成的 working 任务不可能仍在执行：统计 recoveryCount，超过上限阻塞，否则生成恢复提示
-  const workingOrOpen = s
-    .allTasks()
-    .filter((t) => t.status === 'working' || (t.status === 'open' && t.waitingOn !== 'dependency'))
-
-  const recoverLines: string[] = []
-  const orchestratorParentIds: string[] = []
-  for (const task of workingOrOpen) {
-    if (task.status === 'working') {
-      if (task.kind === 'requirement' && !task.executorSessionId) {
-        orchestratorParentIds.push(task.taskId)
-        continue
-      }
-      if (task.recoveryCount >= MAX_RECOVERY_ATTEMPTS) {
-        try {
-          s.transitionTask(task.taskId, 'blocked', {
-            actor: 'system',
-            waitingOn: 'user',
-            blockedReason: `自动恢复已达上限（${MAX_RECOVERY_ATTEMPTS}/${MAX_RECOVERY_ATTEMPTS}），需用户确认是否重派`,
-            failure: { code: 'recovery_exhausted', message: 'automatic recovery limit reached', at: Date.now() }
-          })
-        } catch {
-          // ignore
-        }
-        continue
-      }
-      s.bumpRecovery(task.taskId)
-      try {
-        s.transitionTask(task.taskId, 'open', {
-          actor: 'system',
-          reason: '应用重启：原 Worker 会话进程已退出，待核查后决定是否继续'
-        })
-      } catch {
-        // ignore
-      }
-      recoverLines.push(`- ${task.taskId} | 原状态=working | 目标=${task.goal} | 原会话=${task.executorSessionId ?? '无'}`)
-    }
-  }
+  const { recoverLines, orchestratorParentIds } = reconcileWorkingTasksOnStartup(s)
 
   for (const parentId of orchestratorParentIds) {
     try {
@@ -528,13 +567,17 @@ function startupReconcile(): void {
   }
 
   if (recoverLines.length > 0) {
+    const lastShutdown = readShutdownRecord(stateDir())
+    const shutdownNote = lastShutdown
+      ? `（上次退出原因：${lastShutdown.reason}）`
+      : ''
     o.enqueue({
       kind: 'assistant_wake',
       dedupeKey: `startup_recovery:${Date.now()}`,
       payload: {
         kind: 'startup_recovery',
         text: [
-          '[系统重启恢复] MIR 刚刚重启，以下原先处于执行中的任务已回退为 open，请用 mir_read_agent 检查对应会话和工作区状态后再决定继续派发或关单：',
+          `[系统重启恢复] MIR 刚刚重启${shutdownNote}，以下原先处于执行中的任务已回退为 open，请用 mir_read_agent 检查对应会话和工作区状态后再决定继续派发或关单：`,
           ...recoverLines
         ].join('\n')
       }
@@ -651,30 +694,11 @@ async function onAcpEvent(event: AcpEvent): Promise<void> {
   }
 
   if (event.type === 'session-removed') {
-    const workingTasks = s
-      .activeTasks()
-      .filter((t) => t.status === 'working' && t.executorSessionId === event.sessionId)
-    for (const task of workingTasks) {
-      try {
-        s.transitionTask(task.taskId, 'blocked', {
-          actor: 'system',
-          waitingOn: 'environment',
-          blockedReason: `Worker 会话（${event.sessionId}）已关闭或断开`
-        })
-      } catch {
-        // ignore
-      }
-      o.enqueue({
-        kind: 'assistant_wake',
-        dedupeKey: `worker_closed:${task.taskId}:${event.sessionId}`,
-        payload: {
-          kind: 'worker_closed',
-          taskId: task.taskId,
-          text: `[Worker 已关闭] 会话 ${event.sessionId} 已关闭，任务 ${task.taskId}（${task.goal}）已标为 blocked，请确认是否已产出结果或需重新指派。`
-        }
-      })
-    }
-    if (workingTasks.length) void pumpOutbox('session-removed')
+    // 计划内退出（应用更新 / 用户退出）时 ACP 正在整体销毁，会话消失属于预期：
+    // 保持任务 working，让下次启动的 startupReconcile 走既有恢复路径，不要写成 blocked。
+    if (isShuttingDown()) return
+    const closed = handleWorkerSessionRemoved({ sessionId: event.sessionId, shuttingDown: false })
+    if (closed.length) void pumpOutbox('session-removed')
     return
   }
 
@@ -826,6 +850,316 @@ function reconcileDispatchConfirmations(): void {
   }
 }
 
+/* -------------------------------------------------------------------------- */
+/* 连接类 blocked 任务的自动重试（单飞 + 冷却 + 逐任务退避）                     */
+/* -------------------------------------------------------------------------- */
+
+export interface RecoverySweepDeps {
+  /** 假时间注入（自测用），缺省 Date.now() */
+  now?: number
+  /** 跳过一次全局冷却（自测 / 启动时强制巡检用） */
+  force?: boolean
+  store?: TaskStore
+  outbox?: AssistantOutbox
+  /** 会话是否仍然可用；缺省读 ACP 内存态 */
+  isSessionLive?: (sessionId: string) => boolean
+  /** 重派入口；缺省真实的 dispatchAssistantTask（自测可注入替身） */
+  dispatch?: (params: DispatchTaskParams) => Promise<DispatchTaskResult>
+  /** Outbox 泵送入口；缺省真实 pumpOutbox（自测可注入空实现） */
+  pump?: (reason: string) => void
+}
+
+export interface RecoverySweepResult {
+  retried: string[]
+  escalated: string[]
+  skipped: number
+}
+
+function defaultSessionLive(sessionId: string): boolean {
+  const detail = getSessionDetail(sessionId)
+  return Boolean(detail && detail.status !== 'closed')
+}
+
+function shortFailureMessage(task: AssistantTask): string {
+  const raw = task.failure?.message || task.blockedReason || '未知原因'
+  return raw.replace(/\s+/g, ' ').trim().slice(0, 200)
+}
+
+function buildAutoRetryPrompt(
+  task: AssistantTask,
+  decision: BlockedRecoveryDecision,
+  oldSessionId: string | null
+): string {
+  const lines = [
+    `[自动重试 ${decision.attempt}/${decision.maxAttempts}] 上一轮因连接类失败被阻塞（${decision.reason}：${shortFailureMessage(task)}），系统已自动重新派发本任务，无需向用户重复汇报。`,
+    `任务目标：${task.goal}`
+  ]
+  if (task.acceptance) lines.push(`验收标准：${task.acceptance}`)
+  if (task.parentTaskId) lines.push(`父任务：${task.parentTaskId}`)
+  if (task.targetFiles?.length) lines.push(`文件边界：${task.targetFiles.join(', ')}`)
+  if (task.checklist.length > 0) {
+    lines.push(
+      `Checklist 进度：${task.checklist.filter((c) => c.done).length}/${task.checklist.length}（未完成：${task.checklist
+        .filter((c) => !c.done)
+        .slice(0, 5)
+        .map((c) => c.text)
+        .join('、') || '无'}）`
+    )
+  }
+  if (oldSessionId) {
+    lines.push(
+      `上一轮会话记录仍可在本地读回：mir_read_agent(sessionId="${oldSessionId}")（若需接着原有进度干活）。`
+    )
+  }
+  lines.push('请先确认工作区当前状态再继续，避免重复已完成的工作。')
+  return lines.join('\n')
+}
+
+/**
+ * 自动重试巡检（由 30s tickTimer 驱动，单飞 + 全局冷却）：
+ * 1. 候选：`status==='blocked' && waitingOn==='environment'` 且分类器判为 retryable；
+ * 2. 退避未到 → 跳过（退避时长按 `recoveryCount` 取：30s → 2min → 8min）；
+ * 3. `recoveryCount >= maxAttempts` → 升级为 `blocked(waitingOn='user')` 并唤醒主会话；
+ * 4. 否则：清理已失效会话 → `blocked → open` → bumpRecovery → 重新派发 → 入队 auto_retry 唤醒。
+ *
+ * 注意：绝不调用 `retrySessionNow`（重启后会话已不存在，必然抛错）。
+ */
+export async function sweepRecoverableBlocked(deps: RecoverySweepDeps = {}): Promise<RecoverySweepResult> {
+  if (recoverySweepInFlight) return recoverySweepInFlight
+  const run = (async (): Promise<RecoverySweepResult> => {
+    const now = deps.now ?? Date.now()
+    const empty: RecoverySweepResult = { retried: [], escalated: [], skipped: 0 }
+    // 计划内退出中不做任何重派（重启后由 startupReconcile 接管）
+    if (isShuttingDown()) return empty
+    if (!deps.force && now - lastRecoverySweepAt < RECOVERY_SWEEP_COOLDOWN_MS) return empty
+    lastRecoverySweepAt = now
+
+    const s = deps.store ?? ensureTaskCoordinator().store
+    const ob = deps.outbox ?? ensureTaskCoordinator().outbox
+    const isSessionLive = deps.isSessionLive ?? defaultSessionLive
+    const dispatch = deps.dispatch ?? dispatchAssistantTask
+    const pump = deps.pump ?? ((reason: string) => void pumpOutbox(reason))
+    const result: RecoverySweepResult = { retried: [], escalated: [], skipped: 0 }
+
+    for (const task of s.allTasks()) {
+      if (task.status !== 'blocked') continue
+      const decision = decideBlockedRecovery(task, now)
+      if (decision.action === 'skip') {
+        result.skipped += 1
+        continue
+      }
+
+      if (decision.action === 'escalate') {
+        if (escalateBlockedTask(s, ob, task, decision, now)) result.escalated.push(task.taskId)
+        else result.skipped += 1
+        continue
+      }
+
+      const outcome = await retryBlockedTask(s, ob, task, decision, now, isSessionLive, dispatch, pump)
+      if (outcome === 'retried') result.retried.push(task.taskId)
+      else if (outcome === 'escalated') result.escalated.push(task.taskId)
+      else result.skipped += 1
+    }
+
+    if (result.escalated.length > 0) pump('recovery-escalated')
+    return result
+  })()
+  recoverySweepInFlight = run.finally(() => {
+    recoverySweepInFlight = null
+  })
+  return recoverySweepInFlight
+}
+
+/** 重试次数耗尽（或结构性缺失无法重派）：升为 blocked(waitingOn='user') 并唤醒主会话。 */
+function escalateBlockedTask(
+  s: TaskStore,
+  ob: AssistantOutbox,
+  task: AssistantTask,
+  decision: BlockedRecoveryDecision,
+  now: number,
+  overrideReason?: string
+): boolean {
+  const lastMsg = shortFailureMessage(task)
+  const blockedReason =
+    overrideReason ??
+    `自动重试 ${decision.maxAttempts} 次仍失败（最后一次：${lastMsg}）`
+  try {
+    // 状态机里 blocked 没有自环，先回 open 再进 blocked(waitingOn='user') 以保留完整 history
+    s.transitionTask(task.taskId, 'open', {
+      actor: 'system',
+      reason: '自动重试已耗尽，转人工确认'
+    })
+    s.transitionTask(task.taskId, 'blocked', {
+      actor: 'system',
+      waitingOn: 'user',
+      blockedReason,
+      failure: { code: 'recovery_exhausted', message: lastMsg, at: now }
+    })
+  } catch {
+    return false
+  }
+  ob.enqueue({
+    kind: 'assistant_wake',
+    dedupeKey: `recovery_exhausted:${task.taskId}:${decision.maxAttempts}:${Math.floor(now / 1000)}`,
+    payload: {
+      kind: 'dispatch_failed',
+      taskId: task.taskId,
+      ...(task.executorSessionId ? { workerSessionId: task.executorSessionId } : {}),
+      text: `[自动恢复失败] 任务 ${task.taskId}（${task.goal}）已自动重试 ${decision.maxAttempts} 次仍失败，已转为等待用户确认（waitingOn=user），不再自动重试。最后一次失败：${lastMsg}。请向用户汇报并等待指示（或由用户手动重试/取消）。`
+    }
+  })
+  return true
+}
+
+async function retryBlockedTask(
+  s: TaskStore,
+  ob: AssistantOutbox,
+  task: AssistantTask,
+  decision: BlockedRecoveryDecision,
+  now: number,
+  isSessionLive: (sessionId: string) => boolean,
+  dispatch: (params: DispatchTaskParams) => Promise<DispatchTaskResult>,
+  pump: (reason: string) => void
+): Promise<'retried' | 'escalated' | 'skipped'> {
+  // 无工作目录时无法新建会话（会命中 workspace_missing）→ 直接转人工，不浪费重试次数
+  if (!task.executorCwd) {
+    const done = escalateBlockedTask(
+      s,
+      ob,
+      task,
+      decision,
+      now,
+      '自动重试中止：任务缺少工作目录（executorCwd），需人工重新派发'
+    )
+    if (done) pump('recovery-escalated')
+    return done ? 'escalated' : 'skipped'
+  }
+
+  const oldSessionId = task.executorSessionId
+  // 已失效的会话必须先摘掉，否则 dispatchAssistantTask 会命中 session_missing 直接早退
+  if (oldSessionId && !isSessionLive(oldSessionId)) {
+    try {
+      s.updateTask(task.taskId, { executorSessionId: null })
+    } catch {
+      // ignore
+    }
+  }
+
+  // 状态机不允许 blocked 直接 working，必须先 blocked → open
+  try {
+    s.transitionTask(task.taskId, 'open', {
+      actor: 'system',
+      reason: `自动重试（连接类失败）第 ${decision.attempt}/${decision.maxAttempts} 次：${decision.reason}`
+    })
+  } catch {
+    return 'skipped'
+  }
+  s.bumpRecovery(task.taskId)
+
+  const opened = s.getTask(task.taskId)
+  const queueToken = opened ? s.queueTokenFor(opened) : null
+  const prompt = buildAutoRetryPrompt(task, decision, oldSessionId)
+
+  let res: DispatchTaskResult
+  try {
+    res = await dispatch({
+      taskId: task.taskId,
+      prompt,
+      cwd: task.executorCwd,
+      agentId: task.executorAgentId,
+      ...(queueToken ? { queueToken } : {})
+    })
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    res = { ok: false, code: 'dispatch_failed', message: msg }
+  }
+
+  if (!res.ok) {
+    // 重派失败：写回 blocked（保留 recoveryCount，等下一次退避再试或最终升级）
+    try {
+      s.transitionTask(task.taskId, 'blocked', {
+        actor: 'system',
+        waitingOn: 'environment',
+        blockedReason: `自动重试派发失败：${res.message}`,
+        failure: { code: res.code || 'dispatch_failed', message: res.message, at: now }
+      })
+    } catch {
+      // ignore
+    }
+    // 若这次的新失败已经不可重试（fatal / needs_human），直接转人工并唤醒，避免静默沉底
+    const blockedAgain = s.getTask(task.taskId)
+    const reclass = blockedAgain ? classifyDispatchFailure(blockedAgain) : null
+    if (reclass && reclass.cls !== 'retryable') {
+      const escalated = escalateBlockedTask(
+        s,
+        ob,
+        task,
+        decision,
+        now,
+        `自动重试派发失败且不可重试：${res.message}`
+      )
+      if (escalated) pump('recovery-escalated')
+      return escalated ? 'escalated' : 'skipped'
+    }
+    return 'skipped'
+  }
+
+  ob.enqueue({
+    kind: 'assistant_wake',
+    dedupeKey: `auto_retry:${task.taskId}:${decision.attempt}:${Math.floor(now / 1000)}`,
+    payload: {
+      kind: 'auto_retry',
+      taskId: task.taskId,
+      ...(res.sessionId ? { workerSessionId: res.sessionId } : {}),
+      text: `[自动重试已恢复] 任务 ${task.taskId}（${task.goal}）因连接类失败（${decision.reason}）被阻塞，系统已自动重新派发（第 ${decision.attempt}/${decision.maxAttempts} 次）。${oldSessionId ? `旧会话：${oldSessionId}（可用 mir_read_agent 读回进度）；` : ''}新会话：${res.sessionId ?? '未知'}。无需向用户汇报过程，继续按正常流程跟进即可。`
+    }
+  })
+  void pump('auto-retry')
+  return 'retried'
+}
+
+/* -------------------------------------------------------------------------- */
+/* 被取代的 blocked 兄弟步骤自动收敛                                             */
+/* -------------------------------------------------------------------------- */
+
+export interface SupersedeSiblingsDeps {
+  store?: TaskStore
+  newTaskId: string
+  parentTaskId: string | null | undefined
+  isSessionLive?: (sessionId: string) => boolean
+}
+
+/**
+ * 同一 `parentTaskId` 下被「等价新步骤」取代的 blocked 兄弟步骤自动收敛为 cancelled：
+ * 只收敛「连接类/派发类失败」且原会话已失效的步骤（这些步骤从未真正跑起来，收敛不丢产出），
+ * 避免旧 blocked 步骤永久计入父任务 rollup 的 blockedCount。
+ */
+export function supersedeBlockedSiblings(deps: SupersedeSiblingsDeps): string[] {
+  const parentTaskId = deps.parentTaskId?.trim()
+  if (!parentTaskId) return []
+  const s = deps.store ?? ensureTaskCoordinator().store
+  const isSessionLive = deps.isSessionLive ?? defaultSessionLive
+  const superseded: string[] = []
+  for (const sibling of s.allTasks()) {
+    if (sibling.taskId === deps.newTaskId) continue
+    if (sibling.parentTaskId !== parentTaskId) continue
+    if (!isSupersedableBlockedTask(sibling, isSessionLive)) continue
+    const reason = `被等价新步骤 ${deps.newTaskId} 取代`
+    try {
+      s.transitionTask(sibling.taskId, 'cancelled', {
+        actor: 'system',
+        reason,
+        resolution: { kind: 'cancelled', reason, supersededBy: deps.newTaskId },
+        waiver: `被等价新步骤 ${deps.newTaskId} 取代，自动收敛（无需完成 checklist）`
+      })
+      superseded.push(sibling.taskId)
+    } catch {
+      // 单个兄弟收敛失败不影响新步骤派发
+    }
+  }
+  return superseded
+}
+
 export function pumpOutbox(reason = 'manual'): Promise<void> {
   if (pumping) {
     pumpAgain = true
@@ -964,6 +1298,127 @@ function rollbackNewTask(taskId: string, reason: string): void {
     // 回滚本身失败不应掩盖原始派发错误（仅 debug 级记录）
     console.debug('[taskCoordinator] rollbackNewTask failed:', taskId, err)
   }
+}
+
+export interface DispatchFailureHandling {
+  store?: TaskStore
+  outbox?: AssistantOutbox
+  taskId: string
+  requestId: string
+  sessionId: string
+  message: string
+  now?: number
+  /** 缺省取进程级 isShuttingDown()；自测可显式传入 */
+  shuttingDown?: boolean
+  shutdownReason?: string
+  /** Outbox 泵送入口（自测可注入空实现） */
+  pump?: (reason: string) => void
+}
+
+/**
+ * 派发异步执行失败（`sendAcpPrompt` reject）的统一处理：
+ *
+ * - **计划内退出（`shuttingDown=true`）**：`shutdownAcp()` 会 kill 掉 agent 子进程，挂起中的 prompt
+ *   必然以 `ACP connection closed` reject。此时绝不能写成 `blocked`：重启后的 `startupReconcile`
+ *   只扫 `working` / `open`，写成 blocked 会让任务永久沉底（既无 startup_recovery 唤醒，
+ *   也不在 watchdog 巡检候选集）。因此保持 `working`，仅记 `lastTurn.stopReason='process_exit'`，
+ *   交给下次启动的 `working → open + startup_recovery` 路径。
+ * - **真实派发失败**：写 `blocked(waitingOn='environment')` + `failure.code='dispatch_failed'`
+ *   并唤醒主会话（后续可由 sweepRecoverableBlocked 自动重试）。
+ */
+export function handleDispatchFailure(input: DispatchFailureHandling): 'kept_working' | 'blocked' | 'ignored' {
+  const store = input.store ?? ensureTaskCoordinator().store
+  const ob = input.outbox ?? ensureTaskCoordinator().outbox
+  const pump = input.pump ?? ((reason: string) => void pumpOutbox(reason))
+  const now = input.now ?? Date.now()
+  const current = store.getTask(input.taskId)
+  if (!current || current.status !== 'working' || current.attempt.lastRequestId !== input.requestId) {
+    return 'ignored'
+  }
+
+  const shuttingDown = input.shuttingDown ?? isShuttingDown()
+  if (shuttingDown) {
+    try {
+      store.transitionTask(input.taskId, 'working', {
+        actor: 'system',
+        reason: `进程退出中（${input.shutdownReason ?? getShutdownReason()}），保持 working 交由重启恢复`,
+        lastTurn: { at: now, stopReason: 'process_exit', error: input.message }
+      })
+      return 'kept_working'
+    } catch {
+      return 'ignored'
+    }
+  }
+
+  try {
+    store.transitionTask(input.taskId, 'blocked', {
+      actor: 'system',
+      waitingOn: 'environment',
+      blockedReason: `派发执行异常：${input.message}`,
+      failure: { code: 'dispatch_failed', message: input.message, at: now }
+    })
+    ob.enqueue({
+      kind: 'assistant_wake',
+      dedupeKey: `dispatch_err:${input.taskId}:${input.requestId}`,
+      payload: {
+        kind: 'dispatch_failed',
+        taskId: input.taskId,
+        text: `[派发失败] 任务 ${input.taskId}（${current.goal}）向 ${input.sessionId} 发送失败：${input.message}`
+      }
+    })
+    pump('dispatch-error')
+    return 'blocked'
+  } catch {
+    return 'ignored'
+  }
+}
+
+export interface WorkerSessionRemovedInput {
+  store?: TaskStore
+  outbox?: AssistantOutbox
+  sessionId: string
+  shuttingDown?: boolean
+}
+
+/**
+ * Worker 会话被关闭/断开时的任务回写。计划内退出时直接跳过（会话消失是预期行为，
+ * 保持 working 交给下次启动的 startupReconcile）。返回实际被置为 blocked 的 taskId。
+ */
+export function handleWorkerSessionRemoved(input: WorkerSessionRemovedInput): string[] {
+  if (input.shuttingDown ?? isShuttingDown()) return []
+  const store = input.store ?? ensureTaskCoordinator().store
+  const ob = input.outbox ?? ensureTaskCoordinator().outbox
+  const workingTasks = store
+    .activeTasks()
+    .filter((t) => t.status === 'working' && t.executorSessionId === input.sessionId)
+  const blockedIds: string[] = []
+  for (const task of workingTasks) {
+    try {
+      store.transitionTask(task.taskId, 'blocked', {
+        actor: 'system',
+        waitingOn: 'environment',
+        blockedReason: `Worker 会话（${input.sessionId}）已关闭或断开`,
+        failure: {
+          code: 'session_removed',
+          message: `worker session ${input.sessionId} closed`,
+          at: Date.now()
+        }
+      })
+      blockedIds.push(task.taskId)
+    } catch {
+      // ignore
+    }
+    ob.enqueue({
+      kind: 'assistant_wake',
+      dedupeKey: `worker_closed:${task.taskId}:${input.sessionId}`,
+      payload: {
+        kind: 'worker_closed',
+        taskId: task.taskId,
+        text: `[Worker 已关闭] 会话 ${input.sessionId} 已关闭，任务 ${task.taskId}（${task.goal}）已标为 blocked，请确认是否已产出结果或需重新指派。`
+      }
+    })
+  }
+  return blockedIds
 }
 
 /**
@@ -1226,33 +1681,25 @@ export async function dispatchAssistantTask(params: DispatchTaskParams): Promise
       wakeLabel: `已派发任务：${updated.goal.slice(0, 60)}${updated.goal.length > 60 ? '…' : ''}`
     }).catch((err) => {
       const msg = err instanceof Error ? err.message : String(err)
-      const { store: currentStore, outbox: currentOutbox } = ensureTaskCoordinator()
-      const current = currentStore.getTask(taskId)
-      if (current && current.status === 'working' && current.attempt.lastRequestId === requestId) {
-        try {
-          currentStore.transitionTask(taskId, 'blocked', {
-            actor: 'system',
-            waitingOn: 'environment',
-            blockedReason: `派发执行异常：${msg}`,
-            failure: { code: 'dispatch_failed', message: msg, at: Date.now() }
-          })
-          currentOutbox.enqueue({
-            kind: 'assistant_wake',
-            dedupeKey: `dispatch_err:${taskId}:${requestId}`,
-            payload: {
-              kind: 'dispatch_failed',
-              taskId,
-              text: `[派发失败] 任务 ${taskId}（${current.goal}）向 ${targetSessionId} 发送失败：${msg}`
-            }
-          })
-          void pumpOutbox('dispatch-error')
-        } catch {
-          // ignore
-        }
-      }
+      handleDispatchFailure({
+        taskId,
+        requestId,
+        sessionId: targetSessionId,
+        message: msg,
+        shuttingDown: isShuttingDown(),
+        shutdownReason: getShutdownReason()
+      })
     })
 
     // 5. 普通派发保持静默，不再弹出桌面 Toast 或广播远程通道（仅异常/告警才提醒用户）
+    // 5b. 新步骤派发成功（此时不会再回滚）后，把同父任务下已被取代的 blocked 兄弟步骤收敛为 cancelled
+    if (updated.parentTaskId) {
+      try {
+        supersedeBlockedSiblings({ newTaskId: updated.taskId, parentTaskId: updated.parentTaskId })
+      } catch {
+        // 收敛失败不影响本次派发
+      }
+    }
     const parentHint = buildDispatchParentHint({
       isNewTask,
       taskId,

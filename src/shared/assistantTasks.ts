@@ -62,6 +62,12 @@ export interface AssistantTaskResolution {
   summary?: string
   reason?: string
   waiver?: string
+  /**
+   * 被等价新步骤取代时的收敛标记（仅在 `kind === 'cancelled'` 时附加）：
+   * 值为取代它的新 taskId。沿用 `cancelled` 而不是新增 kind，是为了不改动
+   * 渲染层 i18n 枚举（`remote.taskResolutionKinds.*`）。
+   */
+  supersededBy?: string
   checklistPending?: {
     total: number
     done: number

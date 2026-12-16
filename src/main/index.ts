@@ -31,6 +31,7 @@ import { stopResourceMonitor } from './resources/monitor'
 import { shutdownAcp, startChatStoreMigration } from './acp'
 import { warmupShellPath } from '../shared/commandPath'
 import { initScheduler, shutdownAssistantBridge, stopScheduler } from './assistant'
+import { isShuttingDown, markShuttingDown, recordShutdownReason, type ShutdownReason } from './assistant/shutdownState'
 import { shutdownRemote } from './remote'
 import { initUpdater, setUpdaterStateListener, performPendingUpdate, hasPendingUpdate } from './updater'
 import { registerPluginProtocol, initMainPlugins, PLUGIN_SCHEME } from './plugins'
@@ -645,6 +646,15 @@ app.on('window-all-closed', () => {
 // force-kill during shutdown cannot leave /Applications/MIR.app missing.
 let isApplyingUpdate = false
 app.on('before-quit', (event) => {
+  // 必须在 shutdownAcp() 之前置位：shutdownAcp() 会 kill 掉全部 agent 子进程，挂起中的
+  // prompt 会以 `ACP connection closed` reject。任务编排靠这个标记区分「计划内退出」与
+  // 「真实派发失败」，前者保持 working 交由下次启动的 startupReconcile 恢复，不得写成 blocked。
+  // 幂等：更新重启路径会重入 before-quit（第二次已无 pending update，不能把 apply-update 冲成 user-quit）
+  if (!isShuttingDown()) {
+    const shutdownReason: ShutdownReason = hasPendingUpdate() ? 'apply-update' : 'user-quit'
+    markShuttingDown(shutdownReason)
+    recordShutdownReason(join(app.getPath('userData'), 'assistant-tasks'), shutdownReason)
+  }
   // Persist the window geometry so the next launch restores it. Done before the
   // preventDefault() branch below because that path re-enters before-quit.
   flushWindowState()
