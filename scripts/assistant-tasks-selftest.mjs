@@ -1506,8 +1506,8 @@ async function run() {
 
   const trimNow = 1_700_000_000_000
   const syntheticEntries = []
-  // 插入 95 条已归档旧会话与 20 条未归档会话（总计 115 条 > MAX_PER_AGENT=100）
-  for (let i = 0; i < 95; i += 1) {
+  // 插入 495 条已归档旧会话与 20 条未归档会话（总计 515 条 > MAX_PER_AGENT=500）
+  for (let i = 0; i < 495; i += 1) {
     syntheticEntries.push({
       agentId: 'mir-harness',
       sessionId: `arch-${i}`,
@@ -1530,7 +1530,7 @@ async function run() {
     })
   }
   const trimmed = trimPerAgent(syntheticEntries)
-  assert(trimmed.length === 100, `trimPerAgent should keep 100 entries, got ${trimmed.length}`)
+  assert(trimmed.length === 500, `trimPerAgent should keep 500 entries, got ${trimmed.length}`)
   const keptActiveCount = trimmed.filter((e) => !e.archived).length
   assert(keptActiveCount === 20, `trimPerAgent should preserve all 20 unarchived entries, got ${keptActiveCount}`)
 

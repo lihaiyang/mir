@@ -667,7 +667,14 @@ export const useTabStore = defineStore('tabs', () => {
     try {
       const recentStore = useRecentStore()
       recentStore.tabClosed(
-        { type: tab.type, title: tab.title, terminalCwd: tab.terminalCwd, browserUrl: tab.browserUrl, filePath: tab.filePath },
+        {
+          type: tab.type,
+          title: tab.title,
+          terminalCwd: tab.terminalCwd,
+          browserUrl: tab.browserUrl,
+          filePath: tab.filePath,
+          acpSessionId: tab.acpSessionId
+        },
         projectId
       )
     } catch { /* ignore if store not loaded */ }

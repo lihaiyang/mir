@@ -21,7 +21,14 @@ import { pruneUnread } from './unread'
 import type { AcpHistoryEntry, AcpRemoteSession, AcpSessionOrigin, AcpSessionRole } from '../../shared/acp'
 
 const STORE_KEY = 'acp-history'
-const MAX_PER_AGENT = 100
+/**
+ * 每个 Agent 保留的历史条数上限。
+ *
+ * 曾经是 100，但真实环境里 acp-chats / sessions 都有 800+ 个，100 条会把
+ * 「重启后想重新打开的那个老会话」静默裁掉（trim 后连历史都查不到，恢复链路直接断）。
+ * 历史条目只存摘要不存消息体，500 条的体量可以忽略，换回的是重启后能找回会话。
+ */
+const MAX_PER_AGENT = 500
 /** 历史条目里 firstPrompt 摘要的最大长度（按 code point 计，含尾部省略号占 1） */
 export const FIRST_PROMPT_MAX_CHARS = 200
 

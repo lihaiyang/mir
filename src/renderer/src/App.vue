@@ -208,7 +208,12 @@ onMounted(async () => {
   // ACP agents/sessions: subscribes to main-process events and restores the
   // live state. Runs after the tab store loaded because session title updates
   // are mirrored onto the matching chat tab.
-  void acpStore.init()
+  // 重启后主进程的 sessionManager 是空的，必须靠 restoreTabs() 把历史遗留的
+  // acp-chat Tab 重新挂回会话（先秒开本地快照，只对可见 Tab 懒挂载）。
+  void acpStore
+    .init()
+    .then(() => acpStore.restoreTabs())
+    .catch((err) => console.error('[acp] restoreTabs failed', err))
   // 左栏会话未读角标：拉一次快照 + 订阅主进程广播（未读表在主进程，多窗口一致）
   // 口径过滤要 join 历史（archived / 存在性）与左栏真实项目列表（cwd 归属），
   // 用 getter 注入：computed 里读到的是 pinia ref，历史 / 项目一变角标会自动重算。
@@ -747,7 +752,38 @@ function reopenLastClosedTab() {
     tabStore.addTab(pid, 'terminal', { title: tab.title, terminalCwd: tab.terminalCwd })
   } else if (tab.browserUrl) {
     tabStore.addTab(pid, 'browser', { title: tab.title, browserUrl: tab.browserUrl })
+  } else if (tab.type === 'acp-chat' && tab.acpSessionId) {
+    // ACP 聊天 Tab：必须带 acpSessionId 重开，否则只能新建一个空会话
+    void reopenAcpChatTab(pid, tab.acpSessionId, tab.title)
   }
+}
+
+/** 重开被关掉的 ACP 聊天 Tab：先挂回 Tab，再按历史反查 agentId/cwd 恢复会话 */
+async function reopenAcpChatTab(projectId: string, sessionId: string, title: string): Promise<void> {
+  await tabStore.addTab(projectId, 'acp-chat', {
+    acpSessionId: sessionId,
+    title: title || 'ACP'
+  })
+  const meta = acpStore.restoreMetaFor(sessionId, projectId)
+  if (meta.agentId) {
+    try {
+      // projectId 必须透传：否则 openChatTab 只能按 placeholder 的空 cwd 匹配，
+      // 会回落到 activeProject，非激活/嵌套项目下会另建一个同 sessionId 的重复 Tab。
+      await acpStore.loadSession(meta.agentId, sessionId, meta.cwd, { projectId })
+      return
+    } catch {
+      /* 恢复失败时落回本地快照只读浏览 */
+    }
+  }
+  await acpStore.openLocalHistory({
+    sessionId,
+    agentId: meta.agentId,
+    agentName: meta.agentName,
+    title: meta.title || title,
+    cwd: meta.cwd,
+    lastActiveAt: meta.updatedAt,
+    projectId
+  })
 }
 
 const notificationToast = ref<InstanceType<typeof NotificationToast> | null>(null)

@@ -279,6 +279,54 @@ export const useAcpStore = defineStore('acp', () => {
     history.value.filter((h) => !isAssistantGlobalSession(h))
   )
 
+  /* --------------------- 历史会话列表的过滤范围 --------------------- */
+
+  /**
+   * 会话历史列表（右栏面板 / 左栏「历史会话」菜单）共享的过滤范围：
+   * - `all`：全部历史；
+   * - `project`：只看某个项目目录（`projectPath` 为空时跟随当前激活项目）；
+   * - `assistant`：只看 Mirai 助理工作区会话（assistant-main + 分支）。
+   */
+  type HistoryScopeMode = 'all' | 'project' | 'assistant'
+  const historyScope = ref<{ mode: HistoryScopeMode; projectPath: string | null }>({
+    mode: 'all',
+    projectPath: null
+  })
+
+  function setHistoryScope(mode: HistoryScopeMode, projectPath: string | null = null): void {
+    historyScope.value = { mode, projectPath: mode === 'project' ? projectPath : null }
+  }
+
+  /** 归一化后按目录前缀判定归属（排除 Mirai 全局助理工作区会话） */
+  function historyBelongsToProject(entry: AcpHistoryEntry, projectPath: string | undefined): boolean {
+    if (!projectPath) return false
+    if (isAssistantGlobalSession(entry)) return false
+    const norm = (entry.cwd || '').replace(/\\/g, '/').replace(/\/+$/, '')
+    const base = projectPath.replace(/\\/g, '/').replace(/\/+$/, '')
+    if (!norm || !base) return false
+    return norm === base || norm.startsWith(`${base}/`)
+  }
+
+  /** 某项目目录下的历史会话数（左栏「历史会话（N）」角标） */
+  function historyCountForProject(projectPath: string | undefined): number {
+    return history.value.filter((entry) => historyBelongsToProject(entry, projectPath)).length
+  }
+
+  /** Mirai 行（assistant-main / 助理工作区分支）的历史会话数 */
+  function historyCountForMirai(): number {
+    return history.value.filter((entry) => isAssistantGlobalSession(entry)).length
+  }
+
+  const scopedHistory = computed<AcpHistoryEntry[]>(() => {
+    const scope = historyScope.value
+    if (scope.mode === 'assistant') return history.value.filter((h) => isAssistantGlobalSession(h))
+    if (scope.mode === 'project') {
+      const path = scope.projectPath ?? useProjectStore().activeProject?.path ?? null
+      return history.value.filter((h) => historyBelongsToProject(h, path ?? undefined))
+    }
+    return history.value
+  })
+
   function runtimeFor(agentId: string): AcpAgentRuntimeInfo | undefined {
     return agents.value.find((a) => a.agentId === agentId)
   }
@@ -497,7 +545,11 @@ export const useAcpStore = defineStore('acp', () => {
       }
       case 'session-removed': {
         dropSession(event.sessionId)
-        closeSessionTabs(event.sessionId)
+        // 只有「用户真的关掉了这个会话」才连带关闭聊天 Tab。
+        // `load-failed` / `agent-disconnected` 只是内存会话被丢弃，历史与 acp-chats 都还在：
+        // Tab 必须保留并回落到「可恢复」空态，否则断开一次 Agent / 重启一次应用，
+        // 用户就再也点不回那个会话了（关掉 Tab 等于把唯一入口也删了）。
+        if (event.reason === 'closed') closeSessionTabs(event.sessionId)
         break
       }
       case 'session-update': {
@@ -1134,6 +1186,13 @@ export const useAcpStore = defineStore('acp', () => {
   const replayLocalSnapshots = new Map<string, Promise<LocalSnapshotProbe | null>>()
   /** 正在预加载本地快照的去重 Promise 表（避免 activate / init 并发重复读盘） */
   const preloadingSnapshots = new Map<string, Promise<boolean>>()
+  /**
+   * 重启后「把历史 Tab 重新挂回会话」的防重入记录：
+   * 同一个 sessionId 只尝试一次 loadSession，失败也不再自动重试（改由用户点「恢复此会话」）。
+   */
+  const restoreAttempted = new Set<string>()
+  /** 正在进行中的恢复（并发调用共享同一个 Promise，避免一次拉起多个 Agent 进程） */
+  const restoreInFlight = new Map<string, Promise<AcpSessionDetail | null>>()
 
   /**
    * 本地快照探针：只带尾部窗口 + 整份快照的度量。
@@ -1784,13 +1843,20 @@ export const useAcpStore = defineStore('acp', () => {
     return createSession(agentId, cwd, targetGroupId, targetProjectId)
   }
 
-  async function loadSession(agentId: string, sessionId: string, cwd?: string): Promise<AcpSessionDetail> {
+  async function loadSession(
+    agentId: string,
+    sessionId: string,
+    cwd?: string,
+    options?: { activate?: boolean; projectId?: string }
+  ): Promise<AcpSessionDetail> {
     const placeholder = placeholderSession(sessionId)
     placeholder.loading = true
     replayingSessions.add(sessionId)
     // 本地聊天记录可能比 Agent 回放更完整（老会话无工具卡片、或历史曾被截断），先留一份快照探针
     const localProbe = await ensureReplayLocalSnapshot(sessionId)
-    const tab = await openChatTab(sessionId)
+    // projectId 必须透传：占位会话的 cwd 此刻还是空串，openChatTab 只能靠 cwd 最长前缀匹配，
+    // 嵌套项目 / 非激活项目重开时会匹配到别的项目 → 另建一个同 sessionId 的重复 Tab。
+    const tab = await openChatTab(sessionId, undefined, options?.projectId, options)
     try {
       const detail = await window.electronAPI.acpLoadSession(agentId, sessionId, cwd ?? defaultCwd())
       ensureSessionState(detail)
@@ -1810,6 +1876,9 @@ export const useAcpStore = defineStore('acp', () => {
       return detail
     } catch (e) {
       placeholder.loading = false
+      // 加载失败：会话没挂上，状态回退为 closed，让视图层显示「已断开」而不是永远转圈；
+      // Tab 本身必须保留（历史 / 本地快照还在，用户还能浏览记录并手动重试）。
+      placeholder.session = { ...placeholder.session, status: 'closed' }
       // Agent 起不来 / 不支持 load 时，至少把本地完整记录（含工具卡片）摆出来
       if (localProbe) {
         applyLocalSnapshotProbe(placeholder, localProbe)
@@ -1842,11 +1911,173 @@ export const useAcpStore = defineStore('acp', () => {
     await window.electronAPI.acpDisconnectAgent(agentId)
     for (const [id, state] of Object.entries(sessions.value)) {
       if (state.session.agentId === agentId) {
+        // 断连只丢弃内存会话，**不关 Tab**：会话历史还在，Tab 回落「可恢复」空态，
+        // 用户可以重新连上 Agent 后点「恢复此会话」接着聊。
         dropSession(id)
-        closeSessionTabs(id)
       }
     }
     await refreshAgents()
+  }
+
+  /* ---------------------- 重启后恢复历史 Tab ---------------------- */
+
+  /**
+   * 反查一个会话的恢复元信息（agentId / cwd / role / title…）。
+   *
+   * 主进程重启后 `sessionManager.sessions` 是空的，渲染器只剩一个「带着 sessionId 的 Tab」，
+   * 所以只能靠 acp-history 把 agentId / cwd 反查回来；历史里没有（被裁掉 / 从没写过）时
+   * 兜底用 Tab 所属项目的目录 + 当前默认启用的 Agent。
+   */
+  function restoreMetaFor(sessionId: string, projectId?: string) {
+    const entry = history.value.find((h) => h.sessionId === sessionId)
+    const projectStore = useProjectStore()
+    const project =
+      (projectId ? projectStore.projects.find((p) => p.id === projectId) : undefined) ??
+      projectStore.activeProject ??
+      projectStore.projects[0]
+    const agentId = entry?.agentId || resolveDefaultAgentId() || ''
+    const cwd = entry?.cwd || project?.path || defaultCwd() || ''
+    return {
+      sessionId,
+      agentId,
+      agentName: configuredAgent(agentId)?.name ?? agentId,
+      cwd,
+      role: entry?.role,
+      title: entry?.title,
+      firstPrompt: entry?.firstPrompt,
+      createdAt: entry?.createdAt,
+      updatedAt: entry?.lastActiveAt,
+      /** true 表示 agentId / cwd 确实是从 acp-history 反查到的（而非兑底推算） */
+      fromHistory: Boolean(entry)
+    }
+  }
+
+  /** 该 Tab 此刻是否「看得见」：属于当前激活项目，且是所在分屏的激活 Tab */
+  function isTabVisibleForRestore(tabId: string, projectId: string): boolean {
+    const tabStore = useTabStore()
+    const projectStore = useProjectStore()
+    if (projectStore.activeProjectId !== projectId) return false
+    const groups = tabStore.tabGroups[projectId] ?? {}
+    for (const group of Object.values(groups)) {
+      if (group.activeTabId === tabId) return true
+    }
+    return false
+  }
+
+  /**
+   * 把单个「历史遗留的 acp-chat Tab」重新挂回会话（懒挂载入口，幂等）。
+   *
+   * 1. 先 `preloadLocalSnapshot()` 秒开本地快照（<300ms 出历史，不拉起任何 Agent 进程）；
+   * 2. 再让主进程真正 `loadSession()`（不抢焦点）；
+   * 3. 失败时**保留 Tab**并回落本地快照只读浏览，且同一 sessionId 不再自动重试。
+   */
+  async function restoreTabSession(
+    sessionId: string,
+    options?: { projectId?: string; activate?: boolean }
+  ): Promise<AcpSessionDetail | null> {
+    if (!sessionId) return null
+    const inflight = restoreInFlight.get(sessionId)
+    if (inflight) return inflight
+    if (restoreAttempted.has(sessionId)) return null
+    const existing = sessions.value[sessionId]
+    // 已经挂在活着的 Agent 上（active / idle / interrupted）就不重复 load；
+    // 只有 loading（占位 / 本地快照）与 closed（上次失败或未挂载）才需要恢复。
+    if (existing && existing.session.status !== 'loading' && existing.session.status !== 'closed') {
+      return existing.session
+    }
+    const meta = restoreMetaFor(sessionId, options?.projectId)
+    if (!meta.agentId) {
+      // 一个可用的 Agent 都没有：绝不能把 Tab 的占位永久停在 loading 转圈。
+      // 收敛为「可恢复空态」并记入 restoreAttempted，避免每次可见性变化都反复尝试。
+      restoreAttempted.add(sessionId)
+      // 本地快照可能已在飞（restoreTabs 里预热的那个）：等它落盘完再决定收敛成哪种空态
+      await preloadLocalSnapshot(sessionId, meta)
+      const state = sessions.value[sessionId]
+      if (state && state.items.length > 0) {
+        // 本地快照已经秒开出来了：保留只读浏览，状态回落 closed（可手动重试）
+        state.loading = false
+        state.session = { ...state.session, status: 'closed' }
+        pushNotice(state, 'warn', i18n.global.t('acp.noAgentConfigured'))
+      } else {
+        // 没有任何可浏览内容：撤掉 loading 占位，让视图回落「可恢复空态」（带「恢复此会话」）
+        dropSession(sessionId)
+      }
+      return null
+    }
+    const task = (async (): Promise<AcpSessionDetail | null> => {
+      await preloadLocalSnapshot(sessionId, meta)
+      try {
+        return await loadSession(meta.agentId, sessionId, meta.cwd, {
+          activate: options?.activate === true,
+          // Tab 已知所属项目：嵌套项目时不能只靠 cwd 最长前缀去猜（会命中父/兄弟项目）
+          projectId: options?.projectId
+        })
+      } catch {
+        // 恢复失败：绝不关 Tab（loadSession 内部已回落本地快照并置为 closed）
+        return null
+      }
+    })()
+    restoreInFlight.set(sessionId, task)
+    try {
+      return await task
+    } finally {
+      restoreInFlight.delete(sessionId)
+      restoreAttempted.add(sessionId)
+    }
+  }
+
+  /**
+   * 重启后把「历史遗留的 acp-chat Tab」批量重新挂回会话。
+   *
+   * 策略：
+   * - 所有 Tab 先秒开本地快照（历史 <300ms 可见，**不拉起任何 Agent 进程**）；
+   * - 只有「当前激活项目里当前可见的那个 Tab」立即 loadSession，
+   *   其余在用户点开（Tab 变为可见）时由 `restoreTabSession()` 懒挂载；
+   * - 同一 sessionId 只尝试一次，防重入。
+   */
+  async function restoreTabs(): Promise<{ total: number; restored: number }> {
+    if (!initialized.value) await init()
+    const tabStore = useTabStore()
+    const projectStore = useProjectStore()
+    if (!history.value.length) {
+      try {
+        await refreshHistory()
+      } catch {
+        /* 历史拿不到时走项目目录 + 默认 Agent 兑底 */
+      }
+    }
+    const pending: Array<{ sessionId: string; projectId: string; visible: boolean }> = []
+    const seen = new Set<string>()
+    for (const project of projectStore.projects) {
+      for (const tab of tabStore.getAllTabs(project.id)) {
+        if (tab.type !== 'acp-chat' || !tab.acpSessionId) continue
+        const sid = tab.acpSessionId
+        if (seen.has(sid)) continue
+        seen.add(sid)
+        // 主进程里还活着的会话（init 快照已带回来）无需恢复
+        if (sessions.value[sid]) continue
+        pending.push({
+          sessionId: sid,
+          projectId: project.id,
+          visible: isTabVisibleForRestore(tab.id, project.id)
+        })
+      }
+    }
+    // a) 全部先秒开本地快照（纯读盘，不启动 Agent）
+    for (const item of pending) {
+      void preloadLocalSnapshot(item.sessionId, restoreMetaFor(item.sessionId, item.projectId))
+    }
+    // b) 只对当前可见的那一个真正 loadSession
+    let restored = 0
+    for (const item of pending) {
+      if (!item.visible) continue
+      const detail = await restoreTabSession(item.sessionId, {
+        projectId: item.projectId,
+        activate: false
+      })
+      if (detail) restored += 1
+    }
+    return { total: pending.length, restored }
   }
 
   async function forgetSession(agentId: string, sessionId: string): Promise<void> {
@@ -2129,6 +2360,8 @@ export const useAcpStore = defineStore('acp', () => {
     cwd?: string
     createdAt?: number
     lastActiveAt?: number
+    /** Tab 已知所属项目：透传给 openChatTab，避免嵌套项目按 cwd 匹配出重复 Tab */
+    projectId?: string
   }): Promise<boolean> {
     // 与 preloadLocalSnapshot 一致：只取尾部窗口，更早历史由「加载更早消息」按需翻页
     const saved = await window.electronAPI.acpLoadChatItemsWindow(entry.sessionId, {
@@ -2162,7 +2395,7 @@ export const useAcpStore = defineStore('acp', () => {
       }))
     )
     state.historyHeadCount = saved.from
-    await openChatTab(entry.sessionId)
+    await openChatTab(entry.sessionId, undefined, entry.projectId)
     return true
   }
 
@@ -2301,9 +2534,16 @@ export const useAcpStore = defineStore('acp', () => {
   /* ------------------------------ Tab 关联 ---------------------------- */
 
   /** 打开（或激活）某会话对应的聊天 Tab。返回被打开的 Tab。 */
-  async function openChatTab(sessionId: string, targetGroupId?: string, targetProjectId?: string) {
+  async function openChatTab(
+    sessionId: string,
+    targetGroupId?: string,
+    targetProjectId?: string,
+    options?: { activate?: boolean }
+  ) {
     const tabStore = useTabStore()
     const projectStore = useProjectStore()
+    // 重启恢复路径传 activate:false：只把 Tab 找出来/建出来，不抢用户当前焦点
+    const activate = options?.activate !== false
     const state = sessions.value[sessionId]
     const sessionCwd = state?.session.cwd
     const matchedByCwd = sessionCwd
@@ -2320,7 +2560,7 @@ export const useAcpStore = defineStore('acp', () => {
 
     for (const tab of tabStore.getAllTabs(project.id)) {
       if (tab.type === 'acp-chat' && tab.acpSessionId === sessionId) {
-        void tabStore.setActiveTab(project.id, tab.id)
+        if (activate) void tabStore.setActiveTab(project.id, tab.id)
         return tab
       }
     }
@@ -2359,6 +2599,12 @@ export const useAcpStore = defineStore('acp', () => {
     monitorEntries,
     history,
     projectHistory,
+    historyScope,
+    scopedHistory,
+    setHistoryScope,
+    historyBelongsToProject,
+    historyCountForProject,
+    historyCountForMirai,
     registry,
     initialized,
     agentModifiedFiles,
@@ -2399,6 +2645,9 @@ export const useAcpStore = defineStore('acp', () => {
     authenticate,
     preloadLocalSnapshot,
     openLocalHistory,
+    restoreTabs,
+    restoreTabSession,
+    restoreMetaFor,
     loadEarlierHistory,
     flushPendingSaves,
     searchChats,

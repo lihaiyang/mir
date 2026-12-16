@@ -258,7 +258,9 @@
       v-else
       icon="robot"
       :title="t('acp.chat.noSessionTitle', 'Session not attached')"
-      :subtitle="t('acp.chat.noSessionHint', 'This tab is not connected to an agent session. Start a new session to continue.')"
+      :subtitle="restorableSessionId
+        ? t('acp.chat.restoreHint', 'This session is not attached yet after restart — click “Restore this session” to reconnect. Local history stays readable if the agent is unavailable.')
+        : t('acp.chat.noSessionHint', 'This tab is not connected to an agent session. Start a new session to continue.')"
       offset-titlebar
     >
       <template v-if="!availableAgents.length" #meta>
@@ -268,7 +270,23 @@
       </template>
 
       <template #actions>
-        <div v-if="availableAgents.length" class="chat-agent-select-wrap">
+        <!-- 历史 Tab：主按钮改为「恢复此会话」，新建会话降为次按钮 -->
+        <button
+          v-if="restorableSessionId"
+          class="empty-pane-btn-primary"
+          type="button"
+          :disabled="restoring"
+          :aria-label="restoring
+            ? t('acp.chat.restoring', 'Restoring session…')
+            : t('acp.chat.restoreSession', 'Restore this session')"
+          @click="restoreSessionFromTab"
+        >
+          <Icon name="rotate" :size="13" />
+          <span>{{ restoring
+            ? t('acp.chat.restoring', 'Restoring session…')
+            : t('acp.chat.restoreSession', 'Restore this session') }}</span>
+        </button>
+        <div v-if="availableAgents.length && !restorableSessionId" class="chat-agent-select-wrap">
           <select v-model="pickedAgentId" class="empty-pane-select chat-agent-select">
             <option v-for="agent in availableAgents" :key="agent.id" :value="agent.id">
               {{ agent.name }}
@@ -277,7 +295,7 @@
           <Icon name="chevron-down" :size="12" class-name="chat-agent-chevron" />
         </div>
         <button
-          class="empty-pane-btn-primary"
+          :class="restorableSessionId ? 'empty-pane-btn-secondary' : 'empty-pane-btn-primary'"
           type="button"
           :disabled="!pickedAgentId || creating"
           :aria-label="creating ? t('acp.chat.creating', 'Starting…') : t('acp.chat.startSession', 'Start session')"
@@ -1530,6 +1548,72 @@ async function startSession(): Promise<void> {
     creating.value = false
   }
 }
+
+/** 这个 Tab 带着一个「重启后还没挂回」的历史会话 id */
+const restorableSessionId = computed(() => props.tab.acpSessionId ?? '')
+const restoring = ref(false)
+
+/**
+ * 手动「恢复此会话」：按 acp-history 反查 agentId / cwd 后重新 loadSession。
+ * 恢复失败时**保留 Tab**，回落到本地 acp-chats 快照只读浏览（openLocalHistory）。
+ */
+async function restoreSessionFromTab(): Promise<void> {
+  const sid = restorableSessionId.value
+  if (!sid || restoring.value) return
+  restoring.value = true
+  createError.value = ''
+  const meta = acpStore.restoreMetaFor(sid, props.tab.projectId)
+  const localEntry = {
+    sessionId: sid,
+    agentId: meta.agentId,
+    agentName: meta.agentName,
+    title: meta.title,
+    cwd: meta.cwd,
+    createdAt: meta.createdAt,
+    lastActiveAt: meta.updatedAt,
+    projectId: props.tab.projectId
+  }
+  try {
+    if (meta.agentId) {
+      // 透传 projectId：嵌套/非激活项目下避免按 cwd 匹配出重复 Tab
+      await acpStore.loadSession(meta.agentId, sid, meta.cwd, { projectId: props.tab.projectId })
+      return
+    }
+    const ok = await acpStore.openLocalHistory(localEntry)
+    if (!ok) createError.value = t('acp.noAgentConfigured')
+  } catch (error) {
+    // 恢复失败：tab 不关，先试本地快照，实在没有才报错
+    const ok = await acpStore.openLocalHistory(localEntry).catch(() => false)
+    if (!ok) createError.value = error instanceof Error ? error.message : String(error)
+  } finally {
+    restoring.value = false
+  }
+}
+
+/**
+ * 懒挂载：历史 Tab 变为可见（切到它 / 切回它的项目）时，才真正去 loadSession。
+ * 启动时不会一次性拉起 N 个 Agent 进程。
+ */
+const tabVisible = computed(() => {
+  if (!props.tab.acpSessionId) return false
+  if (props.tab.projectId !== projectStore.activeProjectId) return false
+  const groups = tabStore.tabGroups[props.tab.projectId] ?? {}
+  for (const group of Object.values(groups)) {
+    if (group.activeTabId === props.tab.id) return true
+  }
+  return false
+})
+
+watch(
+  [tabVisible, () => acpStore.initialized],
+  ([visible, ready]) => {
+    if (!visible || !ready) return
+    const sid = props.tab.acpSessionId
+    if (!sid) return
+    void acpStore.restoreTabSession(sid, { projectId: props.tab.projectId, activate: false })
+  },
+  { immediate: true }
+)
 
 function openAcpSettings(): void {
   openSettings()
