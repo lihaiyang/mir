@@ -46,7 +46,6 @@ import { getStore } from './store'
 import { registerAcpIpc } from './acp'
 import { refreshAppMenu } from './appMenu'
 import { applyGlobalProxy, testNetworkProxy } from './proxy'
-import type { MacEditAction } from '../shared/macEditShortcut'
 import type { ScheduleCreateInput, ScheduleUpdateInput } from '../shared/schedules'
 import {
   createSchedule,
@@ -138,18 +137,6 @@ function expandHomePath(raw: string): string {
  * src/main/index.ts 通过 assistant/tabTargets.ts 的 setMainWindowWebContentsId 写入。
  */
 export function setupIpcHandlers(): void {
-  ipcMain.on('app:mac-edit-action', (event, action: MacEditAction) => {
-    if (process.platform !== 'darwin') return
-    const wc = event.sender
-    if (!wc || wc.isDestroyed()) return
-    if (action === 'copy') wc.copy()
-    else if (action === 'paste') wc.paste()
-    else if (action === 'cut') wc.cut()
-    else if (action === 'selectAll') wc.selectAll()
-    else if (action === 'undo') wc.undo()
-    else if (action === 'redo') wc.redo()
-  })
-
   // --- Store ---
   ipcMain.handle('store:get', (_e, key: string) => getStore().get(key))
   ipcMain.handle('store:set', (_e, key: string, value: unknown) => {

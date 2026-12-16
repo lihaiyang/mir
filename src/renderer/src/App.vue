@@ -89,7 +89,6 @@ import { getAllGlobalViews } from './plugins/registries'
 import { calcGlobalViewsDockBadge } from './plugins/dockBadge'
 import { initAssistantBridge, disposeAssistantBridge } from './utils/assistantBridge'
 import { activateView, persistCurrentActiveView, resolveAndApplyStartupView } from './utils/viewNavigation'
-import { resolveMacEditFallbackAction } from '@shared/macEditShortcut'
 import {
   isNoProjectHintSurfaceReady,
   showNoProjectHint
@@ -505,22 +504,8 @@ function openQuickOpenFile(filePath: string, line?: number) {
   recentStore.touchFile(filePath, pid)
 }
 
-const isMacPlatform = navigator.platform.toUpperCase().includes('MAC')
-
-function handleMacEditFallbackKey(e: KeyboardEvent) {
-  if (!isMacPlatform) return
-  const selectionText = typeof window.getSelection === 'function' ? window.getSelection()?.toString() : ''
-  const action = resolveMacEditFallbackAction(e, selectionText)
-  if (!action) return
-  e.preventDefault()
-  window.electronAPI?.editAction?.(action)
-}
-
 function setupShortcuts() {
   window.addEventListener('keydown', handleGlobalKey)
-  if (isMacPlatform) {
-    window.addEventListener('keydown', handleMacEditFallbackKey)
-  }
 }
 
 function dispatchBrowserAction(action: string, index?: number) {
@@ -803,9 +788,6 @@ onUnmounted(() => {
   unsubs.length = 0
   disposeAssistantBridge()
   window.removeEventListener('keydown', handleGlobalKey)
-  if (isMacPlatform) {
-    window.removeEventListener('keydown', handleMacEditFallbackKey)
-  }
   window.removeEventListener('mousemove', onMouseMove)
   endDragShield()
   window.removeEventListener('open-command-palette', onOpenCommandPalette)
