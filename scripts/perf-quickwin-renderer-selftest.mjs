@@ -16,7 +16,7 @@
  *
  * 运行：node scripts/perf-quickwin-renderer-selftest.mjs
  */
-import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs'
+import { readFileSync, readdirSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -558,29 +558,20 @@ async function testMainChatStore() {
   try {
     const esbuild = join(ROOT, 'node_modules', '.bin', 'esbuild')
     const mockElectronPath = join(workDir, 'mockElectron.mjs')
-    const patchedSrc = join(workDir, 'chatStore-src.ts')
     const out = join(workDir, 'chatStore.mjs')
     writeFileSync(mockElectronPath, `export const app = { getPath: () => ${JSON.stringify(workDir)} };\n`)
-    const raw = readFileSync(join(ROOT, 'src/main/acp/chatStore.ts'), 'utf8')
-    writeFileSync(
-      patchedSrc,
-      raw
-        .replace("from 'electron'", `from ${JSON.stringify(mockElectronPath)}`)
-        .replace("from '../../shared/acp'", `from ${JSON.stringify(join(ROOT, 'src/shared/acp'))}`)
-        .replace(
-          "from '../../shared/chatCompleteness'",
-          `from ${JSON.stringify(join(ROOT, 'src/shared/chatCompleteness'))}`
-        )
-    )
+    // 直接把被测源文件交给 esbuild，用 --alias:electron 指向 stub。
+    // （旧做法是用字符串 .replace() 重写 chatStore 里的 3 个 import —— 那对「新增相对 import」零容忍：
+    //  一旦 chatStore 里多了一个相对 import，esbuild 就 Could not resolve 让整条 step FAIL。）
     execFileSync(
       esbuild,
       [
-        patchedSrc,
+        join(ROOT, 'src/main/acp/chatStore.ts'),
         '--bundle',
         '--format=esm',
         '--platform=node',
         '--target=node20',
-        `--external:${mockElectronPath}`,
+        `--alias:electron=${mockElectronPath}`,
         `--outfile=${out}`,
         '--log-level=warning'
       ],
@@ -595,6 +586,19 @@ async function testMainChatStore() {
       text: `t${i}`
     }))
     chatStore.saveChatItems({ sessionId: 'main-store', agentId: 'a', agentName: 'A', items })
+
+    // 存储格式：`.jsonl`（首行定宽 meta + 一行一条 item），不再产生旧格式 `.json`
+    const chatFilesDir = join(workDir, 'acp-chats')
+    const chatFiles = readdirSync(chatFilesDir)
+    check(
+      '落盘文件是 main-store.jsonl（且没有旧格式 main-store.json）',
+      chatFiles.includes('main-store.jsonl') && !chatFiles.includes('main-store.json'),
+      chatFiles.join(',')
+    )
+    const jsonlLines = readFileSync(join(chatFilesDir, 'main-store.jsonl'), 'utf8')
+      .split('\n')
+      .filter((l) => l.length > 0)
+    check('10 条 item → 11 行（1 行定宽 meta + 10 行 item）', jsonlLines.length === 11, `lines=${jsonlLines.length}`)
 
     const win = chatStore.loadChatItemsWindow('main-store', { tail: 4 })
     check('loadChatItemsWindow tail 窗口正确', win?.total === 10 && win.from === 6 && win.items.length === 4)
@@ -617,6 +621,14 @@ async function testMainChatStore() {
       items: windowItems,
       preserveHeadCount: win.from
     })
+    const mergedLines = readFileSync(join(chatFilesDir, 'main-store.jsonl'), 'utf8')
+      .split('\n')
+      .filter((l) => l.length > 0)
+    check(
+      'preserveHeadCount 落盘后文件行数仍为 11（头部未被重复追加）',
+      mergedLines.length === 11,
+      `lines=${mergedLines.length}`
+    )
     const merged = chatStore.loadChatItems('main-store')
     check(
       'preserveHeadCount 落盘后历史未被截断（10 条全在）',

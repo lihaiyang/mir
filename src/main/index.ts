@@ -28,7 +28,7 @@ import { setupIpcHandlers } from './ipc'
 import { clearMainWindowWebContentsIdIfCurrent, setMainWindowWebContentsId } from './assistant/tabTargets'
 import { killAllPtyProcesses } from './pty'
 import { stopResourceMonitor } from './resources/monitor'
-import { shutdownAcp } from './acp'
+import { shutdownAcp, startChatStoreMigration } from './acp'
 import { warmupShellPath } from '../shared/commandPath'
 import { initScheduler, shutdownAssistantBridge, stopScheduler } from './assistant'
 import { shutdownRemote } from './remote'
@@ -615,6 +615,9 @@ app.whenReady().then(async () => {
   registerDocPreviewProtocol()
   await initMainPlugins()
   createWindow()
+  // 存量 acp-chats 旧格式（.json → .jsonl）后台迁移：延迟 20s 启动 + 单飞 + 节流，
+  // 避开首屏恢复（重迁移在后台把旧格式文件换成 JSONL，不阻塞窗口就绪）
+  startChatStoreMigration()
   // 无窗口/慢渲染兜底：若主进程稳定存活 5 秒仍未收到 did-finish-load，也标记热更启动成功
   const bootOkFallbackTimer = setTimeout(() => {
     markHotBootOk()

@@ -843,6 +843,8 @@ writeBytes(join(sUd, 'mir-state.json.tmp-aaa'), 300)
 writeBytes(join(sUd, 'mir-state.json.tmp-bbb'), 700)
 writeBytes(join(sUd, 'acp-chats', 's1.json'), 2000)
 writeBytes(join(sUd, 'acp-chats', 's2.json'), 4000)
+// 新格式 .jsonl（v0.3.136 起）：目录条目的统计/清理对两种格式一视同仁
+writeBytes(join(sUd, 'acp-chats', 's3.jsonl'), 1000)
 writeBytes(join(sUd, 'acp-token-stats.json'), 260)
 
 // 宽树：给「并发上限」断言用（20 个目录 × 60 文件）
@@ -981,7 +983,7 @@ check(
   'S1: 前缀聚合不会把 mir-state.json 本体算进来（300+700≠2000）',
   e1['mirStateTmp'].bytes === 1000
 )
-eq('S1: 目录条目递归求和', [e1['acpChats'].bytes, e1['acpChats'].files], [6000, 2])
+eq('S1: 目录条目递归求和（.json + .jsonl 一视同仁）', [e1['acpChats'].bytes, e1['acpChats'].files], [7000, 3])
 eq('S1: 宽树条目进位精确', [e1['plugins'].bytes, e1['plugins'].files], [pluginsBytes, WIDE_DIRS * WIDE_FILES])
 eq(
   'S1: 符号链接被跳过（bytes 只算 5000，不是 105000）',

@@ -771,32 +771,22 @@ export function getStore() {
 
         // chatStore.hasNonEmptyChatSnapshot
         const mockElectronPath = join(workDir, 'mockElectron.mjs')
-        const patchedChatStoreSrc = join(workDir, 'chatStore-src.ts')
         const chatOut = join(workDir, 'chatStore.mjs')
         writeFileSync(
           mockElectronPath,
           `export const app = { getPath: () => ${JSON.stringify(workDir)} };\n`
         )
-        const chatStoreRaw = readFileSync(join(repoRoot, 'src/main/acp/chatStore.ts'), 'utf8')
-        writeFileSync(
-          patchedChatStoreSrc,
-          chatStoreRaw
-            .replace("from 'electron'", `from ${JSON.stringify(mockElectronPath)}`)
-            .replace("from '../../shared/acp'", `from ${JSON.stringify(join(repoRoot, 'src/shared/acp'))}`)
-            .replace(
-              "from '../../shared/chatCompleteness'",
-              `from ${JSON.stringify(join(repoRoot, 'src/shared/chatCompleteness'))}`
-            )
-        )
+        // 直接用 --alias:electron 指向 stub，不再用字符串 .replace() 重写 chatStore 的 import
+        // （那种写法对「新增相对 import」零容忍，会把 step 直接搞 FAIL）
         execFileSync(
           esbuild,
           [
-            patchedChatStoreSrc,
+            join(repoRoot, 'src/main/acp/chatStore.ts'),
             '--bundle',
             '--format=esm',
             '--platform=node',
             '--target=node20',
-            `--external:${mockElectronPath}`,
+            `--alias:electron=${mockElectronPath}`,
             `--outfile=${chatOut}`,
             '--log-level=warning'
           ],

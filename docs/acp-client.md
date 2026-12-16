@@ -90,7 +90,12 @@ VSIX 的做法是「一个 Agent 只能有一个活动会话」（`agentSessions
 
 因此模型改为：**`agentId` → 唯一的 Agent 进程 + 连接；`sessionId` → 多个会话**。进程崩溃时该 Agent 下所有会话标记 `interrupted`，UI 提供「重连并恢复」（有 `session/load`/`resume` 能力时）。
 
-### 3.4 会话消息不落盘（v1）
+### 3.4 会话消息不落盘（v1；**已过时，见 §15.12**）
+
+> ⚠️ 本节描述的是 v1 的取舍，**现状已不同**：会话正文现在落在
+> `<userData>/acp-chats/<sessionId>.jsonl`（一会话一个 JSONL：首行定宽 meta + 一行一条 item），
+> 用于「秒开本地快照 / 跨会话全文搜索 / 无 `session/load` 时的只读历史」。
+> 实现细节、写入三模式、尾部倒读与存量迁移见 **§15.12**。
 
 聊天记录体量大，且 ACP 允许 `session/load` 由 Agent 回放。本地只持久化**会话摘要**（`agentId / sessionId / cwd / title / firstPrompt / 时间`），用于面板展示与「恢复」入口；Agent 不支持 load/resume 时，历史条目只读（可复制 sessionId、可删除）。
 
@@ -250,6 +255,15 @@ interface LiveSession {
 | `acpRespondPermission({requestId,optionId})` | `acp:respond-permission` | `optionId=null` 表示取消 |
 | `acpGetTraffic()` | `acp:get-traffic` | 调试报文（`logTraffic` 开启时） |
 
+**聊天持久化相关 channel 的契约（v0.3.136 起未变，只是磁盘格式变了）**：
+
+- `acp:save-chat-items` / `acp:load-chat-items` / `acp:load-chat-items-window` / `acp:delete-chat-items` /
+  `acp:search-chats` 的**入参与返回形状一字未改**（仍传 `items: AcpPersistedChatItem[]` 数组，
+  `loadChatItemsWindow` 仍返回 `{…meta, total, from, items, completeness}`）；
+- 变化的只有磁盘格式：`acp-chats/<sessionId>.json`（单行整写）→
+  `acp-chats/<sessionId>.jsonl`（首行定宽 meta + 一行一条 item）。渲染进程 / preload 零改动，
+  详见 §15.12。
+
 ### 7.2 事件（`webContents.send('acp:event', event)`）
 
 ```ts
@@ -306,6 +320,15 @@ Reducer 规则（对齐 ACP 语义）：
 - `plan` → 替换整条计划卡片；
 - `available_commands_update` / `current_mode_update` / `config_option_update` / `session_info_update` / `usage_update` → 更新会话级状态；
 - `user_message_chunk` → 仅在 `session/load` 回放时使用。
+
+**快照窗口与 `preserveHeadCount` 的服务端语义（v0.3.136 起，主进程侧实现）**：
+
+- 渲染进程只把尾部窗口读进内存：`items` = 尾部窗口，`historyHeadCount` = `saved.from`（更早历史的条数偏移）；
+- 落盘时传 `preserveHeadCount = historyHeadCount`，主进程按
+  **`disk[0..min(H,T)) ++ items`** 组合（`H` = `preserveHeadCount`，`T` = 磁盘上的 item 条数，
+  `min` 让 `H>T` 也不会越界 —— 与 v0.3.135 的 `disk.slice(0,H) ++ W` 逐项等价，包括 `H===0` 的整份覆盖语义）；
+- `loadChatItemsWindow` 返回的 `completeness` 始终是**整份快照**的度量（不是窗口的），
+  渲染进程 `shouldPreferLocalSnapshot` 依赖它；JSONL 下该值 O(1) 取自 meta 并在全量读路径自愈。
 
 ### 8.2 聊天 Tab（`AcpChatTab.vue`）
 
@@ -803,3 +826,185 @@ P3 预算读写遗忘 / P4 注入段 / P5 IPC + 工具 scope 分发 / P6 UI 结�
 - 自测：`scripts/project-memory-selftest.mjs` 新增源码守卫（`reuseMirWorkspaceChatTab`、`MIR_WORKSPACE_PROJECT_ID` 比较、`reuseTab` 参数、`forkSession` 传 `reuseTab: false`、`openChatTab` sessionId 去重仍在、`decideSessionPick` 未被改坏）；`scripts/acp-tab-restore-selftest.mjs` 新增 R7 行为自测（mir-workspace 第二次新建复用同一 tab、普通项目仍新开、fork 保持源 tab 并新开）。
 
 **门禁清单（本版）**：`npm run typecheck` → `npm run i18n:check` → `npm run build` → `npm run selftest`（含 `project-memory:selftest` / `acp-tab-restore:selftest`）→ 残留 grep（两项菜单 key、命令弹窗文件/组件、命令 store action、终端启动事件全仓 0 残留，自测反向断言与文档删除说明除外）→ 变异自证（逐项改坏关键点确认自测 FAIL）。
+
+### 15.12 acp-chats 会话正文存储 JSONL 化 + 尾部倒读（2026-11-14，v0.3.136）
+
+设计稿：`docs/plans/acp-chats-jsonl-store.md`（本次一并入库留档）。范围：`src/main/acp/chatStore.ts`
+（全部新代码写在这一个文件内，**不新增任何生产依赖、不新增相对 import、不改 IPC 契约、渲染器零改动**）。
+
+**A. 文件格式**
+
+- 路径：`<userData>/acp-chats/<sessionId>.jsonl`（旧格式 `<sessionId>.json` 读路径永久兼容）。
+- **第 0 行 = 定宽 meta 行**：`{"$mir":"acp-chat","v":1,sessionId,agentId,agentName,title?,cwd?,
+  createdAt,updatedAt,itemCount,sizeAtMeta,completeness,instanceId,instancePid,usage?,metrics?}`
+  序列化后补空格（`0x20`）到固定宽度，末尾 `0x0A`。宽度不是常量而是「首个 `0x0A` 的位置」，
+  写入侧取 2048 / 4096（装不下则放大到 4096；仍装不下退回精确宽度 = 每次整写，保底可用）。
+  把它钉在固定字节宽度里，才能用**一次 pwrite** 原地更新元信息而不必重写 60MB 的 item 区。
+  **写入侧收口**：`title` / `agentName` / `cwd` 等自由文本按 UTF-8 字节截断到 `META_TEXT_MAX_BYTES`
+  = 1024B（末尾加 `…`，按 code point 截断、不劈代理对），正常路径下首行恒 ≤ 4096
+  （`acp:rename-session` 对 title 长度没有任何上限，不收口就会撑爆定宽）。
+  **读取侧不设固定硬上限**：定位首个 `0x0A` 走 `readFirstLineFromFd` / `readFirstLineFromHandle`
+  （同步 / 异步同一套策略），从 4096 起步**倍增扩读**直到找到 `0x0A`，硬上限
+  `META_READ_HARD_MAX_BYTES` = 1MB；`readMetaFromFd`（写入 / 校验 / 迁移 / 窗口读）与
+  `searchJsonlFile`（搜索）**共用**它，不再出现写死的 `META_WIDTH_MAX + 1` / 64KB 读取窗口
+  （旧实现首行超窗就会「静默读不出 / 静默搜不到 / 新建直接抛错」）。
+- **之后每行一条 item**（`JSON.stringify(item)`，不额外包 wrapper）。切行一律按字节 `0x0A`：
+  `JSON.stringify` 已把 `\n` / `\r` / `\t` / 控制字符转义，且 U+2028/U+2029 原样输出也不含 `0x0A`
+  字节，所以**禁用** `split(/\r?\n|\u2028/)` 这类行分隔符正则（会切断 U+2028 内容）。
+- `sizeAtMeta` = 写这份 meta 时文件的字节总长（水位锚点）；`completeness` = **整份快照**的
+  `measureChatCompleteness` 折叠结果；`itemCount` = item 行数（读取方以实际可解析行数为准）。
+
+**B. 写入三模式（`saveChatItems`）**
+
+| 模式 | 触发 | 代价（55MB / 10,023 条基准） |
+| --- | --- | --- |
+| **Mode A 纯追加** | `H>0` 且窗口与磁盘尾部逐条一致（含「尾部只拉长最后一条」） | 读尾窗校验 + 追加 + 一次 meta pwrite ≈ 20ms |
+| **Mode B1 尾部改写** | 重叠区有分歧（`delivery` 变化、tool 条 finalize、尾部被改写）→ `copyFile` 克隆 + `ftruncate` + 追加 + `rename` 原子发布 | ≈ 77–124ms（clonefile 命中则快，非 APFS 退化为顺序拷贝） |
+| **Mode B2 整写** | 新建 / 首行损坏 / meta 变宽 / `preserveHeadCount=0`（整份覆盖语义）/ 抢占僵死写者 | ≈ 280ms（= 改造前整份落盘） |
+
+- 写入顺序固定「**先 item 行、后 meta**」：崩在中间只留下 `size > sizeAtMeta`，下次写前 `repair`
+  按实际内容回卷并重算 `itemCount` / `completeness`；反序会留下 `size < sizeAtMeta`（meta 声称有
+  N 条而实际没有），是更危险的漂移方向，禁止。
+- **不 fsync**（与改造前 `writeFileSync + renameSync` 一致）：acp-chats 是可从 Agent 回放重建的本地缓存，
+  热路径不能付 10–50ms/次的 fsync。
+- **跨实例并发防护**：无 `requestSingleInstanceLock`，所以用 `meta.instanceId` 记录写者归属 ——
+  别人是活跃写者（`updatedAt` 60s 内）→ 本次保存**直接跳过**（渲染进程下次 flush 会重发）；
+  静默 >60s → 抢占：Mode B2 原子重写并写入自己的 `instanceId`（等价于「最后写者赢」，安全）。
+  **不引入锁文件**（陈旧锁 / 过期竞态的处理复杂度远大于收益）。
+
+**C. 读取（`loadChatItemsWindow` 尾部倒读）**
+
+- `tail` 窗口：读首行 meta（O(1) 拿 `total` / `completeness`）→ 从文件尾**反向**按 256KB 块扫到
+  `tail + 1` 个 `0x0A` → 拼接切行 → 逐行 `JSON.parse`（**解析失败的行一律跳过，绝不抛错**）→
+  `from = max(0, total - parsed.length)`。单条巨型 item（5MB base64）也能正确读：终止条件按换行数判，与行长度无关。
+- `from` / `to` 区间（「加载更早消息」）：单趟 4MB 分块**正向**流式扫描，只缓冲/解析落在区间内的行；
+  `clampIndex` 与 `to < from → to = from` 的既有 clamp 语义原样保留（与旧格式共用同一段收尾代码）。
+- `loadChatItems`（全量，bridge / gateway / taskCoordinator 用）：`readFileSync` 拿 Buffer →
+  `buf.indexOf(0x0A)` 原生扫描切行（比 `toString('utf8') + split('\n')` 快约 9%）→ 逐行解析；
+  顺手做 `completeness` / `itemCount` **自愈**（水位一致时 pwrite 修正 meta）。
+- `hasNonEmptyChatSnapshot`：只读前 8KB，`meta` 行之后「有没有非空白字节」为主判据
+  （meta 因崩溃偏旧也不会误判空），拿不到就回退 `meta.itemCount > 0`；首行宽 >8KB（异常）退回整文件判定；
+  损坏 meta → `false`。旧格式 `.json` 的 8KB 探测逻辑原样保留。
+- 读路径遇到 `size !== sizeAtMeta`（崩溃残留）先就地 `repair` 再读，并把修正结果 pwrite 回去。
+
+**D. 语义等价（`preserveHeadCount`）**
+
+`keepEnd = H === 0 ? 0 : min(H, T)`，最终内容 = `disk[0..keepEnd) ++ W`：
+
+| 边界 | 行为 | 与旧实现（`disk.slice(0,H) ++ W`） |
+| --- | --- | --- |
+| `H = 0` | Mode B2 整写，只留 `W` | 一致（旧代码不进 if 分支） |
+| `0 < H < T` | Mode B1，保留磁盘 `[0,H)` 原字节 + 追加 `W` | 一致 |
+| `H = T` | Mode A 纯追加，`disk[0,T) ++ W` | 一致 |
+| `H > T` | `min(H,T) = T` → Mode A，`disk[0,T) ++ W` | 一致（**含「可能重复」这一既有行为**也一模一样） |
+
+**E. 存储迁移（旧 `.json` → 新 `.jsonl`）**
+
+- **读路径永不迁移**（两个格式都能读，`.jsonl` 优先；`.jsonl` 损坏时回退 `.json`，读与搜索口径一致）。
+- **写路径惰性迁移**：`saveChatItems` 发现只有旧 `.json` 时，先按本次保存生成 `.jsonl` 并删旧；
+  迁移失败则退回旧格式落盘（本次保存不丢数据），下次再试。
+- **后台批量迁移**：`startChatStoreMigration()`（`src/main/index.ts` 在建窗口后触发，20s 延迟、单飞、
+  `limitFiles=8` / `budgetMs=1500` / 最多 5 轮），**按文件大小升序**（先搬 p50 290KB 的小文件，
+  68MB 主会话放最后），跳过 2 分钟内的热文件与 >96MB 的超限文件，文件之间 `await setImmediate` 让路；
+  启动时顺手清理超过 1 天的孤儿 `*.jsonl.tmp` / `*.json.tmp`。
+- **硬不变量（I4）**：旧 `.json` **只在**新 `.jsonl` `renameSync` 原子发布且**双重校验**
+  （发布前 `verifyJsonlFile(tmp)` + 发布后 `verifyJsonlFile(jsonl)`：meta 可解析、`itemCount` 相等、
+  `sizeAtMeta === 文件大小`、行数相等、末行可解析）通过后才 `rmSync`。任何异常分支都不删旧文件。
+  中断幂等：`rename` 之后、删旧之前崩 → 两格式共存，读优先 `.jsonl`，下次 `migrateOne` 走「情况 1」校验后删旧。
+  **「情况 1」幂等收尾的收口条件**（防止降级期间的新数据被删）：除 `meta.itemCount > 0 &&
+  size === sizeAtMeta` 之外，还要求 `legacyLooksNewer()` 为假 —— 即旧 `.json` 的 `updatedAt` 不更新、
+  且 items 条数不多于 `meta.itemCount`。否则（降级期间旧版本写过新内容）**不做幂等收尾**，改走正式迁移：
+  以旧 `.json` 为准重写 `.jsonl`（先写 tmp → 校验 → `renameSync` 原子覆盖），旧 `.jsonl` 保留到 rename
+  成功才被覆盖（不会出现「删了 `.json` 又没写出新 `.jsonl`」的空窗）。
+- 逃生阀：`MIR_CHATS_KEEP_LEGACY=1` 保留旧 `.json`（一个版本周期）。
+
+**F. 搜索适配（`searchChatItems` / `searchChatContentsMap`）**
+
+- 文件列举：`listChatSessionFiles` 同时认 `.jsonl` 与 `.json`（`.jsonl`.endsWith(`.json`) 为 false，
+  不会误捡），同一 sessionId 两格式共存时优先 `.jsonl`（避免同会话重复命中）。
+- 结果字段（`agentId/agentName/title/updatedAt`）直接取自 meta（一次 2KB 读）；
+- **预筛不变**：整文件 latin1 视图 + `buildPrefilter` 仍是超集判定（命中 = 「可能含有」，真值仍以解析后的正文为准）；
+- **命中后不再整文件 `JSON.parse`**：≥4MB 的 `.jsonl` 走「**行对齐分块**预筛」——块边界对齐到行尾
+  （不完整的行留作下一块前缀），只对预筛命中的块逐行解析 + 真值校验（`kind ∈ {user,agent}` 且
+  `text.toLowerCase().includes(q)`），命中即按 `snippetOfSegments` 同一规则（前 30 后 50 + 省略号）造 snippet；
+- ≥4MB 的 `.jsonl` **不再建 segments 索引**（改造前主会话每次命中要分配约 51MB 堆且永远进不了缓存），
+  改为常驻「轻量索引」（只有 meta，`chars ≈ 0`）；小文件仍保留 segments 索引（重复搜索零 I/O，LRU 语义/断言不变）。
+- 等价性：`snippetOfSegments` 返回「文件顺序中第一条 `kind ∈ {user,agent}` 且 `text` 命中」的片段，
+  行扫描按 `0x0A` 正序推进、只对 user/agent 行做真值校验 → 首个命中即同一段文本 → snippet 逐字符一致
+  （自测用「同一份 items 的 `.json` 与 `.jsonl` 孪生文件」逐查询对照，命中集合与 snippet 全等）。
+
+**G. 实测（`node scripts/acp-chatstore-perf.mjs`，/tmp 沙箱 55MB / 10,023 条，Node v22，APFS）**
+
+| 项 | legacy（v0.3.135） | JSONL | 门限 |
+| --- | --- | --- | --- |
+| 落盘（`preserveHeadCount=500`） | 282–316ms | **19.7–21.5ms**（Mode A 追加） | ≤80ms |
+| 落盘（窗口 == 磁盘尾部，无改动） | 同上 | **15.7–18.5ms**（只 pwrite meta） | ≤80ms |
+| 落盘（尾部分歧，Mode B1） | 同上 | **77–124ms** | ≤150ms |
+| `loadChatItemsWindow(tail=500)` | 211–227ms | **17.7–19.9ms** | ≤80ms |
+| `loadChatItemsWindow(from,to)` 500 条 | — | 12.6–29.2ms | ≤400ms |
+| `loadChatItems`（全量） | 212–275ms | 208–235ms（持平） | ≤legacy+15% |
+| 搜索 miss（全目录） | 24–30ms | 28–31ms（1.0–1.1x） | 仅记录（±25% 告警，不判失败） |
+| 搜索 hit（55MB 主会话） | 212–250ms | **19–24ms**（不再整文件 parse / 不再分配 51MB） | ≤legacy |
+| 单文件迁移（一次性） | — | 635–750ms | 记账 |
+
+> 沙箱断言：脚本开头校验所有 `userData` 路径前缀都在 `/tmp` 沙箱内，**不读写用户真实 `acp-chats`**；
+> 纯 node 进程（esbuild 打包 + stub `electron.app.getPath`），不启动 Electron、不抢焦点；跑完删沙箱。
+> **legacy / jsonl / migration 三份数据集各自独立的 userData 目录 + 各自独立的 bundle 实例**
+> （不再混装同一目录、也不再共享 `indexCache`）；搜索取样 `bestOf(5)`；`search miss` 门限只记录 +
+> 超 legacy ±25% 告警，不进退出码（小目录扫描是 I/O 噪声主导，硬门限会随机抖动）。
+
+**H. 自测**
+
+- `scripts/acp-chatstore-selftest.mjs`：原 26 条 F6 断言（写旧格式 `.json`）**全部保留**当「旧格式读兼容」
+  回归网，新增 **C1–C15**（格式往返 / 纯追加 / `preserveHeadCount` 四边界 / 半行恢复 C4 + 中间坏行 C4-b /
+  迁移幂等与失败不删旧 C5-a…C5-f + C5-g（写 tmp 成功但校验不通过也不删旧 `.json`）+ C5-h（降级期间旧版
+  写入的 `.json` 更新/更多条时不得被幂等收尾删掉）/ 尾部倒读与区间读 / completeness 自愈 / 水位漂移自愈 /
+  多实例保护 / 4096 宽首行原地 pwrite C10 / 3000 条冒烟 C11 / 超长 title 四档 C12 / 读取侧无
+  4097·64KB 硬上限 C13 / 写入侧按字节截断 C14 / 中间坏行下窗口 `total`·`from` 口径 C15）+ JSONL↔legacy 双格式搜索等价（同一份 items 两种格式，命中集合与 snippet
+  逐字符相同）+ 超大 JSONL 跨 2MB 分块边界命中 + `deleteChatItems` 四路径清理 +
+  `hasNonEmptyChatSnapshot` 的 6 个 JSONL 用例（**共 86 项全绿**）。
+- `scripts/perf-quickwin-renderer-selftest.mjs`：新增 3 条（落盘是 `.jsonl` 且无旧 `.json` / 10 条 → 11 行 /
+  `preserveHeadCount` 后仍 11 行），并把「用字符串 `.replace()` 重写 chatStore 的 3 个 import」
+  改成 `--alias:electron=<stub>` 直接 bundle 源文件（旧写法对「新增相对 import」零容忍，
+  `scripts/acp-selftest.mjs` 同步改，避免再加一处同款脆弱依赖）。
+- `scripts/system-resources-selftest.mjs`：`acp-chats` 目录里补一个 `s3.jsonl`（1000B），
+  断言 `[6000, 2]` → `[7000, 3]`（证明统计/清理对两种格式一视同仁）；静态 spec 仍为 **33 条**。
+- `scripts/assistant-tasks-selftest.mjs`：`readAgentConversation` 增一份 `.jsonl` 孪生用例，
+  断言与 legacy 结果完全一致（条数 / 截断标记 / `totalChars`）。
+- `scripts/acp-tab-restore-selftest.mjs`：无断言改动（该脚本全程 API stub，不感知磁盘格式），仅注释措辞更新。
+- 变异自证（在 `/tmp` 沙箱复刻源码并逐项改坏，**8/8 全部转红**）：M1 追加后不写 `sizeAtMeta` → C2 红
+  （meta 在水位与文件大小不符）；M2 `keepEnd = min(H,T)` 改 `= H` → C3 的 `H>T` 边界红
+  （注意 meta 必须在 `loadChatItems` 之前断言，否则全量读的自愈会把 `itemCount` 改回真值掩盖缺陷）；
+  M3 completeness 只折叠窗口 → C2 / C8 红；M4 尾部倒读少读一个换行 → C6 的 tail 条数 +
+  C2/C3/C4/C5-a/C5-e（尾读贯穿写入校验）红；M5 迁移先删旧 `.json` → C5-d（惰性迁移）+ C5-f
+  （`migrateLegacyChatFile`）红；M6 搜索只认 `.json` → 双格式搜索等价 + 超大 JSONL 命中 + C11 红；
+  M7 读路径对坏行 `throw` → C4 / C4-b 红；M8 用 `split(/\n|\u2028/)` 切行 → C1 红。
+  返工轮补测（**5/5 全部转红**）：M19 `writeJsonlFull` 之后、`verifyJsonlFile` 之前 `rmSync(legacyJson)`
+  → C5-g 红；M20 `searchJsonlFile` 恢复写死的 4097 读取窗口 → C12（四档 title 全部漏命中）+ C13 红；
+  M21 `readMetaFromFd` 恢复 64KB 硬上限 → C13（首行 70KB / 200KB 读不出、搜不到）+ C12 红；
+  M22 写入侧去掉 title 截断 → C14（首行 > 4096 / title > 1024B）+ C12 红；
+  M23 「情况 1」恢复只校验 `itemCount` / `sizeAtMeta`、不比 `updatedAt` → C5-h 红。
+
+**I. 已知限制**
+
+- **降级风险（R2）**：迁移后降级到 0.3.135 及更早版本会看不到这些会话的本地正文（旧代码只读 `.json`）；
+  Agent 侧 `session/load` 仍能回放，再升级即恢复。需要保留旧文件时设 `MIR_CHATS_KEEP_LEGACY=1`。
+- **降级期间旧版本又写过新内容（R2-b）**：降级期间旧版本只会写 `.json`（例如 12 条新对话），而 `.jsonl`
+  还停在迁移时的 10 条。**回升级前不要直接让迁移器跑**：`.jsonl` 已存在且水位自洽时，旧实现会走
+  「情况 1 幂等收尾」把 `.json` 删掉（12 条新对话丢失）。现实现已收口（`legacyLooksNewer()` 比
+  `updatedAt` / `itemCount`，更新或更多条就以 `.json` 为准走正式迁移重写 `.jsonl`，同样先 tmp 后校验再
+  rename，自测 C5-h 固定）。**手动恢复办法**：先删掉该会话的 `.jsonl`，或设 `MIR_CHATS_KEEP_LEGACY=1`
+  让迁移不删旧文件，再让迁移器把 `.json` 搬成 `.jsonl`。
+- **中间坏行下两个读接口的 `total` 口径不一致**：`loadChatItems` 跳过无法解析的行并**重算**条数
+  （且水位一致时把修正后的 `itemCount` / `completeness` pwrite 回 meta，属自愈）；
+  `loadChatItemsWindow` 的 `total` / `from` 直接取自 `meta.itemCount`（O(1) 快路径，不扫全文件），
+  因此同一份含中间坏行的文件上，窗口的 `total` 可能比全量读多几条。窗口自身首尾连续，
+  `from = total - items.length` 仍成立（自测 C15 固定该行为）。
+- 迁移期磁盘峰值 2×（单个大文件 55MB → 110MB，串行迁移、发布后立刻删旧）。
+- meta 首行被 torn write（概率极低）时读路径判为「无快照」→ 回落 `session/load`，
+  渲染进程下次保存会用完整 items 重建（不会把坏文件当有效数据）。
+- 明确**不纳入**本次范围：`~/.mir-harness/sessions/<id>.json`（Agent 侧真相来源、写者与生命周期独立，
+  需要单独评审；其 `JSON.stringify(session, null, 2)` 改紧凑 JSON 可省 20–30% 体积，留作独立小 PR）。
+- 渲染进程的去抖/流式标脏/15s 安全阀参数未动（`SAVE_DEBOUNCE_MS=2000` 等）：
+  主进程侧落盘从 ≈280–440ms 降到 ≈20ms 后，下调去抖属于**行为参数调整**，需单独跑
+  `perf-quickwin-renderer:selftest` 与 `acp-tab-restore:selftest`，不在本次改动内。
