@@ -284,6 +284,10 @@ interface ElectronAPI {
   acpSearchChats: (query: string) => Promise<import('@shared/acp').AcpChatSearchResult[]>
   acpGetTokenStats: () => Promise<import('@shared/acp').AcpTokenStatsSummary>
   acpClearTokenStats: () => Promise<void>
+  acpUsageDashboard: (
+    query?: import('@shared/usage').UsageDashboardQuery
+  ) => Promise<import('@shared/usage').UsageDashboardSummary>
+  acpUsageClear: () => Promise<void>
   acpReadProjectAgents: (projectPath: string) => Promise<{ agents?: unknown[]; mcpServers?: unknown[] } | null>
   acpAgentMonitorList: () => Promise<import('@shared/acp').AgentMonitorEntry[]>
   acpAgentRetryNow: (sessionId: string) => Promise<import('@shared/acp').AgentRetryNowResult>

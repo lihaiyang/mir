@@ -55,6 +55,7 @@ import type {
   AgentRetryNowResult,
   SessionConfigOption
 } from '@shared/acp'
+import type { UsageDashboardQuery, UsageDashboardSummary } from '@shared/usage'
 import type { HarnessConfig, HarnessConfigSnapshot } from '@shared/harness'
 import type { HarnessModelDiscoveryResult } from '@shared/harnessModels'
 import type {
@@ -441,6 +442,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('acp:get-token-stats'),
   acpClearTokenStats: (): Promise<void> =>
     ipcRenderer.invoke('acp:clear-token-stats'),
+  // 成本与用量看板（主进程 acp/usageLedger.ts 聚合；只读视图 + 唯一写通道清空）
+  acpUsageDashboard: (query?: UsageDashboardQuery): Promise<UsageDashboardSummary> =>
+    ipcRenderer.invoke('acp:usage-dashboard', query),
+  acpUsageClear: (): Promise<void> => ipcRenderer.invoke('acp:usage-clear'),
   acpReadProjectAgents: (projectPath: string): Promise<{ agents?: unknown[]; mcpServers?: unknown[] } | null> =>
     ipcRenderer.invoke('acp:read-project-agents', projectPath),
   acpAgentMonitorList: (): Promise<AgentMonitorEntry[]> =>

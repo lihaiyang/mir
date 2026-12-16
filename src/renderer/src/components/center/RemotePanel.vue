@@ -337,6 +337,17 @@
                   <span>{{ t('schedules.tabLabel') }}</span>
                   <span class="subtab-count">{{ schedulesStore.enabledCount }}</span>
                 </button>
+                <button
+                  v-if="historyTab === 'active'"
+                  type="button"
+                  role="tab"
+                  class="subtab-btn"
+                  :aria-selected="sectionTab === 'usage'"
+                  :class="{ active: sectionTab === 'usage' }"
+                  @click="setSectionTab('usage')"
+                >
+                  <span>{{ t('usage.title', '成本与用量') }}</span>
+                </button>
               </div>
               <button
                 v-if="sectionTab === 'branches' && historyTab === 'active'"
@@ -804,6 +815,27 @@
               </div>
             </template>
 
+            <template v-else-if="sectionTab === 'usage'">
+              <!-- 用量排行（紧凑纯文字行：名称 + token 合计）；点击 → 中间详情聚焦该条 -->
+              <div v-if="usageStore.rows.length === 0" class="history-empty">
+                {{ t('usage.empty', '暂无用量记录：与 Agent 对话一轮后会自动出现。') }}
+              </div>
+              <div v-else class="history-list">
+                <button
+                  v-for="row in usageStore.rows"
+                  :key="row.key"
+                  type="button"
+                  class="usage-side-row"
+                  :class="{ active: usageStore.focus?.key === row.key }"
+                  :title="row.key"
+                  @click="usageStore.focusRow(usageStore.dimension, row.key)"
+                >
+                  <span class="usage-side-name">{{ row.label || row.key }}</span>
+                  <span class="usage-side-val">{{ formatTokenCount(row.inputTokens + row.outputTokens) }}</span>
+                </button>
+              </div>
+            </template>
+
             <template v-else>
               <div v-if="schedulesStore.sortedJobs.length === 0" class="history-empty">
                 {{ t('schedules.emptyList') }}
@@ -853,8 +885,12 @@
           <span>{{ switchError }}</span>
           <button type="button" class="history-icon-btn" title="关闭提示" @click="switchError = ''">✕</button>
         </div>
+        <!-- 成本与用量看板（侧栏「成本与用量」Tab 的中间详情） -->
+        <div v-if="sectionTab === 'usage'" class="remote-usage-wrap">
+          <UsageDashboard />
+        </div>
         <AssistantSchedulesPanel
-          v-if="schedulesStore.isEditingView"
+          v-else-if="schedulesStore.isEditingView"
           :job="schedulesStore.selectedJob"
           :is-create="schedulesStore.creatingNew"
           @close="schedulesStore.closeEditor()"
@@ -932,17 +968,20 @@ import {
   scheduleBadgeColorVars,
   taskStatusColorVars
 } from '@shared/statusColors'
+import { formatTokenCount } from '@shared/tokenFormat'
 import { HISTORY_TAIL_ITEMS, useAcpStore, type ChatItem } from '../../stores/acp'
 import { useLayoutStore } from '../../stores/layout'
 import { useAcpUnreadStore } from '../../stores/acpUnread'
 import { useMirPreviewStore } from '../../stores/mirPreview'
 import { useRemoteStore } from '../../stores/remote'
 import { useSchedulesStore, type ScheduleJob, type ScheduleKind } from '../../stores/schedules'
+import { useUsageStore } from '../../stores/usage'
 import { useSettingsStore, type StatusStyle } from '../../stores/settings'
 import { startDragShield, endDragShield } from '../../utils/dragShield'
 import Icon from '../ui/Icon.vue'
 import StatusBadge from '../ui/StatusBadge.vue'
 import AcpChatTab from './AcpChatTab.vue'
+import UsageDashboard from '../UsageDashboard.vue'
 import AssistantTaskDetail from './AssistantTaskDetail.vue'
 import TaskDagView from './TaskDagView.vue'
 import AssistantSchedulesPanel from './AssistantSchedulesPanel.vue'
@@ -957,20 +996,20 @@ const MANUALLY_ARCHIVED_TASKS_LIMIT = 200
 const TASK_ARCHIVE_GRACE_MS = 2 * 60 * 60 * 1000
 
 /**
- * 侧栏分区 Tab：分支会话 / 任务 / 依赖图(DAG) / 定时任务。
+ * 侧栏分区 Tab：分支会话 / 任务 / 依赖图(DAG) / 定时任务 / 成本与用量。
  *
  * 抽成具名类型（而非模板与脚本两处内联字面量）是为了让「新增 Tab」只改一处：
  * 之前 `'schedules'` 的特判散在搜索框 placeholder / 搜索按钮显隐 / `headShowsTabs` /
  * `openSearch` / `setHistoryTab` 共 5 处，新增 Tab 必漏改。
  */
-type AssistantSidebarSectionTab = 'branches' | 'tasks' | 'dag' | 'schedules'
+type AssistantSidebarSectionTab = 'branches' | 'tasks' | 'dag' | 'schedules' | 'usage'
 
 /**
  * 不吃侧栏关键词搜索的分区（图表类）。
  * 这些分区下搜索按钮隐藏、搜索框不展示，也不再触发归档关键词拉取。
  */
 function isGraphSectionTab(tab: AssistantSidebarSectionTab): boolean {
-  return tab === 'dag' || tab === 'schedules'
+  return tab === 'dag' || tab === 'schedules' || tab === 'usage'
 }
 
 const { t, locale } = useI18n()
@@ -980,6 +1019,7 @@ const layout = useLayoutStore()
 const mirPreviewStore = useMirPreviewStore()
 const remoteStore = useRemoteStore()
 const schedulesStore = useSchedulesStore()
+const usageStore = useUsageStore()
 const settingsStore = useSettingsStore()
 
 function toggleMirPreview(): void {
@@ -1032,7 +1072,7 @@ let sidebarResizeStartWidth = 268
 const historyTab = ref<'active' | 'archived'>('active')
 const storedSectionTab = localStorage.getItem(SECTION_TAB_STORAGE_KEY)
 const sectionTab = ref<AssistantSidebarSectionTab>(
-  storedSectionTab === 'tasks' || storedSectionTab === 'dag' || storedSectionTab === 'schedules'
+  storedSectionTab === 'tasks' || storedSectionTab === 'dag' || storedSectionTab === 'schedules' || storedSectionTab === 'usage'
     ? storedSectionTab
     : 'branches'
 )
@@ -1822,6 +1862,7 @@ async function loadMoreColdTasks(): Promise<void> {
 
 function setHistoryTab(tab: 'active' | 'archived'): void {
   historyTab.value = tab
+  // 图表类分区（dag / schedules / usage）只属于「进行中」态（归档态下 tab 按钮也不渲染）
   if (tab === 'archived' && isGraphSectionTab(sectionTab.value)) {
     setSectionTab('branches')
   }
@@ -1839,6 +1880,9 @@ function setSectionTab(tab: AssistantSidebarSectionTab): void {
     // 进图前收口其它主区视图，避免「图 + 详情 / 定时编辑」叠在同一位置
     schedulesStore.closeEditor()
     remoteStore.selectTask(null)
+  } else if (tab === 'usage') {
+    searchExpanded.value = false
+    void usageStore.refresh()
   } else if (tab === 'tasks') {
     void refreshTasks()
     if (historyTab.value === 'archived') {
@@ -2667,6 +2711,59 @@ onUnmounted(() => {
   min-height: 0;
   display: flex;
   flex-direction: column;
+}
+
+/* 成本与用量看板：中间详情容器（滚动交给内部，避免整页跟着撑开） */
+.remote-usage-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 14px 16px;
+}
+
+/* 侧栏用量行：紧凑纯文字（无边框/无胶囊/无背景块），右侧数值右对齐 */
+.usage-side-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 2px 8px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-2xs);
+  text-align: left;
+  cursor: pointer;
+}
+
+.usage-side-row:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.usage-side-row.active {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.usage-side-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.usage-side-val {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-faint);
+}
+
+.usage-side-row.active .usage-side-val {
+  color: var(--text-secondary);
 }
 
 .history-tab {

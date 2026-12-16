@@ -2046,6 +2046,26 @@ export function getTaskRelatedIdForSession(sessionId: string): string | undefine
   return s.activeTasks().find((t) => t.executorSessionId === sessionId)?.taskId
 }
 
+/**
+ * 用量看板：按 executorSessionId 反查任务（先活跃、后归档）。
+ *
+ * 用于 `prompt-end` 不带 `taskId` 的兜底（例如主会话被唤醒后继续处理某任务、
+ * 或历史版本派发的会话）——没有它，这部分轮次会掉进「未绑定任务」。
+ */
+export function resolveUsageTaskBySession(sessionId: string): { taskId: string; goal?: string } | undefined {
+  const { store: s } = ensureTaskCoordinator()
+  const hit =
+    s.activeTasks().find((t) => t.executorSessionId === sessionId) ??
+    s.archivedTasks().find((t) => t.executorSessionId === sessionId)
+  return hit ? { taskId: hit.taskId, goal: hit.goal } : undefined
+}
+
+/** 用量看板：任务 goal（排行里显示人类可读名，不落盘） */
+export function getTaskGoalLabel(taskId: string): string | undefined {
+  const { store: s } = ensureTaskCoordinator()
+  return s.findKnownTask(taskId)?.goal
+}
+
 export interface ListTasksForMcpOptions {
   query?: string
   limit?: number

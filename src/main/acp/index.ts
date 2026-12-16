@@ -39,6 +39,7 @@ import type {
   SessionConfigOption
 } from '../../shared/acp'
 import { shouldClearUnreadOnSessionRemoved, unreadTurnFromEvent } from '../../shared/acpUnread'
+import type { UsageDashboardQuery, UsageDashboardSummary, UsageDimension } from '../../shared/usage'
 import type { HarnessConfigSnapshot } from '../../shared/harness'
 import type { HarnessModelDiscoveryResult } from '../../shared/harnessModels'
 import { discoverHarnessModels } from '../../shared/harnessModels'
@@ -59,6 +60,16 @@ import {
   searchChatItems
 } from './chatStore'
 import { clearTokenStats, flushTokenStats, getTokenStatsSummary } from './tokenStats'
+import {
+  clearUsageLedger,
+  disposeUsageLedger,
+  flushUsageLedger,
+  getUsageDashboard,
+  initUsageLedger,
+  setUsageLabelResolvers,
+  setUsageSessionMetaResolver,
+  setUsageTaskResolver
+} from './usageLedger'
 import { getAcpConfig, restoreDefaultAgents, setAcpConfig } from './config'
 import { readHarnessConfig, saveHarnessConfig } from './harnessConfig'
 import { getTraffic } from './connection'
@@ -74,6 +85,7 @@ import {
   setUnreadHistoryReader,
   setUnreadMetaResolver
 } from './unread'
+import { getTaskGoalLabel, resolveUsageTaskBySession } from '../assistant/taskCoordinator'
 import { getPendingPermissions, respondPermission as settlePermission } from './handlers/permission'
 import { getRegistry } from './registry'
 import {
@@ -181,6 +193,65 @@ function resolveUnreadMeta(
   return undefined
 }
 
+/**
+ * 用量看板：会话元信息解析器（agentId / agentName / modelId / cwd / role / origin）。
+ *
+ * 与未读表的 `resolveUnreadMeta` 同一套路：内存会话优先，其次历史，都没有返回 undefined
+ * （此时记录里 agentId 落 `unknown`，但轮次与耗时仍然计入）。
+ * `modelId` 取会话 configOptions 里 category==='model' 的当前值（与 tokenStats 同口径，
+ * 见 sessionManager.ts:1347-1350）。
+ */
+function resolveUsageSessionMeta(sessionId: string) {
+  const detail = getSessionDetail(sessionId)
+  if (detail) {
+    const modelOption = detail.configOptions?.find(
+      (o) => o.type === 'select' && o.category === 'model'
+    ) as { currentValue?: string } | undefined
+    return {
+      agentId: detail.agentId,
+      agentName: detail.agentName,
+      modelId: modelOption?.currentValue || undefined,
+      cwd: detail.cwd,
+      role: detail.role,
+      origin: detail.origin
+    }
+  }
+  const entry = getHistory().find((item) => item.sessionId === sessionId)
+  if (entry) {
+    return {
+      agentId: entry.agentId,
+      cwd: entry.cwd,
+      role: entry.role,
+      origin: entry.origin
+    }
+  }
+  return undefined
+}
+
+const USAGE_DIMENSIONS: readonly UsageDimension[] = ['session', 'task', 'agent', 'model']
+
+/**
+ * 归一化看板查询入参：只接受白名单字段与数值/枚举值（渲染进程可传任意 JSON）。
+ * 非法 / 越界一律落回默认值（绝不抛错 —— 看板是只读视图）。
+ */
+function sanitizeUsageQuery(raw?: UsageDashboardQuery): UsageDashboardQuery | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const out: UsageDashboardQuery = {}
+  const days = Number(raw.days)
+  if (Number.isFinite(days)) out.days = Math.min(365, Math.max(1, Math.floor(days)))
+  const topN = Number(raw.topN)
+  if (Number.isFinite(topN)) out.topN = Math.min(500, Math.max(1, Math.floor(topN)))
+  const focus = raw.focus
+  if (focus && typeof focus === 'object') {
+    const dimension = String(focus.dimension ?? '')
+    const key = String(focus.key ?? '')
+    if ((USAGE_DIMENSIONS as readonly string[]).includes(dimension) && key) {
+      out.focus = { dimension: dimension as UsageDimension, key: key.slice(0, 200) }
+    }
+  }
+  return out
+}
+
 function requireAgentId(params: { agentId?: string } | undefined): string {
   const agentId = params?.agentId
   if (!agentId) throw new Error('缺少 agentId')
@@ -208,6 +279,20 @@ export function registerAcpIpc(): void {
   disposeUnreadListener = addUnreadListener(broadcastUnread)
   disposeUnreadEventBridge?.()
   disposeUnreadEventBridge = addAcpEventListener(handleAcpEventForUnread)
+
+  // 用量账本：主进程侧独立采集（覆盖渲染进程没打开过的后台会话 / Worker 会话）
+  setUsageSessionMetaResolver(resolveUsageSessionMeta)
+  setUsageTaskResolver(resolveUsageTaskBySession)
+  setUsageLabelResolvers({
+    session: (id) => {
+      const detail = getSessionDetail(id)
+      if (detail?.title) return detail.title
+      const entry = getHistory().find((item) => item.sessionId === id)
+      return entry?.title
+    },
+    task: getTaskGoalLabel
+  })
+  initUsageLedger()
 
   /* ---------------------------- 配置 / 状态 ---------------------------- */
 
@@ -589,6 +674,13 @@ export function registerAcpIpc(): void {
   ipcMain.handle('acp:get-token-stats', (): AcpTokenStatsSummary => getTokenStatsSummary())
   ipcMain.handle('acp:clear-token-stats', (): void => clearTokenStats())
 
+  /* ------------------------- 成本与用量看板 ------------------------- */
+  // 只读视图 + 唯一写通道（清空）。入参只有 days/topN/focus（数值与枚举），不做任何路径拼接。
+  ipcMain.handle('acp:usage-dashboard', (_event, query?: UsageDashboardQuery): UsageDashboardSummary =>
+    getUsageDashboard(sanitizeUsageQuery(query))
+  )
+  ipcMain.handle('acp:usage-clear', (): void => clearUsageLedger())
+
   /* ---------------------------- Agent 监控 ---------------------------- */
 
   ipcMain.handle('acp:agent-monitor-list', (): AgentMonitorEntry[] => getAgentMonitorSnapshot())
@@ -632,5 +724,11 @@ export function shutdownAcp(): void {
   flushTokenStats()
   // 会话未读同样是去抖落盘，退出前刷一次，避免丢掉最后一个去抖窗口内的未读
   flushUnread()
+  // 用量账本同样是去抖落盘（1.5s），退出前同步刷一次并摘掉事件监听
+  flushUsageLedger()
+  disposeUsageLedger()
+  setUsageSessionMetaResolver(null)
+  setUsageTaskResolver(null)
+  setUsageLabelResolvers({ session: null, task: null })
   shutdownAcpState()
 }
