@@ -33,7 +33,7 @@
         :key="hit.sessionId"
         type="button"
         class="sl-row sl-row--hit"
-        @click="pickSearchHit(hit)"
+        @click="pickSearchHit(hit, $event)"
       >
         <span class="sl-row-main">
           <span class="sl-title">{{ hit.title || hit.agentName }}</span>
@@ -61,7 +61,7 @@
             :title="`${titleOf(entry)}${entry.cwd ? ' — ' + entry.cwd : ''}`"
             role="button"
             tabindex="0"
-            @click="emit('pick', entry)"
+            @click="emit('pick', entry, $event)"
             @keydown.enter.prevent="emit('pick', entry)"
           >
             <span class="sl-row-main">
@@ -107,8 +107,9 @@
  * 2. 工作区会话侧栏（useWorkspaceSessionSidebar；左栏「历史会话（N）」入口已于本版删除）；
  * 3. 老的右栏 AcpAgentsPanel（已不再注册，仅保留复用）。
  *
- * 组件只负责「展示 + 交互」，点选后做什么由调用方决定（emit('pick', entry)）——
- * 因为三个调用点的语义不同（就地恢复 / 切到已有 tab / 新开 tab）。
+ * 组件只负责「展示 + 交互」，点选后做什么由调用方决定（emit('pick', entry, ev)）——
+ * 因为调用点语义不同（就地恢复 / 切到已有 tab / 新开 tab）；`ev` 是原生点击事件，供调用方识别
+ * ⌘/Ctrl/Alt + 点击（强制新开标签的逃生舱），不需要时可以只接第一个参数。
  */
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -133,7 +134,7 @@ const props = withDefaults(defineProps<{
 }>(), { compact: false, closable: true })
 
 const emit = defineEmits<{
-  (e: 'pick', entry: AcpHistoryEntry): void
+  (e: 'pick', entry: AcpHistoryEntry, ev?: MouseEvent): void
   (e: 'close'): void
 }>()
 
@@ -244,26 +245,33 @@ function onSearchInput(): void {
 }
 
 /** 搜索命中：先按本地快照找历史条目，找不到就用命中信息拼一个最小条目 */
-function pickSearchHit(hit: {
-  sessionId: string
-  agentId: string
-  agentName: string
-  title?: string
-  updatedAt: number
-}): void {
+function pickSearchHit(
+  hit: {
+    sessionId: string
+    agentId: string
+    agentName: string
+    title?: string
+    updatedAt: number
+  },
+  ev?: MouseEvent
+): void {
   const known = acpStore.history.find((h) => h.sessionId === hit.sessionId)
   if (known) {
-    emit('pick', known)
+    emit('pick', known, ev)
     return
   }
-  emit('pick', {
-    sessionId: hit.sessionId,
-    agentId: hit.agentId,
-    cwd: '',
-    title: hit.title,
-    createdAt: hit.updatedAt,
-    lastActiveAt: hit.updatedAt
-  } as AcpHistoryEntry)
+  emit(
+    'pick',
+    {
+      sessionId: hit.sessionId,
+      agentId: hit.agentId,
+      cwd: '',
+      title: hit.title,
+      createdAt: hit.updatedAt,
+      lastActiveAt: hit.updatedAt
+    } as AcpHistoryEntry,
+    ev
+  )
 }
 
 async function toggleArchive(entry: AcpHistoryEntry): Promise<void> {

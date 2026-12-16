@@ -4,12 +4,14 @@
  * 分支（见 AcpChatTab.onSidebarPick）：
  * ① 该 session 已经在某个 acp-chat tab 打开 → 切过去（同项目的优先，跨项目由调用方切 activeProject）；
  * ② 当前 tab 还是空会话（没挂 session）→ 就地恢复，不再新开 tab；
- * ③' 当前 tab 已有活跃会话 + `reuseCurrentTab`（Mir 工作区 mir-workspace）→ `rebind-here`：
+ * ③' 当前 tab 已有活跃会话 + `reuseCurrentTab`（所有项目，除 `__remote__`）→ `rebind-here`：
  *    就地改绑当前 tab 到被点选的会话（复用同一个 agent 标签）；
- * ③ 当前 tab 已有活跃会话 + 普通项目 → 新开一个 acp-chat tab（一会话一 tab）。
+ * ③ 当前 tab 已有活跃会话 + `reuseCurrentTab` 为 false（缺省值 / 守卫退回 / ⌘⌃⌥ 点击逃生舱）→
+ *    新开一个 acp-chat tab。
  */
 
-import { MIR_WORKSPACE_PROJECT_ID } from '../stores/tabEviction'
+/** 页内嵌的 Mirai 远程项目 id（与 stores/remote.ts 的 REMOTE_PROJECT_ID 同值；此处写字面量以免引入 Pinia 依赖） */
+const REMOTE_EMBED_PROJECT_ID = '__remote__'
 
 export interface OpenAcpTabRef {
   projectId: string
@@ -23,11 +25,12 @@ export type SessionPickAction =
   | { kind: 'open-new-tab' }
 
 /**
- * 该项目是否「点选历史会话时就地复用当前 agent 标签」：只有 Mir 工作区（mir-workspace）是。
- * 普通项目保持「一会话一 tab」，不受影响。
+ * 该项目是否「点选历史会话时就地复用当前 agent 标签」：**所有项目都复用**（v0.3.139 起，
+ * 用户口径是通用的「切换会话还是同一个标签页，除非手动新建 Agent」）。
+ * 唯一排除 `__remote__`（Mirai 页内嵌的远程工作区实例，纯防御——它本来就不渲染工具栏/侧栏）。
  */
 export function shouldReuseChatTab(projectId: string): boolean {
-  return projectId === MIR_WORKSPACE_PROJECT_ID
+  return projectId !== REMOTE_EMBED_PROJECT_ID
 }
 
 /** ① 在已打开的 acp-chat tab 里挑一个：同项目优先，否则取第一个 */
@@ -45,7 +48,7 @@ export function decideSessionPick(input: {
   currentProjectId: string
   /** 当前 tab 是否已经挂上了活跃 session */
   hasSession: boolean
-  /** 是否允许就地改绑当前 tab（Mir 工作区为 true；缺省 false → 普通项目行为不变） */
+  /** 是否允许就地改绑当前 tab（缺省 false → 走 `open-new-tab`；作为守卫退回 / ⌘⌃⌥ 点击逃生舱的通道） */
   reuseCurrentTab?: boolean
 }): SessionPickAction {
   const existing = pickOpenTab(input.openTabs, input.currentProjectId)

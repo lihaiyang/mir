@@ -503,12 +503,18 @@ console.log('\n[P6] 工作区 Agent 会话页顶栏工具栏 / 会话侧栏 / �
       JSON.stringify({ kind: 'restore-here' })
   )
   check(
-    'P6-15 点选分支③：当前 tab 已有会话 → 新开 tab',
+    'P6-15 点选分支③：当前 tab 已有会话 + reuseCurrentTab 缺省/false → 新开 tab（守卫退回 / 逃生舱通道）',
     JSON.stringify(pick.decideSessionPick({ openTabs: [], currentProjectId: 'p1', hasSession: true })) ===
       JSON.stringify({ kind: 'open-new-tab' })
   )
   check(
-    'P6-16 AcpChatTab 三分支均已接线（activate / restore-here / open-new-tab）',
+    "P6-15b 点选分支③'：当前 tab 已有会话 + reuseCurrentTab:true → rebind-here（就地改绑，所有项目除 __remote__）",
+    JSON.stringify(
+      pick.decideSessionPick({ openTabs: [], currentProjectId: 'p1', hasSession: true, reuseCurrentTab: true })
+    ) === JSON.stringify({ kind: 'rebind-here' })
+  )
+  check(
+    'P6-16 AcpChatTab 三分支均已接线（activate / restore-here / rebind-here + open-new-tab 回退）',
     /decideSessionPick\(\{/.test(chatTabSrc) &&
       /action\.kind === 'activate'/.test(chatTabSrc) &&
       /action\.kind === 'restore-here'/.test(chatTabSrc) &&
@@ -669,8 +675,8 @@ console.log('\n[P6] 工作区 Agent 会话页顶栏工具栏 / 会话侧栏 / �
       /layout\.workspaceSessionSidebarWidth \+ 'px'/.test(chatTabSrc)
   )
   check(
-    'P6-36 侧栏点选复用 decideSessionPick 三分支（onSidebarPick 接线）',
-    /async function onSidebarPick\(entry: AcpHistoryEntry\)/.test(chatTabSrc) &&
+    'P6-36 侧栏点选复用 decideSessionPick 三分支（onSidebarPick 接线，含 ⌘⌃⌥ 点击逃生舱参数）',
+    /async function onSidebarPick\(entry: AcpHistoryEntry, ev\?: MouseEvent\)/.test(chatTabSrc) &&
       /decideSessionPick\(\{/.test(chatTabSrc) &&
       /action\.kind === 'restore-here'/.test(chatTabSrc) &&
       !/onToolbarPickSession/.test(chatTabSrc)
@@ -896,9 +902,11 @@ console.log('\n[P6] 工作区 Agent 会话页顶栏工具栏 / 会话侧栏 / �
       )
   )
   check(
-    'P6-53 切换已有会话 = 复用当前 agent 标签：shouldReuseChatTab 仅 mir-workspace 为真，reuseCurrentTab → rebind-here',
+    'P6-53 切换已有会话 = 复用当前 agent 标签：shouldReuseChatTab 所有项目为真（仅 __remote__ 假），reuseCurrentTab → rebind-here',
     pick.shouldReuseChatTab('mir-workspace') === true &&
-      pick.shouldReuseChatTab('p2') === false &&
+      pick.shouldReuseChatTab('p2') === true &&
+      pick.shouldReuseChatTab('proj-002') === true &&
+      pick.shouldReuseChatTab('__remote__') === false &&
       JSON.stringify(
         pick.decideSessionPick({
           openTabs: [],
@@ -906,6 +914,9 @@ console.log('\n[P6] 工作区 Agent 会话页顶栏工具栏 / 会话侧栏 / �
           hasSession: true,
           reuseCurrentTab: true
         })
+      ) === JSON.stringify({ kind: 'rebind-here' }) &&
+      JSON.stringify(
+        pick.decideSessionPick({ openTabs: [], currentProjectId: 'p2', hasSession: true, reuseCurrentTab: true })
       ) === JSON.stringify({ kind: 'rebind-here' }) &&
       JSON.stringify(pick.decideSessionPick({ openTabs: [], currentProjectId: 'p2', hasSession: true })) ===
         JSON.stringify({ kind: 'open-new-tab' })
@@ -920,9 +931,12 @@ console.log('\n[P6] 工作区 Agent 会话页顶栏工具栏 / 会话侧栏 / �
       /export function shouldReuseChatTab\(projectId: string\): boolean/.test(
         read('src/renderer/src/utils/sessionPick.ts')
       ) &&
-      /async function onSidebarPick\(entry: AcpHistoryEntry\)/.test(chatTabSrc) &&
+      /async function onSidebarPick\(entry: AcpHistoryEntry, ev\?: MouseEvent\)/.test(chatTabSrc) &&
       /decideSessionPick\(\{/.test(chatTabSrc) &&
       /reuseCurrentTab: shouldReuseChatTab\(props\.tab\.projectId\)/.test(chatTabSrc) &&
+      /if \(forceNewTab && action\.kind === 'rebind-here'\) action = \{ kind: 'open-new-tab' \}/.test(
+        chatTabSrc
+      ) &&
       /action\.kind === 'restore-here' \|\| action\.kind === 'rebind-here'/.test(chatTabSrc) &&
       /if \(pendingPermissions\.length > 0\) return false/.test(chatTabSrc) &&
       (() => {
