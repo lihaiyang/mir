@@ -27,11 +27,14 @@
  *   A11 阻塞缺陷 1：`./README.md` / `.\README.md` / `././README.md` / `./README.md:12` 与 `README.md`
  *      同档（只解析会话 cwd）——悬停置灰 + 点击不打开任何文件且弹恰好 1 次 force toast。
  *   A12 百分号编码伪协议 `%6aavascript:alert(1)` 在 decode 之后短路：不探测、不打开、不提示。
+ *   A13 源码守卫（验收非阻塞建议 1）：三处 Markdown 渲染容器（MarkdownPreview / ChatMessage /
+ *      ToolCallCard）模板上的 `@mouseover="handleMarkdownLinkHover"` 接线不得丢失——
+ *      否则悬停预检置灰整条链路静默失效，而纯行为断言（直接调 handleMarkdownLinkHover）仍会全绿。
  *
  * 运行：node scripts/file-ref-resolve-selftest.mjs（或 npm run file-ref-resolve:selftest）
  */
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import Module, { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -581,6 +584,39 @@ console.log('\n[A12] 非阻塞 2：百分号编码伪协议 `%6aavascript:alert(
   })
   await flushAll()
   check('对照：普通相对路径仍会解析并弹提示', calls.notifications.length === 1, JSON.stringify(calls.notifications))
+}
+
+/* ================================ A13 ================================ */
+console.log('\n[A13] 源码守卫：三处 Markdown 渲染容器的 @mouseover 悬停预检接线')
+{
+  const guards = [
+    'src/renderer/src/components/center/MarkdownPreview.vue',
+    'src/renderer/src/components/center/acp/ChatMessage.vue',
+    'src/renderer/src/components/center/acp/ToolCallCard.vue'
+  ]
+  for (const rel of guards) {
+    const name = rel.split('/').pop()
+    const src = readFileSync(join(root, rel), 'utf8')
+    // 只取 <template> 段并去掉 HTML 注释：注释里的字样不能算接线
+    const tplMatch = src.match(/<template>([\s\S]*?)<\/template>/)
+    const tpl = (tplMatch ? tplMatch[1] : '').replace(/<!--[\s\S]*?-->/g, '')
+    const script = src.replace(tplMatch ? tplMatch[1] : '', '')
+    check(
+      `${name} 模板存在 v-html 渲染容器（守卫目标存在）`,
+      /v-html=/.test(tpl),
+      tpl.slice(0, 160)
+    )
+    check(
+      `${name} 模板接线 @mouseover="handleMarkdownLinkHover"`,
+      /@mouseover="handleMarkdownLinkHover"/.test(tpl),
+      '模板缺少 @mouseover 悬停预检接线'
+    )
+    check(
+      `${name} 脚本侧引入 handleMarkdownLinkHover`,
+      /handleMarkdownLinkHover/.test(script),
+      '脚本未引入 handleMarkdownLinkHover'
+    )
+  }
 }
 
 /* ------------------------------ 收尾 ------------------------------ */
