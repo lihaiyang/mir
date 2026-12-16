@@ -2057,7 +2057,8 @@
         "budget": {
           "text": "{chars}/{maxChars} 字 · {entries}/{maxEntries} 条 · 最长 {longest}/{maxEntryChars}",
           "over": "已超出预算",
-          "warn": "接近预算上限"
+          "warn": "接近预算上限",
+          "forceConfirm": "仍然写入？（超预算的条目在注入时会被截断，建议先归档长内容）"
         },
         "search": {
           "placeholder": "在当前范围搜索…",

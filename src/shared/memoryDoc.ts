@@ -406,11 +406,24 @@ export function memoryArchiveTitle(content: string, maxLen = 60): string {
 }
 
 /**
- * 归档正文里是否存在**字面量 `\n` 两字符**（模型把换行写成转义序列的历史遗留，实测 3 个归档文件命中）。
+ * 字面量 `\n` 两字符处于**文档结构位**的模式：后面紧跟另一个 `\n` 转义、`#`（标题）、`-`/`*`（bullet）、空白或行尾。
+ *
+ * 为什么不直接 `content.includes('\\n')`：实测归档里还有 Windows 路径（`C:\new`）与
+ * shell 格式串（`"%{http_code}\n"`）—— 那是**正常正文**，报「历史遗留换行」属于误报。
+ */
+const LITERAL_NEWLINE_STRUCTURAL_RE = /\\n(?=\\n|#|-|\*|\s|$)/
+
+/**
+ * 归档正文里是否存在**处于结构位的字面量 `\n` 两字符**（模型把换行写成转义序列的历史遗留）。
+ *
+ * 实测现网 28 个归档文件：宽口径（任意 `\n`）命中 3 个，其中 1 个（`release-hotupdate-verification.md`）
+ * 是 shell 格式串误报；本口径命中 2 个（`daxiang-userscript-ui.md` / `user-pace-preference.md`），
+ * 且不误报 `C:\new` 类 Windows 路径。
+ *
  * 知识库必须原样呈现与回写，绝不自动"修好"（那是静默改写用户数据）。
  */
 export function hasLiteralNewlineEscape(content: string): boolean {
-  return content.includes('\\n')
+  return LITERAL_NEWLINE_STRUCTURAL_RE.test(content)
 }
 
 /* -------------------------------------------------------------------------- */
@@ -476,10 +489,16 @@ export interface MemoryEntryApplyRequest {
   slug?: string
   /** scope='project' 时必填 */
   projectKey?: string
-  /** 渲染侧带回的旧 revision；不一致 → `{ ok:false, conflict:true }`，绝不静默覆盖 */
-  revision?: string
+  /**
+   * 渲染侧带回的旧 revision；不一致 → `{ ok:false, conflict:true }`，绝不静默覆盖。
+   *
+   * 语义收口：**`undefined` / `null` 均视为「不做乐观锁校验」**（归一为 undefined），
+   * 不再把 `null` 当「与当前 revision 不等」的冲突（那会让 UI 传 `revision: null` 时莫名其妙无法保存）。
+   * 自测 M7-8 / M7-9 锁死该语义。
+   */
+  revision?: string | null
   op: MemoryEntryOp
-  /** 显式忽略预算守卫（UI 二次确认后才传） */
+  /** 显式忽略预算守卫（UI 二次确认后才传；页面 `applyOp` 在超预算提示下提供「仍然写入」） */
   force?: boolean
 }
 

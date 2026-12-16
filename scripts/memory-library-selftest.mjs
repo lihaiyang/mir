@@ -110,6 +110,29 @@ const SAMPLE_DOC = `# Mir Assistant Memory
 - 插件市场只展示从市场 URL 拉取的远程索引内容。
 `
 
+/* ============================== 阈值样本构造器（M1 与 M13-4 共用） ============================== */
+/**
+ * 造一份**精确 chars** 的文档：`# Mirai Memory\n\n` + n 条 `- xxx`。
+ * chars = 15 + 3n + Σlen_i（inspect 口径去掉末尾 `\n` 后计数）。
+ */
+function buildDoc(totalChars, n, maxEntryLen = 320) {
+  const sum = totalChars - 15 - 3 * n
+  const each = Math.floor(sum / n)
+  const rem = sum - each * n
+  if (each < 1 || each + (rem ? 1 : 0) > maxEntryLen) return null
+  const lines = []
+  for (let i = 0; i < n; i += 1) {
+    lines.push(`- ${'x'.repeat(each + (i < rem ? 1 : 0))}`)
+  }
+  return `# Mirai Memory\n\n${lines.join('\n')}`
+}
+const buildEntries = (n) => `# Mirai Memory\n\n${Array.from({ length: n }, (_, i) => `- e${i}`).join('\n')}`
+// 最长单条 = 2（`- ` 前缀）+ len，所以传 len 时要减去 2
+const buildLongest = (entryLen) => `# Mirai Memory\n\n- ${'y'.repeat(Math.max(0, entryLen - 2))}`
+
+/** 50% 档样本（1800/3600）：阈值 0.9 下不告警，阈值变 0.5 就告警 → M13-4 的靶子。 */
+const DOC_50PCT = buildDoc(1800, 10)
+
 /* ============================== M1 等价性自证 ============================== */
 console.log('\n[M1] inspectMemoryDoc ≡ createMemoryStore().inspect()（逐字段）')
 {
@@ -158,6 +181,47 @@ console.log('\n[M1] inspectMemoryDoc ≡ createMemoryStore().inspect()（逐字�
       (c) => doc.normalizeMemoryFileContent(c) === mem.createMemoryStore({ file: join(work, 'm1b.md'), budget }).write(c).content
     )
   )
+
+  /* ── 90% 软告警阈值（chars / entries / longest 各两档边界，变异 B 的靶子） ── */
+  const warnHas = (content, b, re) => doc.inspectMemoryDoc(content, b).warnings.some((w) => re.test(w))
+
+  // ── global 3600 / 25 / 350（ceil(0.9×) = 3240 / 23 / 315） ──
+  const gHalf = DOC_50PCT // 50%
+  const gBelow = buildDoc(3239, 20)
+  const gAt = buildDoc(3240, 20) // 恰好 90%
+  check('M1-5 50% chars（1800/3600）不告警', gHalf !== null && !warnHas(gHalf, budget, /记忆总长度/))
+  check('M1-6 3239/3600（90% 以下）不告警', gBelow !== null && !warnHas(gBelow, budget, /记忆总长度/))
+  check('M1-7 3240/3600（恰好 90%）告警且文案正确',
+    gAt !== null && warnHas(gAt, budget, /记忆总长度 3240\/3600 字符/), JSON.stringify(doc.inspectMemoryDoc(gAt ?? '', budget).warnings))
+  check('M1-8 22 条不告警', !warnHas(buildEntries(22), budget, /记忆条目数/))
+  check('M1-9 23 条（恰好 90%）告警且文案正确',
+    warnHas(buildEntries(23), budget, /记忆条目数 23\/25/))
+  check('M1-10 最长 314 字不告警', !warnHas(buildLongest(314), budget, /最长单条记忆/))
+  check('M1-11 最长 315 字（恰好 90%）告警且文案正确',
+    warnHas(buildLongest(315), budget, /最长单条记忆 315\/350 字符/))
+
+  // ── project 2000 / 15 / 300（ceil(0.9×) = 1800 / 14 / 270） ──
+  const pBudget = { maxChars: 2000, maxEntries: 15, maxEntryChars: 300 }
+  const pBelow = buildDoc(1799, 10, 260)
+  const pAt = buildDoc(1800, 10, 260)
+  check('M1-12 project 1799/2000 不告警', pBelow !== null && !warnHas(pBelow, pBudget, /记忆总长度/))
+  check('M1-13 project 1800/2000（恰好 90%）告警且文案正确',
+    pAt !== null && warnHas(pAt, pBudget, /记忆总长度 1800\/2000 字符/))
+  check('M1-14 project 13 条不告警', !warnHas(buildEntries(13), pBudget, /记忆条目数/))
+  check('M1-15 project 14 条（恰好 90%）告警且文案正确',
+    warnHas(buildEntries(14), pBudget, /记忆条目数 14\/15/))
+  check('M1-16 project 最长 269 字不告警', !warnHas(buildLongest(269), pBudget, /最长单条记忆/))
+  check('M1-17 project 最长 270 字（恰好 90%）告警且文案正确',
+    warnHas(buildLongest(270), pBudget, /最长单条记忆 270\/300 字符/))
+
+  // 告警阈值与 memory.ts 的 inspect() 也必须完全一致（含临界档）
+  check('M1-18 临界档 warnings 与 memory.ts inspect() 逐字一致',
+    [gHalf, gBelow, gAt, buildEntries(22), buildEntries(23), buildLongest(314), buildLongest(315)]
+      .filter((c) => c !== null)
+      .every((c) => JSON.stringify(doc.inspectMemoryDoc(c, budget).warnings) === JSON.stringify(store.inspect(c).warnings)))
+  check('M1-19 未到 90% 时 warnings 为空数组（非 undefined）',
+    Array.isArray(doc.inspectMemoryDoc(gHalf ?? '', budget).warnings) &&
+      doc.inspectMemoryDoc(gHalf ?? '', budget).warnings.length === 0)
 }
 
 /* ============================== M2 解析 ============================== */
@@ -515,6 +579,33 @@ module.exports = {
   check('M7-6 用最新 revision 写入成功', okAfterReload.ok === true)
   check('M7-7 写入后 revision 变化', okAfterReload.ok && okAfterReload.revision !== staleRevision)
 
+  /*
+   * `revision: null` 语义收口：与 `undefined` 一样视为「不做乐观锁校验」（归一后判定）。
+   * 旧实现 `req.revision !== undefined` 会把 `null` 当「与当前 revision 不等」→ 莫名冲突。
+   */
+  const beforeNull = mem.readAssistantMemory().content
+  const nullRev = lib.applyMemoryEntryOp({
+    scope: 'global',
+    revision: null,
+    op: { kind: 'add', text: 'revision=null 视为不做乐观锁校验' }
+  })
+  check('M7-8 revision:null 视为不做校验 → 写入成功（不再莫名冲突）', nullRev.ok === true, JSON.stringify(nullRev).slice(0, 160))
+  check('M7-9 revision:null 确实写盘了', mem.readAssistantMemory().content !== beforeNull &&
+    mem.readAssistantMemory().content.includes('revision=null 视为不做乐观锁校验'))
+  check('M7-10 归档写入的 revision:null 同样不校验', (() => {
+    lib.writeMemoryArchiveDoc('null-rev', '# 初始\n')
+    const res = lib.writeMemoryArchiveDoc('null-rev', '# 改过\n', null)
+    return res.ok === true && lib.readMemoryArchiveDoc('null-rev').content.includes('改过')
+  })())
+  check('M7-11 非法 revision 字符串仍被视为冲突（反例对照，不能放宽成「任意值都不校验」）', (() => {
+    const res = lib.applyMemoryEntryOp({
+      scope: 'global',
+      revision: 'deadbeef',
+      op: { kind: 'add', text: '不应该写进去' }
+    })
+    return res.ok === false && res.conflict === true && !mem.readAssistantMemory().content.includes('不应该写进去')
+  })())
+
   /* ============================== M8 归档 CRUD ============================== */
   console.log('\n[M8] 归档 CRUD 与 slug 安全校验')
   mkdirSync(ARCHIVE_DIR, { recursive: true })
@@ -538,15 +629,69 @@ module.exports = {
   for (const bad of ['../evil', 'a/b', '', '.hidden', 'a b', 'x'.repeat(90)]) {
     check(`M8-9 非法 slug "${bad.slice(0, 20)}" 被拒`, Boolean(throws(() => lib.deleteMemoryArchive(bad))))
   }
-  check('M8-10 非法 slug 的写 / 读同样被拒', Boolean(throws(() => lib.writeMemoryArchiveDoc('../evil', 'x'))) &&
-    Boolean(throws(() => lib.readMemoryArchiveDoc('a/b'))))
-  check('M8-11 删除不存在的归档报错', Boolean(throws(() => lib.deleteMemoryArchive('nope-nope'))))
+  /*
+   * 变异 C 的靶子：**不能只断言「抛了错」**——
+   * slug 正则被放宽后，`a/b` 仍会因为「归档不存在」而抛错（假绿）。
+   * 所以这里直接断言 `assertArchiveSlug` 本身的抛错原因，并对四个入口都断言「错的是 slug 校验」而非「不存在」。
+   */
+  check('M8-9b assertArchiveSlug 直接校验：a/b 报「非法的归档标识」', (() => {
+    const msg = throws(() => mem.assertArchiveSlug('a/b'))
+    return typeof msg === 'string' && /非法的归档标识/.test(msg)
+  })(), String(throws(() => mem.assertArchiveSlug('a/b'))))
+  for (const bad of ['../evil', 'a/b', '', '.hidden', 'a b', 'x'.repeat(90)]) {
+    const msg = throws(() => mem.assertArchiveSlug(bad))
+    check(
+      `M8-9c assertArchiveSlug("${bad.slice(0, 12)}") 抛错原因是 slug 校验`,
+      typeof msg === 'string' && /非法的归档标识/.test(msg) && !/不存在/.test(msg),
+      String(msg)
+    )
+  }
+  check('M8-10 四个入口均报 slug 校验错（非「归档不存在」）', (() => {
+    const entries = {
+      delete: (s) => lib.deleteMemoryArchive(s),
+      read: (s) => lib.readMemoryArchiveDoc(s),
+      write: (s) => lib.writeMemoryArchiveDoc(s, 'x')
+    }
+    const out = {}
+    for (const [name, fn] of Object.entries(entries)) {
+      const msg = throws(() => fn('a/b'))
+      out[name] = typeof msg === 'string' && /非法的归档标识/.test(msg)
+    }
+    // applyMemoryEntryOp 把 resolveTarget 的异常转成 { ok:false, reason:'invalid-target' }，不抛
+    const applyRes = lib.applyMemoryEntryOp({ scope: 'archive', slug: 'a/b', op: { kind: 'add', text: 'x' } })
+    out.apply =
+      applyRes.ok === false && applyRes.reason === 'invalid-target' && /非法的归档标识/.test(applyRes.message)
+    if (!Object.values(out).every(Boolean)) console.error('    M8-10 明细:', JSON.stringify(out))
+    return Object.values(out).every(Boolean)
+  })())
+  check('M8-10b 合法 slug 不会报 slug 校验错（反例对照）', (() => {
+    const msg = throws(() => lib.deleteMemoryArchive('nope-nope'))
+    return typeof msg === 'string' && /不存在/.test(msg) && !/非法的归档标识/.test(msg)
+  })(), String(throws(() => lib.deleteMemoryArchive('nope-nope'))))
+  check('M8-11 删除不存在的归档报错（原因：不存在）', (() => {
+    const msg = throws(() => lib.deleteMemoryArchive('nope-nope'))
+    return typeof msg === 'string' && /记忆归档不存在/.test(msg)
+  })())
   check('M8-12 字面量 \\n 检测（原样呈现，不自动改写）', (() => {
     const raw = '## 标题\\n\\n- 内容\\n'
     lib.writeMemoryArchiveDoc('literal-n', raw)
     const back = lib.readMemoryArchiveDoc('literal-n').content
     return doc.hasLiteralNewlineEscape(back) === true && back.includes('\\n')
   })())
+  /*
+   * 误报收口（验收项 7）：Windows 路径 `C:\new` 与 shell 格式串 `"%{http_code}\n"` 是正常正文，
+   * 不应报「历史遗留换行」→ 只在**结构位**（后跟另一个 \\n 转义、# 标题、- 或 * bullet、空白或行尾）才算。
+   */
+  check('M8-13 不误报 Windows 路径 C:\\new / C:\\notes', (() => {
+    return doc.hasLiteralNewlineEscape('路径在 C:\\new 下') === false &&
+      doc.hasLiteralNewlineEscape('C:\\notes\\a.md') === false
+  })())
+  check('M8-14 不误报 shell 格式串 "%{http_code} %{size_download}\\n"',
+    doc.hasLiteralNewlineEscape('curl -w "%{http_code} %{size_download}\\n" url') === false)
+  check('M8-15 结构位字面量 \\n 仍能识别（\\n## / \\n- / \\n\\n）',
+    doc.hasLiteralNewlineEscape('\\n## 标题') === true &&
+      doc.hasLiteralNewlineEscape('\\n- 条目') === true &&
+      doc.hasLiteralNewlineEscape('a\\n\\nb') === true)
 
   /* ============================== 索引形状 ============================== */
   console.log('\n[M9] getMemoryLibraryIndex 形状')
@@ -639,6 +784,7 @@ module.exports = {
   /* ============================== M11 源码守卫 ============================== */
   console.log('\n[M11] 源码守卫（memory.ts 签名 / settings 路由 / i18n）')
   const memorySrc = readFileSync(join(root, 'src/main/assistant/memory.ts'), 'utf8')
+  const libSrc = readFileSync(join(root, 'src/main/assistant/memoryLibrary.ts'), 'utf8')
   for (const sig of [
     'export const ASSISTANT_MEMORY_FILE',
     'export const ASSISTANT_MEMORY_ARCHIVE_DIR',
@@ -714,6 +860,31 @@ module.exports = {
     pageSrc.includes('acquireModel') && pageSrc.includes('releaseModel'))
   check('M11-27 页面未引入任何胶囊/进度条组件（预算纯文字）',
     !/SettingStatusPill/.test(pageSrc) && !/progress/.test(pageSrc))
+  // 验收项 4：同名重复章节（两个 `## A`）的 heading 会重复，v-for key 必须用 lineIndex
+  check('M11-28 章节 v-for 的 key 用 section.lineIndex（不用 heading）',
+    /v-for="section in visibleSections"\s+:key="section\.lineIndex"/.test(pageSrc) &&
+      !/:key="section\.heading"/.test(pageSrc))
+  // 验收项 5：force 参数必须真的有 UI 入口（注释与实现一致）
+  check('M11-29 超预算时提供显式二次确认的「仍然写入」入口',
+    pageSrc.includes("res.reason === 'over-budget'") &&
+      pageSrc.includes('window.confirm') &&
+      pageSrc.includes('budget.forceConfirm') &&
+      /request\(true\)/.test(pageSrc))
+  check('M11-30 forceConfirm 文案两语言齐平且提到「截断」风险',
+    typeof zhMemory.budget.forceConfirm === 'string' &&
+      typeof enMemory.budget.forceConfirm === 'string' &&
+      /截断/.test(zhMemory.budget.forceConfirm) &&
+      /truncated/i.test(enMemory.budget.forceConfirm))
+  // 验收项 3：revision:null 归一为 undefined 的语义已写进类型注释
+  const docSrc = readFileSync(join(root, 'src/shared/memoryDoc.ts'), 'utf8')
+  check('M11-31 MemoryEntryApplyRequest.revision 类型与注释已收口（含 null 语义）',
+    /revision\?: string \| null/.test(docSrc) &&
+      /`undefined` \/ `null` 均视为「不做乐观锁校验」/.test(docSrc))
+  check('M11-32 memoryLibrary 两个入口都对 null 做了归一',
+    /const expectedRevision = revision \?\? undefined/.test(libSrc) &&
+      /const expectedRevision = req\.revision \?\? undefined/.test(libSrc))
+  check('M11-33 atomicWrite 失败路径清理 .tmp（write/rename 两条）',
+    (libSrc.match(/unlinkSync\(temp\)/g) ?? []).length >= 2)
 }
 
 /* ============================== M12 SSR 渲染 ============================== */
@@ -825,6 +996,30 @@ export default { editor, Uri, languages }
     check('M12-7 无 v-html 注入（<mark> 只在搜索命中时出现，初始渲染无 mark）', !html.includes('<mark'))
     check('M12-8 列表行选中用 button.ml-row-select 结构存在（详情区按钮）', html.includes('ml-entries') || html.includes('ml-detail'))
 
+    // 同名重复章节（两个 `## 重复`）：key 用 lineIndex 才不会重，两章节都要渲染出来
+    const dupContent = '# T\n\n## 重复\n\n- 甲\n\n## 重复\n\n- 乙\n'
+    const dupIndex = {
+      ...fakeIndex,
+      global: {
+        ...fakeIndex.global,
+        content: dupContent,
+        stats: doc.inspectMemoryDoc(dupContent, fakeIndex.budgets.global),
+        sections: doc.parseMemoryDoc(dupContent).sections
+      }
+    }
+    const dupHtml = await render({ initialIndex: dupIndex })
+    check('M12-8b 同名重复章节：两条都渲染（甲 / 乙）', dupHtml.includes('甲') && dupHtml.includes('乙'))
+    /*
+     * 注：Vue 的 duplicate key 告警只在**客户端 dev** 触发，SSR 不会报（实测 `console.warn` 为空）。
+     * 所以 key 唯一性的真正门禁是源码守卫 M11-28（已用反事实对照验证：改回 heading 即 FAIL），
+     * 这里只能断言**数据层**的 key 源（section.lineIndex）确实互不相同。
+     */
+    const dupSections = doc.parseMemoryDoc(dupContent).sections
+    check('M12-8c 同名重复章节的 lineIndex 互不相同（key 源唯一）',
+      dupSections.length === 2 && dupSections[0].heading === dupSections[1].heading &&
+        dupSections[0].lineIndex !== dupSections[1].lineIndex,
+      JSON.stringify(dupSections.map((s) => ({ h: s.heading, i: s.lineIndex }))))
+
     // 归档 Tab：切到 archives 后渲染归档列表行
     const app2 = createSSRApp(Page, { initialIndex: fakeIndex })
     app2.use(createI18n({ legacy: false, locale: 'zh-CN', fallbackLocale: 'zh-CN', messages: { 'zh-CN': zh, en } }))
@@ -869,6 +1064,41 @@ console.log('\n[M13] 变异自证（改坏关键点 → 对应断言必须变红
       file: 'src/shared/memoryDoc.ts',
       patch: (src) => src.replace(".replace(/\\n{3,}/g, '\\n\\n')", ''),
       probe: (src) => !src.includes(".replace(/\\n{3,}/g, '\\n\\n')")
+    },
+    {
+      // 验收盲区 2 的靶子：90% 软告警阈值 0.9 → 0.5，M1-5（50% 不告警）必须变红
+      name: 'M13-4 改坏 90% 软告警阈值（0.9 → 0.5）',
+      file: 'src/shared/memoryDoc.ts',
+      patch: (src) =>
+        src.replace(
+          'if (chars >= Math.ceil(budget.maxChars * 0.9)) {',
+          'if (chars >= Math.ceil(budget.maxChars * 0.5)) {'
+        ),
+      probe: (src) => src.includes('Math.ceil(budget.maxChars * 0.5)'),
+      detect: (mod) => {
+        // 与 M1-5 同一样本（DOC_50PCT，1800/3600）：阈值 0.9 下不告警，阈值变 0.5 后告警 → M1-5 变红
+        const warnings = mod.inspectMemoryDoc(DOC_50PCT, {
+          maxChars: 3600,
+          maxEntries: 25,
+          maxEntryChars: 350
+        }).warnings
+        return warnings.some((w) => /记忆总长度/.test(w))
+      }
+    },
+    {
+      // 验收盲区 1 的靶子：slug 正则放宽允许 `/`，M8-9b / M8-10 必须变红
+      name: 'M13-5 放宽 slug 正则允许 `/`（a/b 不再被拒）',
+      file: 'src/main/assistant/memory.ts',
+      patch: (src) =>
+        src.replace(
+          "const ARCHIVE_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/",
+          "const ARCHIVE_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,79}$/"
+        ),
+      probe: (src) => src.includes('A-Za-z0-9._/-'),
+      detect: (mod) => {
+        // 正则放宽后 assertArchiveSlug('a/b') 不再抛错 → M8-9b 变红
+        return throws(() => mod.assertArchiveSlug('a/b')) === null
+      }
     }
   ]
 
@@ -908,7 +1138,10 @@ console.log('\n[M13] 变异自证（改坏关键点 → 对应断言必须变红
     let red = false
     try {
       const mod = require(out)
-      if (rel.endsWith('memory.ts')) {
+      if (typeof mut.detect === 'function') {
+        // 新式：直接用**与自测同构的断言**验证改坏后确实变红
+        red = mut.detect(mod) === true
+      } else if (rel.endsWith('memory.ts')) {
         // slug 校验被改坏 → 非法 slug 不再抛错
         const bad = throws(() => mod.assertArchiveSlug('../evil'))
         red = bad === null

@@ -1287,16 +1287,24 @@ preload 对应 `assistantMemoryLibraryIndex` / `assistantMemoryArchiveRead|Write
 **预算与冲突语义**
 
 - **条目级写入走预算守卫**：`global` 3600 字 / 25 条 / 单条 350 字；`project` 2000 / 15 / 300。超限默认**拒绝**
-  （`reason: 'over-budget'`），只有显式 `force: true`（UI 二次确认）才写入 —— 与 `remember()`（`memory.ts:304-309`）同语义。
+  （`reason: 'over-budget'`），只有显式 `force: true` 才写入 —— 与 `remember()`（`memory.ts:304-309`）同语义。
+  **UI 入口**：`MemoryLibraryPage.vue` 的 `applyOp` 收到 `reason === 'over-budget'` 时弹 `window.confirm`
+  （文案 `settingsV2.memory.budget.forceConfirm`，提示「超预算的条目在注入时会被截断」），用户确认后以 `force: true` 重试 ——
+  「仍然写入」不是死参数（自测 M11-29 / M11-30 锁死）。
 - **归档不参与注入预算**：归档不注入 system prompt，预算守卫恒不触发（用 `UNBOUNDED_BUDGET` 只做体积统计）。
 - **revision 乐观锁**：`revision = sha256(content)`。渲染侧带回旧 revision，主侧重读比对不一致即返回
   `{ ok:false, conflict:true, content, revision }`，**绝不静默覆盖**；UI 提示「重新加载后再保存」。
+  **`null` 语义**：`revision` 的类型是 `string | null | undefined`，**`null` 与 `undefined` 一律归一为「不做乐观锁校验」**
+  （`const expectedRevision = revision ?? undefined`），不再把 `null` 当「与当前 revision 不等」的冲突；
+  非法**字符串**仍算冲突（自测 M7-8 / M7-9 / M7-10 / M7-11 锁死，含反例对照）。
 - **条目级 `expectedText`**：`update` / `delete` 还额外校验目标行文本，防止行号漂移改错条目。
 - **条目必须单行**：`memory.ts` 的条目是单行语义（`promptSlice` 按行判条目，`memory.ts:187-196`），
   插入换行会把后半段算成新条目并打破预算统计 → `applyEntryOp` 直接拒绝 `multiline-text`。
-- **原子写**：tmp + `fsyncSync` + `renameSync`（照抄 `taskStore.ts:123-135`），权限沿用目标文件 mode，新建 `0o600`。
+- **原子写**：tmp + `fsyncSync` + `renameSync`（照抄 `taskStore.ts:123-135`），权限沿用目标文件 mode，新建 `0o600`；
+  **失败路径清理 `.tmp`**（write/rename 两条路径都 `unlinkSync(temp)`，不留垃圾文件，自测 M11-33）。
 - **归档 slug 安全**：复用 `memory.ts:413-419` 的 `assertArchiveSlug`（本次仅把它改为 `export`，行为零变化），
-  拒绝 `../x` / `a/b` / 空串 / `.hidden` / 超长。
+  拒绝 `../x` / `a/b` / 空串 / `.hidden` / 超长。**自测断言错误原因**（非「归档不存在」）：
+  slug 正则被放宽后 `a/b` 仍会因为「不存在」抛错 → 只断言「抛了错」是假绿（M8-9b / M8-9c / M8-10 + 反例 M8-10b）。
 - **项目记忆归属**：扫 `~/.mir/project-memory/`，用 `getStore().get('projects')` 反算 `projectMemoryKey(path)` 匹配项目名，
   **显式跳过 `virtual` 项目**（`mir-workspace` 的 path 是用户 home，对齐 `utils/sessionPick.ts:74-86`）；
   反查不到的「孤儿」文件按文件名展示，仍可读可编辑可删。
@@ -1311,16 +1319,30 @@ preload 对应 `assistantMemoryLibraryIndex` / `assistantMemoryArchiveRead|Write
   **铺满整行的真实 `<button class="ml-row-select">`**（无障碍写法同源）。
 - 预算**纯文字**呈现：`3573/3600 字 · 24/25 条 · 最长 262/350`（无胶囊、无进度条重边框）。
 - 搜索高亮走 `splitHighlightSegments` + `v-for` + `<mark>`，**禁止 `v-html`**（自测有源码守卫）。
+- 章节列表 `v-for` 的 key 用 **`section.lineIndex`**（同名重复章节 `## A` × 2 的 `heading` 会重复 → 不能做 key）。
 - 归档 Markdown 编辑复用 `utils/monacoModels.ts` 的 `acquireModel/releaseModel`（引用计数防泄漏），
   未保存态用 `SettingDirtyBar`；删除归档需二次确认。
-- 归档正文里已存在的**字面量 `\n` 两字符**（实测 3 个归档文件命中）**原样呈现与回写**，绝不自动"修好"，
-  仅加一行只读提示（`hasLiteralNewlineEscape`）。
+- 归档正文里已存在的**字面量 `\n` 两字符**（结构位：后跟另一个 `\n` 转义 / `#` / `-` / `*` / 空白 / 行尾）
+  **原样呈现与回写**，绝不自动"修好"，仅加一行只读提示（`hasLiteralNewlineEscape`）。
+  实测现网 28 个归档文件：宽口径（任意 `\n`）命中 3 个，其中 `release-hotupdate-verification.md` 是 shell 格式串
+  （`"%{http_code} %{size_download}\n"`）误报；结构位口径命中 2 个（`daxiang-userscript-ui.md` / `user-pace-preference.md`），
+  且不误报 `C:\new` 类 Windows 路径。
 
-**自测**：`npm run memory-library:selftest`（`scripts/memory-library-selftest.mjs`，142 条断言，已挂进 `npm run selftest`
-紧跟 `project-memory:selftest`）—— M1 等价性自证 / M2 解析 / M3 update / M4 delete≡forget 逐字节 / M5 add 分类插入 /
-M6 预算守卫（global 与 project 共 6 档）/ M7 revision 冲突 / M8 归档 CRUD + slug 安全 / M9 索引形状 / M10 IPC 注册 /
-M11 源码守卫（`memory.ts` 导出签名、路由 4 处、i18n 齐平、禁 `v-html`）/ M12 Vite SSR 渲染页面 /
-M13 变异自证 3 组（改坏 slug 校验、预算阈值、delete 空行折叠 → 对应断言必须变红）。
+**自测**：`npm run memory-library:selftest`（`scripts/memory-library-selftest.mjs`，184 条断言，已挂进 `npm run selftest`
+紧跟 `project-memory:selftest`）—— M1 等价性自证（含 90% 软告警阈值临界档：chars 3239/3240、entries 22/23、
+longest 314/315，project 1799/1800、13/14、269/270）/ M2 解析 / M3 update / M4 delete≡forget 逐字节 /
+M5 add 分类插入 / M6 预算守卫（global 与 project 共 6 档）/ M7 revision 冲突 + `null` 语义收口 /
+M8 归档 CRUD + slug 安全（**断言错误原因**，不是只看抛没抛）/ M9 索引形状 / M10 IPC 注册 /
+M11 源码守卫（`memory.ts` 导出签名、路由 4 处、i18n 齐平、禁 `v-html`、v-for key 唯一、force UI 入口、`.tmp` 清理）/
+M12 Vite SSR 渲染页面（含同名重复章节）/ M13 变异自证 **5 组**（slug 校验、预算阈值、delete 空行折叠、
+**90% 告警阈值 0.9→0.5**、**slug 正则放宽允许 `/`** → 对应断言必须变红）。
+
+**自测盲区教训（返工修掉的两处假绿）**：
+
+1. **只断言「抛了错」是假绿**：`assertArchiveSlug('a/b')` 的正则被放宽后，`deleteMemoryArchive('a/b')` 仍会因
+   「归档不存在」抛错 → 必须断言**抛错原因**（或直接调 `assertArchiveSlug`）；
+2. **阈值只有一半覆盖等于没覆盖**：只测「超限被拒」无法发现 90% 软告警阈值被改坏 → 必须同时测
+   50% / 89.99% / 恰好 90% 三档，并断言 `warnings` 为空数组与文案逐字一致（且与 `memory.ts inspect()` 比对）。
 
 **已知限制**
 
@@ -1328,4 +1350,5 @@ M13 变异自证 3 组（改坏 slug 校验、预算阈值、delete 空行折叠
 2. 归档没有 frontmatter，标题是启发式取（`# ` → `## ` → 首个 bullet → 首个非空行），截断 60 字符；
 3. 归档列表 / 项目记忆列表只在主进程按 mtime 排序，不做跨文件全文检索索引（搜索只在当前范围做内存级全文匹配）；
 4. 不做记忆版本历史 / 回收站（删除即删，归档删除有二次确认）；
-5. 条目级编辑不支持多行条目（与 `memory.ts` 单行口径一致，属设计约束而非缺陷）。
+5. 条目级编辑不支持多行条目（与 `memory.ts` 单行口径一致，属设计约束而非缺陷）；
+6. `hasLiteralNewlineEscape` 是启发式（结构位判定），极端写作（如正文里直接写 `\n` 加空格）可能漏报；它只控制**提示横幅**，不影响读写语义。

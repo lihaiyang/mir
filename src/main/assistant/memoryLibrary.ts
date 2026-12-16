@@ -68,10 +68,32 @@ function atomicWrite(file: string, text: string): void {
   try {
     writeSync(fd, text, undefined, 'utf8')
     fsyncSync(fd)
-  } finally {
-    closeSync(fd)
+  } catch (err) {
+    // 写盘失败：关掉 fd 并清掉残留 .tmp，不留垃圾文件
+    try {
+      closeSync(fd)
+    } catch {
+      // fd 可能已不可用
+    }
+    try {
+      unlinkSync(temp)
+    } catch {
+      // 已不存在
+    }
+    throw err
   }
-  renameSync(temp, file)
+  closeSync(fd)
+  try {
+    renameSync(temp, file)
+  } catch (err) {
+    // rename 失败（目标不可写 / 权限）：同样清掉 .tmp，不覆盖旧文件
+    try {
+      unlinkSync(temp)
+    } catch {
+      // 已不存在
+    }
+    throw err
+  }
 }
 
 function readTextFile(file: string): string | null {
@@ -259,14 +281,16 @@ export function readMemoryArchiveDoc(slug: string): MemoryArchiveDoc {
 export function writeMemoryArchiveDoc(
   slug: string,
   content: string,
-  revision?: string
+  revision?: string | null
 ): MemoryDocWriteResult {
   const clean = assertArchiveSlug(slug)
   const file = join(ASSISTANT_MEMORY_ARCHIVE_DIR, `${clean}.md`)
-  if (revision !== undefined) {
+  // 语义收口：`null` 与 `undefined` 一样视为「不做乐观锁校验」（归一后判定）
+  const expectedRevision = revision ?? undefined
+  if (expectedRevision !== undefined) {
     const current = existsSync(file) ? normalizeMemoryText(readFileSync(file, 'utf8')) : ''
     const currentRevision = revisionOf(current)
-    if (currentRevision !== revision) {
+    if (currentRevision !== expectedRevision) {
       return {
         ok: false,
         conflict: true,
@@ -364,7 +388,9 @@ export function applyMemoryEntryOp(req: MemoryEntryApplyRequest): MemoryDocWrite
   }
 
   const currentRevision = revisionOf(target.content)
-  if (req.revision !== undefined && req.revision !== currentRevision) {
+  // 语义收口：`null` 与 `undefined` 一样视为「不做乐观锁校验」（归一后判定）
+  const expectedRevision = req.revision ?? undefined
+  if (expectedRevision !== undefined && expectedRevision !== currentRevision) {
     return {
       ok: false,
       conflict: true,

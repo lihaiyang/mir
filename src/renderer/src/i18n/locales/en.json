@@ -2057,7 +2057,8 @@
         "budget": {
           "text": "{chars}/{maxChars} chars · {entries}/{maxEntries} entries · longest {longest}/{maxEntryChars}",
           "over": "Over budget",
-          "warn": "Close to budget"
+          "warn": "Close to budget",
+          "forceConfirm": "Write anyway? (Over-budget entries get truncated when injected — archive long content first.)"
         },
         "search": {
           "placeholder": "Search in this scope…",

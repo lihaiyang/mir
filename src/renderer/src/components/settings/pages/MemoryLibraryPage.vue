@@ -197,7 +197,8 @@
           </div>
 
           <div v-else class="ml-entries">
-            <template v-for="section in visibleSections" :key="section.heading">
+            <!-- key 用 lineIndex：同名重复章节（两个 `## A`）的 heading 会重复，不能做 key -->
+            <template v-for="section in visibleSections" :key="section.lineIndex">
               <div class="ml-section-head">
                 <span class="ml-section-name">{{ section.heading }}</span>
                 <span class="ml-hint">{{ t('settingsV2.memory.entry.count', { count: section.entries.length }) }}</span>
@@ -614,13 +615,22 @@ async function applyOp(
   errorMsg.value = ''
   noticeMsg.value = ''
   try {
-    const res = await window.electronAPI.assistantMemoryEntryApply({
-      scope: scope.value === 'projects' ? 'project' : 'global',
-      ...(scope.value === 'projects' ? { projectKey: selectedProjectKey.value ?? undefined } : {}),
-      revision: currentRevision(),
-      op,
-      ...(opts?.force ? { force: true } : {})
-    })
+    const request = (force: boolean) =>
+      window.electronAPI.assistantMemoryEntryApply({
+        scope: scope.value === 'projects' ? 'project' : 'global',
+        ...(scope.value === 'projects' ? { projectKey: selectedProjectKey.value ?? undefined } : {}),
+        revision: currentRevision(),
+        op,
+        ...(force ? { force: true } : {})
+      })
+    let res = await request(Boolean(opts?.force))
+    if (!res.ok && !opts?.force && res.reason === 'over-budget') {
+      // 预算守卫拒绝 → 显式二次确认后才能强行写入（注释与实现一致，不留死参数）
+      const confirmed = window.confirm(
+        `${res.message}\n\n${t('settingsV2.memory.budget.forceConfirm')}`
+      )
+      if (confirmed) res = await request(true)
+    }
     if (!res.ok) {
       errorMsg.value = res.conflict ? t('settingsV2.memory.conflict') : res.message
       return false
