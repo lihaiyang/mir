@@ -1,33 +1,22 @@
 <template>
-  <div ref="rootEl" class="ws-toolbar">
+  <div class="ws-toolbar">
     <div class="ws-toolbar-left">
-      <!-- 会话 (N)：当前项目的会话数（不含已归档），点开下拉会话浮层 -->
-      <div class="ws-popover-anchor">
-        <button
-          type="button"
-          class="mir-tool-btn"
-          :class="{ 'mir-tool-btn--primary': popoverOpen }"
-          :title="t('acp.workspaceToolbar.sessionsTitle', '查看当前项目的会话列表')"
-          @click="togglePopover"
-        >
-          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3">
-            <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
-            <path d="M6 2.5v11" />
-          </svg>
-          <span>{{ t('acp.workspaceToolbar.sessions', '会话') }} ({{ sessionCount }})</span>
-        </button>
-
-        <div v-if="popoverOpen" class="ws-popover">
-          <AcpSessionList
-            :project-path="projectPath"
-            :scope-default="projectPath ? 'project' : 'all'"
-            :current-session-id="currentSessionId"
-            compact
-            @pick="onPick"
-            @close="closePopover"
-          />
-        </div>
-      </div>
+      <!-- 会话 (N)：当前项目的会话数（不含已归档），点开左侧会话侧栏（与 Mirai 主页一致，不再下拉浮层） -->
+      <button
+        type="button"
+        class="mir-tool-btn"
+        :class="{ 'mir-tool-btn--primary': wsSidebar.state.open }"
+        :title="wsSidebar.state.open
+          ? t('acp.workspaceToolbar.sidebarHideTitle', '收起会话侧边栏')
+          : t('acp.workspaceToolbar.sidebarShowTitle', '展开当前项目的会话侧边栏')"
+        @click="wsSidebar.toggle()"
+      >
+        <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3">
+          <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
+          <path d="M6 2.5v11" />
+        </svg>
+        <span>{{ t('acp.workspaceToolbar.sessions', '会话') }} ({{ sessionCount }})</span>
+      </button>
 
       <!-- ＋ 新会话（对应 Mirai 顶栏的「+ 支线会话」） -->
       <button
@@ -123,19 +112,18 @@
  * 会话 (N) / ＋ 新会话 / 打开目录 · <项目名> / 记忆 (N)（项目记忆） / 预览 + 右端 Agent 状态。
  * 按钮样式复用 assets/main.css 的 `.mir-tool-btn`（与 RemotePanel 同一份）。
  *
- * 注意：本组件只负责「展示 + 本地浮层/弹窗」，点选会话后要做什么由父组件（AcpChatTab）决定，
- * 因为三个分支（切已有 tab / 就地恢复 / 新开 tab）都要动 tabStore。
+ * 「会话 (N)」不再下拉浮层，而是像 Mirai 主页一样开合左侧会话侧栏（状态在
+ * composables/useWorkspaceSessionSidebar 模块级单例里，侧栏本身由父组件 AcpChatTab 渲染）。
  */
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import AcpSessionList from './AcpSessionList.vue'
 import MemoryEditorModal from '../center/MemoryEditorModal.vue'
+import { useWorkspaceSessionSidebar } from '../../composables/useWorkspaceSessionSidebar'
 import { useAcpStore } from '../../stores/acp'
 import { useMirPreviewStore } from '../../stores/mirPreview'
 import { useProjectStore } from '../../stores/projects'
 import { shouldShowProjectMemory } from '../../utils/sessionPick'
 import { PROJECT_MEMORY_DOC_HEADER } from '@shared/projectMemory'
-import type { AcpHistoryEntry } from '@shared/acp'
 
 const props = defineProps<{
   projectId: string
@@ -145,22 +133,18 @@ const props = defineProps<{
   busy: boolean
   /** 会话状态：active / loading / closed / interrupted */
   status?: string
-  currentSessionId?: string
   creating?: boolean
 }>()
 
 const emit = defineEmits<{
   (e: 'new-session'): void
-  (e: 'pick-session', entry: AcpHistoryEntry): void
 }>()
 
 const { t } = useI18n()
 const acpStore = useAcpStore()
 const mirPreviewStore = useMirPreviewStore()
 const projectStore = useProjectStore()
-
-const rootEl = ref<HTMLElement | null>(null)
-const popoverOpen = ref(false)
+const wsSidebar = useWorkspaceSessionSidebar()
 
 const project = computed(() => projectStore.projects.find((p) => p.id === props.projectId) ?? null)
 const isVirtualProject = computed(() => Boolean(project.value?.virtual))
@@ -197,35 +181,6 @@ const statusLabel = computed(() => {
       return t('acp.workspaceToolbar.statusIdle', '空闲')
   }
 })
-
-/* ------------------------------ 会话浮层 ------------------------------ */
-
-function togglePopover(): void {
-  popoverOpen.value = !popoverOpen.value
-}
-
-function closePopover(): void {
-  popoverOpen.value = false
-}
-
-function onPick(entry: AcpHistoryEntry): void {
-  popoverOpen.value = false
-  emit('pick-session', entry)
-}
-
-function onDocumentPointerDown(e: MouseEvent): void {
-  if (!popoverOpen.value) return
-  const root = rootEl.value
-  if (root && e.target instanceof Node && root.contains(e.target)) return
-  closePopover()
-}
-
-function onDocumentKeydown(e: KeyboardEvent): void {
-  if (e.key === 'Escape' && popoverOpen.value) {
-    e.stopPropagation()
-    closePopover()
-  }
-}
 
 /* ------------------------------ 其它按钮 ------------------------------ */
 
@@ -316,21 +271,16 @@ function onWindowFocus(): void {
 }
 
 onMounted(() => {
-  document.addEventListener('mousedown', onDocumentPointerDown, true)
-  document.addEventListener('keydown', onDocumentKeydown, true)
   window.addEventListener('focus', onWindowFocus)
   void refreshMemoryCount()
 })
 
 onUnmounted(() => {
-  document.removeEventListener('mousedown', onDocumentPointerDown, true)
-  document.removeEventListener('keydown', onDocumentKeydown, true)
   window.removeEventListener('focus', onWindowFocus)
 })
 
 // 项目切换（同一工具栏实例复用在不同项目）时重新拉项目记忆计数
 watch(projectPath, () => {
-  popoverOpen.value = false
   memoryOpen.value = false
   memoryStatusMsg.value = ''
   void refreshMemoryCount()
@@ -364,26 +314,6 @@ watch(
   align-items: center;
   gap: 8px;
   min-width: 0;
-}
-
-.ws-popover-anchor {
-  position: relative;
-}
-
-.ws-popover {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 0;
-  width: 340px;
-  max-height: 60vh;
-  display: flex;
-  flex-direction: column;
-  z-index: 60;
-  border: 1px solid var(--border-color);
-  border-radius: 10px;
-  box-shadow: var(--shadow-3);
-  overflow: hidden;
-  background: var(--bg-elevated, var(--bg-secondary));
 }
 
 .ws-agent {

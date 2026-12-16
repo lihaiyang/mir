@@ -727,6 +727,8 @@
     "workspaceToolbar": {
       "sessions": "会话",
       "sessionsTitle": "查看当前项目的会话列表",
+      "sidebarShowTitle": "展开当前项目的会话侧边栏",
+      "sidebarHideTitle": "收起会话侧边栏",
       "newSession": "新会话",
       "newSessionTitle": "在当前项目里新建一个 Agent 会话",
       "openDir": "打开目录",

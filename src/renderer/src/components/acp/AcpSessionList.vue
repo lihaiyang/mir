@@ -103,8 +103,8 @@
  * 会话列表（范围芯片 + 搜索 + 按 Agent 分组 + 点选/归档/遗忘）。
  *
  * 从右栏 `AcpAgentsPanel.vue` 的历史区抽出来，现在被三处复用：
- * 1. 工作区 Agent 会话页顶栏「会话 (N)」的下拉浮层（WorkspaceChatToolbar）；
- * 2. 左栏「历史会话（N）」打开的全局浮层（AcpSessionHistoryOverlay）；
+ * 1. 工作区 Agent 会话页左侧会话侧栏（AcpChatTab，顶栏工具栏「会话 (N)」开合）；
+ * 2. 左栏「历史会话（N）」导航到 acp-chat tab 后置开的同一个侧栏（useWorkspaceSessionSidebar）；
  * 3. 老的右栏 AcpAgentsPanel（已不再注册，仅保留复用）。
  *
  * 组件只负责「展示 + 交互」，点选后做什么由调用方决定（emit('pick', entry)）——
@@ -168,6 +168,9 @@ const scopeOptions = computed<Array<{ mode: ScopeMode; label: string }>>(() => [
 function setScope(mode: ScopeMode): void {
   scopeMode.value = mode
 }
+
+/** 供父组件（工作区会话侧栏）在左栏入口重新置开时强制对齐范围 */
+defineExpose({ setScope })
 
 const entries = computed<AcpHistoryEntry[]>(() =>
   acpStore.historyForScope(scopeMode.value, effectiveProjectPath.value || null)

@@ -103,7 +103,7 @@
     <div class="remote-body">
       <aside
         v-if="sidebarOpen"
-        class="session-sidebar"
+        class="session-sidebar mir-session-sidebar"
         :class="[`ss-mode-${statusStyle}`, { 'ss--narrow': narrowSidebar }]"
         :style="{ width: layout.remoteSidebarWidth + 'px' }"
         aria-label="Mirai 会话侧边栏"
@@ -785,7 +785,7 @@
       </aside>
       <div
         v-if="sidebarOpen"
-        class="sidebar-splitter"
+        class="sidebar-splitter mir-session-splitter"
         :class="{ dragging: resizingSidebar }"
         @mousedown="startSidebarResize"
       />
@@ -1954,43 +1954,9 @@ onUnmounted(() => {
   display: flex;
 }
 
-.session-sidebar {
-  flex-shrink: 0;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  border-right: 1px solid var(--border-subtle);
-  background: var(--bg-secondary);
-}
-
-.sidebar-splitter {
-  position: relative;
-  width: 6px;
-  margin-left: -3px;
-  cursor: col-resize;
-  background: transparent;
-  flex-shrink: 0;
-  z-index: 2;
-}
-
-.sidebar-splitter::after {
-  content: '';
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  width: 2px;
-  height: 24px;
-  border-radius: 999px;
-  background: var(--border-hairline);
-  transition: background var(--transition-fast) ease, height var(--transition-fast) ease;
-}
-
-.sidebar-splitter:hover::after,
-.sidebar-splitter.dragging::after {
-  background: var(--accent-strong);
-  height: 56px;
-}
+/* .session-sidebar / .sidebar-splitter 的骨架（纵向 flex、border-right、bg-secondary、
+   6px 拖拽条 + -3px 负 margin + hairline ::after）已提到 assets/main.css 的
+   .mir-session-sidebar / .mir-session-splitter，与工作区 Agent 会话侧栏共用同一份声明。 */
 
 .sidebar-primary-pin {
   flex-shrink: 0;

@@ -106,6 +106,6 @@ export function registerBuiltin(): void {
     icon: 'search',
     component: SearchPanel
   })
-  // 注意：会话历史入口已改为「全局会话浮层」（composables/useSessionHistoryPopover + AcpSessionHistoryOverlay），
-  // 不再注册右栏 'acp-agents' 面板（v0.3.130 的注册是错位入口，历史列表改由左栏菜单 + 工作区顶栏「会话 (N)」打开）。
+  // 注意：会话历史入口已改为「工作区会话侧栏」（composables/useWorkspaceSessionSidebar + AcpChatTab 左侧栏），
+  // 不再注册右栏 'acp-agents' 面板（v0.3.130 的注册是错位入口，历史列表改由左栏菜单 + 工作区顶栏「会话 (N)」开合侧栏）。
 }

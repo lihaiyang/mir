@@ -114,7 +114,7 @@
         </div>
       </div>
 
-      <!-- History（复用 AcpSessionList：与工作区顶栏「会话 (N)」浮层 / 全局浮层同一套 UI） -->
+      <!-- History（复用 AcpSessionList：与工作区会话侧栏 / 左栏「历史会话」入口同一套 UI） -->
       <div v-if="acpStore.history.length > 0" class="acp-section">
         <div class="acp-section-title">{{ t('acp.history') }}</div>
         <AcpSessionList
