@@ -362,15 +362,44 @@ interface ElectronAPI {
     attachError?: string
   }>
   assistantTabUnregister: (no: number) => Promise<{ ok: boolean }>
-  assistantMemoryGet: () => Promise<{ path: string; content: string; count: number }>
+  assistantMemoryGet: () => Promise<{
+    path: string
+    content: string
+    count: number
+    stats?: import('@shared/memoryDoc').MemoryDocStats
+  }>
   assistantMemorySave: (content: string) => Promise<{ path: string; content: string; count: number }>
   assistantMemoryOpenFile: () => Promise<string>
-  assistantProjectMemoryGet: (path: string) => Promise<{ path: string; content: string; count: number }>
+  assistantProjectMemoryGet: (path: string) => Promise<{
+    path: string
+    content: string
+    count: number
+    stats?: import('@shared/memoryDoc').MemoryDocStats
+  }>
   assistantProjectMemorySave: (
     path: string,
     content: string
   ) => Promise<{ path: string; content: string; count: number }>
   assistantProjectMemoryOpenFile: (path: string) => Promise<string>
+  // 跨会话长期知识库（索引 / 归档 CRUD / 条目级操作）
+  assistantMemoryLibraryIndex: () => Promise<import('@shared/memoryDoc').MemoryLibraryIndex>
+  assistantMemoryArchiveRead: (slug: string) => Promise<import('@shared/memoryDoc').MemoryArchiveDoc>
+  assistantMemoryArchiveWrite: (
+    slug: string,
+    content: string,
+    revision?: string
+  ) => Promise<import('@shared/memoryDoc').MemoryDocWriteResult>
+  assistantMemoryArchiveDelete: (
+    slug: string
+  ) => Promise<{ ok: boolean; slug: string; path: string }>
+  assistantMemoryEntryApply: (
+    req: import('@shared/memoryDoc').MemoryEntryApplyRequest
+  ) => Promise<import('@shared/memoryDoc').MemoryDocWriteResult>
+  assistantMemoryReveal: (req: {
+    scope: import('@shared/memoryDoc').MemoryLibraryScope
+    slug?: string
+    projectKey?: string
+  }) => Promise<{ ok: boolean; path: string }>
   assistantTasksList: () => Promise<import('@shared/assistantTasks').AssistantTasksSnapshot>
   assistantTasksHistory: (opts?: {
     query?: string

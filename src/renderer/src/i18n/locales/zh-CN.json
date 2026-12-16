@@ -1874,6 +1874,7 @@
         "aiAgents": "智能体",
         "aiMcp": "MCP 服务",
         "aiUsage": "用量统计",
+        "memory": "长期知识库",
         "plugins": "插件与市场",
         "userscripts": "油猴脚本",
         "remote": "远程控制",
@@ -2039,10 +2040,85 @@
         "aiAgentsDesc": "管理 ACP 智能体、权限模式与工作目录限制。",
         "aiMcpDesc": "管理注入给会话的 MCP Server。",
         "aiUsageDesc": "查看所有会话累计消耗的 Token 与耗时。",
+        "memoryDesc": "查看、搜索、编辑与删除 Mirai 的长期记忆、归档主题与项目记忆。",
         "pluginsDesc": "已安装插件、插件市场与历史版本回滚。",
         "userscriptsDesc": "安装、编辑与备份浏览器油猴脚本。",
         "remoteDesc": "QQ / 飞书 / 微信 Claw 机器人与手机 Web 控制台。",
         "resourcesDesc": "查看各进程的 CPU / 内存占用与全部落盘位置的实际体积。"
+      },
+      "memory": {
+        "title": "长期知识库",
+        "subtitle": "跨会话记忆的可视化视图：全局长期记忆、按主题归档、以及各项目的项目记忆。文件格式与预算规则与 mir_remember / mir_recall 完全一致。",
+        "scope": {
+          "global": "全局记忆",
+          "archives": "归档主题",
+          "projects": "项目记忆"
+        },
+        "budget": {
+          "text": "{chars}/{maxChars} 字 · {entries}/{maxEntries} 条 · 最长 {longest}/{maxEntryChars}",
+          "over": "已超出预算",
+          "warn": "接近预算上限"
+        },
+        "search": {
+          "placeholder": "在当前范围搜索…",
+          "hits": "{count} 处命中",
+          "empty": "无命中"
+        },
+        "list": {
+          "global": "全局记忆文件",
+          "archivesEmpty": "暂无归档主题",
+          "projectsEmpty": "暂无项目记忆",
+          "archivesEmptyHint": "用 mir_memory_archive 写入的规范与长流程会出现在这里。",
+          "projectsEmptyHint": "在某个项目的会话里调用 mir_remember(scope=\"project\") 即可创建。"
+        },
+        "detail": {
+          "emptyTitle": "选择左侧条目",
+          "emptyHint": "左侧列表选中一条记忆或一个归档主题后在此查看与编辑。"
+        },
+        "entry": {
+          "edit": "编辑",
+          "delete": "删除",
+          "deleteConfirm": "删除这条记忆？",
+          "save": "保存",
+          "cancel": "取消",
+          "add": "新增条目",
+          "addPlaceholder": "一条记忆（单行，回车保存）",
+          "addSection": "所属章节（可选）",
+          "multiline": "条目必须是单行文本",
+          "count": "{count} 条"
+        },
+        "section": {
+          "untitled": "未分章节"
+        },
+        "archive": {
+          "saving": "保存中…",
+          "save": "保存归档",
+          "delete": "删除归档",
+          "deleteConfirm": "删除归档主题 {slug}？此操作不可撤销。",
+          "literalNewline": "该归档正文含字面量 \\n 两字符（历史遗留），界面原样呈现与回写，不会自动改写。",
+          "meta": "{chars} 字 · {bytes} 字节"
+        },
+        "project": {
+          "orphan": "未关联到已注册项目",
+          "meta": "{key} · {time}"
+        },
+        "action": {
+          "reveal": "在文件夹中显示",
+          "reload": "重新加载",
+          "refresh": "刷新"
+        },
+        "conflict": "内容已被其它操作修改，请重新加载后再保存（未覆盖磁盘文件）。",
+        "saved": "已保存（{entries} 条），新会话启动时自动注入。",
+        "savedArchive": "已保存归档 {slug}。",
+        "deletedArchive": "已删除归档 {slug}。",
+        "deletedEntry": "已删除 1 条记忆。",
+        "error": {
+          "load": "加载失败：{message}",
+          "action": "操作失败：{message}"
+        },
+        "empty": {
+          "global": "当前没有任何长期记忆条目。"
+        }
       },
       "resources": {
         "title": "进程与存储",

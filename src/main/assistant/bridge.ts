@@ -15,6 +15,7 @@ import { homedir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import type { McpServer } from '@agentclientprotocol/sdk'
 import type { AcpEvent, AcpSessionRole } from '../../shared/acp'
+import type { MemoryEntryApplyRequest } from '../../shared/memoryDoc'
 import type { AssistantCommandRequest, AssistantCommandResult } from '../../shared/assistant'
 import type {
   AssistantTaskKind,
@@ -111,6 +112,13 @@ import {
   rememberProjectMemory,
   writeProjectMemory
 } from './projectMemory'
+import {
+  applyMemoryEntryOp,
+  deleteMemoryArchive,
+  getMemoryLibraryIndex,
+  readMemoryArchiveDoc,
+  writeMemoryArchiveDoc
+} from './memoryLibrary'
 import {
   dispatchAssistantTask,
   ensureTaskCoordinator,
@@ -2921,6 +2929,52 @@ export function registerAssistantIpc(): void {
     await shell.openPath(filePath)
     return filePath
   })
+
+  // 跨会话长期知识库（Knowledge Base）：索引 / 归档 CRUD / 条目级操作
+  ipcMain.handle('assistant:memory-library-index', () => getMemoryLibraryIndex())
+  ipcMain.handle('assistant:memory-archive-read', (_e, params?: { slug?: string }) =>
+    readMemoryArchiveDoc(String(params?.slug ?? ''))
+  )
+  ipcMain.handle(
+    'assistant:memory-archive-write',
+    (_e, params?: { slug?: string; content?: string; revision?: string }) =>
+      writeMemoryArchiveDoc(
+        String(params?.slug ?? ''),
+        String(params?.content ?? ''),
+        typeof params?.revision === 'string' ? params.revision : undefined
+      )
+  )
+  ipcMain.handle('assistant:memory-archive-delete', (_e, params?: { slug?: string }) =>
+    deleteMemoryArchive(String(params?.slug ?? ''))
+  )
+  ipcMain.handle('assistant:memory-entry-apply', (_e, req?: MemoryEntryApplyRequest) =>
+    applyMemoryEntryOp(req as MemoryEntryApplyRequest)
+  )
+  ipcMain.handle(
+    'assistant:memory-reveal',
+    (_e, params?: { scope?: string; slug?: string; projectKey?: string }) => {
+      const scope = String(params?.scope ?? 'global')
+      let target: string | null = null
+      try {
+        if (scope === 'archive') {
+          target = readMemoryArchiveDoc(String(params?.slug ?? '')).path
+        } else if (scope === 'project') {
+          const key = String(params?.projectKey ?? '')
+          const hit = getMemoryLibraryIndex().projects.find((p) => p.key === key)
+          target = hit?.file ?? null
+        } else {
+          target = ensureAssistantMemoryFile()
+        }
+      } catch {
+        target = null
+      }
+      if (target && existsSync(target)) {
+        shell.showItemInFolder(target)
+        return { ok: true, path: target }
+      }
+      return { ok: false, path: target ?? '' }
+    }
+  )
 
   ipcMain.handle('assistant:tasks-list', () => getTasksSnapshot())
   ipcMain.handle(

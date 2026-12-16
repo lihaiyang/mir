@@ -18,6 +18,7 @@ export type SettingsRoute =
   | 'ai.agents'
   | 'ai.mcp'
   | 'ai.usage'
+  | 'ai.memory'
   | 'extensions.plugins'
   | 'extensions.userscripts'
   | 'connect.remote'
@@ -36,6 +37,7 @@ const VALID_SETTINGS_ROUTES = new Set<SettingsRoute>([
   'ai.agents',
   'ai.mcp',
   'ai.usage',
+  'ai.memory',
   'extensions.plugins',
   'extensions.userscripts',
   'connect.remote',
@@ -69,6 +71,9 @@ export function resolveSettingsRoute(raw?: string | null): SettingsRoute {
     mcp: 'ai.mcp',
     'token-stats': 'ai.usage',
     usage: 'ai.usage',
+    memory: 'ai.memory',
+    knowledge: 'ai.memory',
+    'ai.memory': 'ai.memory',
     plugins: 'extensions.plugins',
     market: 'extensions.plugins',
     userscripts: 'extensions.userscripts',

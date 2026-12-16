@@ -37,6 +37,7 @@ import { isPhase2Enabled, type Phase2Flag } from '../../../settings/phase2'
 import { aiPhase2Modules } from './ai'
 import { userscriptsPhase2Modules } from './userscripts'
 import { remotePhase2Modules } from './remote'
+import MemoryLibraryPage from '../pages/MemoryLibraryPage.vue'
 import {
   LegacyAiAgentsModule,
   LegacyAiMcpModule,
@@ -123,6 +124,18 @@ const LEGACY_MODULES: SettingsModuleEntry[] = [
     groupKey: 'settingsV2.groups.extensions',
     routeTitleKey: 'settingsV2.nav.userscripts',
     settingId: 'extensions.userscripts'
+  },
+  {
+    // 跨会话长期知识库（全局记忆 / 归档主题 / 项目记忆）。
+    // 与 `system.resources` 同构：**新增 route**，按文件头契约已同步修改
+    // src/renderer/src/stores/ui.ts 的 SettingsRoute / VALID_SETTINGS_ROUTES。
+    // 组件自包含 SettingPage（layout: 'page'），因此不走 legacyPageModule 包装。
+    route: 'ai.memory',
+    component: MemoryLibraryPage,
+    layout: 'page',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.memory',
+    settingId: 'ai.memory'
   },
   {
     route: 'connect.remote',

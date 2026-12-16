@@ -568,6 +568,34 @@ export const SETTINGS_REGISTRY: SettingRegistryItem[] = [
     control: 'link',
     keywords: ['token', 'stats', 'usage', 'cost', 'tongji', 'tj', 'yongliang', '统计', '用量', '消耗', '费用']
   },
+  {
+    id: 'ai.memory',
+    route: 'ai.memory',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.memory',
+    titleKey: 'settingsV2.nav.memory',
+    descKey: 'settingsV2.registry.memoryDesc',
+    control: 'link',
+    keywords: [
+      'memory',
+      'knowledge',
+      'kb',
+      'archive',
+      'project-memory',
+      'assistant-memory',
+      'jiyi',
+      'jy',
+      'zhishiku',
+      'zsk',
+      'guidang',
+      'gd',
+      '记忆',
+      '长期记忆',
+      '知识库',
+      '归档',
+      '项目记忆'
+    ]
+  },
   // [Phase2-A] append below
   //
   // 以下条目对应工作流 A 新页面里真实存在的 `data-setting-id`（严格一一对应，

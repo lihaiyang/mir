@@ -1874,6 +1874,7 @@
         "aiAgents": "Agents",
         "aiMcp": "MCP Servers",
         "aiUsage": "Usage",
+        "memory": "Knowledge base",
         "plugins": "Plugins & Market",
         "userscripts": "Userscripts",
         "remote": "Remote Control",
@@ -2039,10 +2040,85 @@
         "aiAgentsDesc": "Manage ACP agents, permission mode and workspace restrictions.",
         "aiMcpDesc": "Manage MCP servers injected into sessions.",
         "aiUsageDesc": "Inspect cumulative token usage and duration across sessions.",
+        "memoryDesc": "View, search, edit and delete Mirai's long-term memory, archive topics and project memory.",
         "pluginsDesc": "Installed plugins, plugin market and version rollback.",
         "userscriptsDesc": "Install, edit and back up browser userscripts.",
         "remoteDesc": "QQ / Feishu / WeChat Claw bots and the mobile web console.",
         "resourcesDesc": "Per-process CPU / memory usage and the real size of every on-disk location."
+      },
+      "memory": {
+        "title": "Knowledge base",
+        "subtitle": "A visual view of cross-session memory: global long-term memory, topic archives and per-project memory. File format and budget rules stay identical to mir_remember / mir_recall.",
+        "scope": {
+          "global": "Global memory",
+          "archives": "Archive topics",
+          "projects": "Project memory"
+        },
+        "budget": {
+          "text": "{chars}/{maxChars} chars · {entries}/{maxEntries} entries · longest {longest}/{maxEntryChars}",
+          "over": "Over budget",
+          "warn": "Close to budget"
+        },
+        "search": {
+          "placeholder": "Search in this scope…",
+          "hits": "{count} matches",
+          "empty": "No matches"
+        },
+        "list": {
+          "global": "Global memory file",
+          "archivesEmpty": "No archive topics yet",
+          "projectsEmpty": "No project memory yet",
+          "archivesEmptyHint": "Long specs written with mir_memory_archive show up here.",
+          "projectsEmptyHint": "Call mir_remember(scope=\"project\") inside a project session to create one."
+        },
+        "detail": {
+          "emptyTitle": "Pick an item on the left",
+          "emptyHint": "Select a memory entry or an archive topic to view and edit it here."
+        },
+        "entry": {
+          "edit": "Edit",
+          "delete": "Delete",
+          "deleteConfirm": "Delete this memory entry?",
+          "save": "Save",
+          "cancel": "Cancel",
+          "add": "Add entry",
+          "addPlaceholder": "One memory entry (single line, Enter to save)",
+          "addSection": "Section (optional)",
+          "multiline": "An entry must be a single line",
+          "count": "{count} entries"
+        },
+        "section": {
+          "untitled": "No section"
+        },
+        "archive": {
+          "saving": "Saving…",
+          "save": "Save archive",
+          "delete": "Delete archive",
+          "deleteConfirm": "Delete archive topic {slug}? This cannot be undone.",
+          "literalNewline": "This archive contains literal \\n sequences (legacy). They are shown and written back verbatim — never rewritten automatically.",
+          "meta": "{chars} chars · {bytes} bytes"
+        },
+        "project": {
+          "orphan": "Not linked to a registered project",
+          "meta": "{key} · {time}"
+        },
+        "action": {
+          "reveal": "Reveal in folder",
+          "reload": "Reload",
+          "refresh": "Refresh"
+        },
+        "conflict": "Content changed elsewhere — reload before saving (the file on disk was NOT overwritten).",
+        "saved": "Saved ({entries} entries). New sessions load it automatically.",
+        "savedArchive": "Saved archive {slug}.",
+        "deletedArchive": "Deleted archive {slug}.",
+        "deletedEntry": "Deleted 1 memory entry.",
+        "error": {
+          "load": "Failed to load: {message}",
+          "action": "Action failed: {message}"
+        },
+        "empty": {
+          "global": "There are no long-term memory entries yet."
+        }
       },
       "resources": {
         "title": "Processes & Storage",
