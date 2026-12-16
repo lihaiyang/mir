@@ -339,8 +339,8 @@ Reducer 规则（对齐 ACP 语义）：
 | 按钮 | 行为 |
 | --- | --- |
 | `会话 (N)` | 展开下拉浮层（复用 `components/acp/AcpSessionList.vue`）：默认当前项目范围、可切「全部 / 当前项目」、可搜索；`N` = 当前项目未归档会话数 |
-| `＋ 新会话` | `acpStore.startQuickSession(cwd, undefined, projectId)`；普通项目当前 tab 还是空壳时复用（开完关掉空 tab） |
-| `＋ 新会话`（`mir-workspace`） | `mir-workspace` 下复用已有 `acp-chat` tab（就地改绑新会话的 `acpSessionId` / 标题并激活），不再每次新开；普通项目仍一会话一 tab（v0.3.135） |
+| `＋ 新会话` | `acpStore.startQuickSession(cwd, undefined, projectId)`；当前 tab 还是空壳时复用（开完关掉空 tab），已有活跃会话则新开一个 `acp-chat` tab（**新建一律新开标签**） |
+| `＋ 新会话`（`mir-workspace`） | 与普通项目一致：新建也新开标签（v0.3.135 的复用已回退，见 15.14）；**切换已有会话**才就地复用当前标签 |
 | `打开目录 · <项目名>` | `window.electronAPI.openPath(projectPath)`；虚拟项目 `mir-workspace` 隐藏 |
 | `记忆 (N)` | 打开 `MemoryEditorModal` 查看/编辑**项目记忆**（`assistant:project-memory-get/save/open-file`） |
 | `预览` | 就地预览幕布（`useMirPreviewStore`，与 Mirai 页同一个 store，互斥只挂一个实例） |
@@ -350,11 +350,13 @@ Reducer 规则（对齐 ACP 语义）：
 守卫：`shouldShowWorkspaceToolbar(hideHeaderActions, projectId, REMOTE_PROJECT_ID)`（`utils/sessionPick.ts`）——
 Mirai 页内嵌的 `<AcpChatTab :tab="remoteStore.remoteTab" hide-header-actions />` 与 `__remote__` 项目**不渲染工具栏**，避免双份顶栏。
 
-浮层里点选一条历史会话后的三分支决策由纯函数 `decideSessionPick()` 给出（便于自测）：
+浮层里点选一条历史会话后的分支决策由纯函数 `decideSessionPick()` 给出（便于自测）：
 
 1. 该 session 已在某个 `acp-chat` tab 打开 → `setActiveTab` 切过去（同项目优先，跨项目先切 `activeProject`）；
-2. 当前 tab 还是空会话 → 就地恢复（先把本 tab 的 `acpSessionId` 指过去，再 `loadSession`）；
-3. 当前 tab 已有活跃会话 → 新开一个 `acp-chat` tab。
+2. 当前 tab 还是空会话 → `restore-here` 就地恢复（先把本 tab 的 `acpSessionId` 指过去，再 `loadSession`）；
+3. 当前 tab 已有活跃会话：
+   - `mir-workspace`（`shouldReuseChatTab(projectId)` 为真）→ `rebind-here`：**就地改绑当前 tab**（同一个 agent 标签切换会话）；
+   - 普通项目（`reuseCurrentTab` 缺省/false）→ `open-new-tab`：新开一个 `acp-chat` tab。
 
 会话正文顶栏：Agent 名 + 会话标题（可重命名）+ 状态点（运行中/中断/错误）+ 配置选择器（mode ⚡ / model 🧠 / thought_level 💭，来自 `configOptions.category`）+ 断开/新建按钮。
 
@@ -483,7 +485,8 @@ Mirai 页内嵌的 `<AcpChatTab :tab="remoteStore.remoteTab" hide-header-actions
      `window.electronAPI.exists` / `searchFiles` 打桩跑真实 `openTarget.ts` + `markdownLink.ts` +
      pinia store，断言「裸文件名与 `./` 写法都不跨项目、未命中不开文件只弹 `force: true` toast、悬停置灰、
      `mir-file-written` 失效缓存、访达不用幽灵路径、显式相对链接不再静默、百分号编码伪协议短路」。
-   - 其它与聊天/工作区相关的自测：`npm run acp-tab-restore:selftest`、`npm run project-memory:selftest`。
+   - 其它与聊天/工作区相关的自测：`npm run acp-tab-restore:selftest`（R7 新建一律新开标签 / R8 切换会话就地改绑 +
+     `loadSession` 并发去重，见 §15.14）、`npm run project-memory:selftest`。
 3. **主进程端到端**：用临时 harness 把 `src/main/acp/**` 用 esbuild 打包、`electron` 模块打桩，走真实 IPC 通道对 `scripts/acp-mock-agent.mjs` 跑完整流程（建/载/续会话、prompt、权限、取消、崩溃恢复、fs/terminal handler）。仓库内只保留协议自测，避免引入 esbuild 依赖。
 4. **类型与构建**：`npm run typecheck`、`npm run build`。
 5. **手工冒烟**：设置里把 `mock` 设为默认，新建会话 → 发消息 → 看到流式回复/工具卡片/权限卡片 → 取消 → 断开；再用真实 Agent（如 `opencode` / `claude-code`）验证登录与真实工具调用。
@@ -794,8 +797,8 @@ P3 预算读写遗忘 / P4 注入段 / P5 IPC + 工具 scope 分发 / P6 UI 结�
   （border-right 1px `--border-subtle`、背景 `--bg-secondary`、拖拽条 6px 带 -3px 负 margin + hairline `::after`）。
 - **宽度持久化**：`stores/layout.ts` 新增 `workspaceSessionSidebarWidth`（默认 268，`load()` 夹取 200–480，
   `doPersist()` 落盘，与 `remoteSidebarWidth` 同款）；拖拽走 `utils/dragShield` 的 `startDragShield({ cursor: 'col-resize' })`。
-- **点选逻辑复用**：侧栏里 `@pick` 直接复用原 `decideSessionPick()` 三分支（`onSidebarPick`：切已有 tab / 空 tab
-  就地恢复 / 新开 acp-chat tab）；侧栏**没有** Esc 关闭与点击外部关闭（多个未激活 acp-chat tab 仍在挂载，避免抢键）。
+- **点选逻辑复用**：侧栏里 `@pick` 直接复用 `decideSessionPick()` 分支决策（`onSidebarPick`：切已有 tab / 空 tab
+  就地恢复 / `mir-workspace` 就地改绑当前 tab / 普通项目新开 acp-chat tab，见 15.14）；侧栏**没有** Esc 关闭与点击外部关闭（多个未激活 acp-chat tab 仍在挂载，避免抢键）。
 - **左栏「历史会话（N）」入口（已于 v0.3.135 删除，见 15.11）**：v0.3.133 曾把 `LeftPane.vue` 的历史入口改为导航 + 置开侧栏——按 `projectPath` 最长前缀
   解析项目，`activateView({ kind: 'project' })` 切过去，复用同项目已有
   `acp-chat` tab（没有就 `tabStore.addTab(projectId, 'acp-chat')` 建一个空 tab），再 `openFor({ scope: 'project', projectPath })`。
@@ -846,6 +849,8 @@ P3 预算读写遗忘 / P4 注入段 / P5 IPC + 工具 scope 分发 / P6 UI 结�
 - 自测：`scripts/project-memory-selftest.mjs` P6-19 / P6-41 / P6-49 / P6-50 改写 + 新增反向守卫断言（左栏源码不含两项菜单与相关死代码、命令弹窗文件不存在、projects store 无命令字段/action、TerminalTab 无启动事件、i18n 两语言对应 key 为 undefined）；`scripts/acp-tab-restore-selftest.mjs` R6-4 改为 `historyMenuCount === 0` 并保留 `showMiraiMenu` 断言。
 
 **B. Mir 工作区新建 Agent 会话复用已有 agent 标签（就地改绑）**
+
+> ⚠️ **本节 B 的「新建也复用」已于 v0.3.137 回退**（用户口径：只有手动点「新建 Agent」才新开标签，切换已有会话才复用当前标签），见 **§15.14**。下文保留为历史记录。
 
 - 需求：在 Mir 工作区（`mir-workspace`）里新建 Agent 会话不再每次新开 `acp-chat` 标签，而是复用该工作区已有的 agent 标签。
 - `stores/acp.ts`：
@@ -1147,3 +1152,49 @@ P3 预算读写遗忘 / P4 注入段 / P5 IPC + 工具 scope 分发 / P6 UI 结�
 
 **已知既有失败**：`npm run acp:selftest` 有 1 项失败（`assistant-main never stores or inherits a title…`，
 夹具拷贝 `history.ts` 到临时目录后 `./unread` 相对导入解析不到）。已在 `main` 基线副本上复现同一失败，非本次引入。
+
+### 15.14 切换已有会话复用当前 agent 标签（就地改绑）（2026-11-17，feat/chat-tab-reuse-switch）
+
+用户原话：「没有复用标签啊，还是点击会话会出一个新的标签页。需要切换会话的时候还是同一个标签页。除非用户手动点击了新建 agent」。
+
+口径：**切换已有会话 = 复用当前 agent 标签（就地改绑）；只有用户手动点「新建 Agent」才新开标签**。
+v0.3.135（§15.11 B）改的是「新建会话」链路（`createSession` → `reuseMirWorkspaceChatTab`），
+而「点侧栏会话条目」根本不经过 `createSession`，所以用户看到的仍是「点一条会话 → 多一个标签」。本版把两条链路对齐：
+
+- **A. 新建一律新开标签（回退 v0.3.135 的复用）**
+  - `stores/acp.ts`：`createSession(agentId, cwd?, targetGroupId?, targetProjectId?)` 删除 `options.reuseTab` 参数，
+    直接 `await openChatTab(detail.sessionId, targetGroupId, targetProjectId)`；删除 `reuseMirWorkspaceChatTab()`
+    与随之不再使用的 `MIR_WORKSPACE_PROJECT_ID` 导入；`forkSession` 不再传 `{ reuseTab: false }`。
+  - 三个新建入口显式透传 `targetProjectId`（避免 `resolveChatProject` 按 cwd 猜错项目，把标签开到别的项目）：
+    `AcpChatTab.startSession` / `AcpChatTab.onToolbarNewSession`（→ `startQuickSession`）/
+    `SessionHeader.newSession`（新增可选 `projectId` prop，由 `AcpChatTab` 传 `props.tab.projectId`）。
+- **B. 切换已有会话 = 就地改绑当前标签（`mir-workspace`）**
+  - `utils/sessionPick.ts`：新增 `shouldReuseChatTab(projectId)`（仅 `MIR_WORKSPACE_PROJECT_ID` 为真，从纯模块
+    `stores/tabEviction.ts` 导入，不引入 Vue/Pinia 依赖）；`decideSessionPick` 入参新增可选 `reuseCurrentTab`，
+    分支 ③ 变为 `hasSession → reuseCurrentTab ? 'rebind-here' : 'open-new-tab'`；`reuseCurrentTab` 缺省 false →
+    普通项目行为 100% 不变；分支 ①（`activate`，该会话已在某 tab 打开就切过去）优先级保持最高。
+  - `AcpChatTab.onSidebarPick`：抽出 `openIntoCurrentTab(entry)` 承载 ② `restore-here` 与 ③' `rebind-here`：
+    1. **守卫**：当前 tab 绑定的会话 `pendingPermissions.length > 0` 时不改绑（否则权限卡片随旧会话一起从界面上消失，
+       旧会话静默卡死）→ 返回 false，退回「新开一个 acp-chat tab」，旧会话及其权限卡片留在原 tab；
+    2. `tabStore.updateTab(props.tab.projectId, props.tab.id, { acpSessionId: entry.sessionId, title: entry.title || entry.agentId })`
+       （**改绑目标固定为点击发生所在的当前 tab `props.tab`**，不取「激活的 / lastAccessedAt 最大的」标签）；
+    3. `acpStore.loadSession(entry.agentId, entry.sessionId, entry.cwd, { projectId: props.tab.projectId })`，
+       失败回落 `openLocalHistory` 只读浏览（与 ② 分支一致）。
+  - `components/center/acp/ChatComposer.vue`：`watch(() => props.sessionId)` 补清空 `text` / `images` 与 mention 弹层状态
+    （改绑后 A 会话打了一半的字、附图不会带到 B 会话）。
+- **C. `loadSession` 并发去重**：`stores/acp.ts` 新增 `loadInFlight: Map<string, Promise<AcpSessionDetail>>`，
+  同一 `sessionId` 的并发 `loadSession` 共享同一个 Promise（原实现里「改绑触发 `tabVisible` watch →
+  `restoreTabSession` → `loadSession`」与 `onSidebarPick` 自己调的 `loadSession` 会并发向主进程发两次
+  `session/load`，历史被重复回放）。
+- **D. 文档与自测**
+  - `docs/acp-client.md`：§8.2 工具栏表 + 分支决策列表、§15.9 点选逻辑、§15.11 B 加回退提示，新增本节。
+  - `scripts/acp-tab-restore-selftest.mjs`：R7 反转为「mir-workspace 新建也新开标签」；新增 R8（17 条）：
+    纯函数 5 条（`shouldReuseChatTab` / `rebind-here` / 缺省 `open-new-tab` / `restore-here` / `activate` 优先）、
+    源码守卫 7 条（`onSidebarPick` 接线、`updateTab` 先于 `loadSession`、`pendingPermissions` 守卫、改绑固定当前 tab、
+    `createSession` 不再复用、`loadInFlight`、`ChatComposer` 清草稿）、行为对照 5 条（mir-workspace 改绑标签数不变、
+    不改绑直接 `loadSession` 仍新开（反事实）、普通项目仍新开、fork 新开、并发 `loadSession` 只发一次 `session/load`）。
+  - `scripts/project-memory-selftest.mjs`：P6-50（docs 口径）/ P6-52（新建不再复用）/ P6-53（切换会话 → `rebind-here`）/
+    P6-54（`onSidebarPick` 改绑接线 + 守卫 + 顺序）/ P6-55（fork 不带 `reuseTab` + ChatComposer 清草稿）改写。
+
+**已知限制**：`mir-workspace` 里改绑只作用于「点击发生所在的那个 tab」；若同一工作区已经存在多个 `acp-chat` 标签
+（例如历史上手动新建过多条），它们互不影响——点某条会话时，若该会话已在某个标签打开，仍按分支 ① 切过去。

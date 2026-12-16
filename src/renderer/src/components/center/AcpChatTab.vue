@@ -49,6 +49,7 @@
         :busy="busy"
         :metrics="sessionMetrics"
         :hide-actions="hideHeaderActions"
+        :project-id="props.tab.projectId"
         @cancel="onCancel"
       />
 
@@ -393,7 +394,7 @@ import AcpSessionList from '../acp/AcpSessionList.vue'
 import MirPreviewDrawer from './MirPreviewDrawer.vue'
 import LiveStepDuration from './acp/LiveStepDuration.vue'
 import { ACP_VIEW_ENTERED_AT_KEY } from './acp/useSmoothReveal'
-import { decideSessionPick, shouldShowWorkspaceToolbar } from '../../utils/sessionPick'
+import { decideSessionPick, shouldReuseChatTab, shouldShowWorkspaceToolbar } from '../../utils/sessionPick'
 import { useWorkspaceSessionSidebar, type WorkspaceSessionSidebarScope } from '../../composables/useWorkspaceSessionSidebar'
 import { startDragShield } from '../../utils/dragShield'
 import { useAcpStore, type ChatItem, type NoticeChatItem } from '../../stores/acp'
@@ -1595,10 +1596,9 @@ async function startSession(): Promise<void> {
   creating.value = true
   createError.value = ''
   try {
-    const detail = await acpStore.createSession(agentId, projectStore.activeProject?.path)
+    const detail = await acpStore.createSession(agentId, projectStore.activeProject?.path, undefined, props.tab.projectId)
     if (acpStore.hasChatTab(detail.sessionId)) {
       // createSession opened (or focused) its own chat tab; drop this stale one.
-      // 例外：mir-workspace 复用目标可能正是本 tab（acpSessionId 已被就地改绑为 detail.sessionId），不能自关。
       if (props.tab.acpSessionId !== detail.sessionId) {
         tabStore.closeTab(props.tab.projectId, props.tab.id).catch(() => undefined)
       }
@@ -1758,9 +1758,9 @@ function startWsSidebarResize(e: MouseEvent): void {
 
 /**
  * 顶栏「＋ 新会话」：
- * - 普通项目：当前 tab 还是空会话 → 新会话由 openChatTab 开好 tab 后关掉这个空壳；
- *   当前 tab 已有活跃会话 → 新开一个 acp-chat tab；
- * - mir-workspace：store 层复用已有 acp-chat 标签就地改绑新会话（若复用的正是本 tab 则不关）。
+ * - 当前 tab 还是空会话 → 新会话由 openChatTab 开好 tab 后关掉这个空壳；
+ * - 当前 tab 已有活跃会话 → 新开一个 acp-chat tab（**新建一律新开标签**，只有用户手动点「新建 Agent」才新开；
+ *   切换已有会话则是就地复用当前标签，见 onSidebarPick）。
  */
 async function onToolbarNewSession(): Promise<void> {
   if (creating.value) return
@@ -1770,12 +1770,12 @@ async function onToolbarNewSession(): Promise<void> {
   creating.value = true
   createError.value = ''
   try {
+    // 显式传 projectId：避免 resolveChatProject 按 cwd 猜错项目，把标签开到别的项目
     const detail = await acpStore.startQuickSession(cwd, undefined, projectId)
     if (!detail) {
       createError.value = t('acp.noAgentConfigured')
       return
     }
-    // mir-workspace 会把这个空 tab 本身就地改绑到新会话，此时不能再把它当空壳关掉
     if (emptyTab && props.tab.acpSessionId !== detail.sessionId) {
       tabStore.closeTab(projectId, props.tab.id).catch(() => undefined)
     }
@@ -1787,10 +1787,47 @@ async function onToolbarNewSession(): Promise<void> {
 }
 
 /**
- * 会话侧栏里点选一条历史会话，三分支（与旧顶栏浮层完全一致）：
+ * 把「点选的历史会话」就地挂进**当前 tab**（`props.tab`，改绑目标固定为点击发生所在的 tab）：
+ * - ② 当前 tab 是空会话 / 未连接 → 就地恢复；
+ * - ③' 当前 tab 已有活跃会话且项目允许复用（`shouldReuseChatTab`：只有 mir-workspace）→ 就地改绑。
+ *
+ * 返回 false 表示被守卫拦下，调用方退回「新开一个 acp-chat tab」。
+ */
+async function openIntoCurrentTab(entry: AcpHistoryEntry): Promise<boolean> {
+  // 守卫：当前 tab 绑定的会话还有待确认的权限请求时绝不改绑——改绑后权限卡片会随旧会话一起
+  // 从界面上消失，旧会话就静默卡死了。退回新开 tab，让旧会话（及其权限卡片）留在原 tab。
+  const currentSid = props.tab.acpSessionId ?? ''
+  const pendingPermissions = currentSid ? (acpStore.sessions[currentSid]?.pendingPermissions ?? []) : []
+  if (pendingPermissions.length > 0) return false
+  // 先把本 tab 绑到目标 session（openChatTab 才能找回本 tab，而不是另开一个）
+  await tabStore
+    .updateTab(props.tab.projectId, props.tab.id, {
+      acpSessionId: entry.sessionId,
+      title: entry.title || entry.agentId
+    })
+    .catch(() => undefined)
+  try {
+    await acpStore.loadSession(entry.agentId, entry.sessionId, entry.cwd, {
+      projectId: props.tab.projectId
+    })
+  } catch (error) {
+    // 恢复失败不关 tab，回落本地快照只读浏览
+    const ok = await acpStore
+      .openLocalHistory({ ...entry, projectId: props.tab.projectId })
+      .catch(() => false)
+    if (!ok) createError.value = error instanceof Error ? error.message : String(error)
+  }
+  return true
+}
+
+/**
+ * 会话侧栏里点选一条历史会话，分支（`decideSessionPick`）：
  * ① 该 session 已经在某个 tab 打开 → 切过去（跨项目先切 activeProject，setActiveTab 不会切项目）；
- * ② 当前 tab 是空会话 / 未连接 → 就地恢复（先把本 tab 的 acpSessionId 指过去，再 loadSession）；
- * ③ 当前 tab 已有活跃会话 → 新开一个 acp-chat tab。
+ * ② 当前 tab 是空会话 / 未连接 → 就地恢复；
+ * ③' 当前 tab 已有活跃会话 + `shouldReuseChatTab(项目)`（mir-workspace）→ 就地改绑当前 tab（同一个标签切换会话）；
+ * ③ 当前 tab 已有活跃会话 + 普通项目 → 新开一个 acp-chat tab。
+ *
+ * 用户口径：「切换已有会话 = 复用当前 agent 标签（就地改绑）；只有手动点「新建 Agent」才新开标签」。
  */
 async function onSidebarPick(entry: AcpHistoryEntry): Promise<void> {
   createError.value = ''
@@ -1805,7 +1842,8 @@ async function onSidebarPick(entry: AcpHistoryEntry): Promise<void> {
   const action = decideSessionPick({
     openTabs,
     currentProjectId: props.tab.projectId,
-    hasSession: Boolean(session.value)
+    hasSession: Boolean(session.value),
+    reuseCurrentTab: shouldReuseChatTab(props.tab.projectId)
   })
   if (action.kind === 'activate') {
     // ① 切到已打开的 tab
@@ -1816,29 +1854,14 @@ async function onSidebarPick(entry: AcpHistoryEntry): Promise<void> {
     return
   }
 
-  if (action.kind === 'restore-here') {
-    // ② 当前 tab 是空会话：就地恢复，先把它绑到目标 session 上（openChatTab 才能找回本 tab）
-    await tabStore
-      .updateTab(props.tab.projectId, props.tab.id, {
-        acpSessionId: entry.sessionId,
-        title: entry.title || entry.agentId
-      })
-      .catch(() => undefined)
-    try {
-      await acpStore.loadSession(entry.agentId, entry.sessionId, entry.cwd, {
-        projectId: props.tab.projectId
-      })
-    } catch (error) {
-      // 恢复失败不关 tab，回落本地快照只读浏览
-      const ok = await acpStore
-        .openLocalHistory({ ...entry, projectId: props.tab.projectId })
-        .catch(() => false)
-      if (!ok) createError.value = error instanceof Error ? error.message : String(error)
-    }
-    return
+  if (action.kind === 'restore-here' || action.kind === 'rebind-here') {
+    // ② 空 tab 就地恢复 / ③' mir-workspace 复用当前 tab 就地改绑
+    const handled = await openIntoCurrentTab(entry)
+    if (handled) return
+    // 被守卫拦下（当前会话还有挂起的权限请求）：退回下面「新开一个 acp-chat tab」
   }
 
-  // ③ 当前 tab 已有活跃会话：新开一个 acp-chat tab
+  // ③ 当前 tab 已有活跃会话（普通项目 / 改绑被守卫拦下）：新开一个 acp-chat tab
   try {
     await acpStore.loadSession(entry.agentId, entry.sessionId, entry.cwd, {
       projectId: props.tab.projectId
