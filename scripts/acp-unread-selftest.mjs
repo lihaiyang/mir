@@ -1260,10 +1260,10 @@ try {
     }
   })
 
-  check('守卫：列表行尾动作组绝对定位浮出（默认零占位），hover/聚焦按按钮宽让位', () => {
+  check('守卫：列表行尾动作组绝对定位浮出（默认零占位），hover/键盘可见焦点按按钮宽让位', () => {
     // 口径（v0.3.137 用户纠错后）：行尾按钮不再用 opacity 隐藏占位。
     // opacity: 0 不脱离文档流 → 项目行每行常驻空白 20+9+20(动作组) + 9(行 gap) = 58px。
-    // 现在：动作组绝对定位零占位，hover / 键盘聚焦时行右内边距加宽同宽，
+    // 现在：动作组绝对定位零占位，hover / 键盘可见焦点时行右内边距加宽同宽，
     // 行内 flex 尾项（tab 数 / 未读角标）随 padding 左移 → 按钮紧贴角标左侧且永不压角标。
     const pane = read('src/renderer/src/components/left/LeftPane.vue')
     const item = ruleBlock(pane, '.left-item')
@@ -1294,15 +1294,25 @@ try {
       `.left-item:hover 的 padding-right 必须 = 行右内边距(${padRight}) + 按钮宽(${btnW})×2 + 组内 gap(${groupGap}) + 行 gap(${rowGap}) = ${twoBtn}px`
     )
     assert.equal(
-      lenN(decl(ruleBlock(pane, '.left-item:focus-within'), 'padding-right'), 0),
+      lenN(decl(ruleBlock(pane, '.left-item:has(:focus-visible)'), 'padding-right'), 0),
       twoBtn,
-      `.left-item:focus-within 也必须让位 ${twoBtn}px（否则 Tab 聚焦隐藏按钮时会压字）`
+      `.left-item:has(:focus-visible) 也必须让位 ${twoBtn}px（否则 Tab 聚焦隐藏按钮时会压字）`
     )
+    const pinnedPad = lenN(decl(ruleBlock(pane, '.left-item.pinned'), 'padding-right'), 0)
     assert.equal(
-      lenN(decl(ruleBlock(pane, '.left-item.pinned'), 'padding-right'), 0),
+      pinnedPad,
       oneBtn,
       `.left-item.pinned 必须常驻让出一列 pin = ${padRight} + ${btnW} + ${rowGap} = ${oneBtn}px`
     )
+    // pinned 例外导致未读角标列左移 = 按钮宽 + 组内 gap（29px）—— **有意取舍**：
+    // 角标是行内最后一个 flex 尾项，pinned 行常驻让出 39px 则角标跟着左移 29px。
+    // 选「默认零空白 + pin 位置稳定」而不是「角标全列对齐」：
+    // 若让 pinned 也只留 padRight（10px），常驻 pin 会压在副标题文字上；
+    // 若留 twoBtn（68px），又白让出机器人按钮那一列。所以只允许 oneBtn 这一个值。
+    const unreadColumnShift = btnW + groupGap
+    assert.equal(unreadColumnShift, 29, `pinned 行角标列左移应为 29px（当前 ${unreadColumnShift}px）`)
+    assert.notEqual(pinnedPad, padRight, `pinned 行不得只留 ${padRight}px（常驻 pin 会压在副标题上）`)
+    assert.notEqual(pinnedPad, twoBtn, `pinned 行不得留 ${twoBtn}px（会白让出机器人按钮那一列）`)
     // 基础块 padding 不得动（hover 只加 padding-right，hover 规则必须独立于基础块）
     assert.equal(padRight, 10, `基础块行右内边距应保持 10px（当前 ${padRight}px）`)
     // 源码顺序：.left-item.pinned（39px）必须写在 .left-item:hover（68px）之前
@@ -1315,16 +1325,34 @@ try {
       `.left-item.pinned 的让位规则必须写在 .left-item:hover 之前（当前 pinned@${pinnedAt} / hover@${hoverAt}）`
     )
 
-    // 3) 可见三态必须恢复可点
-    for (const sel of ['.left-item:hover .item-actions', '.left-item:focus-within .item-actions', '.left-item.pinned .item-actions']) {
+    // 3) 可见三态必须恢复可点（hover / 键盘可见焦点 / pinned）
+    for (const sel of [
+      '.left-item:hover .item-actions',
+      '.left-item:has(:focus-visible) .item-actions',
+      '.left-item.pinned .item-actions'
+    ]) {
       assert.equal(decl(ruleBlock(pane, sel), 'pointer-events'), 'auto', `${sel} 必须 pointer-events: auto`)
     }
-    // 4) pinned 项目行未 hover 时机器人按钮仍不可见 → 不许可点（会压住副标题末尾）
+    // 4) pinned 项目行未 hover / 未键盘聚焦时机器人按钮仍不可见 → 不许可点（会压住副标题末尾）
     assert.match(
       pane,
-      /\.left-item\.pinned:not\(:hover\):not\(:focus-within\) \.item-agent-btn \{ pointer-events: none; \}/,
-      'pinned 项目行未 hover 时的隐形机器人按钮必须 pointer-events: none（否则点文字会误触发）'
+      /\.left-item\.pinned:not\(:hover\):not\(:has\(:focus-visible\)\) \.item-agent-btn \{ pointer-events: none; \}/,
+      'pinned 项目行未 hover 的隐形机器人按钮必须 pointer-events: none（否则点文字会误触发）'
     )
+    // 5) 「焦点」必须用键盘可见焦点语义（:has(:focus-visible)），不得用 :focus-within：
+    // macOS Chromium 鼠标点击 <button> 也会给焦点 → :focus-within 会让「点完按钮、
+    // 鼠标移开」的行一直保持展开（padding-right 停在 68px、两枚按钮常驻）。
+    const styleCode = pane.slice(pane.lastIndexOf('<style')).replace(/\/\*[\s\S]*?\*\//g, '')
+    assert.equal(
+      /:focus-within/.test(styleCode),
+      false,
+      '左栏行不得用 :focus-within 触发浮出（鼠标点击按钮后不残留展开）→ 用 :has(:focus-visible)'
+    )
+    // 按钮显隐也必须跟着键盘可见焦点（否则点击后按钮 opacity 停在 1、与收回去的 padding 错位）
+    const reveal = ruleBlock(pane, '.left-item:has(:focus-visible) .item-agent-btn')
+    assert.equal(decl(reveal, 'opacity'), '1', '键盘聚焦时机器人按钮必须浮出（opacity: 1）')
+    const revealPin = ruleBlock(pane, '.left-item:has(:focus-visible) .item-pin-btn')
+    assert.equal(decl(revealPin, 'opacity'), '1', '键盘聚焦时置顶按钮必须浮出（opacity: 1）')
   })
 
   check('守卫：全局视图行的角标留在尾组之外（齿轮在角标左侧），红/灰 pill 样式不混', () => {
