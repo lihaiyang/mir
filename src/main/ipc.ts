@@ -5,6 +5,11 @@ import * as path from 'path'
 import * as iconv from 'iconv-lite'
 import * as jschardet from 'jschardet'
 import { createPtyProcess, closePtyProcess, writePtyProcess, resizePtyProcess } from './pty'
+import {
+  closeRemoteTerminal,
+  resizeRemoteTerminal,
+  writeRemoteTerminal
+} from './remote/remoteTerminal'
 import { loadDocumentPreview } from './docPreview'
 import { listPathMentions, type ListPathMentionsParams } from './pathMention'
 import {
@@ -57,6 +62,7 @@ import {
   updateSchedule
 } from './assistant'
 import { registerRemoteIpc } from './remote'
+import { registerRemoteProjectIpc } from './remote/projectIpc'
 import {
   isTrustedTabRegisterSender,
   registerTabTarget,
@@ -326,14 +332,18 @@ export function setupIpcHandlers(): void {
   })
 
   ipcMain.on('pty:write', (_e, id: string, data: string) => {
+    // 远程终端复用同一套数据管道：先问远程会话，未命中再回落本地 node-pty。
+    if (writeRemoteTerminal(id, data)) return
     writePtyProcess(id, data)
   })
 
   ipcMain.handle('pty:resize', (_e, id: string, cols: number, rows: number) => {
+    if (resizeRemoteTerminal(id, cols, rows)) return
     resizePtyProcess(id, cols, rows)
   })
 
   ipcMain.handle('pty:close', (_e, id: string) => {
+    if (closeRemoteTerminal(id)) return
     closePtyProcess(id)
   })
 
@@ -481,6 +491,9 @@ export function setupIpcHandlers(): void {
 
   // --- Remote Control (QQ Bot etc.) ---
   registerRemoteIpc()
+
+  // --- 真·远程项目（Cloud IDE / CodeLab 远程目录） ---
+  registerRemoteProjectIpc()
 
   // --- Mir Assistant Bridge ---
   registerAssistantIpc()

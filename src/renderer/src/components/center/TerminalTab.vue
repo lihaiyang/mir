@@ -34,6 +34,8 @@ import { useSettingsStore } from '../../stores/settings'
 import { useTabStore } from '../../stores/tabs'
 import { useProjectStore } from '../../stores/projects'
 import { useTerminalStore } from '../../stores/terminal'
+import { useRemoteProjectStore } from '../../stores/remoteProject'
+import { toRemotePath } from '@shared/pathMap'
 
 import { useContextMenu } from '../../composables/useContextMenu'
 import type { Tab } from '../../stores/tabs'
@@ -46,6 +48,7 @@ const settingsStore = useSettingsStore()
 const tabStore = useTabStore()
 const projectStore = useProjectStore()
 const terminalStore = useTerminalStore()
+const remoteStore = useRemoteProjectStore()
 
 const { show: showMenu } = useContextMenu()
 
@@ -172,7 +175,21 @@ async function initTerminal() {
 
   let ptyReady = false
   try {
-    await window.electronAPI.ptyCreate(props.tab.id, cwd, settingsStore.settings.terminalShell || undefined)
+    // 远程项目：创建走 ssh2 shell 通道，但数据流仍是同一套 pty:data / pty:write / pty:resize
+    // （见 src/main/remote/remoteTerminal.ts）—— 渲染层不另起协议。
+    const remoteBinding = remoteBindingForCwd(cwd)
+    if (remoteBinding) {
+      if (!remoteStore.isConnected(remoteBinding.targetId)) {
+        await remoteStore.connect(remoteBinding.project)
+      }
+      await window.electronAPI.ptyCreateRemote(props.tab.id, {
+        targetId: remoteBinding.targetId,
+        remotePath: remoteBinding.remotePath,
+        anchorPath: remoteBinding.anchorPath
+      })
+    } else {
+      await window.electronAPI.ptyCreate(props.tab.id, cwd, settingsStore.settings.terminalShell || undefined)
+    }
     ptyReady = true
     tabStore.markTerminalActive(props.tab.id)
   } catch (err) {
@@ -217,6 +234,30 @@ async function initTerminal() {
     term?.dispose()
     term = null
   }
+}
+
+/**
+ * 判断某个 cwd 是否属于某个远程项目的锚点：是则返回它的远程绑定与映射后的远程路径。
+ * 注意映射用 `toRemotePath`（与文件树 / 编辑器同一口径）。
+ */
+function remoteBindingForCwd(
+  dirPath: string
+):
+  | { project: import('../../stores/projects').Project; targetId: string; remotePath: string; anchorPath: string }
+  | null {
+  for (const project of projectStore.projects) {
+    const remote = project.remote
+    if (!remote) continue
+    if (dirPath === remote.anchorPath || dirPath.startsWith(remote.anchorPath + '/')) {
+      return {
+        project,
+        targetId: remote.targetId,
+        remotePath: toRemotePath(remote.anchorPath, remote.remotePath, dirPath),
+        anchorPath: remote.anchorPath
+      }
+    }
+  }
+  return null
 }
 
 function terminalTheme() {

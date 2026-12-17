@@ -32,6 +32,7 @@ import { useTabStore } from '../../stores/tabs'
 import { useSettingsStore } from '../../stores/settings'
 import { useRecentStore } from '../../stores/recent'
 import { useFileMetaStore } from '../../stores/fileMeta'
+import { readFileAware, writeFileAware } from '../../utils/remoteProjectIo'
 import type { Tab } from '../../stores/tabs'
 import { acquireModel, releaseModel } from '../../utils/monacoModels'
 import { ensureMirMonacoThemes, getMonacoThemeName } from '../../utils/monacoTheme'
@@ -105,7 +106,11 @@ onMounted(async () => {
     } else {
       try {
         const encoding = props.tab.encoding || fileMetaStore.get(fp)?.encoding
-        const { content, encoding: detectedEncoding } = await window.electronAPI.readFile(fp, encoding)
+        const { content, encoding: detectedEncoding } = await readFileAware(
+          fp,
+          projectStore.projects,
+          encoding
+        )
         if (!props.tab.encoding && detectedEncoding) {
           tabStore.updateTab(props.tab.projectId, props.tab.id, { encoding: detectedEncoding })
         }
@@ -329,7 +334,11 @@ async function openFile(fp: string) {
   if (!monacoEl.value) return
   try {
     const encoding = props.tab.encoding || fileMetaStore.get(fp)?.encoding
-    const { content, encoding: detectedEncoding } = await window.electronAPI.readFile(fp, encoding)
+    const { content, encoding: detectedEncoding } = await readFileAware(
+      fp,
+      projectStore.projects,
+      encoding
+    )
     if (!props.tab.encoding && detectedEncoding) {
       tabStore.updateTab(props.tab.projectId, props.tab.id, { encoding: detectedEncoding })
     }
@@ -383,7 +392,12 @@ async function saveCurrentFile() {
   }
 
   const encoding = props.tab.encoding || fileMetaStore.get(fp)?.encoding
-  await window.electronAPI.writeFile(fp, content, encoding)
+  await writeFileAware(
+    fp,
+    content,
+    projectStore.projects,
+    encoding
+  )
   cleanContent = content
   modified.value = false
   tabStore.updateTab(props.tab.projectId, props.tab.id, { modified: false })

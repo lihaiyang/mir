@@ -37,6 +37,7 @@ import { useTabStore } from '../../stores/tabs'
 import { useProjectStore } from '../../stores/projects'
 import { useRecentStore } from '../../stores/recent'
 import { useFileMetaStore } from '../../stores/fileMeta'
+import { readFileAware, writeFileAware } from '../../utils/remoteProjectIo'
 import type { Tab } from '../../stores/tabs'
 import { acquireModel, releaseModel } from '../../utils/monacoModels'
 import { ensureMirMonacoThemes, getMonacoThemeName } from '../../utils/monacoTheme'
@@ -89,7 +90,12 @@ async function loadAndInitFile() {
   loadErrorIsNotFound.value = false
   try {
     const encoding = props.tab.encoding || fileMetaStore.get(filePath)?.encoding
-    const { content, encoding: detectedEncoding } = await window.electronAPI.readFile(filePath, encoding)
+    // 远程项目分流：走 remote:fs-readfile（读到的 revision 会缓存，保存时做乐观锁）
+    const { content, encoding: detectedEncoding } = await readFileAware(
+      filePath,
+      projectStore.projects,
+      encoding
+    )
     if (!props.tab.encoding && detectedEncoding) {
       tabStore.updateTab(props.tab.projectId, props.tab.id, { encoding: detectedEncoding })
     }
@@ -129,7 +135,11 @@ async function onExternalFileWritten(e: Event) {
   if (modified.value || !model) return
   try {
     const encoding = props.tab.encoding || fileMetaStore.get(filePath)?.encoding
-    const { content } = await window.electronAPI.readFile(filePath, encoding)
+    const { content } = await readFileAware(
+      filePath,
+      projectStore.projects,
+      encoding
+    )
     if (content !== model.getValue()) {
       cleanContent = content
       model.setValue(content)
@@ -298,7 +308,13 @@ async function save() {
   if (!model) return
   const content = model.getValue()
   const encoding = props.tab.encoding || fileMetaStore.get(filePath)?.encoding
-  await window.electronAPI.writeFile(filePath, content, encoding)
+  // 远程项目保存走 remote:fs-writefile（带 sha256 revision 乐观锁）
+  await writeFileAware(
+    filePath,
+    content,
+    projectStore.projects,
+    encoding
+  )
   cleanContent = content
   modified.value = false
   tabStore.updateTab(props.tab.projectId, props.tab.id, { modified: false })

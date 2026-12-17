@@ -65,6 +65,7 @@ import { useFileMetaStore } from './stores/fileMeta'
 import { useAcpStore } from './stores/acp'
 import { useAcpUnreadStore } from './stores/acpUnread'
 import { useRemoteStore } from './stores/remote'
+import { useRemoteProjectStore } from './stores/remoteProject'
 
 import TitleBar from './components/TitleBar.vue'
 import LeftPane from './components/left/LeftPane.vue'
@@ -111,6 +112,7 @@ const fileMetaStore = useFileMetaStore()
 const acpStore = useAcpStore()
 const acpUnreadStore = useAcpUnreadStore()
 const remoteStore = useRemoteStore()
+const remoteProjectStore = useRemoteProjectStore()
 const browserDownloadsStore = useBrowserDownloadsStore()
 
 const showPalette = ref(false)
@@ -179,6 +181,11 @@ onMounted(async () => {
     setupShortcuts()
     registerBuiltinCommands()
     remoteStore.init()
+    // 远程项目：先从主进程同步一次连接状态（reload 后连接可能还活着），再订阅
+    // 「意外断开」事件（只更新状态；**不自动重连** —— 重连由主进程的退避 supervisor
+    // 处理，且只有「已连接过又断开」才会触发）。
+    void remoteProjectStore.load().catch(() => {})
+    unsubs.push(remoteProjectStore.bindEvents())
 
     const initPluginsWithThemes = async () => {
       await initRendererPlugins()

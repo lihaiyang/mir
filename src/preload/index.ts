@@ -101,6 +101,16 @@ import type {
 import type { ListPathMentionsParams, PathMentionEntry } from '../main/pathMention'
 import type { NetworkProxyConfig } from '@shared/proxy'
 import type { ProxyTestResult } from '../main/proxy'
+import type {
+  RemoteConnectOptions,
+  RemoteConnectResult,
+  RemoteConnectionStatus,
+  RemoteDirEntry,
+  RemoteFileContent,
+  RemoteProjectBinding,
+  RemoteStat,
+  RemoteWriteResult
+} from '@shared/remoteProject'
 
 contextBridge.exposeInMainWorld('electronAPI', {
   // Store
@@ -150,6 +160,46 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on(`pty:exit:${id}`, listener)
     return () => ipcRenderer.removeListener(`pty:exit:${id}`, listener)
   },
+
+  // 远程终端：数据流仍走上面的 pty:data / pty:write / pty:resize，只是创建入口不同
+  ptyCreateRemote: (
+    id: string,
+    params: { targetId: string; remotePath: string; anchorPath?: string; cols?: number; rows?: number }
+  ) => ipcRenderer.invoke('pty:create-remote', id, params),
+
+  // -------------------------------------------------------------------------
+  // 真·远程项目（Cloud IDE / CodeLab 远程目录）— see src/shared/remoteProject.ts
+  // -------------------------------------------------------------------------
+  remoteProjectAdd: (input: { env: string; targetId: string; remotePath: string }): Promise<{ anchorPath: string; created: boolean }> =>
+    ipcRenderer.invoke('remote:project-add', input),
+  remoteConnect: (binding: RemoteProjectBinding, options?: RemoteConnectOptions): Promise<RemoteConnectResult> =>
+    ipcRenderer.invoke('remote:connect', binding, options),
+  remoteDisconnect: (targetId: string): Promise<boolean> => ipcRenderer.invoke('remote:disconnect', targetId),
+  remoteStatus: (targetId: string, binding?: RemoteProjectBinding): Promise<RemoteConnectionStatus> =>
+    ipcRenderer.invoke('remote:status', targetId, binding),
+  remoteList: (): Promise<RemoteConnectionStatus[]> => ipcRenderer.invoke('remote:list'),
+  remotePing: (targetId: string): Promise<boolean> => ipcRenderer.invoke('remote:ping', targetId),
+  remoteConnectionClosed: (cb: (event: { targetId: string; expected: boolean; reason: string }) => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, event: { targetId: string; expected: boolean; reason: string }) => cb(event)
+    ipcRenderer.on('remote:connection-closed', listener)
+    return () => ipcRenderer.removeListener('remote:connection-closed', listener)
+  },
+  remoteReaddir: (targetId: string, remotePath: string): Promise<RemoteDirEntry[]> =>
+    ipcRenderer.invoke('remote:fs-readdir', targetId, remotePath),
+  remoteStat: (targetId: string, remotePath: string): Promise<RemoteStat | null> =>
+    ipcRenderer.invoke('remote:fs-stat', targetId, remotePath),
+  remoteReadFile: (targetId: string, remotePath: string): Promise<RemoteFileContent> =>
+    ipcRenderer.invoke('remote:fs-readfile', targetId, remotePath),
+  remoteWriteFile: (targetId: string, remotePath: string, content: string, revision: string): Promise<RemoteWriteResult> =>
+    ipcRenderer.invoke('remote:fs-writefile', targetId, remotePath, content, revision),
+  remoteCreateFile: (targetId: string, remotePath: string): Promise<RemoteWriteResult> =>
+    ipcRenderer.invoke('remote:fs-createfile', targetId, remotePath),
+  remoteMkdir: (targetId: string, remotePath: string): Promise<boolean> =>
+    ipcRenderer.invoke('remote:fs-mkdir', targetId, remotePath),
+  remoteUnlink: (targetId: string, remotePath: string): Promise<boolean> =>
+    ipcRenderer.invoke('remote:fs-unlink', targetId, remotePath),
+  remoteRename: (targetId: string, oldRemotePath: string, newRemotePath: string): Promise<boolean> =>
+    ipcRenderer.invoke('remote:fs-rename', targetId, oldRemotePath, newRemotePath),
 
   // Git
   gitStatus: (cwd: string) => ipcRenderer.invoke('git:status', cwd),

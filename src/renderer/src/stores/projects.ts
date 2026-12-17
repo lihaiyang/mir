@@ -5,6 +5,7 @@ import { toPlainObject } from '../utils'
 import i18n from '../i18n'
 import { useTabStore } from './tabs'
 import { BROWSER_PANEL_ORDER_KEY } from './browser'
+import type { RemoteProjectBinding } from '@shared/remoteProject'
 
 export interface Project {
   id: string
@@ -17,6 +18,16 @@ export interface Project {
    * （新 view kind 会卸载 PaneGroup → 杀 PTY / webview 全量重载）。
    */
   virtual?: 'mir-workspace'
+  /**
+   * 真·远程项目绑定（Cloud IDE / CodeLab 远程目录）。
+   *
+   * 铁律：`path` 永远是**本地锚点目录**（真实存在的空目录），远程根只存在
+   * `remote.remotePath`。把远程路径写进 `path` 会让 fs.existsSync / chokidar / git /
+   * path.resolve 全部误判成本地命中。
+   *
+   * 注意：远程项目**不设** `virtual`（那是 mir-workspace 专用，设了用户无法移除项目）。
+   */
+  remote?: RemoteProjectBinding
 }
 
 /** Mir 工作区（常驻虚拟项目）的固定 id，跨会话稳定，便于工具与自测引用。 */
@@ -128,6 +139,51 @@ export const useProjectStore = defineStore('projects', () => {
   async function addProject(folderPath: string) {
     const name = folderPath.split('/').pop() || folderPath
     const project: Project = { id: uuidv4(), name, path: folderPath }
+    projects.value.push(project)
+    useTabStore().ensureProject(project.id)
+    activeProjectId.value = project.id
+    itemOrder.value.push('project:' + project.id)
+    await persist()
+    await persistOrder()
+    return project
+  }
+
+  /**
+   * 登记一个「真·远程项目」：本地只建一个锚点目录，远程根存在 `remote.remotePath`。
+   *
+   * - 锚点目录由**主进程**创建（渲染层不直接碰 fs），路径规则见 src/main/remote/anchor.ts；
+   * - 同一 `(env, targetId, remotePath)` 已存在则**复用并激活**，不重复建；
+   * - **不设** `virtual`（否则用户无法移除项目）。
+   */
+  async function addRemoteProject(
+    binding: Omit<RemoteProjectBinding, 'anchorPath'> & { anchorPath?: string }
+  ): Promise<Project> {
+    const existing = projects.value.find(
+      (p) =>
+        p.remote &&
+        p.remote.env === binding.env &&
+        p.remote.targetId === binding.targetId &&
+        p.remote.remotePath === binding.remotePath
+    )
+    if (existing) {
+      useTabStore().ensureProject(existing.id)
+      activeProjectId.value = existing.id
+      await persist()
+      return existing
+    }
+
+    let anchorPath = binding.anchorPath || ''
+    if (!anchorPath) {
+      const created = await window.electronAPI.remoteProjectAdd({
+        env: binding.env,
+        targetId: binding.targetId,
+        remotePath: binding.remotePath
+      })
+      anchorPath = created.anchorPath
+    }
+    const remote: RemoteProjectBinding = { ...binding, anchorPath }
+    const name = binding.remotePath.split('/').filter(Boolean).pop() || binding.host
+    const project: Project = { id: uuidv4(), name, path: anchorPath, remote }
     projects.value.push(project)
     useTabStore().ensureProject(project.id)
     activeProjectId.value = project.id
@@ -267,7 +323,7 @@ export const useProjectStore = defineStore('projects', () => {
 
   return {
     projects, activeProjectId, activeProject, itemOrder, pinnedOrder,
-    load, persist, persistOrder, persistPinned, addProject, removeProject,
+    load, persist, persistOrder, persistPinned, addProject, addRemoteProject, removeProject,
     renameProject, ensureMirWorkspace, reorderItems, reorderItemsByKey, moveItem, addToOrder, removeFromOrder,
     isPinned, pinItem, unpinItem, togglePin, reorderPinnedByKey,
     setActiveProject

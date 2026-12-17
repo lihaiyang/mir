@@ -60,6 +60,12 @@ import { useProjectStore } from '../../stores/projects'
 import { useAcpStore } from '../../stores/acp'
 import { fileIcon } from '../../constants'
 import { useFileTree, type FileNode } from '../../composables/useFileTree'
+import {
+  createFileAware,
+  mkdirAware,
+  renameAware,
+  unlinkAware
+} from '../../utils/remoteProjectIo'
 import Icon from '../ui/Icon.vue'
 import PromptDialog from '../ui/PromptDialog.vue'
 
@@ -77,6 +83,8 @@ const tabStore = useTabStore()
 const projectStore = useProjectStore()
 const acpStore = useAcpStore()
 const { readDir, joinPath } = useFileTree()
+const ownerProject = computed(() => projectStore.projects.find(p => p.id === props.projectId) ?? null)
+const isRemote = computed(() => Boolean(ownerProject.value?.remote))
 
 const isModified = computed(() => !props.node.isDirectory && acpStore.isFileModified(props.node.path))
 const hasModifiedChild = computed(() => props.node.isDirectory && acpStore.hasModifiedDescendant(props.node.path))
@@ -98,7 +106,12 @@ watch(() => props.refreshNonce, () => {
 })
 
 async function loadChildren() {
-  children.value = await readDir(props.node.path, props.showHidden)
+  try {
+    children.value = await readDir(props.node.path, props.showHidden, ownerProject.value)
+  } catch {
+    // 远程未连接 / 连接中断：保留空子节点，不弹错（提示由 FileTreeRight 顶部给）
+    children.value = []
+  }
 }
 
 function toggleDir() {
@@ -176,7 +189,10 @@ function showNodeMenu(e: MouseEvent) {
   showMenu(e, [
     { label: t('fileTree.openInEditor'), icon: 'file-text', disabled: props.node.isDirectory, action: () => emit('open-in-editor', props.node.path) },
     { label: t('fileTree.openInTerminal'), icon: 'terminal', action: openInTerminal },
-    { label: t('fileTree.revealInFinder'), icon: 'external-link', action: () => window.electronAPI.showItemInFolder(props.node.path) },
+    // 远程项目的路径是本地锚点下的假路径，绝不能交给 shell.showItemInFolder
+    ...(isRemote.value
+      ? []
+      : [{ label: t('fileTree.revealInFinder'), icon: 'external-link', action: () => window.electronAPI.showItemInFolder(props.node.path) }]),
     { label: t('fileTree.copyPath'), icon: 'copy', action: () => navigator.clipboard.writeText(props.node.path) },
     { separator: true },
     { label: t('fileTree.newFile'), icon: 'file-plus', action: () => createHere(false) },
@@ -196,7 +212,7 @@ async function openInTerminal() {
 
 async function deleteNode() {
   if (!confirm(t('fileTree.deleteConfirm', { name: props.node.name }))) return
-  await window.electronAPI.deleteFile(props.node.path)
+  await unlinkAware(props.node.path, projectStore.projects, ownerProject.value)
   emit('refresh')
 }
 
@@ -233,7 +249,7 @@ function renameNode() {
 async function refreshAfterCreate() {
   if (props.node.isDirectory) {
     expanded.value = true
-    children.value = await readDir(props.node.path, props.showHidden)
+    await loadChildren()
   } else {
     emit('refresh')
   }
@@ -247,16 +263,21 @@ async function onPromptConfirm(rawName: string) {
 
   if (mode === 'rename') {
     if (name === props.node.name) return
-    await window.electronAPI.rename(props.node.path, joinPath(dirname(props.node.path), name))
+    await renameAware(
+      props.node.path,
+      joinPath(dirname(props.node.path), name),
+      projectStore.projects,
+      ownerProject.value
+    )
     emit('refresh')
     return
   }
 
   const np = joinPath(createParent, name)
   if (mode === 'create-folder') {
-    await window.electronAPI.mkdir(np)
+    await mkdirAware(np, projectStore.projects, ownerProject.value)
   } else {
-    await window.electronAPI.writeFile(np, '')
+    await createFileAware(np, projectStore.projects, ownerProject.value)
     emit('open-in-editor', np)
   }
   await refreshAfterCreate()

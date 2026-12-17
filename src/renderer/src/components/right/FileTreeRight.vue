@@ -3,7 +3,7 @@
     <div v-if="!activeProject" class="no-project">{{ $t('fileTree.noProject') }}</div>
     <template v-else>
       <div class="tree-header">
-        <span class="tree-root-name" :title="activeProject.path">{{ rootName }}</span>
+        <span class="tree-root-name" :title="remoteMode ? activeProject.remote!.remotePath : activeProject.path">{{ rootName }}</span>
         <label class="show-hidden-toggle" :title="$t('fileTree.showHidden')">
           <input
             type="checkbox"
@@ -33,6 +33,16 @@
         :aria-label="rootName"
         @contextmenu.prevent="showRootMenu"
       >
+        <!-- 远程项目未连接：空树 + 一行纯文字提示 + 「连接」纯文字操作（不要胶囊/大按钮） -->
+        <div v-if="remoteDisconnected" class="remote-hint">
+          <span class="remote-hint-text">{{ remoteError || t('fileTree.remoteDisconnected', '未连接到远程容器') }}</span>
+          <button
+            class="remote-hint-action"
+            type="button"
+            :disabled="remoteConnecting"
+            @click="connectRemote"
+          >{{ remoteConnecting ? t('fileTree.remoteConnecting', '连接中…') : t('fileTree.remoteConnect', '连接') }}</button>
+        </div>
         <RightTreeNode
           v-for="node in nodes"
           :key="node.path"
@@ -66,6 +76,11 @@ import { useProjectStore } from '../../stores/projects'
 import { useTabStore } from '../../stores/tabs'
 import { useAcpStore } from '../../stores/acp'
 import { useFileTree, type FileNode } from '../../composables/useFileTree'
+import { useRemoteProjectStore } from '../../stores/remoteProject'
+import {
+  createFileAware,
+  mkdirAware
+} from '../../utils/remoteProjectIo'
 import { useContextMenu } from '../../composables/useContextMenu'
 import RightTreeNode from './RightTreeNode.vue'
 import Icon from '../ui/Icon.vue'
@@ -78,9 +93,27 @@ const acpStore = useAcpStore()
 const hasModifiedFiles = computed(() => Object.keys(acpStore.agentModifiedFiles).length > 0)
 const { readDir, joinPath } = useFileTree()
 const { show: showMenu } = useContextMenu()
+const remoteStore = useRemoteProjectStore()
 
 const activeProject = computed(() => projectStore.activeProject)
 const rootName = computed(() => activeProject.value?.path.split('/').pop() || '')
+/** 远程项目：文件树内容在容器里，未连接时只能显示提示 + 「连接」 */
+const remoteMode = computed(() => Boolean(activeProject.value?.remote))
+const remoteConnecting = computed(() =>
+  remoteMode.value ? remoteStore.connecting[activeProject.value!.remote!.targetId] === true : false
+)
+const remoteDisconnected = computed(() =>
+  remoteMode.value ? !remoteStore.isConnected(activeProject.value!.remote!.targetId) : false
+)
+const remoteError = computed(() =>
+  remoteMode.value ? remoteStore.errorOf(activeProject.value!.remote!.targetId) : ''
+)
+
+async function connectRemote() {
+  if (!activeProject.value) return
+  await remoteStore.connect(activeProject.value)
+  await loadTree()
+}
 
 const nodes = ref<FileNode[]>([])
 const showHidden = ref(false)
@@ -97,7 +130,12 @@ provide('fileTreeFocus', {
 
 async function loadTree() {
   if (!activeProject.value) return
-  nodes.value = await readDir(activeProject.value.path, showHidden.value)
+  try {
+    nodes.value = await readDir(activeProject.value.path, showHidden.value, activeProject.value)
+  } catch {
+    // 远程未连接（或连接已断）：保留空树，提示区由 remoteDisconnected 控制。
+    nodes.value = []
+  }
   refreshNonce.value++
 }
 
@@ -134,8 +172,8 @@ function createItem(isDir: boolean) {
 async function confirmNewItem(name: string) {
   if (!activeProject.value || !newItemDialog.value || !name.trim()) return
   const p = joinPath(activeProject.value.path, name.trim())
-  if (newItemDialog.value.isDir) await window.electronAPI.mkdir(p)
-  else await window.electronAPI.writeFile(p, '')
+  if (newItemDialog.value.isDir) await mkdirAware(p, projectStore.projects, activeProject.value)
+  else await createFileAware(p, projectStore.projects, activeProject.value)
   newItemDialog.value = null
   await loadTree()
 }
@@ -222,4 +260,27 @@ async function openInEditor(fp: string) {
   overflow-y: auto;
   overflow-x: hidden;
 }
+.remote-hint {
+  padding: 8px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+.remote-hint-text {
+  line-height: 1.5;
+  word-break: break-word;
+}
+.remote-hint-action {
+  align-self: flex-start;
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: var(--text-xs);
+  color: var(--text-accent);
+  cursor: pointer;
+}
+.remote-hint-action:hover { text-decoration: underline; }
+.remote-hint-action:disabled { opacity: 0.6; cursor: default; text-decoration: none; }
 </style>
