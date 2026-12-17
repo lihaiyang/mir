@@ -73,6 +73,9 @@ interface ElectronAPI {
     binding?: import('@shared/remoteProject').RemoteProjectBinding
   ) => Promise<import('@shared/remoteProject').RemoteConnectionStatus>
   remoteList: () => Promise<import('@shared/remoteProject').RemoteConnectionStatus[]>
+  remoteResolveAnchor: (
+    anchorPath: string
+  ) => Promise<import('@shared/remoteProject').RemoteProjectBinding | null>
   remotePing: (poolKey: string) => Promise<boolean>
   remoteConnectionClosed: (
     cb: (event: { poolKey: string; expected: boolean; reason: string }) => void

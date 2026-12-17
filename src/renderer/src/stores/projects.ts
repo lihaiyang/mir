@@ -64,6 +64,71 @@ export const useProjectStore = defineStore('projects', () => {
     projects.value.find(p => p.id === activeProjectId.value) ?? null
   )
 
+  /**
+   * 锚点兜底解析的记账（**负缓存**）：每个项目只向主进程问一次。
+   *
+   * 为什么要它：主进程的启动迁移只在开机跑一次，而旧版插件是在 MIR **运行中**写
+   * `.mir/rules.md` 再登记项目的 —— 不重启就一直是「本地空目录」，会出现
+   * 「Agent 在远程 / 终端在本地」的分裂态。这里在需要判定远程身份时补一次现算。
+   *
+   * 为什么要有负缓存：文件树每 3 秒轮询一次，没有记账就会退化成 IPC 风暴。
+   */
+  const anchorResolveAttempted = new Set<string>()
+  const anchorResolveInflight = new Map<string, Promise<RemoteProjectBinding | null>>()
+
+  /**
+   * 确保项目的远程身份被判定过：已有 `remote` 直接返回；否则向主进程现算**一次**
+   * （`remote:resolve-anchor`，与启动迁移共用同一实现），命中就写回 store 并持久化，
+   * 后续所有判定（文件树 / 终端 / 编辑器）都走 `project.remote` 快路径。
+   *
+   * 解析不到返回 `null`，调用方按本地项目处理（保持现状）。
+   */
+  async function ensureAnchorRemote(project: Project | null): Promise<RemoteProjectBinding | null> {
+    if (!project) return null
+    if (project.remote) return project.remote
+    if (project.virtual || !project.path) return null
+    const inflight = anchorResolveInflight.get(project.id)
+    if (inflight) return inflight
+    if (anchorResolveAttempted.has(project.id)) return null
+    anchorResolveAttempted.add(project.id)
+    const task = (async (): Promise<RemoteProjectBinding | null> => {
+      try {
+        const binding = await window.electronAPI.remoteResolveAnchor(project.path)
+        if (!binding) return null
+        let normalized: RemoteProjectBinding
+        try {
+          normalized = normalizeRemoteBinding(binding)
+        } catch {
+          return null
+        }
+        const target = projects.value.find(p => p.id === project.id)
+        if (target && !target.remote) {
+          target.remote = normalized
+          await persist()
+        }
+        return normalized
+      } catch {
+        return null
+      } finally {
+        anchorResolveInflight.delete(project.id)
+      }
+    })()
+    anchorResolveInflight.set(project.id, task)
+    return task
+  }
+
+  /**
+   * 存量项目的锚点兜底（后台跑，不阻塞启动）：
+   * 覆盖「启动迁移没跑到 / 同 poolKey 去重被跳过 / 用户刚恢复 `.mir` 目录」这些情况。
+   * 每个项目只解析一次（负缓存）。
+   */
+  async function resolveAnchorProjects(): Promise<void> {
+    for (const project of [...projects.value]) {
+      if (project.remote || project.virtual) continue
+      await ensureAnchorRemote(project).catch(() => null)
+    }
+  }
+
   async function load() {
     const stored = await window.electronAPI.storeGet('projects')
     if (Array.isArray(stored)) projects.value = (stored as Project[]).map(normalizeStoredProject)
@@ -103,6 +168,8 @@ export const useProjectStore = defineStore('projects', () => {
       itemOrder.value.unshift(BROWSER_PANEL_ORDER_KEY)
       await persistOrder()
     }
+    // 存量项目的锚点兜底解析（后台跑，不阻塞首屏；每个项目只解析一次）。
+    void resolveAnchorProjects().catch(() => {})
   }
 
   async function persist() {
@@ -163,7 +230,9 @@ export const useProjectStore = defineStore('projects', () => {
     itemOrder.value.push('project:' + project.id)
     await persist()
     await persistOrder()
-    return project
+    // 运行期登记的锚点目录：立刻解析一次远程身份，用户不用重启就能拿到远程文件树/终端/Agent。
+    await ensureAnchorRemote(project).catch(() => null)
+    return projects.value.find(p => p.id === project.id) ?? project
   }
 
   /**
@@ -357,6 +426,7 @@ export const useProjectStore = defineStore('projects', () => {
     load, persist, persistOrder, persistPinned, addProject, addRemoteProject, removeProject,
     renameProject, ensureMirWorkspace, reorderItems, reorderItemsByKey, moveItem, addToOrder, removeFromOrder,
     isPinned, pinItem, unpinItem, togglePin, reorderPinnedByKey,
+    ensureAnchorRemote, resolveAnchorProjects,
     setActiveProject
   }
 })

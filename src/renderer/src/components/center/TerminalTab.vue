@@ -1,6 +1,20 @@
 <template>
   <div class="terminal-wrap" @contextmenu.prevent="showTerminalMenu">
     <div ref="terminalEl" class="terminal-container" />
+    <!-- 远程项目按需连接中：一行纯文字（不要胶囊/边框） -->
+    <div v-if="remoteConnecting" class="terminal-exited remote-connect-hint">
+      <span>{{ $t('terminal.remoteConnecting') }}</span>
+    </div>
+    <!-- 远程项目连接失败：沿用 terminal-failed 纯文字块 + 一个纯文字操作入口 -->
+    <div v-else-if="remoteConnectError" class="terminal-exited terminal-failed">
+      <div class="terminal-failed-body">
+        <span class="terminal-failed-summary">{{ $t('terminal.remoteConnectFailed') }}</span>
+        <code class="terminal-failed-text is-folded" :title="remoteConnectError">{{ remoteConnectError }}</code>
+      </div>
+      <button class="terminal-remote-action" type="button" @click="retryRemoteConnect">
+        {{ remoteNeedsConfirm ? $t('terminal.remoteConfirmAndConnect') : $t('terminal.remoteRetryConnect') }}
+      </button>
+    </div>
     <div v-if="createError" class="terminal-exited terminal-failed">
       <div class="terminal-failed-body">
         <span class="terminal-failed-summary">{{ $t('terminal.createFailed', { message: '' }) }}</span>
@@ -57,6 +71,13 @@ const exited = ref(false)
 // PTY spawn failure (e.g. node-pty spawn-helper missing). Must never be silent:
 // without this the tab shows a blinking cursor and swallows every keystroke.
 const createError = ref('')
+// 远程项目按需连接的状态（纯文字提示，与 terminal-failed 同口径）
+const remoteConnecting = ref(false)
+const remoteConnectError = ref('')
+// 连接失败是因为主机指纹待确认（首次 / 指纹变化）→ 操作入口改成「确认主机指纹并连接」
+const remoteNeedsConfirm = ref(false)
+/** 下一次 initTerminal 的连接意图：默认自动，用户点了「确认/重试」后走手动路径（可弹指纹确认） */
+let nextConnectReason: 'auto' | 'manual' = 'auto'
 // 详情默认折叠到 3 行（点一下展开），但根因字段排在最前，折叠状态下也看得到。
 const errorFolded = ref(true)
 // 主进程已经把 message= 放到最前，这里不再用 400 字截断（会砍掉 errno/路径），
@@ -103,6 +124,9 @@ async function initTerminal() {
   if (!terminalEl.value) return
   exited.value = false
   createError.value = ''
+  remoteConnectError.value = ''
+  remoteNeedsConfirm.value = false
+  remoteConnecting.value = false
   isUnmounting = false
 
   term = new Terminal({
@@ -177,21 +201,26 @@ async function initTerminal() {
   try {
     // 远程项目：创建走 ssh2 shell 通道，但数据流仍是同一套 pty:data / pty:write / pty:resize
     // （见 src/main/remote/remoteTerminal.ts）—— 渲染层不另起协议。
-    const remoteBinding = remoteBindingForCwd(cwd)
+    const remoteBinding = await remoteBindingForCwd(cwd)
     if (remoteBinding) {
-      if (!remoteStore.isConnected(remoteBinding.poolKey)) {
-        await remoteStore.connect(remoteBinding.project)
+      // 按需自动连接：未连接就先自己连一次（不弹指纹确认）。连不上就停在这里，
+      // 绝不带着「未连接」去调 pty:create-remote（那只会拿到一句误导性的报错）。
+      const reason = nextConnectReason
+      nextConnectReason = 'auto'
+      const ready = await ensureRemoteReady(remoteBinding, reason)
+      if (ready) {
+        await window.electronAPI.ptyCreateRemote(props.tab.id, {
+          poolKey: remoteBinding.poolKey,
+          remotePath: remoteBinding.remotePath,
+          anchorPath: remoteBinding.anchorPath
+        })
+        ptyReady = true
       }
-      await window.electronAPI.ptyCreateRemote(props.tab.id, {
-        poolKey: remoteBinding.poolKey,
-        remotePath: remoteBinding.remotePath,
-        anchorPath: remoteBinding.anchorPath
-      })
     } else {
       await window.electronAPI.ptyCreate(props.tab.id, cwd, settingsStore.settings.terminalShell || undefined)
+      ptyReady = true
     }
-    ptyReady = true
-    tabStore.markTerminalActive(props.tab.id)
+    if (ptyReady) tabStore.markTerminalActive(props.tab.id)
   } catch (err) {
     // The main process now reports shell / node-pty / spawn-helper / errno in the
     // message; surface it so the user sees why instead of an unresponsive cursor.
@@ -240,21 +269,37 @@ async function initTerminal() {
  * 判断某个 cwd 是否属于某个远程项目的锚点：是则返回它的远程绑定与映射后的远程路径。
  * 注意映射用 `toRemotePath`（与文件树 / 编辑器同一口径）。
  */
-function remoteBindingForCwd(
+async function remoteBindingForCwd(
   dirPath: string
-):
+): Promise<
   | { project: import('../../stores/projects').Project; poolKey: string; remotePath: string; anchorPath: string }
-  | null {
+  | null
+> {
   for (const project of projectStore.projects) {
     const remote = project.remote
-    if (!remote) continue
-    if (dirPath === remote.anchorPath || dirPath.startsWith(remote.anchorPath + '/')) {
-      return {
-        project,
-        poolKey: remote.poolKey,
-        remotePath: toRemotePath(remote.anchorPath, remote.remotePath, dirPath),
-        anchorPath: remote.anchorPath
+    if (remote) {
+      if (dirPath === remote.anchorPath || dirPath.startsWith(remote.anchorPath + '/')) {
+        return {
+          project,
+          poolKey: remote.poolKey,
+          remotePath: toRemotePath(remote.anchorPath, remote.remotePath, dirPath),
+          anchorPath: remote.anchorPath
+        }
       }
+      continue
+    }
+    // 兜底：项目记录里没有 `remote`（运行期登记的旧锚点 / 启动迁移没跑到）时，
+    // 若 cwd 落在这个项目目录内，先向主进程现算一次远程身份（负缓存，只问一次）。
+    // 不这样做就会出现「Agent 在远程跑、终端却起在本地」的分裂态。
+    if (project.virtual || !project.path) continue
+    if (dirPath !== project.path && !dirPath.startsWith(project.path + '/')) continue
+    const binding = await projectStore.ensureAnchorRemote(project)
+    if (!binding) continue
+    return {
+      project,
+      poolKey: binding.poolKey,
+      remotePath: toRemotePath(binding.anchorPath, binding.remotePath, dirPath),
+      anchorPath: binding.anchorPath
     }
   }
   return null
@@ -302,6 +347,42 @@ async function restartTerminal() {
   cleanupRef.current?.()
   if (terminalEl.value) terminalEl.value.innerHTML = ''
   await initTerminal()
+}
+
+/**
+ * 让远程项目「连接就绪」：已连接直接放行，未连接就按需连一次。
+ *
+ * 失败时把原因 + 「是否需要指纹确认」落到本组件的失败态（纯文字提示 + 一个纯文字操作入口），
+ * 调用方据此**不创建 PTY**（而不是继续调 pty:create-remote 拿一句「尚未连接」）。
+ */
+async function ensureRemoteReady(
+  binding: {
+    project: import('../../stores/projects').Project
+    poolKey: string
+    remotePath: string
+    anchorPath: string
+  },
+  reason: 'auto' | 'manual'
+): Promise<boolean> {
+  if (remoteStore.isConnected(binding.poolKey)) return true
+  remoteConnecting.value = true
+  remoteConnectError.value = ''
+  remoteNeedsConfirm.value = false
+  try {
+    const result = await remoteStore.connect(binding.project, { reason })
+    if (result.ok) return true
+    remoteConnectError.value = result.error || t('terminal.remoteConnectFailed')
+    remoteNeedsConfirm.value = result.needsConfirm === true
+    return false
+  } finally {
+    remoteConnecting.value = false
+  }
+}
+
+/** 失败态里的纯文字操作入口：用户主动点击 → 走手动路径（需要时弹主机指纹确认）。 */
+async function retryRemoteConnect() {
+  nextConnectReason = 'manual'
+  await restartTerminal()
 }
 
 function showTerminalMenu(e: MouseEvent) {
@@ -404,5 +485,22 @@ onBeforeUnmount(() => {
   max-height: 40vh;
   overflow: auto;
   cursor: text;
+}
+/* 远程连接状态：纯文字（无胶囊、无边框、无背景按钮） */
+.remote-connect-hint {
+  color: var(--text-secondary);
+}
+.terminal-remote-action {
+  flex: none;
+  margin-left: 12px;
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: var(--text-xs);
+  color: var(--text-accent);
+  cursor: pointer;
+}
+.terminal-remote-action:hover {
+  text-decoration: underline;
 }
 </style>

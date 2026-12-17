@@ -45,7 +45,18 @@ const SRC_FILES = [
   'src/main/remote/recovery.ts',
   'src/main/remote/remoteFs.ts',
   'src/main/remote/remoteTerminal.ts',
-  'src/shared/resources.ts'
+  'src/shared/resources.ts',
+  'src/shared/remoteAnchor.ts',
+  'src/main/remote/anchorMigration.ts',
+  'src/main/remote/projectIpc.ts',
+  'src/main/index.ts',
+  'src/preload/index.ts',
+  'src/renderer/env.d.ts',
+  'src/renderer/src/stores/projects.ts',
+  'src/renderer/src/composables/useFileTree.ts',
+  'src/renderer/src/components/center/TerminalTab.vue',
+  'src/renderer/src/utils/remoteProjectIo.ts',
+  'src/renderer/src/plugins/loader.ts'
 ]
 
 const MUTATIONS = [
@@ -234,6 +245,121 @@ const MUTATIONS = [
         "  const poolKey = typeof b.poolKey === 'string' ? b.poolKey : ''"
       ),
     expect: 'P2-10'
+  },
+  {
+    name: 'M18 锚点描述文件不校验 host（非法 host 也当成合法绑定）',
+    file: 'src/shared/remoteAnchor.ts',
+    patch: (src) => src.replace('  if (!HOST_RE.test(host)) return null', '  void HOST_RE'),
+    expect: 'P9-1c'
+  },
+  {
+    name: 'M19 结构闸恒 true（真本地项目会被误判成远程锚点）',
+    file: 'src/shared/remoteAnchor.ts',
+    patch: (src) =>
+      src.replace(
+        "  if (rest.length === 0) return true\n  return rest.length === 1 && rest[0] === '.mir'",
+        '  void rest\n  return true'
+      ),
+    expect: 'P9-3c'
+  },
+  {
+    name: 'M20 rules.md 不认新标签（远程主机 / 远程根目录）',
+    file: 'src/shared/remoteAnchor.ts',
+    patch: (src) => src.replace('(?:连接主机|远程主机)', '(?:连接主机)'),
+    expect: 'P9-2b'
+  },
+  {
+    name: 'M21 rules.md 只命中一行也算成功（半认）',
+    file: 'src/shared/remoteAnchor.ts',
+    patch: (src) =>
+      src.replace(
+        '  if (!hostMatch || !dirMatch) return null',
+        "  if (!hostMatch && !dirMatch) return null\n  if (!dirMatch) return validateFields({ host: hostMatch![2], port: Number(hostMatch![3]), user: hostMatch![1], remotePath: '/' })"
+      ),
+    expect: 'P9-2c'
+  },
+  {
+    name: 'M22 迁移不做同 poolKey 去重（同一条连接被登记成两个项目）',
+    file: 'src/main/remote/anchorMigration.ts',
+    patch: (src) =>
+      src.replace('    if (existingKeys.has(binding.poolKey)) {', '    if (false && existingKeys.has(binding.poolKey)) {'),
+    expect: 'P9-4c'
+  },
+  {
+    name: 'M23 迁移不幂等（已有 remote 的项目也被重新处理）',
+    file: 'src/main/remote/anchorMigration.ts',
+    patch: (src) =>
+      src.replace(
+        "    if (project.remote && typeof project.remote === 'object') continue\n    // 虚拟项目",
+        "    // 虚拟项目"
+      ),
+    expect: 'P9-4d2'
+  },
+  {
+    name: 'M24 connect 去掉并发去重（并发双拨 + client 泄漏）',
+    file: 'src/main/remote/sshPool.ts',
+    patch: (src) => src.replace('    if (inflight && inflight.generation === generation) return inflight.promise', '    void inflight'),
+    expect: 'P10-1'
+  },
+  {
+    name: 'M25 ensureConnected 不查冷却预算（3 秒轮询退化成拨号风暴）',
+    file: 'src/main/remote/sshPool.ts',
+    patch: (src) => src.replace('    if (record && Date.now() - record.lastFailAt < cooldownMs) {', '    if (false) {'),
+    expect: 'P10-3b'
+  },
+  {
+    name: 'M26 ensureConnected 走 autoRotateHostKey（绕过主机指纹确认）',
+    file: 'src/main/remote/sshPool.ts',
+    patch: (src) => src.replace('    const result = await this.connect(binding, {})', '    const result = await this.connect(binding, { autoRotateHostKey: true })'),
+    expect: 'P10-4b'
+  },
+  {
+    name: 'M27 disconnect 不推进世代（断开后在途 connect 仍进池）',
+    file: 'src/main/remote/sshPool.ts',
+    patch: (src) => src.replace('    this.generation.set(key, this.generationOf(key) + 1)', '    void key'),
+    expect: 'P10-5'
+  },
+  {
+    name: 'M28 锚点兜底解析不回落到目录自描述（渲染层永远判不出远程身份）',
+    file: 'src/main/remote/anchorMigration.ts',
+    patch: (src) =>
+      src.replace(
+        '  return findAnchorBindingInProjects(projects, target, home) ?? resolveAnchorBinding(target, home) ?? null',
+        '  return findAnchorBindingInProjects(projects, target, home) ?? null'
+      ),
+    expect: 'P9-8b'
+  },
+  {
+    name: 'M29 connect 并发去重忽略 options（手动确认被吞 / 退避重连提前判死）',
+    file: 'src/main/remote/sshPool.ts',
+    patch: (src) =>
+      src.replace(
+        "    return poolKey + '\\u0000' + connectOptionsSignature(options)",
+        '    void options\n    return poolKey'
+      ),
+    expect: 'P10-6b'
+  },
+  {
+    name: 'M30 渲染层锚点解析去掉负缓存（3 秒轮询退化成 IPC 风暴）',
+    file: 'src/renderer/src/stores/projects.ts',
+    patch: (src) => src.replace('    if (anchorResolveAttempted.has(project.id)) return null\n', ''),
+    expect: 'P9-8h'
+  },
+  {
+    name: 'M31 落池前不清理被取代的连接（并发不同 options 时 client 泄漏）',
+    file: 'src/main/remote/sshPool.ts',
+    patch: (src) =>
+      src.replace(
+        "      if (landed) this.dropEntry(poolKey, { expected: true, reason: '被更新的连接取代' })",
+        '      void landed'
+      ),
+    expect: 'P10-6g'
+  },
+  {
+    name: 'M32 isConnectionError 漏掉 ssh2 英文消息（未连接被吞成「文件不存在」）',
+    file: 'src/main/remote/projectIpc.ts',
+    patch: (src) => src.replace('Not connected|Channel open failure|No response from server|', ''),
+    expect: 'P9-9'
   }
 ]
 

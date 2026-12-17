@@ -420,7 +420,11 @@
     "paste": "Paste",
     "clear": "Clear",
     "previousSession": "Previous session",
-    "createFailed": "Terminal failed to start: {message}"
+    "createFailed": "Terminal failed to start: {message}",
+    "remoteConnecting": "Connecting to remote host…",
+    "remoteConnectFailed": "Failed to connect to the remote host",
+    "remoteConfirmAndConnect": "Confirm host key and connect",
+    "remoteRetryConnect": "Retry connection"
   },
   "fileTree": {
     "showHidden": "Show hidden files",

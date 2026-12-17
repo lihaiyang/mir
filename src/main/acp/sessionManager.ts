@@ -90,7 +90,7 @@ import {
   type RemotePushChannel
 } from './handlers/remote'
 import { REMOTE_EXT_PREFIX, readMirSessionMeta } from '../../shared/remoteAgent'
-import { getRemoteFileSystem, getRemotePool } from '../remote/projectIpc'
+import { ensureRemoteConnected, getRemoteFileSystem, getRemotePool } from '../remote/projectIpc'
 import { findRemoteBindingByAnchor } from '../remote/projectIpc'
 import { getMirControlMcpServer } from '../assistant'
 
@@ -2175,11 +2175,17 @@ function remoteHandlerDeps(runtime: AgentRuntime): {
   pool: ReturnType<typeof getRemotePool>
   files: ReturnType<typeof getRemoteFileSystem>
   push: RemotePushChannel
+  ensureConnected: (poolKey: string) => Promise<void>
 } {
   return {
     pool: getRemotePool(),
     files: getRemoteFileSystem(),
-    push: { notify: (method, params) => runtime.push?.notify(method, params) }
+    push: { notify: (method, params) => runtime.push?.notify(method, params) },
+    // 未连接时由主进程按需自动连一次（有预算、可失败、绝不绕过主机指纹确认）。
+    ensureConnected: async (poolKey: string) => {
+      const result = await ensureRemoteConnected(poolKey)
+      if (!result.ok) throw new Error(result.error ?? '远程连接不可用')
+    }
   }
 }
 

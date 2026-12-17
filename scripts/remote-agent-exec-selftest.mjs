@@ -757,6 +757,62 @@ try {
     check('P3-3 未连接时抛清晰错误（提示点「连接」）', /远程容器未连接/.test(disconnectedMsg) && /连接/.test(disconnectedMsg), disconnectedMsg)
     check('P3-3b 未连接时没有回退本机（没读本地 fs）', fakeFs.calls.length === 0, JSON.stringify(fakeFs.calls))
 
+    // 按需自动连接：未连接时先尝试 ensureConnected 一次，连上就放行（不再要求用户先点「连接」）
+    {
+      let ensuredCalls = 0
+      const depsAuto = {
+        pool: { ...fakePool, has: () => ensuredCalls > 0 },
+        files: fakeFs.fs,
+        push: { notify: () => {} },
+        ensureConnected: async (poolKey) => {
+          ensuredCalls += 1
+          void poolKey
+        }
+      }
+      let autoStat = null
+      let autoErr = ''
+      try {
+        autoStat = await handleRemoteExtMethod(
+          'mir/remote/stat',
+          { sessionId: 's1', path: ANCHOR + '/src/a.ts' },
+          depsAuto
+        )
+      } catch (error) {
+        autoErr = String(error?.message ?? error)
+      }
+      check(
+        'P3-3c 未连接时先按需自动连一次（ensureConnected 被调用且放行）',
+        ensuredCalls === 1 && autoStat?.isFile === true,
+        JSON.stringify({ ensuredCalls, isFile: autoStat?.isFile, autoErr })
+      )
+    }
+    // 自动连接失败：仍按原文案报错，绝不静默回退本机
+    {
+      const depsAutoFail = {
+        pool: { ...fakePool, has: () => false },
+        files: fakeFs.fs,
+        push: { notify: () => {} },
+        ensureConnected: async () => {
+          throw new Error('boom')
+        }
+      }
+      let autoFailMsg = ''
+      try {
+        await handleRemoteExtMethod(
+          'mir/remote/stat',
+          { sessionId: 's1', path: ANCHOR + '/src/a.ts' },
+          depsAutoFail
+        )
+      } catch (error) {
+        autoFailMsg = String(error?.message ?? error)
+      }
+      check(
+        'P3-3d 自动连接失败时仍抛原文案（保留「不会回退到本机执行」）',
+        /远程容器未连接/.test(autoFailMsg) && /不会回退到本机执行/.test(autoFailMsg),
+        autoFailMsg
+      )
+    }
+
     // stat 分发 + 路径换算
     const stat = await handleRemoteExtMethod('mir/remote/stat', { sessionId: 's1', path: ANCHOR + '/src/a.ts' }, deps)
     check('P3-4 stat 分发正确且路径已换算成远程路径', stat.isFile === true && fakeFs.calls.some(([op, p]) => op === 'stat' && p === REMOTE + '/src/a.ts'), JSON.stringify(fakeFs.calls))

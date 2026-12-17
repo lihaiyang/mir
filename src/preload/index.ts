@@ -183,6 +183,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   remoteStatus: (poolKey: string, binding?: RemoteProjectBinding): Promise<RemoteConnectionStatus> =>
     ipcRenderer.invoke('remote:status', poolKey, binding),
   remoteList: (): Promise<RemoteConnectionStatus[]> => ipcRenderer.invoke('remote:list'),
+  /**
+   * 锚点兜底解析：项目记录里没有 `remote` 时，按锚点目录自描述现算一份绑定（拿不到返回 null）。
+   * 只读查询，不改写任何持久化数据。
+   */
+  remoteResolveAnchor: (anchorPath: string): Promise<RemoteProjectBinding | null> =>
+    ipcRenderer.invoke('remote:resolve-anchor', anchorPath),
   remotePing: (poolKey: string): Promise<boolean> => ipcRenderer.invoke('remote:ping', poolKey),
   remoteConnectionClosed: (cb: (event: { poolKey: string; expected: boolean; reason: string }) => void) => {
     const listener = (_e: Electron.IpcRendererEvent, event: { poolKey: string; expected: boolean; reason: string }) => cb(event)

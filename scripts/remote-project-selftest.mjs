@@ -1127,6 +1127,723 @@ try {
     check('P7-5 关闭后写/改大小回落（返回 false，交给本地 pty）', writeRemoteTerminal('tab-1', 'x') === false && resizeRemoteTerminal('tab-1', 1, 1) === false)
     pool.disposeAll()
   }
+
+  /* ==================== P9: 锚点自描述 + 旧数据兼容 ==================== */
+  console.log('\n[P9] 锚点自描述（.mir/remote.json）+ 旧锚点迁移')
+  const anchorShared = require(bundle(join(root, 'src/shared/remoteAnchor.ts'), join(work, 'remoteAnchor.cjs')))
+  const {
+    REMOTE_ANCHOR_DESCRIPTOR_REL,
+    parseAnchorDescriptor,
+    parseAnchorRulesBinding,
+    isAnchorOnlyDir,
+    anchorDescriptorText
+  } = anchorShared
+  const migrationMod = require(
+    bundle(join(root, 'src/main/remote/anchorMigration.ts'), join(work, 'anchorMigration.cjs'))
+  )
+  const { migrateAnchorProjects, resolveAnchorBinding, findAnchorBindingInProjects } = migrationMod
+
+  check(
+    'P9-0 描述文件路径固定为 .mir/remote.json（中性相对路径）',
+    REMOTE_ANCHOR_DESCRIPTOR_REL === '.mir/remote.json',
+    REMOTE_ANCHOR_DESCRIPTOR_REL
+  )
+
+  // --- 1) parseAnchorDescriptor 正反例 ---
+  {
+    const good = JSON.stringify({
+      version: 1,
+      host: 'box.example.com',
+      port: 2222,
+      user: 'root',
+      remotePath: '/root/projects/demo',
+      keyPath: '/fake/home/.ssh/id_demo'
+    })
+    const okParsed = parseAnchorDescriptor(good)
+    check(
+      'P9-1a 合法描述文件解析成功（四必填 + 可选 keyPath）',
+      okParsed?.host === 'box.example.com' &&
+        okParsed?.port === 2222 &&
+        okParsed?.user === 'root' &&
+        okParsed?.remotePath === '/root/projects/demo' &&
+        okParsed?.keyPath === '/fake/home/.ssh/id_demo',
+      JSON.stringify(okParsed)
+    )
+    check(
+      'P9-1b 缺字段（无 host / 无 remotePath）一律拒绝',
+      parseAnchorDescriptor(JSON.stringify({ port: 22, user: 'root', remotePath: '/p' })) === null &&
+        parseAnchorDescriptor(JSON.stringify({ host: 'h.example.com', port: 22, user: 'root' })) === null
+    )
+    check(
+      'P9-1c 非法 host 一律拒绝',
+      parseAnchorDescriptor(JSON.stringify({ host: 'bad host!', port: 22, user: 'root', remotePath: '/p' })) ===
+        null,
+      JSON.stringify(parseAnchorDescriptor(JSON.stringify({ host: 'bad host!', port: 22, user: 'root', remotePath: '/p' })))
+    )
+    check(
+      'P9-1d 端口越界 / 非整数一律拒绝',
+      parseAnchorDescriptor(JSON.stringify({ host: 'h.example.com', port: 0, user: 'root', remotePath: '/p' })) ===
+        null &&
+        parseAnchorDescriptor(
+          JSON.stringify({ host: 'h.example.com', port: 70000, user: 'root', remotePath: '/p' })
+        ) === null &&
+        parseAnchorDescriptor(
+          JSON.stringify({ host: 'h.example.com', port: 22.5, user: 'root', remotePath: '/p' })
+        ) === null
+    )
+    check(
+      'P9-1e remotePath 非绝对路径 / 空 user 一律拒绝',
+      parseAnchorDescriptor(JSON.stringify({ host: 'h.example.com', port: 22, user: 'root', remotePath: 'root/p' })) ===
+        null &&
+        parseAnchorDescriptor(JSON.stringify({ host: 'h.example.com', port: 22, user: '', remotePath: '/p' })) === null
+    )
+    check(
+      'P9-1f 非 JSON / 空串一律拒绝（不抛错）',
+      parseAnchorDescriptor('not json') === null && parseAnchorDescriptor('') === null
+    )
+    // 生成的描述文本必须能被自己解析回去（往返一致）
+    check(
+      'P9-1g anchorDescriptorText 往返一致',
+      parseAnchorDescriptor(anchorDescriptorText(okParsed))?.remotePath === '/root/projects/demo' &&
+        parseAnchorDescriptor(anchorDescriptorText(okParsed))?.port === 2222
+    )
+  }
+
+  // --- 2) parseAnchorRulesBinding：老标签 / 新标签 / 只命中一行 ---
+  {
+    const oldText = [
+      '# 项目约定',
+      '',
+      '- **远程容器工作目录**：`/root/projects/demo`',
+      '- **连接主机**：`root@box.example.com:2222`'
+    ].join('\n')
+    const oldParsed = parseAnchorRulesBinding(oldText)
+    check(
+      'P9-2a 老标签（连接主机 + 远程容器工作目录）解析成功',
+      oldParsed?.host === 'box.example.com' &&
+        oldParsed?.port === 2222 &&
+        oldParsed?.user === 'root' &&
+        oldParsed?.remotePath === '/root/projects/demo',
+      JSON.stringify(oldParsed)
+    )
+    const newText = [
+      '- **远程主机**：`root@box.example.com:2222`',
+      '- **远程根目录**：`/root/projects/demo2`'
+    ].join('\n')
+    const newParsed = parseAnchorRulesBinding(newText)
+    check(
+      'P9-2b 新标签（远程主机 + 远程根目录）解析成功',
+      newParsed?.host === 'box.example.com' && newParsed?.remotePath === '/root/projects/demo2',
+      JSON.stringify(newParsed)
+    )
+    check(
+      'P9-2c 只命中一行 → null（绝不半认）',
+      parseAnchorRulesBinding('- **连接主机**：`root@box.example.com:2222`') === null &&
+        parseAnchorRulesBinding('- **远程容器工作目录**：`/root/projects/demo`') === null
+    )
+    check(
+      'P9-2d 标签内容非法（host 非法 / 端口越界）→ null',
+      parseAnchorRulesBinding(
+        '- **连接主机**：`root@bad host:2222`\n- **远程容器工作目录**：`/root/projects/demo`'
+      ) === null &&
+        parseAnchorRulesBinding(
+          '- **连接主机**：`root@box.example.com:99999`\n- **远程容器工作目录**：`/root/projects/demo`'
+        ) === null
+    )
+    // 解析产物只能是中性连接字段（结构式断言：多出任何来源字段都算失败）
+    check(
+      'P9-2e 解析产物只含中性连接字段（host/port/user/remotePath）',
+      Object.keys(oldParsed).sort().join(',') === 'host,port,remotePath,user',
+      Object.keys(oldParsed).sort().join(',')
+    )
+  }
+
+  // --- 3) 结构闸 ---
+  {
+    check('P9-3a 空目录 / 只有 .mir → 是锚点', isAnchorOnlyDir([]) === true && isAnchorOnlyDir(['.mir']) === true)
+    check('P9-3b .DS_Store 忽略后仍只有 .mir → 是锚点', isAnchorOnlyDir(['.mir', '.DS_Store']) === true)
+    check(
+      'P9-3c 含源码 / 别的目录 → 不是锚点（真本地项目绝不被误判）',
+      isAnchorOnlyDir(['.mir', 'src']) === false &&
+        isAnchorOnlyDir(['src']) === false &&
+        isAnchorOnlyDir(['.git']) === false
+    )
+  }
+
+  // --- 4) 迁移：产物含派生 poolKey / 结构闸 / 同 poolKey 去重 / 幂等 ---
+  const anchorHome = join(work, 'anchor-home')
+  mkdirSync(join(anchorHome, '.ssh'), { recursive: true })
+  const fakeIdentity = join(anchorHome, '.ssh', 'id_demo')
+  writeFileSync(
+    join(anchorHome, '.ssh', 'config'),
+    [
+      '# my config',
+      'Host my-box',
+      '  HostName box.example.com',
+      '  Port 2222',
+      '  User root',
+      '  IdentityFile ~/.ssh/id_demo',
+      ''
+    ].join('\n'),
+    'utf8'
+  )
+  const anchorOld = join(work, 'anchors', 'old-a')
+  mkdirSync(join(anchorOld, '.mir'), { recursive: true })
+  writeFileSync(
+    join(anchorOld, '.mir', 'rules.md'),
+    [
+      '# 项目约定',
+      '',
+      '- **远程容器工作目录**：`/root/projects/demo`',
+      '- **连接主机**：`root@box.example.com:2222`'
+    ].join('\n'),
+    'utf8'
+  )
+  const anchorNew = join(work, 'anchors', 'new-b')
+  mkdirSync(join(anchorNew, '.mir'), { recursive: true })
+  writeFileSync(
+    join(anchorNew, '.mir', 'remote.json'),
+    anchorDescriptorText({
+      host: 'box.example.com',
+      port: 2222,
+      user: 'root',
+      remotePath: '/root/projects/demo2'
+    }),
+    'utf8'
+  )
+  const anchorLocal = join(work, 'anchors', 'local-c')
+  mkdirSync(join(anchorLocal, '.mir'), { recursive: true })
+  mkdirSync(join(anchorLocal, 'src'), { recursive: true })
+  writeFileSync(join(anchorLocal, '.mir', 'rules.md'), readFileSync(join(anchorOld, '.mir', 'rules.md'), 'utf8'), 'utf8')
+  const anchorDup = join(work, 'anchors', 'dup-d')
+  mkdirSync(join(anchorDup, '.mir'), { recursive: true })
+  writeFileSync(
+    join(anchorDup, '.mir', 'rules.md'),
+    readFileSync(join(anchorOld, '.mir', 'rules.md'), 'utf8'),
+    'utf8'
+  )
+
+  {
+    const state = {
+      projects: [
+        { id: 'p-old', name: 'demo', path: anchorOld },
+        { id: 'p-new', name: 'demo2', path: anchorNew },
+        { id: 'p-local', name: 'local-c', path: anchorLocal },
+        { id: 'p-dup', name: 'dup-d', path: anchorDup },
+        { id: 'p-ws', name: 'workspace', path: anchorLocal, virtual: true }
+      ]
+    }
+    const store = {
+      read: () => state.projects,
+      write: (next) => {
+        state.projects = next
+      }
+    }
+    const first = migrateAnchorProjects(anchorHome, store)
+    const migratedOld = state.projects.find((p) => p.id === 'p-old')
+    check(
+      'P9-4a 旧锚点项目补回 remote，且 poolKey / alias 由 normalizeRemoteBinding 派生',
+      migratedOld?.remote?.poolKey === 'box.example.com:2222:root:/root/projects/demo' &&
+        /^mir-remote-box\.example\.com-[0-9a-f]{8}$/.test(String(migratedOld?.remote?.alias)) &&
+        migratedOld?.remote?.anchorPath === anchorOld,
+      JSON.stringify(migratedOld?.remote)
+    )
+    check(
+      'P9-4a2 描述文件项目（.mir/remote.json）同样迁移成功',
+      state.projects.find((p) => p.id === 'p-new')?.remote?.poolKey ===
+        'box.example.com:2222:root:/root/projects/demo2'
+    )
+    check(
+      'P9-4a3 ~/.ssh/config 命中时回填 keyPath（取不到则留空走 ssh-agent）',
+      migratedOld?.remote?.keyPath === fakeIdentity,
+      String(migratedOld?.remote?.keyPath)
+    )
+    check(
+      'P9-4b 结构闸：目录里含源码的项目不迁移（skipped，且不写 remote）',
+      first.migrated.includes(anchorOld) &&
+        !first.migrated.includes(anchorLocal) &&
+        first.skipped.includes(anchorLocal) &&
+        state.projects.find((p) => p.id === 'p-local')?.remote === undefined,
+      JSON.stringify({ migrated: first.migrated, skipped: first.skipped })
+    )
+    check(
+      'P9-4c 同 poolKey 去重：第二个同键锚点被跳过',
+      first.migrated.includes(anchorOld) &&
+        !first.migrated.includes(anchorDup) &&
+        first.skipped.includes(anchorDup),
+      JSON.stringify(first)
+    )
+    check(
+      'P9-4b2 虚拟项目不是锚点候选（不迁移也不进 skipped）',
+      state.projects.find((p) => p.id === 'p-ws')?.remote === undefined
+    )
+    // 幂等：再跑一次，结果必须完全一致（migrated 为空，skipped 不变）
+    const snapshot = JSON.stringify(state.projects)
+    const second = migrateAnchorProjects(anchorHome, store)
+    check(
+      'P9-4d 迁移幂等（第二次跑 migrated 为空、skipped 一致、项目数据逐字节不变）',
+      second.migrated.length === 0 &&
+        JSON.stringify(second.skipped) === JSON.stringify(first.skipped) &&
+        JSON.stringify(state.projects) === snapshot,
+      JSON.stringify(second)
+    )
+    check(
+      'P9-4d2 幂等重跑不会把已迁移项目记进 skipped',
+      !second.skipped.includes(anchorOld) && !second.skipped.includes(anchorNew),
+      JSON.stringify(second.skipped)
+    )
+  }
+
+  // --- 5) 运行时兜底：store 里没有 remote 时按锚点目录自描述现算 ---
+  {
+    const projectsNoRemote = [
+      { id: 'p-old', name: 'demo', path: anchorOld },
+      { id: 'p-local', name: 'local-c', path: anchorLocal }
+    ]
+    const found = findAnchorBindingInProjects(projectsNoRemote, anchorOld, anchorHome)
+    check(
+      'P9-5a 运行时兜底：store 里无 remote 但锚点自描述 → 能返回绑定（poolKey 一致）',
+      found?.poolKey === 'box.example.com:2222:root:/root/projects/demo' && found?.anchorPath === anchorOld,
+      JSON.stringify(found)
+    )
+    check(
+      'P9-5b 运行时兜底同样受结构闸约束（含源码的目录不认）',
+      findAnchorBindingInProjects(projectsNoRemote, anchorLocal, anchorHome) === undefined
+    )
+    check(
+      'P9-5c 反查用路径全等（嵌套前缀不误命中）',
+      findAnchorBindingInProjects(projectsNoRemote, anchorOld + '/sub', anchorHome) === undefined
+    )
+    check(
+      'P9-5d 已有 remote 的项目优先用持久化绑定（不走现算）',
+      findAnchorBindingInProjects(
+        [
+          {
+            id: 'p-old',
+            path: anchorOld,
+            remote: {
+              host: 'cached.example.com',
+              port: 22,
+              user: 'root',
+              remotePath: '/root/projects/cached',
+              anchorPath: anchorOld,
+              poolKey: 'cached.example.com:22:root:/root/projects/cached'
+            }
+          }
+        ],
+        anchorOld,
+        anchorHome
+      )?.poolKey === 'cached.example.com:22:root:/root/projects/cached'
+    )
+    check(
+      'P9-5e 运行时兜底函数与迁移共用同一份 resolveAnchorBinding（不另写判定）',
+      typeof resolveAnchorBinding === 'function' &&
+        resolveAnchorBinding(anchorNew, anchorHome)?.remotePath === '/root/projects/demo2'
+    )
+    // 主进程接线：findRemoteBindingByAnchor 必须真的走这条兜底（否则迁移没跑到就还是降级）
+    const ipcSrc = readFileSync(join(root, 'src/main/remote/projectIpc.ts'), 'utf8')
+    check(
+      'P9-5f findRemoteBindingByAnchor 接线到 findAnchorBindingInProjects',
+      /findAnchorBindingInProjects\(raw,\s*anchorPath\)/.test(ipcSrc)
+    )
+    // 登记/连接时必须把描述文件写回锚点目录（让目录自描述）
+    check(
+      'P9-6 主进程在登记/连接时写回 .mir/remote.json（写失败不阻断）',
+      ipcSrc.includes('persistAnchorDescriptor(anchorPath') &&
+        ipcSrc.includes('persistAnchorDescriptor(binding.anchorPath') &&
+        ipcSrc.includes('writeAnchorDescriptor')
+    )
+    // 启动时一次性迁移必须在建窗口之前
+    const mainSrc = readFileSync(join(root, 'src/main/index.ts'), 'utf8')
+    const migrateAt = mainSrc.indexOf('migrateAnchorProjects(')
+    const windowAt = mainSrc.indexOf('createWindow()', mainSrc.indexOf('app.whenReady'))
+    check(
+      'P9-7 主进程启动时（createWindow 之前）跑一次幂等迁移',
+      migrateAt !== -1 && windowAt !== -1 && migrateAt < windowAt
+    )
+  }
+
+
+  // --- 8) 渲染层锚点兜底解析（remote:resolve-anchor 的内核 + 接线） ---
+  {
+    const { resolveAnchorBindingOrNull } = migrationMod
+    // 8a) store 里已有 remote：优先用持久化绑定（不走现算）
+    const withRemote = [
+      {
+        id: 'p-old',
+        path: anchorOld,
+        remote: {
+          host: 'cached.example.com',
+          port: 22,
+          user: 'root',
+          remotePath: '/root/projects/cached',
+          anchorPath: anchorOld,
+          poolKey: 'cached.example.com:22:root:/root/projects/cached'
+        }
+      }
+    ]
+    check(
+      'P9-8a 兜底解析优先用持久化 remote（不重算）',
+      resolveAnchorBindingOrNull(withRemote, anchorOld, anchorHome)?.poolKey ===
+        'cached.example.com:22:root:/root/projects/cached'
+    )
+    // 8b) 运行期登记的旧锚点（store 里无 remote）→ 按目录自描述现算
+    const runtimeLegacy = [{ id: 'p-old', name: 'demo', path: anchorOld }]
+    check(
+      'P9-8b 运行期登记的旧锚点（store 无 remote）能现算出绑定',
+      resolveAnchorBindingOrNull(runtimeLegacy, anchorOld, anchorHome)?.poolKey ===
+        'box.example.com:2222:root:/root/projects/demo',
+      JSON.stringify(resolveAnchorBindingOrNull(runtimeLegacy, anchorOld, anchorHome))
+    )
+    // 8c) 项目还没落盘（projects 为空）时同样能按目录自描述现算
+    check(
+      'P9-8c 项目还没落盘（projects 为空）也能现算',
+      resolveAnchorBindingOrNull([], anchorNew, anchorHome)?.remotePath === '/root/projects/demo2'
+    )
+    // 8d) 结构闸不过 / 目录不存在 / 空入参 → null（调用方按本地项目处理）
+    check(
+      'P9-8d 含源码目录 / 不存在的目录 / 空路径一律返回 null',
+      resolveAnchorBindingOrNull(runtimeLegacy, anchorLocal, anchorHome) === null &&
+        resolveAnchorBindingOrNull(runtimeLegacy, join(work, 'no-such-anchor'), anchorHome) === null &&
+        resolveAnchorBindingOrNull(runtimeLegacy, '', anchorHome) === null
+    )
+    check(
+      'P9-8e 返回 null 而不是抛错（渲染层不会因为解析失败炸掉）',
+      resolveAnchorBindingOrNull(null, anchorLocal, anchorHome) === null
+    )
+
+    // 接线：主进程 IPC → preload → env.d.ts → 渲染层 store → 三个消费方
+    const ipcSrc2 = readFileSync(join(root, 'src/main/remote/projectIpc.ts'), 'utf8')
+    check(
+      'P9-8f 主进程注册 remote:resolve-anchor 并复用 resolveAnchorBindingOrNull',
+      ipcSrc2.includes("ipcMain.handle('remote:resolve-anchor'") &&
+        /resolveAnchorBindingOrNull\(raw,\s*String\(anchorPath/.test(ipcSrc2)
+    )
+    const preloadSrc = readFileSync(join(root, 'src/preload/index.ts'), 'utf8')
+    const envSrc = readFileSync(join(root, 'src/renderer/env.d.ts'), 'utf8')
+    check(
+      'P9-8g preload 暴露 remoteResolveAnchor（invoke remote:resolve-anchor），env.d.ts 同步声明',
+      /remoteResolveAnchor:\s*\(anchorPath: string\): Promise<RemoteProjectBinding \| null> =>\s*ipcRenderer\.invoke\('remote:resolve-anchor', anchorPath\)/.test(
+        preloadSrc
+      ) && envSrc.includes('remoteResolveAnchor')
+    )
+    const projectsSrc = readFileSync(join(root, 'src/renderer/src/stores/projects.ts'), 'utf8')
+    check(
+      'P9-8h 渲染层 store 的 ensureAnchorRemote 有负缓存（同一项目只解析一次）',
+      projectsSrc.includes('const anchorResolveAttempted = new Set<string>()') &&
+        projectsSrc.includes('if (anchorResolveAttempted.has(project.id)) return null') &&
+        projectsSrc.includes('anchorResolveAttempted.add(project.id)')
+    )
+    check(
+      'P9-8h2 解析成功后写回 store 的 project.remote 并持久化（后续判定走快路径）',
+      projectsSrc.includes('target.remote = normalized') && /await persist\(\)/.test(projectsSrc)
+    )
+    check(
+      'P9-8h3 ensureAnchorRemote 调 remoteResolveAnchor（不是自己算）',
+      projectsSrc.includes('window.electronAPI.remoteResolveAnchor(project.path)')
+    )
+    const fileTreeSrc = readFileSync(join(root, 'src/renderer/src/composables/useFileTree.ts'), 'utf8')
+    const terminalSrc = readFileSync(
+      join(root, 'src/renderer/src/components/center/TerminalTab.vue'),
+      'utf8'
+    )
+    const io = readFileSync(join(root, 'src/renderer/src/utils/remoteProjectIo.ts'), 'utf8')
+    const loaderSrc = readFileSync(join(root, 'src/renderer/src/plugins/loader.ts'), 'utf8')
+    check(
+      'P9-8i 文件树 readDir 找不到 remote 时走 ensureAnchorRemote 兜底',
+      fileTreeSrc.includes('projectStore.ensureAnchorRemote(project)')
+    )
+    check(
+      'P9-8j 终端 remoteBindingForCwd 找不到 remote 时走 ensureAnchorRemote 兜底（不再是本地 pty）',
+      terminalSrc.includes('await projectStore.ensureAnchorRemote(project)') &&
+        terminalSrc.includes('await remoteBindingForCwd(cwd)')
+    )
+    check(
+      'P9-8k findRemoteProject 找不到 remote 时触发一次解析（负缓存，不刷 IPC）',
+      io.includes('useProjectStore().ensureAnchorRemote(pending)')
+    )
+    check(
+      'P9-8l 插件 addAndActivate（运行期登记）立刻解析远程身份 → 不重启即生效',
+      loaderSrc.includes('projectStore.ensureAnchorRemote(proj)')
+    )
+    check(
+      'P9-8m 存量项目在 load() 末尾后台兜底解析（不阻塞首屏）',
+      projectsSrc.includes('void resolveAnchorProjects()') &&
+        projectsSrc.includes('async function resolveAnchorProjects()')
+    )
+    // remote:fs-stat 只吞 FS 语义错误：ssh2 的原生英文消息也必须算「连接类错误」上抛
+    check(
+      'P9-9 isConnectionError 覆盖 ssh2 原生英文消息（Not connected / Channel open failure）',
+      /Not connected\|Channel open failure\|No response from server/.test(ipcSrc2),
+      'projectIpc.ts 的 isConnectionError 正则'
+    )
+  }
+
+  /* ==================== P10: 按需自动连接 + 并发去重 + 断开世代 ==================== */
+  console.log('\n[P10] 按需自动连接（ensureConnected）+ 并发去重 + 断开世代')
+  const { AUTO_CONNECT_COOLDOWN_MS } = poolMod
+  check(
+    'P10-0 自动连接冷却窗口常量为 30s（预算口径可见）',
+    AUTO_CONNECT_COOLDOWN_MS === 30_000,
+    String(AUTO_CONNECT_COOLDOWN_MS)
+  )
+
+  // 6) 并发去重：同 poolKey 两次并发 connect 只拨一次号
+  {
+    const { FakeClient, created } = makeFakeClient(hostKey1)
+    const store = new MemoryHostKeyStore()
+    const pool = new RemoteSshPool({ ClientClass: FakeClient, hostKeys: store, writeSshConfig: false })
+    const [a, b] = await Promise.all([pool.connect(baseBinding), pool.connect(baseBinding)])
+    check(
+      'P10-1 并发去重：同 poolKey 两次并发 connect 只构造 1 个 Client（不双拨）',
+      created.length === 1,
+      String(created.length)
+    )
+    check(
+      'P10-1b 并发两次拿到的是同一个结果（同一次握手的结论）',
+      a.ok === false && b.ok === false && a.code === 'host-key-unknown' && b.code === 'host-key-unknown',
+      JSON.stringify([a.code, b.code])
+    )
+    // 连上之后 ensureConnected 不该再拨号
+    const dialsBefore = created.length
+    const connected = await pool.connect(baseBinding, { acceptFingerprint: a.hostKey.fingerprint })
+    check('P10-1c 带用户确认的指纹重连成功', connected.ok === true, JSON.stringify(connected))
+    const ensured = await pool.ensureConnected(baseBinding)
+    check(
+      'P10-2 ensureConnected：已连接时直接返回，不拨号不重连',
+      ensured.ok === true && ensured.dialed === false && created.length === dialsBefore + 1,
+      JSON.stringify({ ok: ensured.ok, dialed: ensured.dialed, created: created.length })
+    )
+    pool.disposeAll()
+  }
+
+  // 7) 自动预算：首次自动尝试失败后，冷却窗口内不再拨号
+  {
+    const { FakeClient, created } = makeFakeClient(hostKey1)
+    const store = new MemoryHostKeyStore()
+    const pool = new RemoteSshPool({ ClientClass: FakeClient, hostKeys: store, writeSshConfig: false })
+    const first = await pool.ensureConnected(baseBinding)
+    check(
+      'P10-3a 首次按需自动连接真的拨了号（dialed=true）',
+      first.ok === false && first.dialed === true && created.length === 1,
+      JSON.stringify({ ok: first.ok, dialed: first.dialed, created: created.length })
+    )
+    const second = await pool.ensureConnected(baseBinding)
+    check(
+      'P10-3b 冷却窗口内第二次自动尝试被预算抑制（auto-suppressed，不拨号）',
+      second.ok === false && second.code === 'auto-suppressed' && second.dialed === false,
+      JSON.stringify({ ok: second.ok, code: second.code, dialed: second.dialed })
+    )
+    check(
+      'P10-3c 被抑制时确实没有再构造 Client（不拨号）',
+      created.length === 1,
+      String(created.length)
+    )
+    // 手动 connect 成功 → 清零预算，自动路径可以立刻再试
+    const manual = await pool.connect(baseBinding, { acceptFingerprint: first.hostKey.fingerprint })
+    check('P10-3d 手动 connect 成功', manual.ok === true, JSON.stringify(manual))
+    pool.disconnect(baseBinding.poolKey)
+    const afterManual = await pool.ensureConnected(baseBinding)
+    check(
+      'P10-3e 手动连接成功 / 手动断开后预算清零（下次自动路径会重新拨号）',
+      afterManual.dialed === true && created.length >= 3,
+      JSON.stringify({ dialed: afterManual.dialed, created: created.length })
+    )
+    pool.disposeAll()
+  }
+
+  // 8) 指纹不绕过：TOFU 红线
+  {
+    // 8a) 指纹存储为空 → 自动路径必须返回 host-key-unknown，且不写指纹、不进池
+    const { FakeClient, created } = makeFakeClient(hostKey1)
+    const store = new MemoryHostKeyStore()
+    const pool = new RemoteSshPool({ ClientClass: FakeClient, hostKeys: store, writeSshConfig: false })
+    const ensured = await pool.ensureConnected(baseBinding)
+    check(
+      'P10-4a 指纹存储为空时 ensureConnected 返回 host-key-unknown（绝不静默接受）',
+      ensured.ok === false && ensured.code === 'host-key-unknown' && Boolean(ensured.hostKey?.fingerprint),
+      JSON.stringify({ ok: ensured.ok, code: ensured.code, hostKey: ensured.hostKey })
+    )
+    check(
+      'P10-4a2 自动路径未写入任何指纹（store.read 仍为 undefined）',
+      store.read('ide.example.com:2222') === undefined,
+      String(store.read('ide.example.com:2222'))
+    )
+    check('P10-4a3 自动路径未把连接放进池（pool.has=false）', pool.has(baseBinding.poolKey) === false)
+    pool.disposeAll()
+
+    // 8b) 指纹已变化 → 自动路径必须返回 host-key-changed，且绝不轮换写回
+    const store2 = new MemoryHostKeyStore()
+    store2.write('ide.example.com:2222', 'SHA256:stale-fingerprint')
+    const fake2 = makeFakeClient(hostKey2)
+    const pool2 = new RemoteSshPool({
+      ClientClass: fake2.FakeClient,
+      hostKeys: store2,
+      writeSshConfig: false
+    })
+    const changed = await pool2.ensureConnected(baseBinding)
+    check(
+      'P10-4b 指纹变化时 ensureConnected 返回 host-key-changed（不静默轮换）',
+      changed.ok === false && changed.code === 'host-key-changed',
+      JSON.stringify({ ok: changed.ok, code: changed.code })
+    )
+    check(
+      'P10-4b2 指纹变化时存储里的旧指纹原样保留（未被自动轮换写回）',
+      store2.read('ide.example.com:2222') === 'SHA256:stale-fingerprint',
+      String(store2.read('ide.example.com:2222'))
+    )
+    check('P10-4b3 指纹变化时连接未进池', pool2.has(baseBinding.poolKey) === false)
+    pool2.disposeAll()
+    void created
+  }
+
+  // 9) disconnect() 期间在途 connect 不得让连接重新进池
+  {
+    const { FakeClient, created } = makeFakeClient(hostKey1)
+    const store = new MemoryHostKeyStore()
+    // 预置正确指纹，让握手能走到 ready（in-flight 窗口就是 setImmediate 那一段）
+    store.write('ide.example.com:2222', poolMod.fingerprintOf(hostKey1))
+    const pool = new RemoteSshPool({ ClientClass: FakeClient, hostKeys: store, writeSshConfig: false })
+    const pending = pool.connect(baseBinding)
+    // 用户点了「断开」：此刻连接还在握手途中
+    pool.disconnect(baseBinding.poolKey)
+    const result = await pending
+    check(
+      'P10-5 断开后在途 connect 不得进池（pool.has=false）',
+      pool.has(baseBinding.poolKey) === false,
+      JSON.stringify({ ok: result.ok, has: pool.has(baseBinding.poolKey) })
+    )
+    check(
+      'P10-5b 在途 connect 返回「已取消」而不是假装连上',
+      result.ok === false && /取消/.test(String(result.error)),
+      JSON.stringify({ ok: result.ok, error: result.error })
+    )
+    check(
+      'P10-5c 被取消的 client 已销毁（不泄漏）',
+      created.length === 1 && created[0].destroyed === true,
+      JSON.stringify({ created: created.length, destroyed: created[0]?.destroyed })
+    )
+    // 断开之后仍可以重新连接（不会被上一个在途 Promise 挡住）
+    const again = await pool.connect(baseBinding)
+    check(
+      'P10-5d 断开后可以立刻重新连接（旧 in-flight 不挡新请求）',
+      again.ok === true && pool.has(baseBinding.poolKey) === true,
+      JSON.stringify({ ok: again.ok, has: pool.has(baseBinding.poolKey) })
+    )
+    pool.disposeAll()
+  }
+
+
+  // 6) connect 的并发去重必须把 options 纳入判定（同 poolKey + options 等价才复用）
+  {
+    const { connectOptionsSignature } = poolMod
+    check(
+      'P10-6a connectOptionsSignature：等价 options 同签名，不等价不同签名',
+      connectOptionsSignature({}) === connectOptionsSignature({}) &&
+        connectOptionsSignature({ acceptFingerprint: 'SHA256:x' }) ===
+          connectOptionsSignature({ acceptFingerprint: 'SHA256:x' }) &&
+        connectOptionsSignature({}) !== connectOptionsSignature({ acceptFingerprint: 'SHA256:x' }) &&
+        connectOptionsSignature({}) !== connectOptionsSignature({ autoRotateHostKey: true }) &&
+        connectOptionsSignature({ acceptFingerprint: 'SHA256:x' }) !==
+          connectOptionsSignature({ acceptFingerprint: 'SHA256:y' }),
+      [
+        connectOptionsSignature({}),
+        connectOptionsSignature({ acceptFingerprint: 'SHA256:x' }),
+        connectOptionsSignature({ autoRotateHostKey: true })
+      ].join(' / ')
+    )
+
+    // 6b) 用户手动带 acceptFingerprint 的调用不得并入在途的自动拨号
+    const { FakeClient, created } = makeFakeClient(hostKey1)
+    const store = new MemoryHostKeyStore()
+    const pool = new RemoteSshPool({ ClientClass: FakeClient, hostKeys: store, writeSshConfig: false })
+    const fp = poolMod.fingerprintOf(hostKey1)
+    const autoDial = pool.connect(baseBinding)
+    const manualDial = pool.connect(baseBinding, { acceptFingerprint: fp })
+    const [autoResult, manualResult] = await Promise.all([autoDial, manualDial])
+    check(
+      'P10-6b 手动 acceptFingerprint 不并入在途的自动拨号（确认不会被白白吞掉）',
+      manualResult.ok === true,
+      JSON.stringify({ ok: manualResult.ok, code: manualResult.code, error: manualResult.error })
+    )
+    check(
+      'P10-6c options 不等价时各拨各的（2 次拨号，语义互不污染）',
+      created.length === 2,
+      String(created.length)
+    )
+    check(
+      'P10-6d 无 options 的那次仍按 TOFU 返回 host-key-unknown（没被手动确认污染）',
+      autoResult.ok === false && autoResult.code === 'host-key-unknown',
+      JSON.stringify({ ok: autoResult.ok, code: autoResult.code })
+    )
+    pool.disposeAll()
+
+    // 6e) options 等价时仍然合并成一次拨号（并发去重不能被改坏）
+    const fakeEq = makeFakeClient(hostKey1)
+    const storeEq = new MemoryHostKeyStore()
+    const poolEq = new RemoteSshPool({
+      ClientClass: fakeEq.FakeClient,
+      hostKeys: storeEq,
+      writeSshConfig: false
+    })
+    const [eq1, eq2] = await Promise.all([
+      poolEq.connect(baseBinding, { acceptFingerprint: fp }),
+      poolEq.connect(baseBinding, { acceptFingerprint: fp })
+    ])
+    check(
+      'P10-6e options 等价时仍合并成一次拨号（并发去重保持）',
+      fakeEq.created.length === 1 && eq1.ok === true && eq2.ok === true,
+      JSON.stringify({ created: fakeEq.created.length, eq1: eq1.ok, eq2: eq2.ok })
+    )
+    poolEq.disposeAll()
+
+    // 6f) RecoverySupervisor 的 autoRotateHostKey 不得并入在途的普通拨号
+    const fakeRot = makeFakeClient(hostKey2)
+    const storeRot = new MemoryHostKeyStore()
+    storeRot.write('ide.example.com:2222', 'SHA256:stale-fingerprint')
+    const poolRot = new RemoteSshPool({
+      ClientClass: fakeRot.FakeClient,
+      hostKeys: storeRot,
+      writeSshConfig: false
+    })
+    const plainDial = poolRot.connect(baseBinding)
+    const rotateDial = poolRot.connect(baseBinding, { autoRotateHostKey: true })
+    const [plainResult, rotateResult] = await Promise.all([plainDial, rotateDial])
+    check(
+      'P10-6f autoRotateHostKey 不并入在途的普通拨号（退避重连不会被判 permanentError 提前停）',
+      rotateResult.ok === true && plainResult.ok === false && plainResult.code === 'host-key-changed',
+      JSON.stringify({ rotate: rotateResult.ok, plain: plainResult.code })
+    )
+    poolRot.disposeAll()
+
+    // 6g) 并发且 options 不等价的两次拨号都成功时，只允许最后落地的那条进池（另一条必须销毁，不泄漏）
+    const fakeBoth = makeFakeClient(hostKey1)
+    const storeBoth = new MemoryHostKeyStore()
+    storeBoth.write('ide.example.com:2222', poolMod.fingerprintOf(hostKey1))
+    const poolBoth = new RemoteSshPool({
+      ClientClass: fakeBoth.FakeClient,
+      hostKeys: storeBoth,
+      writeSshConfig: false
+    })
+    const [bothA, bothB] = await Promise.all([
+      poolBoth.connect(baseBinding),
+      poolBoth.connect(baseBinding, { acceptFingerprint: poolMod.fingerprintOf(hostKey1) })
+    ])
+    check(
+      'P10-6g 两条都连上时只保留一条进池，被取代的那条已销毁（不泄漏）',
+      bothA.ok === true &&
+        bothB.ok === true &&
+        poolBoth.has(baseBinding.poolKey) === true &&
+        fakeBoth.created.length === 2 &&
+        fakeBoth.created.filter((c) => c.destroyed === true).length === 1,
+      JSON.stringify({
+        created: fakeBoth.created.length,
+        destroyed: fakeBoth.created.filter((c) => c.destroyed === true).length
+      })
+    )
+    poolBoth.disposeAll()
+  }
+
 } catch (error) {
   failed++
   console.error('\n未捕获异常：', error)

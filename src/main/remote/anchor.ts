@@ -12,9 +12,15 @@
  *     会互相冲突，哈希不会。
  */
 import { createHash } from 'node:crypto'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { remotePoolKey, type RemotePoolKeyInput } from '../../shared/remoteProject'
+import {
+  REMOTE_ANCHOR_DESCRIPTOR_REL,
+  anchorDescriptorText,
+  type AnchorBindingFields
+} from '../../shared/remoteAnchor'
 
 /** 锚点目录根（相对 home）。 */
 export const ANCHOR_ROOT_SEGMENTS = ['.mir', 'remote-projects'] as const
@@ -38,3 +44,15 @@ export function anchorDirPath(
  * 同一份口径生成别名），这里只做转导出。
  */
 export { remoteAliasFor as sshAliasFor } from '../../shared/remoteProject'
+
+/**
+ * 把锚点的连接信息写进锚点目录自己（`.mir/remote.json`），让目录**自描述**。
+ *
+ * 这样即使项目列表里的 `remote` 字段丢了 / 迁移没跑到，运行时也能按目录现算绑定
+ * （见 `anchorMigration.ts` 的 `resolveAnchorBinding`）。
+ */
+export function writeAnchorDescriptor(anchorPath: string, binding: AnchorBindingFields): void {
+  const target = join(anchorPath, ...REMOTE_ANCHOR_DESCRIPTOR_REL.split('/'))
+  mkdirSync(join(anchorPath, '.mir'), { recursive: true, mode: 0o700 })
+  writeFileSync(target, anchorDescriptorText(binding), { mode: 0o600 })
+}

@@ -420,7 +420,11 @@
     "paste": "粘贴",
     "clear": "清屏",
     "previousSession": "上次会话",
-    "createFailed": "终端启动失败：{message}"
+    "createFailed": "终端启动失败：{message}",
+    "remoteConnecting": "正在连接远程主机…",
+    "remoteConnectFailed": "远程主机连接失败",
+    "remoteConfirmAndConnect": "确认主机指纹并连接",
+    "remoteRetryConnect": "重试连接"
   },
   "fileTree": {
     "showHidden": "显示隐藏文件",

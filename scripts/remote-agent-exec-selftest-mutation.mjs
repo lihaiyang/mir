@@ -185,19 +185,24 @@ const MUTATIONS = [
     file: 'src/main/acp/handlers/remote.ts',
     patch: (src) =>
       src.replace(
-        `function requireConnected(deps: RemoteHandlerDeps, binding: SessionRemoteBinding): void {
-  if (!deps.pool.has(binding.poolKey)) {
+        `  if (!deps.pool.has(binding.poolKey)) {
     throw new Error(
       '远程容器未连接，请先在项目里点「连接」再重试（不会回退到本机执行）'
     )
   }
 }`,
-        `function requireConnected(deps: RemoteHandlerDeps, binding: SessionRemoteBinding): void {
-  void deps
+        `  void deps
   void binding
 }`
       ),
     expect: 'P3-3'
+  },
+  {
+    name: 'M25 handlers/remote.ts 未连接时不做按需自动连接（退回「要求用户先点连接」）',
+    file: 'src/main/acp/handlers/remote.ts',
+    patch: (src) =>
+      src.replace('      await deps.ensureConnected(binding.poolKey)', '      void deps.ensureConnected'),
+    expect: 'P3-3c'
   },
   {
     name: 'M10 handlers/remote.ts 去掉「会话未绑定远程」守卫',

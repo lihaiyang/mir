@@ -66,6 +66,9 @@ function createContext(pluginId: string) {
     if (!cleanPath) throw new Error('Project path is required')
     const existing = projectStore.projects.find((p) => p.path === cleanPath)
     const proj = existing ?? (await projectStore.addProject(cleanPath))
+    // 旧版插件会先写 `.mir/rules.md` 再登记项目（项目记录里没有 `remote`）：
+    // 这里补一次锚点兜底解析，让远程身份**不重启就生效**（负缓存，重复调用不会重复解析）。
+    if (!proj.remote) await projectStore.ensureAnchorRemote(proj).catch(() => null)
     activateView({ kind: 'project', id: proj.id })
     return proj
   }

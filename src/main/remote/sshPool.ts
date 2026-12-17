@@ -20,7 +20,13 @@ import { readFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { dirname as dirnamePath, join as joinPath } from 'node:path'
 import { remotePoolKey } from '../../shared/remoteProject'
-import type { RemoteConnectOptions, RemoteConnectResult, RemoteConnectionStatus, RemoteProjectBinding } from '../../shared/remoteProject'
+import type {
+  RemoteConnectFailureCode,
+  RemoteConnectOptions,
+  RemoteConnectResult,
+  RemoteConnectionStatus,
+  RemoteProjectBinding
+} from '../../shared/remoteProject'
 import type { SftpLike, SshChannelLike, SshClientCtor, SshClientLike } from './sshTypes'
 import { configureSSH } from './sshConfig'
 import { RecoverySupervisor, permanentError, type RecoveryState } from './recovery'
@@ -58,6 +64,47 @@ export const EXEC_MAX_BYTES = 8 * 1024 * 1024
 export const EXEC_MAX_COMMAND_LENGTH = 65_536
 /** 发出 INT+close 后等 close 事件的兜底时长：半开连接上事件可能永远不来。 */
 const EXEC_CLOSE_GRACE_MS = 5_000
+
+/**
+ * 按需自动连接的失败冷却窗口（毫秒）。
+ *
+ * 同一 poolKey 自动尝试失败后，窗口内**不再自动拨号**（直接返回 `auto-suppressed`），
+ * 否则文件树那种 3 秒一轮的轮询会退化成拨号风暴；手动 connect() 成功 / 手动断开都会清零。
+ */
+export const AUTO_CONNECT_COOLDOWN_MS = 30_000
+
+/** 按需自动连接的失败分类：在连接失败码之上多一个「被预算抑制」。 */
+export type RemoteEnsureCode = RemoteConnectFailureCode | 'auto-suppressed'
+
+export interface RemoteEnsureResult {
+  ok: boolean
+  code?: RemoteEnsureCode
+  error?: string
+  /** 需要用户确认主机指纹时带回（自动路径**绝不**自己确认，交回上层/界面） */
+  hostKey?: { host: string; fingerprint: string; previous?: string }
+  status: RemoteConnectionStatus
+  /** 本次调用是否真的拨了号（false = 复用已有连接 / 被预算抑制） */
+  dialed: boolean
+}
+
+/**
+ * 连接选项的**等价签名**：只有「指纹确认 / 自动轮换」两项会改变握手语义。
+ *
+ * 为什么去重要看它：`connect` 的并发去重按 poolKey 合并同一个 Promise，但
+ *   - 用户手动带 `acceptFingerprint` 的调用若并入在途的**自动**拨号，会拿到
+ *     `host-key-unknown` → 用户得再点一次确认（确认白点了）；
+ *   - `RecoverySupervisor` 的 `autoRotateHostKey` 若并入在途的**普通**拨号，会被判
+ *     `permanentError` 提前停止重试。
+ * 所以：**同 poolKey 且 options 等价才复用同一个 Promise**，不等价各拨各的。
+ */
+export function connectOptionsSignature(options: RemoteConnectOptions = {}): string {
+  const fingerprint =
+    typeof options.acceptFingerprint === 'string' && options.acceptFingerprint
+      ? 'fp:' + options.acceptFingerprint
+      : '-'
+  const rotate = options.autoRotateHostKey === true ? 'rotate' : '-'
+  return fingerprint + '|' + rotate
+}
 
 export type RemoteExecStream = 'stdout' | 'stderr'
 
@@ -169,6 +216,31 @@ export class RemoteSshPool {
    * 区分「瞬时错误（继续退避重试）」与「需用户介入（立刻停）」—— 所以单独记一份。
    */
   private readonly failureCodes = new Map<string, string | undefined>()
+  /**
+   * 在途 connect（同一 poolKey 的并发调用共享同一个 Promise，避免双拨/泄漏）。
+   *
+   * 存着拨号时的**世代**：`disconnect()` 会推进世代，于是旧的 in-flight 条目自动失效，
+   * 用户断开后可以立刻重新连接，不会被上一个未落地的 Promise 挡住。
+   */
+  private readonly connecting = new Map<
+    string,
+    { promise: Promise<RemoteConnectResult>; generation: number }
+  >()
+
+  /** 在途 connect 的索引键：poolKey + 选项签名（见 {@link connectOptionsSignature}）。 */
+  private inflightKey(poolKey: string, options: RemoteConnectOptions): string {
+    return poolKey + '\u0000' + connectOptionsSignature(options)
+  }
+  /**
+   * 按需自动连接的预算账本（`count` 只做诊断，`lastFailAt` 决定冷却窗口）。
+   * 手动 connect() 成功 / 手动断开都会清零。
+   */
+  private readonly autoAttempts = new Map<string, { count: number; lastFailAt: number; error?: string }>()
+  /**
+   * 连接世代：`disconnect()` 推进它，用来作废在途 connect —— 用户点了断开之后，
+   * 那次还在握手途中的连接绝不允许再进池（否则「断开」形同虚设）。
+   */
+  private readonly generation = new Map<string, number>()
   private readonly pending = new Set<SshClientLike>()
   private readonly closeListeners = new Set<(event: RemotePoolCloseEvent) => void>()
   private readonly supervisor: RecoverySupervisor
@@ -221,6 +293,10 @@ export class RemoteSshPool {
    *
    * 返回结构化结果而不是抛错：主机指纹未确认/变化时需要把指纹交回渲染层，
    * 让用户确认后带 `acceptFingerprint` 重连。
+   *
+   * **并发去重**：同一 poolKey 的并发调用共享同一个 Promise（同一次握手）。没有去重时
+   * 两个并发 connect 会双拨，后完成的覆盖 `pool.set`，先完成的 client 既不进池也不
+   * destroy —— 连接泄漏，它的 close 监听还会触发一轮无意义的 recover。
    */
   async connect(
     binding: RemoteProjectBinding,
@@ -228,6 +304,90 @@ export class RemoteSshPool {
   ): Promise<RemoteConnectResult> {
     // 老结构（无 poolKey）也走得通：缺就按 host:port:user:remotePath 现算。
     const poolKey = String(binding.poolKey ?? '') || remotePoolKey(binding)
+    const generation = this.generationOf(poolKey)
+    const key = this.inflightKey(poolKey, options)
+    const inflight = this.connecting.get(key)
+    if (inflight && inflight.generation === generation) return inflight.promise
+    const entry = { promise: this.doConnect(binding, options, poolKey, generation), generation }
+    this.connecting.set(key, entry)
+    try {
+      return await entry.promise
+    } finally {
+      if (this.connecting.get(key) === entry) this.connecting.delete(key)
+    }
+  }
+
+  /**
+   * 按需自动连接（终端 / 文件树 / Agent 远程执行等入口在「真正动手」前调用）。
+   *
+   * 三条约束：
+   *   1. **已连接就直接返回**：不拨号、不重连；
+   *   2. **有预算**：同一 poolKey 只自动尝试一次，失败后进入冷却窗口
+   *      （{@link AUTO_CONNECT_COOLDOWN_MS}），窗口内不再自动拨号，直接返回 `auto-suppressed`；
+   *      手动 connect() 成功或手动断开清零；
+   *   3. **绝不绕过主机指纹确认**：这里只调 `connect(binding, {})` —— 既不传 `acceptFingerprint`
+   *      也不传 `autoRotateHostKey`。首次指纹必须由用户手动确认；`autoRotateHostKey` 只保留在
+   *      「已连过又断线」的 RecoverySupervisor 路径里。
+   */
+  async ensureConnected(
+    binding: RemoteProjectBinding,
+    options: { cooldownMs?: number } = {}
+  ): Promise<RemoteEnsureResult> {
+    const poolKey = String(binding.poolKey ?? '') || remotePoolKey(binding)
+    if (this.disposed) {
+      return {
+        ok: false,
+        code: 'error',
+        error: '远程项目模块已卸载',
+        status: this.statusOf(poolKey, binding),
+        dialed: false
+      }
+    }
+    if (this.pool.has(poolKey)) {
+      return { ok: true, status: this.statusOf(poolKey, binding), dialed: false }
+    }
+    const cooldownMs = options.cooldownMs ?? AUTO_CONNECT_COOLDOWN_MS
+    const record = this.autoAttempts.get(poolKey)
+    if (record && Date.now() - record.lastFailAt < cooldownMs) {
+      return {
+        ok: false,
+        code: 'auto-suppressed',
+        error: record.error ?? '自动连接失败后冷却中，请稍后重试或手动连接',
+        status: this.statusOf(poolKey, binding),
+        dialed: false
+      }
+    }
+    // TOFU 红线：只走「不带任何指纹选项」的普通连接。
+    const result = await this.connect(binding, {})
+    if (result.ok) {
+      this.autoAttempts.delete(poolKey)
+      return { ok: true, status: result.status, dialed: true }
+    }
+    this.autoAttempts.set(poolKey, {
+      count: (record?.count ?? 0) + 1,
+      lastFailAt: Date.now(),
+      ...(result.error ? { error: result.error } : {})
+    })
+    return {
+      ok: false,
+      ...(result.code ? { code: result.code } : {}),
+      ...(result.error ? { error: result.error } : {}),
+      ...(result.hostKey ? { hostKey: result.hostKey } : {}),
+      status: result.status,
+      dialed: true
+    }
+  }
+
+  private generationOf(poolKey: string): number {
+    return this.generation.get(poolKey) ?? 0
+  }
+
+  private async doConnect(
+    binding: RemoteProjectBinding,
+    options: RemoteConnectOptions,
+    poolKey: string,
+    generation: number
+  ): Promise<RemoteConnectResult> {
     if (this.disposed) {
       return {
         ok: false,
@@ -246,7 +406,11 @@ export class RemoteSshPool {
       return { ok: true, status: this.statusOf(poolKey, binding) }
     }
     // disconnect 会把绑定一并清掉，所以先断开再登记新绑定。
-    if (previous) this.disconnect(poolKey, { expected: true, reason: '连接参数已变更，重新连接' })
+    // 这里用 dropEntry（**不推进世代**）：这次断开是本次拨号自己发起的，
+    // 推进世代会把本次拨号当成「被用户取消」。
+    if (previous) {
+      this.dropEntry(poolKey, { expected: true, reason: '连接参数已变更，重新连接' })
+    }
     this.bindings.set(poolKey, binding)
 
     const clients: SshClientLike[] = []
@@ -356,6 +520,25 @@ export class RemoteSshPool {
       })
 
       const live = await opened
+      // 世代已推进（或模块已卸载）= 拨号期间用户点了断开：新连接绝不能再进池。
+      if (this.disposed || this.generationOf(poolKey) !== generation) {
+        this.pending.delete(live)
+        try {
+          live.destroy()
+        } catch {
+          /* 已销毁 */
+        }
+        return {
+          ok: false,
+          code: 'error',
+          error: '连接已被取消（已断开）',
+          status: this.statusOf(poolKey, binding)
+        }
+      }
+      // 并发且选项不等价的另一次拨号可能已经先落地（各拨各的）：先把它按预期断开，
+      // 否则后完成的覆盖 `pool.set`，先完成的那条 client 既不进池也不 destroy → 泄漏。
+      const landed = this.pool.get(poolKey)
+      if (landed) this.dropEntry(poolKey, { expected: true, reason: '被更新的连接取代' })
       const entry: PoolEntry = {
         poolKey,
         connection: binding,
@@ -371,6 +554,8 @@ export class RemoteSshPool {
         void this.writeConfig(binding, privateKey ? binding.keyPath ?? '' : '')
       }
       this.failureCodes.delete(poolKey)
+      // 手动连接成功：清零按需自动连接的失败预算（下次自动路径可以立刻再试）。
+      this.autoAttempts.delete(poolKey)
       if (options.autoRotateHostKey !== true) this.supervisor.clear(poolKey)
       return { ok: true, status: this.statusOf(poolKey, binding) }
     } catch (error) {
@@ -465,6 +650,18 @@ export class RemoteSshPool {
     options: { expected?: boolean; reason?: string } = {}
   ): void {
     const key = String(poolKey)
+    // 推进世代：在途 connect 落地后会发现世代已变，销毁 client 且绝不进池。
+    this.generation.set(key, this.generationOf(key) + 1)
+    // 手动断开是用户意图：清零自动连接预算。
+    this.autoAttempts.delete(key)
+    this.dropEntry(key, options)
+  }
+
+  /**
+   * 把一条连接从池里拿掉并销毁 client（不推进世代）。
+   * 只给「本次拨号自己发起的重连」与 {@link disconnect} 用。
+   */
+  private dropEntry(key: string, options: { expected?: boolean; reason?: string } = {}): void {
     const entry = this.pool.get(key)
     this.pool.delete(key)
     this.bindings.delete(key)

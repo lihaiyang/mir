@@ -34,6 +34,8 @@ import { initScheduler, shutdownAssistantBridge, stopScheduler } from './assista
 import { isShuttingDown, markShuttingDown, recordShutdownReason, type ShutdownReason } from './assistant/shutdownState'
 import { shutdownRemote } from './remote'
 import { shutdownRemoteProjects } from './remote/projectIpc'
+import { migrateAnchorProjects } from './remote/anchorMigration'
+import { getStore } from './store'
 import { initUpdater, setUpdaterStateListener, performPendingUpdate, hasPendingUpdate } from './updater'
 import { registerPluginProtocol, initMainPlugins, PLUGIN_SCHEME } from './plugins'
 import { registerDocPreviewProtocol, clearDocRootTokens, DOC_PREVIEW_SCHEME } from './docPreview'
@@ -615,6 +617,22 @@ app.whenReady().then(async () => {
   })
   registerPluginProtocol()
   registerDocPreviewProtocol()
+  // 旧锚点项目迁移（幂等，只补 `remote` 字段）：必须在建窗口前跑完，
+  // 否则渲染层第一帧拿到的项目列表里这些项目还是「本地空目录」。
+  try {
+    const store = getStore()
+    const migration = migrateAnchorProjects(undefined, {
+      read: () => store.get('projects'),
+      write: (projects) => store.set('projects', projects)
+    })
+    if (migration.migrated.length || migration.skipped.length) {
+      console.log(
+        '[remote-project] 锚点迁移：已恢复 ' + migration.migrated.length + ' 个，跳过 ' + migration.skipped.length + ' 个'
+      )
+    }
+  } catch (error) {
+    console.warn('[remote-project] 锚点迁移失败（不阻断启动）：' + String((error as Error)?.message ?? error))
+  }
   await initMainPlugins()
   createWindow()
   // 存量 acp-chats 旧格式（.json → .jsonl）后台迁移：延迟 20s 启动 + 单飞 + 节流，

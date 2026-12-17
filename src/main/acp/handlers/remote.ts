@@ -5,7 +5,8 @@
  * 的调用（连接池与主机指纹存储保持唯一一份，见 src/shared/remoteAgent.ts 的设计说明）。
  *
  * 三条铁律：
- *   1. **未连接就直接报错**，绝不静默回退本地 —— 错误文本要告诉用户去点「连接」；
+ *   1. **未连接先按需自动连一次，仍不行就报错**，绝不静默回退本地 —— 错误文本要告诉用户去点「连接」；
+ *      自动连接由调用方注入（`ensureConnected`），**不绕过主机指纹确认**；
  *   2. **路径换算在这一次做**（`toRemotePath` + `assertRemotePath`），agent 只传原样路径；
  *   3. **会话必须已登记远程绑定**（`bindSessionRemote`），否则任何 `mir/remote/*` 都拒绝，
  *      避免本地项目 / assistant-main 会话误走远程。
@@ -49,6 +50,11 @@ export interface RemoteHandlerDeps {
   files: RemoteFileSystem
   /** 主进程 → Agent 的 extNotification 通道（按 agentId 绑定的那个连接） */
   push: RemotePushChannel
+  /**
+   * 按需自动连接（未连接时由主进程尝试连一次，**不绕过主机指纹确认**）。
+   * 可选：单测 / 没有自动连接能力的宿主可以不给，此时未连接就按原文案报错。
+   */
+  ensureConnected?: (poolKey: string) => Promise<void>
 }
 
 /** 运行中的远程 exec（用于 agent 侧 abort → INT/close）。 */
@@ -108,7 +114,19 @@ function requireBinding(sessionId: string): SessionRemoteBinding {
   return binding
 }
 
-function requireConnected(deps: RemoteHandlerDeps, binding: SessionRemoteBinding): void {
+/**
+ * 确认远程连接可用：已连接直接放行，未连接就按需自动连一次（有预算、可失败、
+ * **绝不绕过主机指纹确认**）；仍不成立就按原文案报错（不会回退到本机执行）。
+ */
+async function requireConnected(deps: RemoteHandlerDeps, binding: SessionRemoteBinding): Promise<void> {
+  if (deps.pool.has(binding.poolKey)) return
+  if (deps.ensureConnected) {
+    try {
+      await deps.ensureConnected(binding.poolKey)
+    } catch {
+      /* 自动连接失败：按原文案报错，不泄露内部细节 */
+    }
+  }
   if (!deps.pool.has(binding.poolKey)) {
     throw new Error(
       '远程容器未连接，请先在项目里点「连接」再重试（不会回退到本机执行）'
@@ -143,7 +161,7 @@ async function opStat(
   params: Record<string, unknown>
 ): Promise<RemoteExtStatResult> {
   const binding = requireBinding(requireSessionId(params))
-  requireConnected(deps, binding)
+  await requireConnected(deps, binding)
   const remote = resolveRemotePath(binding, params.path)
   const stat = await deps.files.stat(binding.poolKey, remote)
   return { isDirectory: stat.isDirectory, isFile: stat.isFile, size: stat.size, mtime: stat.mtime }
@@ -154,7 +172,7 @@ async function opRead(
   params: Record<string, unknown>
 ): Promise<RemoteExtReadResult> {
   const binding = requireBinding(requireSessionId(params))
-  requireConnected(deps, binding)
+  await requireConnected(deps, binding)
   const remote = resolveRemotePath(binding, params.path)
   const encoding = params.encoding === 'base64' ? 'base64' : 'utf8'
   if (encoding === 'base64') {
@@ -175,7 +193,7 @@ async function opWrite(
   params: Record<string, unknown>
 ): Promise<RemoteExtWriteResult> {
   const binding = requireBinding(requireSessionId(params))
-  requireConnected(deps, binding)
+  await requireConnected(deps, binding)
   const remote = resolveRemotePath(binding, params.path)
   const rawContent = params.content
   const rawBase64 = params.contentBase64
@@ -196,7 +214,7 @@ async function opWrite(
 
 async function opMkdir(deps: RemoteHandlerDeps, params: Record<string, unknown>): Promise<{ ok: true }> {
   const binding = requireBinding(requireSessionId(params))
-  requireConnected(deps, binding)
+  await requireConnected(deps, binding)
   const remote = resolveRemotePath(binding, params.path)
   await deps.files.mkdirRecursive(binding.poolKey, remote)
   return { ok: true }
@@ -204,7 +222,7 @@ async function opMkdir(deps: RemoteHandlerDeps, params: Record<string, unknown>)
 
 async function opLs(deps: RemoteHandlerDeps, params: Record<string, unknown>): Promise<RemoteExtLsResult> {
   const binding = requireBinding(requireSessionId(params))
-  requireConnected(deps, binding)
+  await requireConnected(deps, binding)
   const remote = resolveRemotePath(binding, params.path)
   const entries = await deps.files.readdir(binding.poolKey, remote)
   return {
@@ -222,7 +240,7 @@ async function opFind(
   params: Record<string, unknown>
 ): Promise<{ files: string[] }> {
   const binding = requireBinding(requireSessionId(params))
-  requireConnected(deps, binding)
+  await requireConnected(deps, binding)
   const remote = resolveRemotePath(binding, params.path)
   const pattern = typeof params.pattern === 'string' ? params.pattern : ''
   if (!pattern.trim()) throw new Error('查找模式不能为空')
@@ -243,7 +261,7 @@ async function opGrep(
   params: Record<string, unknown>
 ): Promise<RemoteExtGrepResult> {
   const binding = requireBinding(requireSessionId(params))
-  requireConnected(deps, binding)
+  await requireConnected(deps, binding)
   const remote = resolveRemotePath(binding, params.path)
   const pattern = typeof params.pattern === 'string' ? params.pattern : ''
   if (!pattern) throw new Error('搜索模式不能为空')
@@ -263,13 +281,14 @@ async function opGrep(
  * 这里刻意「不 await 命令跑完」——`extMethod` 是要立刻回包的，否则 Agent 的 bash 工具
  * 会等到超时。输出与退出走 `mir/remote/exec-data` / `mir/remote/exec-exit`。
  */
-function opExec(
+async function opExec(
   deps: RemoteHandlerDeps,
   params: Record<string, unknown>
-): { execId: string } {
+): Promise<{ execId: string }> {
   const notify = deps.push.notify
   const binding = requireBinding(requireSessionId(params))
-  requireConnected(deps, binding)
+  // 未连接时先按需自动连一次（异步），确认连接可用后再启动流式 exec。
+  await requireConnected(deps, binding)
   const command = typeof params.command === 'string' ? params.command : ''
   if (!command.trim()) throw new Error('远程命令不能为空')
   const rawCwd = typeof params.cwd === 'string' && params.cwd.trim() ? params.cwd : undefined
@@ -343,7 +362,7 @@ async function opUpload(
   params: Record<string, unknown>
 ): Promise<RemoteExtWriteResult> {
   const binding = requireBinding(requireSessionId(params))
-  requireConnected(deps, binding)
+  await requireConnected(deps, binding)
   const localPath = typeof params.localPath === 'string' ? params.localPath.trim() : ''
   if (!localPath) throw new Error('本机路径不能为空')
   const remoteArg = typeof params.remotePath === 'string' ? params.remotePath.trim() : ''
@@ -377,7 +396,7 @@ async function opDownload(
   params: Record<string, unknown>
 ): Promise<{ localPath: string; size: number }> {
   const binding = requireBinding(requireSessionId(params))
-  requireConnected(deps, binding)
+  await requireConnected(deps, binding)
   const remoteArg = typeof params.remotePath === 'string' ? params.remotePath.trim() : ''
   if (!remoteArg) throw new Error('远程路径不能为空')
   const localPath = typeof params.localPath === 'string' ? params.localPath.trim() : ''
@@ -422,7 +441,7 @@ export async function handleRemoteExtMethod(
     case REMOTE_EXT.grep:
       return (await opGrep(deps, safeParams)) as unknown as Record<string, unknown>
     case REMOTE_EXT.exec:
-      return opExec(deps, safeParams)
+      return (await opExec(deps, safeParams)) as unknown as Record<string, unknown>
     case REMOTE_EXT.upload:
       return (await opUpload(deps, safeParams)) as unknown as Record<string, unknown>
     case REMOTE_EXT.download:

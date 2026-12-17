@@ -9,7 +9,7 @@
  */
 import { toRemotePath, isInsideAnchor } from '@shared/pathMap'
 import i18n from '../i18n'
-import type { Project } from '../stores/projects'
+import { useProjectStore, type Project } from '../stores/projects'
 
 /** 读到的远程文件 revision 缓存（乐观锁 token），保存时按本地路径取回。 */
 const revisionCache = new Map<string, string>()
@@ -46,7 +46,14 @@ export function notifySaveError(error: unknown): void {
   )
 }
 
-/** 找出 `localPath` 属于哪个远程项目（按锚点前缀匹配）。 */
+/**
+ * 找出 `localPath` 属于哪个远程项目（按锚点前缀匹配）。
+ *
+ * 兜底：路径落在某个**还没有 `remote`** 的项目目录内时，顺手向主进程触发一次
+ * 「锚点现算」（`projectStore.ensureAnchorRemote`，**负缓存**：同一项目最多问一次）。
+ * 本函数是同步的，触发的那次解析落地后 `project.remote` 会被写回 store，
+ * 调用方下一次调用（或响应式重算）就走快路径。
+ */
 export function findRemoteProject(
   projects: Project[],
   localPath: string
@@ -55,6 +62,10 @@ export function findRemoteProject(
     if (!project.remote) continue
     if (isInsideAnchor(project.remote.anchorPath, localPath)) return project
   }
+  const pending = projects.find(
+    (project) => !project.remote && !project.virtual && project.path && isInsideAnchor(project.path, localPath)
+  )
+  if (pending) void useProjectStore().ensureAnchorRemote(pending).catch(() => null)
   return undefined
 }
 

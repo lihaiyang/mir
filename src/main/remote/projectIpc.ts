@@ -10,16 +10,22 @@ import * as fs from 'fs'
 import * as path from 'path'
 import * as os from 'os'
 import { getStore } from '../store'
-import { anchorDirPath } from './anchor'
-import { RemoteSshPool, type HostKeyStore } from './sshPool'
+import { anchorDirPath, writeAnchorDescriptor } from './anchor'
+import { RemoteSshPool, type HostKeyStore, type RemoteEnsureResult } from './sshPool'
 import { RemoteFileSystem } from './remoteFs'
 import { closeAllRemoteTerminals, openRemoteTerminal } from './remoteTerminal'
+import {
+  resolveAnchorBinding,
+  resolveAnchorBindingOrNull,
+  findAnchorBindingInProjects
+} from './anchorMigration'
 import {
   normalizeRemoteBinding,
   type RemoteConnectOptions,
   type RemoteConnectionStatus,
   type RemoteProjectBinding
 } from '../../shared/remoteProject'
+import type { AnchorBindingFields } from '../../shared/remoteAnchor'
 
 const HOST_KEYS_STORE_KEY = 'remote.hostKeys'
 
@@ -43,6 +49,12 @@ export class StoreHostKeyStore implements HostKeyStore {
 let pool: RemoteSshPool | null = null
 let files: RemoteFileSystem | null = null
 let registered = false
+
+/**
+ * `poolKey → 绑定` 的内存索引：`remote:connect` 时登记。
+ * 没有它时（比如刚启动、用户没点过连接）靠 {@link findRemoteBindingByPoolKey} 反查持久化数据。
+ */
+const poolKeyBindings = new Map<string, RemoteProjectBinding>()
 
 /** 惰性建池：ssh2 客户端只在第一次真要连的时候才解析（selftest / 无网环境不受影响）。 */
 export function getRemotePool(): RemoteSshPool {
@@ -74,12 +86,32 @@ export function getRemoteFileSystem(): RemoteFileSystem {
  * 为什么要反查：ACP 的 `session/new` 只带 `cwd`（= 本地锚点目录），而远程绑定存在
  * 渲染层的项目列表里（同样落在主进程的 electron-store）。主进程拿不到渲染层 store，
  * 所以这里读同一份持久化数据。
- *
- * 匹配用**路径归一后的全等**（不是前缀），避免嵌套锚点目录互相误命中。
  */
 export function findRemoteBindingByAnchor(anchorPath: string): RemoteProjectBinding | undefined {
   if (!anchorPath) return undefined
-  const target = path.resolve(anchorPath)
+  let raw: unknown
+  try {
+    raw = getStore().get('projects')
+  } catch {
+    return undefined
+  }
+  return findAnchorBindingInProjects(raw, anchorPath)
+}
+
+/** 把渲染层传来的绑定校验/归一化（兼容老结构，实现在 shared 里以便渲染层与单测共用）。 */
+function normalizeBinding(raw: unknown): RemoteProjectBinding {
+  return normalizeRemoteBinding(raw)
+}
+
+/**
+ * 按 `poolKey` 反查远程绑定（先看内存索引，再扫 `mir-state.json` 的 `projects`）。
+ * 风格与 {@link findRemoteBindingByAnchor} 一致：只读持久化数据，不改写任何东西。
+ */
+export function findRemoteBindingByPoolKey(poolKey: string): RemoteProjectBinding | undefined {
+  const target = String(poolKey ?? '').trim()
+  if (!target) return undefined
+  const cached = poolKeyBindings.get(target)
+  if (cached) return cached
   let raw: unknown
   try {
     raw = getStore().get('projects')
@@ -90,22 +122,95 @@ export function findRemoteBindingByAnchor(anchorPath: string): RemoteProjectBind
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue
     const project = item as { path?: unknown; remote?: unknown }
-    const projectPath = typeof project.path === 'string' ? project.path : ''
-    if (!projectPath) continue
-    if (path.resolve(projectPath) !== target) continue
-    if (!project.remote || typeof project.remote !== 'object') continue
-    try {
-      return normalizeBinding(project.remote)
-    } catch {
-      return undefined
+    let binding: RemoteProjectBinding
+    if (project.remote && typeof project.remote === 'object') {
+      try {
+        binding = normalizeBinding(project.remote)
+      } catch {
+        continue
+      }
+    } else {
+      // 旧锚点项目：按目录自描述现算（与迁移共用 resolveAnchorBinding）。
+      const derived = typeof project.path === 'string' ? resolveAnchorBinding(project.path) : undefined
+      if (!derived) continue
+      binding = derived
+    }
+    if (binding.poolKey === target) {
+      poolKeyBindings.set(target, binding)
+      return binding
     }
   }
   return undefined
 }
 
-/** 把渲染层传来的绑定校验/归一化（兼容老结构，实现在 shared 里以便渲染层与单测共用）。 */
-function normalizeBinding(raw: unknown): RemoteProjectBinding {
-  return normalizeRemoteBinding(raw)
+/**
+ * 远程 IPC 的统一「按需自动连接」入口。
+ *
+ * 未连接时由主进程自动拨号（有预算、可失败、**绝不绕过主机指纹确认**），而不是让用户先点
+ * 「连接」——「新建终端 / 打开文件树」这类入口本身就带连接语义。
+ */
+export async function ensureRemoteConnected(poolKey: string): Promise<RemoteEnsureResult> {
+  const key = String(poolKey ?? '')
+  const remotePool = getRemotePool()
+  if (!key) {
+    return {
+      ok: false,
+      code: 'error',
+      error: '缺少远程连接键',
+      status: remotePool.status(''),
+      dialed: false
+    }
+  }
+  const binding = poolKeyBindings.get(key) ?? findRemoteBindingByPoolKey(key)
+  if (!binding) {
+    return {
+      ok: false,
+      code: 'error',
+      error: '未找到远程项目绑定，无法自动连接',
+      status: remotePool.status(key),
+      dialed: false
+    }
+  }
+  return remotePool.ensureConnected(binding)
+}
+
+/**
+ * 把「连接不成立」转成可跨 IPC 的错误。
+ *
+ * Electron IPC 只能把 message 带过进程边界（会被包成 `Error invoking remote method …`），
+ * 所以把分类码编进 message 前缀；同时**必须保留「尚未连接」关键词**（既有断言与用户提示都依赖它）。
+ */
+function remoteNotConnectedError(result: RemoteEnsureResult): Error {
+  const code = result.code ?? 'error'
+  const detail = result.error || result.status.lastError || '未知原因'
+  const fp = result.hostKey?.fingerprint ? `（主机指纹：${result.hostKey.fingerprint}）` : ''
+  return new Error(`[${code}] 远程容器尚未连接：${detail}${fp}`)
+}
+
+/** 确保已连接，否则抛出带分类码的「尚未连接」错误。 */
+async function requireRemoteConnection(poolKey: string): Promise<void> {
+  const result = await ensureRemoteConnected(poolKey)
+  if (!result.ok) throw remoteNotConnectedError(result)
+}
+
+/** 连接类错误（未连接 / 握手失败）：不能被当成「文件不存在」吞掉。 */
+function isConnectionError(error: unknown): boolean {
+  const message = String((error as Error)?.message ?? error ?? '')
+  return /尚未连接|未连接|连接已断开|连接已被取消|Not connected|Channel open failure|No response from server|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EPIPE/i.test(
+    message
+  )
+}
+
+/**
+ * 把绑定写进锚点目录（`.mir/remote.json`）。
+ * 写盘失败**绝不**阻断登记/连接，只记一行日志。
+ */
+function persistAnchorDescriptor(anchorPath: string, binding: AnchorBindingFields): void {
+  try {
+    writeAnchorDescriptor(anchorPath, binding)
+  } catch (error) {
+    console.warn('[remote-project] 写入锚点描述文件失败：' + String((error as Error)?.message ?? error))
+  }
 }
 
 export function registerRemoteProjectIpc(): void {
@@ -131,6 +236,13 @@ export function registerRemoteProjectIpc(): void {
       )
       const existed = fs.existsSync(anchorPath)
       await fs.promises.mkdir(anchorPath, { recursive: true, mode: 0o700 })
+      // 锚点目录自描述：把连接信息写进目录自己（写失败不阻断登记）。
+      persistAnchorDescriptor(anchorPath, {
+        host,
+        port: Number(input?.port ?? 22) || 22,
+        user: String(input?.user ?? '').trim(),
+        remotePath
+      })
       return { anchorPath, created: !existed }
     }
   )
@@ -140,6 +252,10 @@ export function registerRemoteProjectIpc(): void {
     'remote:connect',
     async (_e, rawBinding: unknown, options?: RemoteConnectOptions) => {
       const binding = normalizeBinding(rawBinding)
+      // 登记内存索引：后续按 poolKey 反查绑定不用再扫盘（见 ensureRemoteConnected）。
+      poolKeyBindings.set(binding.poolKey, binding)
+      // 锚点目录自描述：连上之前就把描述文件写好，目录自己就能说清「我指向哪里」。
+      persistAnchorDescriptor(binding.anchorPath, binding)
       const result = await getRemotePool().connect(binding, options ?? {})
       if (!result.ok) return result
       // 连上了就把 `remotePath` stat 一次：路径填错时项目依旧登记成功，但必须回报
@@ -172,10 +288,31 @@ export function registerRemoteProjectIpc(): void {
 
   ipcMain.handle('remote:list', (): RemoteConnectionStatus[] => getRemotePool().list())
 
+  /**
+   * 渲染层的「锚点兜底解析」：项目记录里没有 `remote` 时，按锚点目录自描述现算一份绑定。
+   *
+   * 为什么需要：启动迁移只在开机跑一次，而旧版插件是在 MIR **运行中**写 `.mir/rules.md`
+   * 再调 `addAndActivate(localPath)` 登记项目的 —— 不重启就一直是「本地空目录」，
+   * 会出现「Agent 在远程 / 终端在本地」的分裂态。
+   *
+   * 只读、幂等、纯查询：不改写任何持久化数据（写回由渲染层负责）。
+   */
+  ipcMain.handle('remote:resolve-anchor', (_e, anchorPath: string): RemoteProjectBinding | null => {
+    let raw: unknown
+    try {
+      raw = getStore().get('projects')
+    } catch {
+      raw = undefined
+    }
+    return resolveAnchorBindingOrNull(raw, String(anchorPath ?? ''))
+  })
+
   ipcMain.handle('remote:ping', async (_e, poolKey: string) => getRemotePool().ping(String(poolKey)))
 
   // --- 远程文件系统 ---
+  // 每个入口先按需自动连接（有预算、不绕指纹确认）；失败时把分类码编进错误消息上抛。
   ipcMain.handle('remote:fs-readdir', async (_e, poolKey: string, remotePath: string) => {
+    await requireRemoteConnection(String(poolKey))
     return getRemoteFileSystem().readdir(String(poolKey), remotePath)
   })
 
@@ -183,29 +320,37 @@ export function registerRemoteProjectIpc(): void {
   // readdir / readfile 对称的 stat 原语入口，`RemoteFileSystem.stat` 自身也在用
   // （assertDirectory / readFile / remove），留给 Phase 2 的分流用。
   ipcMain.handle('remote:fs-stat', async (_e, poolKey: string, remotePath: string) => {
+    // 连接问题必须上抛：吞成 null 会把「没连上」伪装成「文件不存在」。
+    await requireRemoteConnection(String(poolKey))
     try {
       return await getRemoteFileSystem().stat(String(poolKey), remotePath)
-    } catch {
+    } catch (error) {
+      // 只吞 FS 语义错误（路径不存在 / 不是文件），连接类错误照旧上抛。
+      if (isConnectionError(error)) throw error
       return null
     }
   })
 
   ipcMain.handle('remote:fs-readfile', async (_e, poolKey: string, remotePath: string) => {
+    await requireRemoteConnection(String(poolKey))
     return getRemoteFileSystem().readFile(String(poolKey), remotePath)
   })
 
   ipcMain.handle(
     'remote:fs-writefile',
     async (_e, poolKey: string, remotePath: string, content: string, revision: string) => {
+      await requireRemoteConnection(String(poolKey))
       return getRemoteFileSystem().writeFile(String(poolKey), remotePath, content, revision)
     }
   )
 
   ipcMain.handle('remote:fs-createfile', async (_e, poolKey: string, remotePath: string) => {
+    await requireRemoteConnection(String(poolKey))
     return getRemoteFileSystem().createFile(String(poolKey), remotePath, '')
   })
 
   ipcMain.handle('remote:fs-mkdir', async (_e, poolKey: string, remotePath: string) => {
+    await requireRemoteConnection(String(poolKey))
     await getRemoteFileSystem().mkdir(String(poolKey), remotePath)
     return true
   })
@@ -213,6 +358,7 @@ export function registerRemoteProjectIpc(): void {
   ipcMain.handle('remote:fs-unlink', async (_e, poolKey: string, remotePath: string) => {
     // 右键菜单对**目录**也提供「删除」，而 SFTP 的 unlink 只能删文件：
     // `remove()` 先 stat 分流，目录走递归 rmdir（只走 SFTP 原语，不拼 shell）。
+    await requireRemoteConnection(String(poolKey))
     await getRemoteFileSystem().remove(String(poolKey), remotePath)
     return true
   })
@@ -220,6 +366,7 @@ export function registerRemoteProjectIpc(): void {
   ipcMain.handle(
     'remote:fs-rename',
     async (_e, poolKey: string, oldRemotePath: string, newRemotePath: string) => {
+      await requireRemoteConnection(String(poolKey))
       await getRemoteFileSystem().rename(String(poolKey), oldRemotePath, newRemotePath)
       return true
     }
@@ -235,6 +382,8 @@ export function registerRemoteProjectIpc(): void {
     ) => {
       const poolKey = String(params?.poolKey ?? '')
       const remotePath = String(params?.remotePath ?? '')
+      // 按需自动连接：未连接（或连接已掉）时先自己连，失败才抛「尚未连接」。
+      await requireRemoteConnection(poolKey)
       await openRemoteTerminal(getRemotePool(), {
         tabId: id,
         poolKey,
@@ -253,4 +402,5 @@ export function shutdownRemoteProjects(): void {
   pool?.disposeAll()
   pool = null
   files = null
+  poolKeyBindings.clear()
 }

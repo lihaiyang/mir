@@ -82,7 +82,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onUnmounted, provide } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useProjectStore } from '../../stores/projects'
+import { useProjectStore, type Project } from '../../stores/projects'
 import { useTabStore } from '../../stores/tabs'
 import { useAcpStore } from '../../stores/acp'
 import { useFileTree, type FileNode } from '../../composables/useFileTree'
@@ -125,8 +125,19 @@ const remoteDirError = computed(() =>
 
 async function connectRemote() {
   if (!activeProject.value) return
+  // 用户主动点「连接」：走手动路径（首次 / 指纹变化会弹一次确认）
   await remoteStore.connect(activeProject.value)
   await loadTree()
+}
+
+/**
+ * 远程项目激活时按需自动连接一次（`reason: 'auto'`：绝不弹指纹确认框）。
+ * 失败落到现有「一行纯文字 + 连接」提示，用户再点「连接」时走手动路径。
+ */
+async function autoConnectRemote(project: Project | null): Promise<void> {
+  if (!project?.remote) return
+  if (remoteStore.isConnected(project.remote.poolKey)) return
+  await remoteStore.connect(project, { reason: 'auto' })
 }
 
 const nodes = ref<FileNode[]>([])
@@ -153,7 +164,16 @@ async function loadTree() {
   refreshNonce.value++
 }
 
-watch(() => activeProject.value?.id, () => loadTree(), { immediate: true })
+watch(
+  () => activeProject.value?.id,
+  async () => {
+    // 远程项目：激活时按需自动连一次（有预算、不绕指纹确认）；3 秒轮询里的
+    // isConnected 守卫仍然保留，所以自动连接不会退化成「每 3 秒拨号」。
+    await autoConnectRemote(activeProject.value)
+    await loadTree()
+  },
+  { immediate: true }
+)
 
 let pollTimer: ReturnType<typeof setInterval> | null = null
 function onExternalFileWritten() {
