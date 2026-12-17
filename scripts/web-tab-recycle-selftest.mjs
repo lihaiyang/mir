@@ -358,9 +358,35 @@ console.log('\n================ W3. 归属硬隔离（源码级静态锁） ====
     /name: 'mir_browser_read'[\s\S]{0,900}keep: \{/.test(bridge) &&
       /const page = await readTargetPage\(undefined, ref, access\)[\s\S]{0,400}closeWebTabAfterRead/.test(bridge)
   )
+  /* W3-15 必须锚定到**真正的赋值语句**，否则会被 bridge.ts 文档注释里的
+     `缺省就是 callRenderer('close_web_tab')` 误满足（第二轮验收实测：把生产默认 requester
+     换成空实现后，原正则仍全绿）。做法：先按行去掉注释（// 与块注释续行 *），再匹配赋值。 */
+  const bridgeCode = bridge
+    .split('\n')
+    .filter((line) => {
+      const t = line.trim()
+      return t !== '' && !t.startsWith('//') && !t.startsWith('*') && !t.startsWith('/*')
+    })
+    .join('\n')
   check(
     'W3-15 读完即弃关闭走渲染侧 close_web_tab（复用 tabStore.closeTab → 进最近关闭记录）',
-    /callRenderer\('close_web_tab'/.test(bridge) && /case 'close_web_tab'/.test(rendererBridge)
+    /case 'close_web_tab'/.test(rendererBridge) &&
+      /const defaultWebTabCloseRequester[^=\n]*=\s*\(params\)\s*=>\s*callRenderer\('close_web_tab',\s*params\)/.test(
+        bridgeCode
+      ),
+    (() => {
+      const hit = /const defaultWebTabCloseRequester[^\n]*/.exec(bridgeCode)
+      return hit ? hit[0] : '未找到 defaultWebTabCloseRequester 赋值语句'
+    })()
+  )
+  check(
+    'W3-15b 生产默认 requester 真的被接到 webTabCloseRequester（不是只定义了却没使用）',
+    /let webTabCloseRequester[^=\n]*=\s*defaultWebTabCloseRequester/.test(bridgeCode) &&
+      /webTabCloseRequester = fn \?\? defaultWebTabCloseRequester/.test(bridgeCode),
+    (() => {
+      const hit = /let webTabCloseRequester[^\n]*/.exec(bridgeCode)
+      return hit ? hit[0] : '未找到 webTabCloseRequester 初始化'
+    })()
   )
   check(
     'W3-16b UI 提供纯文字「关闭已读标签」入口与「保留此网页」入口（右键菜单 + 溢出下拉）',
