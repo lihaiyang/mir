@@ -409,6 +409,7 @@ import { useWebPageStore } from '../../stores/webPages'
 import { getActiveGlobalViewId, resolveTabTitle } from '../../plugins/registries'
 import { openSettings } from '../../composables/useGlobalActions'
 import type { Tab } from '../../stores/tabs'
+import { getSelectableAgents } from '@shared/acp'
 import type {
   AcpAgentConfig,
   AcpHistoryEntry,
@@ -1261,7 +1262,7 @@ const sessionStatusNotice = computed(() => {
 })
 
 const availableAgents = computed<AcpAgentConfig[]>(() =>
-  (acpStore.config?.agents ?? []).filter((agent) => agent.enabled !== false)
+  getSelectableAgents(acpStore.config?.agents ?? [])
 )
 
 /**

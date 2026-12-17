@@ -1,19 +1,29 @@
 /**
  * ACP 配置的加载 / 持久化。
  *
- * 存储在 electron-store 的 `acp` 键下。agents 列表以用户落盘内容为准（含删空），
- * 只有首次运行 / 老版本数据缺字段时才播种 DEFAULT_ACP_AGENTS。
+ * 存储在 electron-store 的 `acp` 键下。`agents[]` **只存外部 ACP Agent**：
+ * 内置引擎 MIR Harness 是 MIR 本体（不可禁用、不可删除），不进数组，
+ * 由 `getBuiltinHarnessAgent()` 合成描述符承载。
  */
 import { getStore } from '../store'
-import { DEFAULT_ACP_AGENTS, DEFAULT_ACP_CONFIG } from '../../shared/acp'
+import {
+  BUILTIN_HARNESS_AGENT_ID,
+  DEFAULT_ACP_CONFIG,
+  getBuiltinHarnessAgent
+} from '../../shared/acp'
 import type { AcpAgentConfig, AcpAutoApprove, AcpConfig, AcpMcpServerConfig } from '../../shared/acp'
 
-const BUILTIN_MIR_HARNESS_ID = 'mir-harness'
+const BUILTIN_MIR_HARNESS_ID = BUILTIN_HARNESS_AGENT_ID
 
 const STORE_KEY = 'acp'
 const SCHEMA_VERSION_KEY = 'acpSchemaVersion'
-/** 配置结构版本；升级时用于一次性迁移旧的默认 Agent 列表 */
-const ACP_CONFIG_VERSION = 3
+/**
+ * 配置结构版本；升级时用于一次性迁移旧的默认 Agent 列表。
+ *
+ * - v4：内置引擎 mir-harness 从 `agents[]` 中剔除（改为合成描述符），
+ *   从此 `agents[]` 只存外部 ACP Agent。
+ */
+const ACP_CONFIG_VERSION = 4
 
 /**
  * 0.2.10-dev 阶段曾内置过的 Agent 启动命令。
@@ -93,13 +103,18 @@ function normalizeAgent(raw: unknown): AcpAgentConfig | null {
   if (description) agent.description = description
 
   const builtin = asBoolean(raw.builtin)
-  if (id === BUILTIN_MIR_HARNESS_ID) {
-    agent.builtin = true
-  } else if (builtin === true) {
-    agent.builtin = true
-  }
+  if (builtin === true) agent.builtin = true
 
   return agent
+}
+
+/** 内置引擎不落盘：任何来源（旧数据 / 备份回灌）的 mir-harness 条目一律剔除 */
+function stripBuiltinHarness(rawAgents: unknown): unknown {
+  if (!Array.isArray(rawAgents)) return rawAgents
+  return rawAgents.filter((item) => {
+    if (!isRecord(item)) return true
+    return asString(item.id) !== BUILTIN_MIR_HARNESS_ID
+  })
 }
 
 /** 归一化 agent 列表并去重；不是数组时返回 null，便于区分「未配置」和「配置成空」 */
@@ -157,6 +172,7 @@ function signatureOf(agent: AcpAgentConfig): string {
  *
  * - v1 → v2：替换 12 个历史默认 Agent
  * - v2 → v3：把旧的内置 mock agent 换成内置的 MIR Harness（命令被用户改过的条目保留）
+ * - v3 → v4：内置引擎从 `agents[]` 剔除（改为合成描述符），`agents[]` 只剩外部 Agent
  */
 function migrateAgents(stored: AcpAgentConfig[], fromVersion: number): AcpAgentConfig[] {
   const seeded = seedAgents()
@@ -170,46 +186,38 @@ function migrateAgents(stored: AcpAgentConfig[], fromVersion: number): AcpAgentC
   return [...seeded, ...custom]
 }
 
+/**
+ * v3 → v4：把内置引擎条目从 `agents[]` 剔除（外部 Agent 原样保留）。
+ *
+ * 幂等：对已经干净的数据再跑一次结果完全一致。
+ * `removedDisabled` 用于调用方在「用户曾把内置引擎关掉」时打一条恢复日志。
+ */
+function migrateToV4(agents: AcpAgentConfig[]): {
+  agents: AcpAgentConfig[]
+  removedDisabled: boolean
+} {
+  const builtin = agents.find((agent) => agent.id === BUILTIN_MIR_HARNESS_ID)
+  return {
+    agents: agents.filter((agent) => agent.id !== BUILTIN_MIR_HARNESS_ID),
+    removedDisabled: builtin?.enabled === false
+  }
+}
+
 function persistConfig(config: AcpConfig): void {
   getStore().set(STORE_KEY, config)
   getStore().set(SCHEMA_VERSION_KEY, ACP_CONFIG_VERSION)
 }
 
-function getDefaultMirHarness(): AcpAgentConfig {
-  const def = DEFAULT_ACP_AGENTS.find((a) => a.id === BUILTIN_MIR_HARNESS_ID) ?? DEFAULT_ACP_AGENTS[0]
-  return {
-    ...def,
-    args: def.args ? [...def.args] : undefined,
-    env: def.env ? { ...def.env } : undefined,
-    enabled: def.enabled ?? true,
-    builtin: true
-  }
-}
-
 /**
- * 保护系统核心内置智能体 `mir-harness`：
- * - 若缺失则从 `DEFAULT_ACP_AGENTS` 补回至列表首位；
- * - 锁定 `command`、`args`、`env` 与 `builtin: true` 为标准配置，不允许篡改；
- * - 保留用户修改的 `name`、`description` 与 `enabled` 状态。
+ * 内置引擎 MIR Harness 的描述符（合成，不落盘）。
+ * 返回副本，调用方可以安全修改。
  */
-function ensureBuiltinMirHarness(agents: AcpAgentConfig[]): AcpAgentConfig[] {
-  const standard = getDefaultMirHarness()
-  const existing = agents.find((a) => a.id === BUILTIN_MIR_HARNESS_ID)
-  if (!existing) {
-    return [standard, ...agents]
-  }
-  const locked: AcpAgentConfig = {
-    ...standard,
-    name: existing.name || standard.name,
-    description: existing.description ?? standard.description,
-    enabled: existing.enabled !== false,
-    builtin: true
-  }
-  return agents.map((a) => (a.id === BUILTIN_MIR_HARNESS_ID ? locked : a))
+export function getDefaultMirHarness(): AcpAgentConfig {
+  return getBuiltinHarnessAgent()
 }
 
 function seedAgents(): AcpAgentConfig[] {
-  // 走一遍归一化，保证内置项也带上 enabled=true 等默认值
+  // 走一遍归一化，保证默认项也带上 enabled=true 等默认值
   return normalizeAgents(DEFAULT_ACP_CONFIG.agents) ?? []
 }
 
@@ -251,20 +259,22 @@ export function getAcpConfig(): AcpConfig {
     config.defaultWorkingDirectory = defaultWorkingDirectory
   }
 
-  // 老版本落盘的 Agent 列表（12 个历史默认项）一次性迁移到新默认项
+  // 老版本落盘的 Agent 列表一次性迁移（v1→v2 历史默认项、v2→v3 mock→harness、v3→v4 剔除内置引擎）
   const version = asNumber(getStore().get(SCHEMA_VERSION_KEY)) ?? 1
   if (version < ACP_CONFIG_VERSION) {
-    if (agents) config.agents = migrateAgents(agents, version)
-    config.agents = ensureBuiltinMirHarness(config.agents)
+    if (agents && version < 3) config.agents = migrateAgents(agents, version)
+    const migrated = migrateToV4(config.agents)
+    config.agents = migrated.agents
+    if (migrated.removedDisabled) {
+      console.warn('[acp] 内置引擎 mir-harness 曾被禁用，已自动恢复（内置引擎不可关闭）')
+    }
     persistConfig(config)
   } else {
-    // 兼容历史配置文件：若缺失 mir-harness，自动补回至首位；并锁定核心字段
-    const ensured = ensureBuiltinMirHarness(config.agents)
-    if (ensured.length !== config.agents.length) {
-      config.agents = ensured
+    // v4 及以后：幂等兜底 —— 任何来源（旧备份回灌 / 手写配置）混入的 mir-harness 条目一律剔除
+    const cleaned = config.agents.filter((agent) => agent.id !== BUILTIN_MIR_HARNESS_ID)
+    if (cleaned.length !== config.agents.length) {
+      config.agents = cleaned
       persistConfig(config)
-    } else {
-      config.agents = ensured
     }
   }
 
@@ -277,9 +287,8 @@ export function setAcpConfig(patch: Partial<AcpConfig>): AcpConfig {
   const next: AcpConfig = { ...current }
 
   if (patch.agents !== undefined) {
-    // 兜底拦截：确保 mir-harness 不会被删除/清空，且核心启动字段锁定为标准配置
-    const normalized = normalizeAgents(patch.agents) ?? []
-    next.agents = ensureBuiltinMirHarness(normalized)
+    // 兜底剔除内置引擎：它不可被写入 agents[]（备份回灌 / 旧客户端也会走这里）
+    next.agents = normalizeAgents(stripBuiltinHarness(patch.agents)) ?? []
   }
   if (patch.autoApprovePermissions !== undefined) {
     next.autoApprovePermissions = normalizeAutoApprove(
@@ -312,12 +321,23 @@ export function setAcpConfig(patch: Partial<AcpConfig>): AcpConfig {
   return next
 }
 
-/** 按 id 查 Agent 配置 */
+/**
+ * 按 id 查 Agent 配置。
+ *
+ * 内置引擎 `mir-harness` 不在 `agents[]` 里，但必须能查到合成描述符
+ * （`sessionManager` 的 createSession / ensureAgentConnected 靠它，否则报「未知的 Agent」）。
+ */
 export function getAgentConfig(agentId: string): AcpAgentConfig | undefined {
+  if (agentId === BUILTIN_MIR_HARNESS_ID) return getBuiltinHarnessAgent()
   return getAcpConfig().agents.find((agent) => agent.id === agentId)
 }
 
-/** 启用的 Agent 列表 */
+/**
+ * 启用的外部 Agent 列表。
+ *
+ * 内置引擎不在此列（它永远启用、不可禁用），需要它时直接用
+ * `getBuiltinHarnessAgent()` 或 `getAgentConfig('mir-harness')`。
+ */
 export function getEnabledAgents(): AcpAgentConfig[] {
   return getAcpConfig().agents.filter((agent) => agent.enabled !== false)
 }

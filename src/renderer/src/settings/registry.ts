@@ -857,7 +857,77 @@ export const SETTINGS_REGISTRY: SettingRegistryItem[] = [
     keywords: ['probe', 'test', 'tools', 'status', 'tance', 'tc', 'ceshi', 'cs', '探测', '工具数', '连通性', '测活']
   },
 
-  // ── 智能体（ai.agents，Master-Detail）──
+  // ── 智能体（ai.agents：内置引擎卡 + 外部 ACP Agent 列表 + 权限与行为）──
+  {
+    id: 'ai.agents.builtin',
+    route: 'ai.agents',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiAgents',
+    titleKey: 'settingsV2.ai.agents.builtinSection',
+    descKey: 'settingsV2.ai.agents.builtinDesc',
+    control: 'link',
+    keywords: ['builtin', 'harness', 'mir', 'engine', 'core', 'neizhi', 'nzyq', 'yinqing', '内置引擎', '内核', '不可关闭']
+  },
+  {
+    id: 'ai.agents.builtinModel',
+    route: 'ai.agents',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiAgents',
+    titleKey: 'settingsV2.ai.agents.builtinModel',
+    descKey: 'settingsV2.ai.agents.builtinModelHint',
+    control: 'link',
+    keywords: ['model', 'harness', 'builtin', 'moxing', 'mx', '模型', '内置引擎']
+  },
+  {
+    id: 'ai.agents.builtinEffort',
+    route: 'ai.agents',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiAgents',
+    titleKey: 'settingsV2.ai.agents.builtinEffort',
+    descKey: 'settingsV2.ai.agents.builtinEffortHint',
+    control: 'link',
+    keywords: ['effort', 'reasoning', 'high', 'max', 'tuili', 'tlqd', '推理强度', '思考']
+  },
+  {
+    id: 'ai.agents.builtinMode',
+    route: 'ai.agents',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiAgents',
+    titleKey: 'settingsV2.ai.agents.builtinMode',
+    descKey: 'settingsV2.ai.agents.builtinModeHint',
+    control: 'link',
+    keywords: ['mode', 'approval', 'ask', 'auto', 'moshi', 'ms', '模式', '确认']
+  },
+  {
+    id: 'ai.agents.builtinContext',
+    route: 'ai.agents',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiAgents',
+    titleKey: 'settingsV2.ai.agents.builtinContext',
+    descKey: 'settingsV2.ai.agents.builtinContextHint',
+    control: 'link',
+    keywords: ['context', 'window', 'token', 'shangxiawen', 'sxwck', '上下文', '窗口', '上下文窗口']
+  },
+  {
+    id: 'ai.agents.builtinMcp',
+    route: 'ai.agents',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiAgents',
+    titleKey: 'settingsV2.ai.agents.builtinMcp',
+    descKey: 'settingsV2.ai.agents.builtinMcpHint',
+    control: 'link',
+    keywords: ['mcp', 'server', 'tool', 'fuwu', 'fw', '工具', '服务', 'MCP 服务器']
+  },
+  {
+    id: 'ai.agents.id',
+    route: 'ai.agents',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiAgents',
+    titleKey: 'settingsV2.ai.agents.id',
+    descKey: 'settingsV2.ai.agents.idHint',
+    control: 'link',
+    keywords: ['id', 'identifier', 'biaoshi', 'bs', '标识', 'ID', '智能体 ID']
+  },
   {
     id: 'ai.agents.list',
     route: 'ai.agents',
@@ -1390,16 +1460,6 @@ export const SETTINGS_REGISTRY: SettingRegistryItem[] = [
     descKey: 'settingsV2.remote.policyDesc',
     control: 'link',
     keywords: ['policy', 'security', 'session', 'celve', 'anquan', '会话', '策略', '安全']
-  },
-  {
-    id: 'connect.remote.policy.defaultAgent',
-    route: 'connect.remote',
-    groupKey: 'settingsV2.groups.connect',
-    routeTitleKey: 'settingsV2.nav.remote',
-    titleKey: 'settingsV2.remote.policyDefaultAgentLabel',
-    descKey: 'settingsV2.remote.policyDefaultAgentHint',
-    control: 'link',
-    keywords: ['agent', 'default', 'moliao', 'zhinengti', '默认', '智能体', '对话']
   },
   {
     id: 'connect.remote.policy.sessionStart',

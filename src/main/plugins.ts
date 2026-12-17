@@ -9,7 +9,7 @@ import { getStore } from './store'
 import { getShellPath, buildAugmentedPathEnv, resolveExecutable } from '../shared/commandPath'
 import { dispatchAssistantTask, ingestExternalEvent } from './assistant/taskCoordinator'
 import { evalTargetJs, listBrowserTargets } from './assistant/browserInspector'
-import { getRemoteState } from './remote/gateway'
+import { BUILTIN_HARNESS_AGENT_ID } from '../shared/acp'
 import type { AcpMcpServerConfig } from '../shared/acp'
 import type {
   LoadedPluginTheme,
@@ -536,14 +536,12 @@ function getDefaultAssistantWorkspace(): string {
   return dir
 }
 
+/**
+ * 插件派发后台任务用的 Agent：固定内置引擎（MIR Harness）。
+ * 主会话与任务派发固定使用内置引擎，不可更改（不再读 remote.config.defaultAgentId）。
+ */
 function getDefaultAssistantAgentId(): string {
-  try {
-    const agentId = getRemoteState().config?.defaultAgentId?.trim()
-    if (agentId) return agentId
-  } catch {
-    // ignore and fallback to mir-harness
-  }
-  return 'mir-harness'
+  return BUILTIN_HARNESS_AGENT_ID
 }
 
 function broadcastPluginToast(text: string, type: 'info' | 'success' | 'error' = 'info'): void {

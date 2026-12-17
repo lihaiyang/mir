@@ -16,7 +16,9 @@
  *   R4 recentClosedTabs 记录 acpSessionId，凭它重开被关掉的 ACP 聊天 Tab（loadSession 被调用）。
  *   R4b 嵌套项目（Tab 属于父项目、会话 cwd 在子项目目录）不得另建重复 Tab（projectId 透传）。
  *   R4c 非激活项目重开（placeholder cwd 为空）不得回落 activeProject 另建重复 Tab。
- *   R4d 一个可用 Agent 都没有时，占位不得永停 loading（收敛为可恢复空态 + restoreAttempted）。
+ *   R4d 内置引擎 MIR Harness 永远可用（不可禁用、不在 config.agents 里）：即使 config.agents
+ *       为空（外部 agent 全删 / 全禁用），占位也不会永停 loading —— resolveDefaultAgentId()
+ *       仍返回 mir-harness，占位收敛为「已加载 / 可恢复」而非 loading 转圈。
  *   R5 trimPerAgent 新上限（500）生效，且不裁掉「未归档 + 最近」条目。
  *   R6 源码结构守卫：App.vue 调用 restoreTabs / builtin.ts 不再注册 acp-agents 面板 /
  *      LeftPane 右键菜单不再有「历史会话（N）」（已于 v0.3.135 删除）/ layout.ts 强制把老 'acp-agents' 值回落 files。
@@ -544,13 +546,14 @@ async function run() {
     check('R4c-3 确实用历史里的 agentId/cwd 做了 loadSession', calls.loadSession.length === 1)
   }
 
-  /* ==================== R4d 无可用 Agent：不永停 loading ==================== */
-  console.log('\n[R4d] 一个可用 Agent 都没有时，占位不得永停 loading')
+  /* ==================== R4d 内置引擎永远可用：占位不永停 loading ==================== */
+  console.log('\n[R4d] 内置引擎永远可用（agents=[] 也不会永停 loading）')
   {
-    // 场景 A：没有本地快照 → 占位直接收敛掉，视图回落「可恢复空态」（带「恢复此会话」）
-    installApi({ sessions: [], history: [], snapshots: {}, agents: [] })
+    // 场景 A：外部 agent 一个都没有（config.agents = []）→ 默认 agent 仍是内置引擎 mir-harness，
+    // 因此占位一定会被真正 load 掉，不会停在 loading 转圈。
+    const calls = installApi({ sessions: [], history: [], snapshots: {}, agents: [] })
     const { tabStore, acpStore } = bootstrapStores()
-    const tab = await tabStore.addTab('p2', 'acp-chat', { acpSessionId: 's-noagent', title: '无 Agent 可用' })
+    const tab = await tabStore.addTab('p2', 'acp-chat', { acpSessionId: 's-noagent', title: '外部 Agent 全删' })
     await tabStore.setActiveTab('p2', tab.id)
     await acpStore.init()
     const res = await acpStore.restoreTabs()
@@ -558,15 +561,20 @@ async function run() {
     await flush()
     const stateA = acpStore.sessions['s-noagent']
     check(
-      'R4d-1 无 Agent 时不会留下 loading=true 的占位（无可浏览内容则撤掉占位）',
-      res.total === 1 && res.restored === 0 && (!stateA || stateA.loading === false),
+      'R4d-1 config.agents 为空时仍用内置引擎恢复（占位不停在 loading）',
+      res.total === 1 && res.restored === 1 && Boolean(stateA) && stateA.loading === false,
       JSON.stringify({ res, loading: stateA?.loading, status: stateA?.session?.status })
+    )
+    check(
+      'R4d-1b 恢复用的 agentId 是内置引擎 mir-harness（不是空串 / 不是外部 agent）',
+      calls.loadSession.length === 1 && calls.loadSession[0].agentId === 'mir-harness',
+      JSON.stringify(calls.loadSession)
     )
     check(
       'R4d-2 Tab 保留（可手动重试，不被静默关掉）',
       tabStore.getAllTabs('p2').some((t) => t.acpSessionId === 's-noagent')
     )
-    // restoreAttempted 生效：再触发也不会反复收敛/反复尝试
+    // restoreAttempted 生效：再触发也不会反复 load
     const probe = {
       session: {
         sessionId: 's-noagent',
@@ -588,17 +596,18 @@ async function run() {
       loading: true,
       metrics: { totalInputTokens: 0, totalOutputTokens: 0 }
     }
+    const loadsBeforeProbe = calls.loadSession.length
     acpStore.sessions['s-noagent'] = probe
     await acpStore.restoreTabSession('s-noagent', { projectId: 'p2', activate: false })
     await flush()
     const afterProbe = acpStore.sessions['s-noagent']
     check(
-      'R4d-3 同一会话只尝试一次（restoreAttempted 已记录，不再重复收敛）',
-      Boolean(afterProbe) && afterProbe.loading === true && afterProbe.session.status === 'loading',
-      JSON.stringify({ loading: afterProbe?.loading, status: afterProbe?.session?.status })
+      'R4d-3 同一会话只尝试一次（restoreAttempted 已记录，不再重复 load）',
+      Boolean(afterProbe) && afterProbe.loading === true && calls.loadSession.length === loadsBeforeProbe,
+      JSON.stringify({ loading: afterProbe?.loading, loads: calls.loadSession.length })
     )
 
-    // 场景 B：有本地快照 → 保留只读浏览，loading 收敛为 false、状态回落 closed
+    // 场景 B：有本地快照 → 秒开只读浏览，且仍会拉起内置引擎恢复
     installApi({
       sessions: [],
       history: [],
@@ -606,7 +615,7 @@ async function run() {
       agents: []
     })
     const b = bootstrapStores()
-    const tabB = await b.tabStore.addTab('p2', 'acp-chat', { acpSessionId: 's-noagent2', title: '无 Agent 但有快照' })
+    const tabB = await b.tabStore.addTab('p2', 'acp-chat', { acpSessionId: 's-noagent2', title: '外部 Agent 全删但有快照' })
     await b.tabStore.setActiveTab('p2', tabB.id)
     await b.acpStore.init()
     await b.acpStore.restoreTabs()
@@ -614,8 +623,8 @@ async function run() {
     await flush()
     const stateB = b.acpStore.sessions['s-noagent2']
     check(
-      'R4d-4 无 Agent 但有本地快照：loading 收敛为 false、状态回落 closed、items 仍可浏览',
-      Boolean(stateB) && stateB.loading === false && stateB.session.status === 'closed' && stateB.items.length > 0,
+      'R4d-4 有本地快照：loading 收敛为 false 且 items 仍可浏览',
+      Boolean(stateB) && stateB.loading === false && stateB.items.length > 0,
       JSON.stringify({ loading: stateB?.loading, status: stateB?.session?.status, items: stateB?.items?.length })
     )
   }

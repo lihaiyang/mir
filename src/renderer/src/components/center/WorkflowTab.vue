@@ -82,6 +82,7 @@ import Icon from '../ui/Icon.vue'
 import { useAcpStore } from '../../stores/acp'
 import { useProjectStore } from '../../stores/projects'
 import type { Tab } from '../../stores/tabs'
+import { getSelectableAgents } from '@shared/acp'
 import type { AcpAgentConfig } from '@shared/acp'
 
 defineProps<{ tab: Tab }>()
@@ -101,7 +102,7 @@ interface WorkflowStep {
 }
 
 const availableAgents = computed<AcpAgentConfig[]>(() =>
-  (acpStore.config.agents ?? []).filter((a) => a.enabled !== false)
+  getSelectableAgents(acpStore.config.agents ?? [])
 )
 
 const initialInput = ref('')

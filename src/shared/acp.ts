@@ -36,6 +36,12 @@ export type {
 /* 配置                                                                        */
 /* -------------------------------------------------------------------------- */
 
+/**
+ * 一个**外部** ACP Agent 的配置。
+ *
+ * 内置引擎 MIR Harness 不再以本记录的形式混在 `agents[]` 里：它是 MIR 本体，
+ * 由 {@link getBuiltinHarnessAgent} 合成描述符承载，不可禁用、不可删除。
+ */
 export interface AcpAgentConfig {
   /** 稳定 id，用于会话归属与配置持久化 */
   id: string
@@ -48,7 +54,10 @@ export interface AcpAgentConfig {
   description?: string
   /** 默认 true */
   enabled?: boolean
-  /** 系统核心内置智能体标记（如 mir-harness），不可删除、核心启动命令锁定 */
+  /**
+   * 历史字段：旧版本用它标记内置引擎 `mir-harness`。
+   * 现在只保留给「解析旧数据」用，`agents[]` 里不应再出现 true。
+   */
   builtin?: boolean
 }
 
@@ -622,24 +631,57 @@ export interface AgentRetryNowResult {
 /* 默认 Agent 列表（与参考实现对齐）                                             */
 /* -------------------------------------------------------------------------- */
 
+/* -------------------------------------------------------------------------- */
+/* 内置引擎（MIR Harness）：合成描述符，不在 agents[] 里                      */
+/* -------------------------------------------------------------------------- */
+
+/** 内置引擎的稳定 id（Mirai 主会话 / 任务派发固定使用它） */
+export const BUILTIN_HARNESS_AGENT_ID = 'mir-harness'
+
 /**
- * 默认可用的 ACP Agent。
+ * 内置引擎 MIR Harness 的**合成**描述符。
  *
- * 当前内置三个 Agent：MIR Harness（内置内核，OpenAI 兼容接口）、Pi Coding Agent、
- * DeepSeek Harness；其它 Agent 可在设置里自行添加（或从注册表浏览）。
- * mock agent（scripts/acp-mock-agent.mjs）只保留给自动化测试，不再出现在默认列表里。
+ * 它是 MIR 本体：随应用打包、随热更新升级，不可禁用、不可删除、不可配置启动命令，
+ * 因此不落盘到 `agents[]`（`agents[]` 只存外部 ACP Agent）。
+ * 每次返回新的副本，调用方可以安全修改。
  */
-export const DEFAULT_ACP_AGENTS: AcpAgentConfig[] = [
-  {
-    id: 'mir-harness',
+export function getBuiltinHarnessAgent(): AcpAgentConfig {
+  return {
+    id: BUILTIN_HARNESS_AGENT_ID,
     name: 'MIR Harness',
     // 用 Electron 自身当 Node（用户机器不一定装了 node），脚本在 asar 内
     command: '{{EXEC_PATH}}',
     args: ['{{APP_PATH}}/out/main/agent/index.js'],
     env: { ELECTRON_RUN_AS_NODE: '1' },
-    description: 'MIR 内置 Agent（基于 @mariozechner/pi-coding-agent 内核），支持任意 OpenAI 兼容接口与 Pi 原生工具链',
+    description:
+      'MIR 内置 Agent（基于 @mariozechner/pi-coding-agent 内核），支持任意 OpenAI 兼容接口与 Pi 原生工具链',
+    enabled: true,
     builtin: true
-  },
+  }
+}
+
+/**
+ * 可选的 Agent 列表：内置引擎永远在首位且永远启用，其后是启用的外部 ACP Agent。
+ *
+ * 用于「新建会话 / 切换 Agent」类候选列表（空面板、聊天标签页、定时任务等）。
+ * 注意：它**不**用于设置页的外部 Agent 管理列表（那里只列 `config.agents`）。
+ */
+export function getSelectableAgents(agents: AcpAgentConfig[]): AcpAgentConfig[] {
+  return [
+    getBuiltinHarnessAgent(),
+    ...agents.filter(
+      (agent) => agent.id !== BUILTIN_HARNESS_AGENT_ID && agent.enabled !== false
+    )
+  ]
+}
+
+/**
+ * 默认的**外部** ACP Agent 列表。
+ *
+ * 内置引擎 MIR Harness 不在此列（见 {@link getBuiltinHarnessAgent}）。
+ * mock agent（scripts/acp-mock-agent.mjs）只保留给自动化测试，不再出现在默认列表里。
+ */
+export const DEFAULT_ACP_AGENTS: AcpAgentConfig[] = [
   {
     id: 'pi',
     name: 'Pi Coding Agent',

@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { v4 as uuidv4 } from 'uuid'
+import { BUILTIN_HARNESS_AGENT_ID, getBuiltinHarnessAgent } from '@shared/acp'
 import type {
   AcpAgentRuntimeInfo,
   AcpChatSearchResult,
@@ -332,7 +333,12 @@ export const useAcpStore = defineStore('acp', () => {
     return agents.value.find((a) => a.agentId === agentId)
   }
 
+  /**
+   * 按 id 查 Agent 配置。
+   * 内置引擎不在 `config.agents` 里，但会话标题 / 名称展示需要它，所以走合成描述符。
+   */
   function configuredAgent(agentId: string) {
+    if (agentId === BUILTIN_HARNESS_AGENT_ID) return getBuiltinHarnessAgent()
     return config.value.agents.find((a) => a.id === agentId)
   }
 
@@ -1822,16 +1828,17 @@ export const useAcpStore = defineStore('acp', () => {
     return detail
   }
 
-  /** 解析首选/默认启用的 Agent ID */
+  /**
+   * 解析新建普通会话的默认 Agent ID。
+   *
+   * 内置引擎 MIR Harness 永远可用且不可禁用（不在 `config.agents` 里），因此永远优先；
+   * 外部 Agent 只作为内置引擎缺失时的兜底，启用判定用 `enabled !== false`
+   * （修正原实现 truthy `a.enabled` 与全仓库判定不一致的问题）。
+   */
   function resolveDefaultAgentId(): string | null {
-    if (!config.value.agents.length) return null
-    const enabled = config.value.agents.filter((a) => a.enabled)
-    const pool = enabled.length > 0 ? enabled : config.value.agents
-    const preferred =
-      pool.find((a) => runtimeFor(a.id)?.status === 'ready') ??
-      pool.find((a) => a.id === 'mir-harness') ??
-      pool[0]
-    return preferred?.id ?? null
+    const enabled = config.value.agents.filter((a) => a.enabled !== false)
+    const fallback = enabled.find((a) => runtimeFor(a.id)?.status === 'ready') ?? enabled[0]
+    return [BUILTIN_HARNESS_AGENT_ID, fallback?.id].find((id): id is string => Boolean(id)) ?? null
   }
 
   /** 在指定目录（默认当前激活项目）一键用默认 Agent 新建会话并打开聊天 Tab */

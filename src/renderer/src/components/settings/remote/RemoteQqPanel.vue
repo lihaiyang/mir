@@ -46,6 +46,7 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
+import { BUILTIN_HARNESS_AGENT_ID } from '@shared/acp'
 import { useI18n } from 'vue-i18n'
 import SettingSection from '../ui/SettingSection.vue'
 import SettingStatusPill from '../ui/SettingStatusPill.vue'
@@ -57,7 +58,7 @@ import { injectRemoteControl } from './useRemoteControl'
 
 const { t } = useI18n()
 const remote = injectRemoteControl()
-const { qq, config, busy, qqState } = remote
+const { qq, busy, qqState } = remote
 const { startQqLogin, logoutQq } = remote
 
 const infoItems = computed<RemoteInfoItem[]>(() => [
@@ -69,7 +70,7 @@ const infoItems = computed<RemoteInfoItem[]>(() => [
   },
   {
     label: t('settingsV2.remote.qqAgentLabel'),
-    value: qq.value.activeAgentId || config.value.defaultAgentId
+    value: qq.value.activeAgentId || BUILTIN_HARNESS_AGENT_ID
   },
   {
     label: t('settingsV2.remote.qqSessionLabel'),

@@ -162,8 +162,6 @@ export interface TelegramBotStatusView {
 export type RemoteSessionStartPolicy = 'latest' | 'new'
 
 export interface RemoteConfig {
-  /** 默认对话使用的 ACP Agent ID（默认 mir-harness） */
-  defaultAgentId: string
   /** 默认工作目录（为空时取当前打开的第一个项目或主进程默认） */
   defaultCwd: string
   /** 是否在应用启动时自动重连已绑定的远程通道（QQ / 飞书 / 微信 Claw） */
@@ -179,7 +177,6 @@ export interface RemoteConfig {
 }
 
 export const DEFAULT_REMOTE_CONFIG: RemoteConfig = {
-  defaultAgentId: 'mir-harness',
   defaultCwd: '',
   autoConnect: true,
   ownerOnly: true,
