@@ -418,7 +418,7 @@ try {
   } = pathMap
 
   // 夹具路径用 /home/demo（不用 /Users/demo）：避免未来隐私扫描把 macOS 家目录当成本机路径误报
-  const ANCHOR = '/home/demo/.mir/cloud-dev-projects/abc123'
+  const ANCHOR = '/home/demo/.mir/remote-projects/abc123'
   const REMOTE = '/root/projects/demo'
 
   check(
@@ -472,36 +472,96 @@ try {
   )
 
   /* ============================ P2: 锚点命名 ============================ */
-  console.log('\n[P2] 锚点目录命名')
+  console.log('\n[P2] 锚点目录命名 + poolKey / SSH 别名派生')
+  const remoteProjectMod = require(bundle(join(root, 'src/shared/remoteProject.ts'), join(work, 'remoteProject.cjs')))
+  const { remotePoolKey, remoteAliasFor, normalizeRemoteBinding } = remoteProjectMod
   const anchorMod = require(bundle(join(root, 'src/main/remote/anchor.ts'), join(work, 'anchor.cjs')))
   const { anchorDirName, anchorDirPath, sshAliasFor } = anchorMod
-  const nameA = anchorDirName('prod', '2080112288084856833', '/root/projects/demo')
-  check('P2-1 哈希稳定（同输入同输出）', nameA === anchorDirName('prod', '2080112288084856833', '/root/projects/demo'))
+  const KEY_A = remotePoolKey({ host: 'ide.example.com', port: 2222, user: 'root', remotePath: '/root/projects/demo' })
+  const nameA = anchorDirName(KEY_A)
+  check('P2-1 哈希稳定（同输入同输出）', nameA === anchorDirName(KEY_A), nameA)
   check('P2-2 长度 20 且是十六进制', nameA.length === 20 && /^[0-9a-f]{20}$/.test(nameA), nameA)
   check(
     'P2-3 不同 remotePath 不冲突（嵌套前缀）',
-    anchorDirName('prod', '2080112288084856833', '/root/projects/a') !==
-      anchorDirName('prod', '2080112288084856833', '/root/projects/ab')
+    anchorDirName({ host: 'ide.example.com', port: 2222, user: 'root', remotePath: '/root/projects/a' }) !==
+      anchorDirName({ host: 'ide.example.com', port: 2222, user: 'root', remotePath: '/root/projects/ab' })
   )
   check(
-    'P2-4 不同 env / targetId 不冲突',
-    anchorDirName('prod', '1', '/p') !== anchorDirName('test', '1', '/p') &&
-      anchorDirName('prod', '1', '/p') !== anchorDirName('prod', '2', '/p')
+    'P2-4 不同 host / port / user 不冲突',
+    anchorDirName({ host: 'a.example.com', port: 22, user: 'root', remotePath: '/p' }) !==
+      anchorDirName({ host: 'b.example.com', port: 22, user: 'root', remotePath: '/p' }) &&
+      anchorDirName({ host: 'a.example.com', port: 22, user: 'root', remotePath: '/p' }) !==
+        anchorDirName({ host: 'a.example.com', port: 2222, user: 'root', remotePath: '/p' }) &&
+      anchorDirName({ host: 'a.example.com', port: 22, user: 'root', remotePath: '/p' }) !==
+        anchorDirName({ host: 'a.example.com', port: 22, user: 'admin', remotePath: '/p' })
   )
-  const anchorPath = anchorDirPath('prod', '2080112288084856833', '/root/projects/demo', '/fake/home')
+  const anchorPath = anchorDirPath(KEY_A, '/fake/home')
   check(
-    'P2-5 锚点落在 .mir/cloud-dev-projects 下（受保护后缀）',
-    anchorPath === '/fake/home/.mir/cloud-dev-projects/' + nameA,
+    'P2-5 锚点落在 .mir/remote-projects 下（受保护后缀）',
+    anchorPath === '/fake/home/.mir/remote-projects/' + nameA,
     anchorPath
   )
   const resourcesSrc = readFileSync(join(root, 'src/shared/resources.ts'), 'utf8')
-  check("P2-6 CLEAN_PROTECTED_SUFFIXES 仍含 '.mir/cloud-dev-projects'", resourcesSrc.includes("'.mir/cloud-dev-projects'"))
+  check("P2-6 CLEAN_PROTECTED_SUFFIXES 仍含 '.mir/remote-projects'", resourcesSrc.includes("'.mir/remote-projects'"))
   check(
-    'P2-7 ssh 别名区分 cloudide / codelab',
-    sshAliasFor('cloudide', '2080112288084856833') === 'cloudide-2080112288084856833' &&
-      sshAliasFor('codelab', 'codelab:12345') === 'codelab-12345',
-    sshAliasFor('codelab', 'codelab:12345')
+    'P2-7 poolKey = host:port:user:remotePath',
+    KEY_A === 'ide.example.com:2222:root:/root/projects/demo',
+    KEY_A
   )
+  check(
+    'P2-8 ssh 别名由 poolKey 派生且幂等（同输入同别名）',
+    remoteAliasFor({ host: 'ide.example.com', port: 2222, user: 'root', remotePath: '/root/projects/demo' }) ===
+      remoteAliasFor({ host: 'ide.example.com', port: 2222, user: 'root', remotePath: '/root/projects/demo' }) &&
+      /^mir-remote-ide\.example\.com-[0-9a-f]{8}$/.test(sshAliasFor({ host: 'ide.example.com', port: 2222, user: 'root', remotePath: '/root/projects/demo' })),
+    sshAliasFor({ host: 'ide.example.com', port: 2222, user: 'root', remotePath: '/root/projects/demo' })
+  )
+  check(
+    'P2-9 不同 remotePath 的 ssh 别名不同',
+    remoteAliasFor({ host: 'ide.example.com', port: 2222, user: 'root', remotePath: '/root/projects/a' }) !==
+      remoteAliasFor({ host: 'ide.example.com', port: 2222, user: 'root', remotePath: '/root/projects/ab' })
+  )
+  // 老结构（没有 poolKey，来源字段是历史字段名）：归一化后必须现算出 poolKey，
+  // 并把来源字段收拢进中性 source；归一化逻辑不依赖这些字段的取值。
+  {
+    const legacyRaw = {
+      kind: 'legacy',
+      targetId: 'legacy-target-1',
+      env: 'prod',
+      host: 'ide.example.com',
+      port: 2222,
+      user: 'root',
+      alias: 'old-alias',
+      remotePath: '/root/projects/demo',
+      anchorPath: '/fake/home/.mir/remote-projects/aaaa'
+    }
+    const normalized = normalizeRemoteBinding(legacyRaw)
+    check(
+      'P2-10 老结构缺 poolKey 时按 host:port:user:remotePath 现算',
+      normalized.poolKey === 'ide.example.com:2222:root:/root/projects/demo',
+      normalized.poolKey
+    )
+    check(
+      'P2-11 老结构的来源字段收拢进中性 source（id/env/label）',
+      normalized.source?.id === 'legacy-target-1' && normalized.source?.env === 'prod' && normalized.source?.label === 'legacy',
+      JSON.stringify(normalized.source)
+    )
+    check(
+      'P2-12 归一化结果顶层不再带历史来源字段',
+      !('targetId' in normalized) && !('kind' in normalized) && !('env' in normalized),
+      JSON.stringify(Object.keys(normalized))
+    )
+    const already = normalizeRemoteBinding({
+      host: 'ide.example.com',
+      port: 2222,
+      user: 'root',
+      alias: 'mir-remote-ide.example.com-12345678',
+      remotePath: '/root/projects/demo',
+      anchorPath: '/fake/home/.mir/remote-projects/aaaa',
+      poolKey: 'custom-key'
+    })
+    check('P2-13 已有 poolKey 时原样保留（幂等）', already.poolKey === 'custom-key', already.poolKey)
+    check('P2-14 无来源字段时不带 source', already.source === undefined, JSON.stringify(already.source))
+  }
 
   /* ============================ P3: SSH 连接池 ============================ */
   console.log('\n[P3] RemoteSshPool（注入假 ClientClass）')
@@ -510,16 +570,20 @@ try {
 
   const hostKey1 = Buffer.from('host-key-v1')
   const hostKey2 = Buffer.from('host-key-v2')
-  const baseBinding = {
-    kind: 'cloudide',
-    targetId: '2080112288084856833',
-    env: 'prod',
+  const BASE_KEY_INPUT = {
     host: 'ide.example.com',
     port: 2222,
     user: 'root',
-    alias: 'cloudide-2080112288084856833',
+    remotePath: '/root/projects/demo'
+  }
+  const baseBinding = {
+    host: 'ide.example.com',
+    port: 2222,
+    user: 'root',
+    alias: remoteAliasFor(BASE_KEY_INPUT),
     remotePath: '/root/projects/demo',
-    anchorPath: '/fake/home/.mir/cloud-dev-projects/aaaa'
+    anchorPath: '/fake/home/.mir/remote-projects/aaaa',
+    poolKey: remotePoolKey(BASE_KEY_INPUT)
   }
 
   // P3-1 首次指纹：不静默接受
@@ -531,15 +595,15 @@ try {
     check('P3-1 首次连接不静默接受（ok=false）', first.ok === false, JSON.stringify(first))
     check('P3-1 首次连接返回 host-key-unknown + 指纹', first.code === 'host-key-unknown' && Boolean(first.hostKey?.fingerprint))
     check('P3-1 首次连接未写入指纹存储', store.read('ide.example.com:2222') === undefined)
-    check('P3-1 首次连接未进入连接池', pool.has(baseBinding.targetId) === false)
+    check('P3-1 首次连接未进入连接池', pool.has(baseBinding.poolKey) === false)
     check('P3-1 已拨号一次（hostVerifier 确实跑了）', created.length === 1)
 
     // 带用户确认的指纹重连 → 通过并写回
     const second = await pool.connect(baseBinding, { acceptFingerprint: first.hostKey.fingerprint })
     check('P3-2 带 acceptFingerprint 重连成功', second.ok === true, JSON.stringify(second))
     check('P3-2 指纹已写回存储', store.read('ide.example.com:2222') === first.hostKey.fingerprint)
-    check('P3-2 连接进入池', pool.has(baseBinding.targetId) === true)
-    check('P3-2 require 能取到连接', Boolean(pool.require(baseBinding.targetId)))
+    check('P3-2 连接进入池', pool.has(baseBinding.poolKey) === true)
+    check('P3-2 require 能取到连接', Boolean(pool.require(baseBinding.poolKey)))
 
     // 连接参数（keepalive / readyTimeout / tryKeyboard）
     const cfg = created[created.length - 1].config
@@ -554,17 +618,17 @@ try {
     check('P3-4 transport 未变时复用连接（不重新拨号）', third.ok === true && created.length === dialsBefore, String(created.length))
 
     // ping
-    const pong = await pool.ping(baseBinding.targetId)
+    const pong = await pool.ping(baseBinding.poolKey)
     check('P3-5 ping 走 exec 探测并返回 true', pong === true && created[created.length - 1].execCount >= 1)
 
     // list / status
-    check('P3-6 list 返回已连接条目', pool.list().length === 1 && pool.list()[0].targetId === baseBinding.targetId)
-    check('P3-7 status 反映 connected', pool.status(baseBinding.targetId, baseBinding).connected === true)
+    check('P3-6 list 返回已连接条目', pool.list().length === 1 && pool.list()[0].poolKey === baseBinding.poolKey)
+    check('P3-7 status 反映 connected', pool.status(baseBinding.poolKey, baseBinding).connected === true)
 
     // disconnect
-    pool.disconnect(baseBinding.targetId)
-    check('P3-8 disconnect 后池清空、client 被销毁', pool.has(baseBinding.targetId) === false && created[created.length - 1].destroyed === true)
-    check('P3-9 disconnect 后 ping 返回 false', (await pool.ping(baseBinding.targetId)) === false)
+    pool.disconnect(baseBinding.poolKey)
+    check('P3-8 disconnect 后池清空、client 被销毁', pool.has(baseBinding.poolKey) === false && created[created.length - 1].destroyed === true)
+    check('P3-9 disconnect 后 ping 返回 false', (await pool.ping(baseBinding.poolKey)) === false)
     pool.disposeAll()
   }
 
@@ -618,10 +682,10 @@ try {
     // 等 supervisor 跑完（maxAttempts=3，timer 立即执行）
     for (let i = 0; i < 200; i++) {
       await new Promise((r) => setTimeout(r, 5))
-      const state = pool.recoveryState(baseBinding.targetId)
+      const state = pool.recoveryState(baseBinding.poolKey)
       if (state && state.phase === 'failed') break
     }
-    const state = pool.recoveryState(baseBinding.targetId)
+    const state = pool.recoveryState(baseBinding.poolKey)
     check('P3-13 意外断开触发退避重连', reconnectAttempts > 0, String(reconnectAttempts))
     check('P3-13 重连次数不超过 maxAttempts=3', reconnectAttempts === 3, String(reconnectAttempts))
     check('P3-13 状态落到 failed 并带原因', state?.phase === 'failed' && Boolean(state?.error), JSON.stringify(state))
@@ -638,7 +702,7 @@ try {
     const pool = new RemoteSshPool({ ClientClass: FakeClient, hostKeys: store, writeSshConfig: false })
     await pool.connect(baseBinding, { autoRotateHostKey: true })
     const before = created.length
-    pool.disconnect(baseBinding.targetId)
+    pool.disconnect(baseBinding.poolKey)
     // destroy() 会 emit('close')（真实 ssh2 就是这样的语义）：所以这条断言不是恒真——
     // 只要 close 监听器里丢了 `!expected` 守卫，recover() 会立刻重新拨号。
     await new Promise((r) => setTimeout(r, 30))
@@ -647,8 +711,8 @@ try {
     // 一旦 close 监听器里丢了 `!expected` 守卫，supervisor.run 会立刻建记录，这里就变红。
     check(
       'P3-14 主动断开后未创建任何恢复记录',
-      pool.recoveryState(baseBinding.targetId) === undefined,
-      JSON.stringify(pool.recoveryState(baseBinding.targetId))
+      pool.recoveryState(baseBinding.poolKey) === undefined,
+      JSON.stringify(pool.recoveryState(baseBinding.poolKey))
     )
     pool.disposeAll()
   }
@@ -661,11 +725,11 @@ try {
     const pool = new RemoteSshPool({ ClientClass: FakeClient, hostKeys: store, writeSshConfig: false })
     await pool.connect(baseBinding, { autoRotateHostKey: true })
     const client = created[created.length - 1]
-    const first = await pool.sftp(baseBinding.targetId)
-    const second = await pool.sftp(baseBinding.targetId)
+    const first = await pool.sftp(baseBinding.poolKey)
+    const second = await pool.sftp(baseBinding.poolKey)
     check('P3-21 连续两次 sftp() 复用同一子系统', first === second && client.sftpCount === 1, String(client.sftpCount))
     // 并发：同时发起两次，也必须只创建一次（走 entry.sftpPromise 合并）。
-    const [c1, c2] = await Promise.all([pool.sftp(baseBinding.targetId), pool.sftp(baseBinding.targetId)])
+    const [c1, c2] = await Promise.all([pool.sftp(baseBinding.poolKey), pool.sftp(baseBinding.poolKey)])
     check('P3-22 并发 sftp() 也只创建一次（sftpPromise 合并）', c1 === c2 && client.sftpCount === 1, String(client.sftpCount))
     // 新建一条连接（不复用）时计数从 0 重新开始，证明计数确实在数。
     pool.disposeAll()
@@ -675,7 +739,7 @@ try {
     const pool2 = new RemoteSshPool({ ClientClass: second2.FakeClient, hostKeys: store2, writeSshConfig: false })
     await pool2.connect(baseBinding, { autoRotateHostKey: true })
     const c3 = second2.created[second2.created.length - 1]
-    await pool2.sftp(baseBinding.targetId)
+    await pool2.sftp(baseBinding.poolKey)
     check('P3-23 新连接上的 sftp() 只创建一次', c3.sftpCount === 1, String(c3.sftpCount))
     pool2.disposeAll()
   }
@@ -940,7 +1004,7 @@ try {
     '  HostName 1.2.3.4',
     '  User me',
     '',
-    'Host cloudide-2080112288084856833',
+    'Host mir-remote-ide.example.com-20801122',
     '  HostName old.example.com',
     '  User old',
     '',
@@ -949,7 +1013,7 @@ try {
   ].join('\n') + '\n'
   const updated = updateSSHConfigText(
     original,
-    { alias: 'cloudide-2080112288084856833', host: 'new.example.com', port: 2222, user: 'root' },
+    { alias: 'mir-remote-ide.example.com-20801122', host: 'new.example.com', port: 2222, user: 'root' },
     '/fake/key'
   )
   check('P6-1 自己拥有的 Host 段被重写', updated.includes('HostName new.example.com') && updated.includes('Port 2222'))
@@ -960,12 +1024,12 @@ try {
       updated.includes('HostName 1.2.3.4') &&
       updated.includes('Match exec "true"') &&
       updated.includes('ForwardAgent no'))
-  check('P6-2 幂等：重复写两次结果相同', updateSSHConfigText(updated, { alias: 'cloudide-2080112288084856833', host: 'new.example.com', port: 2222, user: 'root' }, '/fake/key') === updated)
+  check('P6-2 幂等：重复写两次结果相同', updateSSHConfigText(updated, { alias: 'mir-remote-ide.example.com-20801122', host: 'new.example.com', port: 2222, user: 'root' }, '/fake/key') === updated)
   // 无 keyPath → 不能写 IdentityFile / IdentitiesOnly（写死一个不存在的密钥路径会让本地 `ssh <alias>` 直接认证失败）
   {
     const noKey = updateSSHConfigText(
       original,
-      { alias: 'cloudide-2080112288084856833', host: 'new.example.com', port: 2222, user: 'root' },
+      { alias: 'mir-remote-ide.example.com-20801122', host: 'new.example.com', port: 2222, user: 'root' },
       ''
     )
     check(
@@ -977,15 +1041,15 @@ try {
     check('P6-2d 两种情形都保留 ForwardAgent yes', noKey.includes('ForwardAgent yes') && updated.includes('ForwardAgent yes'))
   }
   check('P6-3 多别名 Host 段不被当作自己拥有', updateSSHConfigText('Host a b\n  HostName x\n', { alias: 'a', host: 'h', port: 22, user: 'u' }, '/k').includes('Host a b'))
-  check('P6-4 removeSSHConfigStanza 只删自己的段', !removeSSHConfigStanza(original, 'cloudide-2080112288084856833').includes('Host cloudide-2080112288084856833') && removeSSHConfigStanza(original, 'cloudide-2080112288084856833').includes('Host myserver'))
+  check('P6-4 removeSSHConfigStanza 只删自己的段', !removeSSHConfigStanza(original, 'mir-remote-ide.example.com-20801122').includes('Host mir-remote-ide.example.com-20801122') && removeSSHConfigStanza(original, 'mir-remote-ide.example.com-20801122').includes('Host myserver'))
   {
     const home = join(work, 'home-ssh')
     mkdirSync(join(home, '.ssh'), { recursive: true })
     writeFileSync(join(home, '.ssh', 'config'), original, 'utf8')
-    const written = await configureSSH({ alias: 'cloudide-1', host: 'h.example.com', port: 22, user: 'root' }, '/k', home)
+    const written = await configureSSH({ alias: 'mir-remote-h.example.com-00000000', host: 'h.example.com', port: 22, user: 'root' }, '/k', home)
     check('P6-5 configureSSH 写入成功且是 ~/.ssh/config', written === join(home, '.ssh', 'config') && existsSync(written))
     const text = readFileSync(written, 'utf8')
-    check('P6-5 configureSSH 追加新 Host 段且保留原内容', text.includes('Host cloudide-1') && text.includes('# my own config'))
+    check('P6-5 configureSSH 追加新 Host 段且保留原内容', text.includes('Host mir-remote-h.example.com-00000000') && text.includes('# my own config'))
     const { statSync } = require('node:fs')
     check('P6-5 权限 0600', (statSync(written).mode & 0o777) === 0o600, (statSync(written).mode & 0o777).toString(8))
   }
@@ -998,7 +1062,7 @@ try {
     store.write('ide.example.com:2222', 'SHA256:x')
     const pool = new RemoteSshPool({ ClientClass: FakeClient, hostKeys: store, writeSshConfig: false })
     await pool.connect(baseBinding, { autoRotateHostKey: true })
-    const channel = await pool.shell(baseBinding.targetId, "/root/proj dir/x", 100, 30)
+    const channel = await pool.shell(baseBinding.poolKey, "/root/proj dir/x", 100, 30)
     const cmd = created[created.length - 1].shellCommands[0][0]
     check('P7-1 shell 通道立刻 cd 到远程根（单引号转义）', cmd === "cd -- '/root/proj dir/x'\r", JSON.stringify(cmd))
 
@@ -1035,7 +1099,7 @@ try {
     }
     await openRemoteTerminal(pool, {
       tabId: 'tab-1',
-      targetId: baseBinding.targetId,
+      poolKey: baseBinding.poolKey,
       remotePath: '/root/projects/demo',
       cols: 100,
       rows: 30,

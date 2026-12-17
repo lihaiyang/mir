@@ -82,6 +82,16 @@ import {
 } from './handlers/permission'
 import { disposeAllTerminals } from './handlers/terminal'
 import { registerSessionCwd, unregisterSessionCwd } from './handlers/fs'
+import {
+  bindSessionRemote,
+  handleRemoteExtMethod,
+  handleRemoteExtNotification,
+  unbindSessionRemote,
+  type RemotePushChannel
+} from './handlers/remote'
+import { REMOTE_EXT_PREFIX, readMirSessionMeta } from '../../shared/remoteAgent'
+import { getRemoteFileSystem, getRemotePool } from '../remote/projectIpc'
+import { findRemoteBindingByAnchor } from '../remote/projectIpc'
 import { getMirControlMcpServer } from '../assistant'
 
 type SessionConfigSource = {
@@ -101,6 +111,8 @@ interface AgentRuntime {
   error?: string
   stderrTail?: string
   connecting: Promise<void> | null
+  /** 主进程 → 本 Agent 进程的 extNotification 推送通道（远程 exec 流式输出） */
+  push?: RemotePushChannel
   /** 主动 disconnect / shutdown 时置位，用于区分意外崩溃 */
   stopping: boolean
 }
@@ -353,6 +365,61 @@ function resolveCwd(cwd?: string): string {
   const config = getAcpConfig()
   const candidate = cwd?.trim() || config.defaultWorkingDirectory?.trim()
   return candidate || process.cwd()
+}
+
+/**
+ * 会话的远程绑定元数据（`session/new` / `load` / `resume` 的 `_meta`）。
+ *
+ * 方案选择：**主进程从 `cwd` 反查 `mir-state.json` 的 `projects[].remote`**，
+ * 再随 `_meta.mir.remote` 下发给 Agent。理由：
+ *   1. ACP 的 `session/new` 只带 `cwd`，主进程拿不到渲染层 store，而项目数据本来就落在主进程
+ *      的 electron-store（`mir-state.json` 的 `projects` 键），反查零新增存储；
+ *   2. `_meta` 是 ACP 官方扩展口子，不用改 capability、不用新增握手字段；
+ *   3. 比「锚点目录下放标记文件」干净：锚点目录 Phase 1 刻意保持为空（插件侧也这么用）。
+ *
+ * `assistant-main` 会话的 cwd 是 `~/.mir/assistant-workspace`，不会命中任何远程锚点，
+ * 自然拿不到 remote 字段 —— 主会话绝不会误走远程执行。
+ */
+function remoteSessionMetaFor(
+  cwd: string,
+  role: AcpSessionRole
+): { mir: { remote: Record<string, unknown> } } | undefined {
+  if (role === 'assistant-main') return undefined
+  let binding: ReturnType<typeof findRemoteBindingByAnchor>
+  try {
+    binding = findRemoteBindingByAnchor(cwd)
+  } catch {
+    binding = undefined
+  }
+  if (!binding) return undefined
+  return {
+    mir: {
+      remote: {
+        poolKey: binding.poolKey,
+        remotePath: binding.remotePath,
+        anchorPath: binding.anchorPath,
+        host: binding.host,
+        port: binding.port,
+        user: binding.user,
+        alias: binding.alias
+      }
+    }
+  }
+}
+
+/** 把 `_meta.mir.remote` 登记进主进程的会话→远程绑定表（`mir/remote/*` handler 靠它换算路径）。 */
+function bindRemoteFromMeta(
+  sessionId: string,
+  meta: { mir: { remote: Record<string, unknown> } } | undefined
+): void {
+  if (!meta) return
+  const parsed = readMirSessionMeta({ mir: meta.mir })
+  if (!parsed.remote) return
+  bindSessionRemote(sessionId, {
+    poolKey: parsed.remote.poolKey,
+    remotePath: parsed.remote.remotePath,
+    anchorPath: parsed.remote.anchorPath
+  })
 }
 
 function countSessions(agentId: string): number {
@@ -744,7 +811,11 @@ async function connect(runtime: AgentRuntime): Promise<void> {
           setSessionWaitingPermission(params.sessionId, false)
         }
       },
-      onExtNotification: (method, params) => applyExtNotification(method, params)
+      onExtNotification: (method, params) => applyExtNotification(method, params),
+      onExtMethod: (method, params) => handleRemoteExtMethod(method, params, remoteHandlerDeps(runtime)),
+      onPushReady: (push) => {
+        runtime.push = push
+      }
     })
 
     runtime.proc = handle.proc
@@ -886,9 +957,12 @@ export async function createSession(
 
   try {
     const mcpServers = await resolveSessionMcpServers(agentId, role, options?.extraMcpServers)
+    // 远程项目会话：把项目绑定随 `_meta` 下发给 Agent（让 Agent 知道自己的工具要落到容器里）。
+    const remoteMeta = remoteSessionMetaFor(workingDirectory, role)
     const response = await connection.newSession({
       cwd: workingDirectory,
-      mcpServers
+      mcpServers,
+      ...(remoteMeta ? { _meta: remoteMeta } : {})
     })
     const detail = buildDetail(runtime, response.sessionId, workingDirectory, {
       models: response.models ?? undefined,
@@ -905,6 +979,7 @@ export async function createSession(
       newSessionRuntime(detail, agentId, { skipAutoTitle: Boolean(options?.skipAutoTitle) })
     )
     registerSessionCwd(detail.sessionId, workingDirectory)
+    bindRemoteFromMeta(detail.sessionId, remoteMeta)
     emitAcpEvent({ type: 'session-created', session: { ...detail } })
     drainPendingUpdates(detail.sessionId)
     upsertHistory(historyEntryFromDetail(detail))
@@ -957,6 +1032,7 @@ export async function loadSession(
 
   try {
     const mcpServers = await resolveSessionMcpServers(agentId, role, options?.extraMcpServers)
+    const remoteMeta = remoteSessionMetaFor(workingDirectory, role)
 
     // 性能优化：若 Agent 支持 session/resume 且本地 acp-chats/<sessionId>.jsonl 已有非空快照，
     // 优先走 resumeSession 跳过逐条 replayHistory()（Agent 侧仍会 seedEngineHistory 恢复完整模型上下文）；
@@ -970,23 +1046,27 @@ export async function loadSession(
         response = await connection.resumeSession({
           sessionId,
           cwd: workingDirectory,
-          mcpServers
+          mcpServers,
+          ...(remoteMeta ? { _meta: remoteMeta } : {})
         })
       } catch (resumeErr) {
         console.warn(`[acp] fast resumeSession failed for ${sessionId}, falling back to loadSession:`, resumeErr)
         response = await connection.loadSession({
           sessionId,
           cwd: workingDirectory,
-          mcpServers
+          mcpServers,
+          ...(remoteMeta ? { _meta: remoteMeta } : {})
         })
       }
     } else {
       response = await connection.loadSession({
         sessionId,
         cwd: workingDirectory,
-        mcpServers
+        mcpServers,
+        ...(remoteMeta ? { _meta: remoteMeta } : {})
       })
     }
+    bindRemoteFromMeta(sessionId, remoteMeta)
 
     const current = sessions.get(sessionId)
     const target = current?.detail ?? detail
@@ -1044,11 +1124,14 @@ export async function resumeSession(
 
   try {
     const mcpServers = await resolveSessionMcpServers(agentId, role)
+    const remoteMeta = remoteSessionMetaFor(workingDirectory, role)
     const response = await connection.resumeSession({
       sessionId,
       cwd: workingDirectory,
-      mcpServers
+      mcpServers,
+      ...(remoteMeta ? { _meta: remoteMeta } : {})
     })
+    bindRemoteFromMeta(sessionId, remoteMeta)
 
     detail.status = 'active'
     detail.updatedAt = Date.now()
@@ -1083,6 +1166,7 @@ export async function closeSession(sessionId: string): Promise<void> {
   const runtime = agents.get(session.agentId)
   cancelSessionPermissions(sessionId)
   unregisterSessionCwd(sessionId)
+  unbindSessionRemote(sessionId)
 
   if (session.prompting && runtime?.connection) {
     try {
@@ -2086,8 +2170,30 @@ function debugOnce(message: string): void {
   console.warn('[acp]', message)
 }
 
+/** 远程执行面的 handler 依赖（惰性取池：ssh2 只在真要跑远程操作时才解析）。 */
+function remoteHandlerDeps(runtime: AgentRuntime): {
+  pool: ReturnType<typeof getRemotePool>
+  files: ReturnType<typeof getRemoteFileSystem>
+  push: RemotePushChannel
+} {
+  return {
+    pool: getRemotePool(),
+    files: getRemoteFileSystem(),
+    push: { notify: (method, params) => runtime.push?.notify(method, params) }
+  }
+}
+
 /** Agent → 客户端的扩展通知（插话回执 / 送达 / 队列 / 重试状态） */
 export function applyExtNotification(method: string, params: Record<string, unknown>): void {
+  // 远程执行面的通知没有 sessionId（只有 execId），必须在 sessionId 守卫之前分流。
+  if (method.startsWith(REMOTE_EXT_PREFIX)) {
+    try {
+      handleRemoteExtNotification(method, params ?? {})
+    } catch (error) {
+      console.warn('[acp] 远程扩展通知处理失败：' + String((error as Error)?.message ?? error))
+    }
+    return
+  }
   const sessionId = typeof params.sessionId === 'string' ? params.sessionId : ''
   if (!sessionId) return
   if (method === EXT_INPUT_DELIVERED) {

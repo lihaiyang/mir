@@ -1103,7 +1103,7 @@ export const CLEAN_PROTECTED_SUFFIXES = [
   '.mir/workspaces',
   '.mir/ingress.json',
   '.mir/mir-wiki',
-  '.mir/cloud-dev-projects',
+  '.mir/remote-projects',
   '.mir/skills',
   // 内置智能体
   '.mir-harness/config.json',
@@ -1145,6 +1145,8 @@ export const CLEAN_PROTECTED_SUFFIXES = [
 export const CLEAN_ALLOWED_INSIDE_SUFFIXES = [
   'plugins/.versions',
   '.mir/assistant-workspace/.ingress-cache',
+  // `.mir` 整棵树受保护（见 isProtectedCleanPath 的规则 5），这里把唯一的缓存目录放行
+  '.mir/screenshots',
   'Partitions/browser/Cache',
   'Partitions/browser/Code Cache',
   'Partitions/browser/Service Worker',
@@ -1184,14 +1186,15 @@ const TRAVERSAL_SEGMENT_RE = /(^|\/)\.\.(\/|$)/
  * 才有可能被删。所以「不依赖第二层也该拦住」的东西必须在这里就拦住：
  *
  * 0. **含 `..` 段的路径一律受保护** —— 归一化（分隔符 / 重复斜杠）之后再查，
- *    `plugins/.versions/../mir-cloud-dev` 这种「绕一圈落进受保护目录」的写法直接拦掉；
+ *    `plugins/.versions/../some-plugin` 这种「绕一圈落进受保护目录」的写法直接拦掉；
  * 1. **roots 本身与其祖先**（`userData` / `home` / `~/.mir` 所在根 / `worktreeParent` / `temp`）——
  *    删它就是删掉整个用户数据（`~/.mir` 是受保护后缀里的祖先关系，`/tmp` 这类
  *    root 本身没有对应后缀，过去只靠第二层的 root-itself 守卫兜着）；
  * 2. 就是受保护数据本身（`p === q`）；
  * 3. 是受保护数据的**祖先**（`q` 以 `p + '/'` 开头 → 删 p 会连带删掉受保护数据，
  *    典型翻车：把 `userData` / `~/.mir` 当成可清理目录）；
- * 4. 落在受保护数据**内部**（`p` 以 `q + '/'` 开头）且不在白名单例外内。
+ * 4. 落在受保护数据**内部**（`p` 以 `q + '/'` 开头）且不在白名单例外内；
+ * 5. 落在 `~/.mir` 之内（白名单例外已在上面放行）—— 整棵树当作用户/助手数据保护。
  *
  * ⚠️ 白名单例外只在「不在受保护根之内」时生效：roots 本身永远不受例外放行。
  */
@@ -1213,6 +1216,12 @@ export function isProtectedCleanPath(target: string, roots: StorageRoots): boole
     const a = normalizeStoragePath(allowed)
     if (p === a || p.startsWith(`${a}/`)) return false
   }
+  // 5. `~/.mir` 下的**任何**路径一律受保护（白名单例外已在上面放行）。
+  //    按「整个 .mir 都是应用/用户数据」的规则保护，而不是逐个后缀点名：
+  //    历史上出现过、后来改名的目录（旧版本留下的项目锚点目录等）也因此自动在保护范围内，
+  //    不会因为改名而从保护名单里掉出去（点名式清单需要逐个跟进，容易漏）。
+  const mirRoot = normalizeStoragePath(joinPath(roots.home, '.mir'))
+  if (mirRoot && (p === mirRoot || p.startsWith(`${mirRoot}/`))) return true
   for (const prot of buildCleanProtectedPaths(roots)) {
     const q = normalizeStoragePath(prot)
     if (p === q) return true

@@ -31,7 +31,7 @@ export function useFileTree() {
     let entries: { name: string; isDirectory: boolean; isFile: boolean }[]
     if (owner?.remote) {
       const remoteStore = useRemoteProjectStore()
-      if (!remoteStore.isConnected(owner.remote.targetId)) {
+      if (!remoteStore.isConnected(owner.remote.poolKey)) {
         throw new Error('未连接到远程容器')
       }
       entries = await readdirAware(dirPath, projectStore.projects, owner)

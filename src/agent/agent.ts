@@ -66,6 +66,10 @@ import {
 import { findTool, getToolSpecs } from './tools'
 import { SessionMcpRegistry } from './mcp'
 import { PiSessionEngine } from './piEngine'
+import { remoteExecRegistry, type RemoteRpc } from './remoteOps'
+import { allowanceKeyForTool } from './toolAllowance'
+import { REMOTE_PUSH, readMirSessionMeta } from '../shared/remoteAgent'
+import { remoteSessionPromptSection } from './hostTools'
 import { buildProjectContext } from './projectContext'
 import { memoryPromptSlice, ASSISTANT_MEMORY_FILE } from '../main/assistant/memory'
 import {
@@ -119,6 +123,26 @@ function extractMirSessionRole(mcpServers: NewSessionRequest['mcpServers'] | und
     return roleEnv.value
   }
   return 'assistant-branch'
+}
+
+/**
+ * 从 `session/new` / `load` / `resume` 的 `_meta.mir.remote` 取远程绑定。
+ *
+ * 主进程会在 `cwd` 命中远程项目锚点目录时下发这个字段（见 sessionManager 的
+ * `remoteSessionMetaFor`）。`assistant-main` 会话的 cwd 是 `~/.mir/assistant-workspace`，
+ * 永远不会命中锚点目录，所以主会话拿不到 remote（不会误走远程执行）。
+ */
+function remoteBindingFromMeta(
+  meta: unknown
+): { poolKey: string; remotePath: string; anchorPath: string } | undefined {
+  const parsed = readMirSessionMeta(meta)
+  return parsed.remote
+    ? {
+        poolKey: parsed.remote.poolKey,
+        remotePath: parsed.remote.remotePath,
+        anchorPath: parsed.remote.anchorPath
+      }
+    : undefined
 }
 
 const AVAILABLE_COMMANDS: AvailableCommand[] = [
@@ -273,6 +297,11 @@ interface HarnessSession {
   mcp: SessionMcpRegistry
   /** 会话角色：assistant-main（主会话）| assistant-branch（分支/支线）| worker */
   sessionRole?: 'assistant-main' | 'assistant-branch' | 'worker'
+  /**
+   * 远程容器项目的会话绑定（来自 `session/new` 的 `_meta.mir.remote`）。
+   * 有它时：Pi 内核的工具全部落在远程容器，并额外注册 `host_*` 逃生命名空间。
+   */
+  remote?: { poolKey: string; remotePath: string; anchorPath: string }
   /** Pi Coding Agent 内核实例 */
   pi?: PiSessionEngine
   /** 当前活跃轮次的上下文（供 PiSessionEngine 回调读取最新 messageId / turnUsage / signal） */
@@ -600,9 +629,15 @@ export class HarnessAgent implements Agent {
       mcp: new SessionMcpRegistry(),
       sessionRole: extractMirSessionRole(params.mcpServers)
     }
+    // 远程容器项目会话：把绑定记在 session 上（后续 ensurePiEngine 据此切远程工具面）
+    const remoteBinding = remoteBindingFromMeta(params._meta)
+    if (remoteBinding) session.remote = remoteBinding
     await session.mcp.init(params.mcpServers, cwd)
     this.sessions.set(session.sessionId, session)
-    log(`session/new ${session.sessionId} cwd=${cwd} model=${session.config.model} mode=${session.config.mode}`)
+    log(
+      `session/new ${session.sessionId} cwd=${cwd} model=${session.config.model} mode=${session.config.mode}` +
+        (remoteBinding ? ` remote=${remoteBinding.poolKey}:${remoteBinding.remotePath}` : '')
+    )
     this.announceCommands(session)
 
     return {
@@ -619,8 +654,11 @@ export class HarnessAgent implements Agent {
     const config = this.loadConfig('session/load')
     const session = this.restoreSession(persisted, config, params.cwd)
     session.sessionRole = extractMirSessionRole(params.mcpServers)
+    const remoteBinding = remoteBindingFromMeta(params._meta)
+    if (remoteBinding) session.remote = remoteBinding
+    else delete session.remote
     await session.mcp.init(params.mcpServers, session.cwd)
-    log(`session/load ${session.sessionId} cwd=${session.cwd} messages=${session.messages.length}`)
+    log(`session/load ${session.sessionId} cwd=${session.cwd} messages=${session.messages.length}${remoteBinding ? ' remote=' + remoteBinding.poolKey : ''}`)
 
     // 先登记再回放：MIR 收到回放 chunk 时就能按 sessionId 归位
     this.register(session)
@@ -647,8 +685,11 @@ export class HarnessAgent implements Agent {
     const config = this.loadConfig('session/resume')
     const session = this.restoreSession(persisted, config, params.cwd)
     session.sessionRole = extractMirSessionRole(params.mcpServers)
+    const remoteBinding = remoteBindingFromMeta(params._meta)
+    if (remoteBinding) session.remote = remoteBinding
+    else delete session.remote
     await session.mcp.init(params.mcpServers, session.cwd)
-    log(`session/resume ${session.sessionId} cwd=${session.cwd} messages=${session.messages.length}`)
+    log(`session/resume ${session.sessionId} cwd=${session.cwd} messages=${session.messages.length}${remoteBinding ? ' remote=' + remoteBinding.poolKey : ''}`)
     this.register(session)
     this.seedEngineHistory(session)
     this.announceCommands(session)
@@ -791,6 +832,11 @@ export class HarnessAgent implements Agent {
   async extNotification(method: string, params: Record<string, unknown>): Promise<void> {
     if (method === EXT_CONFIG_RELOAD) {
       await this.reloadConfigForSessions(params)
+      return
+    }
+    // 远程 exec 的流式输出 / 退出：按 execId 配对给挂起的 bash 工具 Promise
+    if (method === REMOTE_PUSH.execData || method === REMOTE_PUSH.execExit) {
+      remoteExecRegistry.handleNotification(method, params ?? {})
       return
     }
     debug(`忽略未知扩展通知 ${method}`)
@@ -1995,6 +2041,8 @@ export class HarnessAgent implements Agent {
       )
     } else {
       parts.push(workingDirectoryNote(session.cwd))
+      // 远程容器会话：先告知「默认在容器内执行、不要回退本机、host_* 的用途」
+      if (session.remote) parts.push(remoteSessionPromptSection())
       const projectCtx = buildProjectContext(session.cwd)
       if (projectCtx) parts.push(projectCtx)
     }
@@ -2254,17 +2302,26 @@ export class HarnessAgent implements Agent {
             if (session.config.mode === 'full') return
 
             // workspace 模式：工作区内的写入与常规命令自动放行，越出工作区则发起审批
+            // 远程会话：锚点目录与容器内的 remotePath 都算「工作区内」
+            // （Pi 传进来的是锚点本地路径，模型自己写的命令行里可能是远程绝对路径）。
+            const insideWorkspace = (p: string): boolean => {
+              if (isPathInsideDir(p, session.cwd)) return true
+              const remoteRoot = session.remote?.remotePath
+              return Boolean(remoteRoot) && isPathInsideDir(p, remoteRoot as string)
+            }
             if (toolName === 'edit' || toolName === 'write') {
               const target = typeof args.path === 'string' ? args.path : ''
-              if (target && isPathInsideDir(target, session.cwd)) return
+              if (target && insideWorkspace(target)) return
             } else if (toolName === 'bash') {
               const cmd = typeof args.command === 'string' ? args.command : ''
               const absMatches = cmd.match(/(?:^|\s)(\/[^\s'"`]+)/g) ?? []
-              const outside = absMatches.some((raw) => !isPathInsideDir(raw.trim(), session.cwd))
+              const outside = absMatches.some((raw) => !insideWorkspace(raw.trim()))
               if (!outside) return
             }
 
-            const allowanceKey = toolName === 'bash' ? 'run_command' : 'write_file'
+            // allowance key 由纯函数统一派生：host_* 走独立命名空间，
+            // 绝不能被归并到本地的 write_file / run_command（否则两个方向都会静默放行）。
+            const allowanceKey = allowanceKeyForTool(toolName)
             if (session.allowances.has(allowanceKey)) return
             const signal = session.turnContext?.signal ?? new AbortController().signal
             const kind = kindForTool(toolName)
@@ -2289,8 +2346,26 @@ export class HarnessAgent implements Agent {
           }
         }
       })
+      // 远程容器会话：把工具执行面切到远程（主会话已物理剔除工程工具，这里不会再被打开）。
+      if (session.remote && session.sessionRole !== 'assistant-main') {
+        session.pi.setRemoteTools({
+          sessionId: session.sessionId,
+          rpc: this.remoteRpc()
+        })
+      }
     }
     return session.pi
+  }
+
+  /**
+   * 把 ACP 连接包成远程执行面的 RPC 桥（agent → 主进程 `mir/remote/*`）。
+   * 连接本身由 AgentSideConnection 注入到 this.connection。
+   */
+  private remoteRpc(): RemoteRpc {
+    return {
+      call: (method, params) => this.connection.extMethod(method, params),
+      notify: (method, params) => this.connection.extNotification(method, params)
+    }
   }
 
   private async finishCancelled(session: HarnessSession): Promise<PromptResponse> {

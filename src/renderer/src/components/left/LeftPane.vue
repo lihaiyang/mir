@@ -254,10 +254,6 @@
       <div class="modal">
         <div class="modal-title">{{ $t('leftPane.addRemoteProjectTitle') }}</div>
         <div class="modal-field">
-          <label class="modal-label">{{ $t('leftPane.remoteTargetId') }}</label>
-          <input v-model="remoteForm.targetId" class="modal-input" placeholder="2080112288084856833 / codelab:12345" />
-        </div>
-        <div class="modal-field">
           <label class="modal-label">{{ $t('leftPane.remotePath') }}</label>
           <input v-model="remoteForm.remotePath" class="modal-input" placeholder="/root/projects/my-app" />
         </div>
@@ -274,7 +270,7 @@
         </div>
         <div class="modal-field">
           <label class="modal-label">{{ $t('leftPane.remoteKeyPath') }}</label>
-          <input v-model="remoteForm.keyPath" class="modal-input" placeholder="~/.ssh/cloud_ide_prod" />
+          <input v-model="remoteForm.keyPath" class="modal-input" placeholder="~/.ssh/id_ed25519" />
         </div>
         <div v-if="remoteFormError" class="remote-form-error">{{ remoteFormError }}</div>
         <div class="modal-actions">
@@ -351,7 +347,7 @@ import { useWebPageStore, type WebPage } from '../../stores/webPages'
 import { useBrowserStore, type BrowserProject, PINNED_BROWSER_PROJECT_ID } from '../../stores/browser'
 import { useRemoteStore } from '../../stores/remote'
 import { useRemoteProjectStore } from '../../stores/remoteProject'
-import { remoteAliasFor } from '@shared/remoteProject'
+import { remoteAliasFor, remotePoolKey } from '@shared/remoteProject'
 import { useTabStore } from '../../stores/tabs'
 import { useAcpStore } from '../../stores/acp'
 import { useAcpUnreadStore } from '../../stores/acpUnread'
@@ -999,7 +995,6 @@ const showAddRemote = ref(false)
 const remoteSubmitting = ref(false)
 const remoteFormError = ref('')
 const remoteForm = ref({
-  targetId: '',
   remotePath: '',
   host: '',
   user: 'root',
@@ -1008,7 +1003,7 @@ const remoteForm = ref({
 })
 const remoteFormValid = computed(() => {
   const f = remoteForm.value
-  return Boolean(f.targetId.trim()) && f.remotePath.trim().startsWith('/') && Boolean(f.host.trim())
+  return f.remotePath.trim().startsWith('/') && Boolean(f.host.trim())
 })
 
 function startAddRemoteProject() {
@@ -1023,20 +1018,20 @@ async function confirmAddRemote() {
   remoteFormError.value = ''
   try {
     const f = remoteForm.value
-    const targetId = f.targetId.trim()
-    const kind = targetId.startsWith('codelab:') ? 'codelab' : 'cloudide'
+    const host = f.host.trim()
     const port = Number(f.port) || 22
+    const user = f.user.trim() || 'root'
+    const remotePath = f.remotePath.trim()
     const keyPath = f.keyPath.trim()
+    const keyInput = { host, port, user, remotePath }
     const proj = await projectStore.addRemoteProject({
-      kind,
-      targetId,
-      env: 'prod',
-      host: f.host.trim(),
+      host,
       port,
-      user: f.user.trim() || 'root',
-      alias: remoteAliasFor(kind, targetId),
+      user,
+      alias: remoteAliasFor(keyInput),
       ...(keyPath ? { keyPath } : {}),
-      remotePath: f.remotePath.trim()
+      remotePath,
+      poolKey: remotePoolKey(keyInput)
     })
     showAddRemote.value = false
     activateView({ kind: 'project', id: proj.id }, { userInitiated: true })
@@ -1044,7 +1039,7 @@ async function confirmAddRemote() {
     const res = await remoteProjectStore.connect(proj)
     if (!res.ok && !res.rejected) remoteFormError.value = res.error || ''
     // 连上了但 remotePath 不是个存在的目录（路径填错）：必须告知，否则只会看到空文件树。
-    const dirErr = remoteProjectStore.dirErrorOf(proj.remote!.targetId)
+    const dirErr = remoteProjectStore.dirErrorOf(proj.remote!.poolKey)
     if (res.ok && dirErr) {
       window.dispatchEvent(new CustomEvent('mir-notification', {
         detail: {

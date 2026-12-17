@@ -22,6 +22,7 @@
  *   M13 主动断开也重连（去掉 close 监听里的 !expected 守卫）
  *   M14 退避抖动删掉（固定 0，多个项目同时重连会形成尖峰）
  *   M15 remove() 对目录不递归（只 unlink → 远程目录删不掉，F17 回归）
+ *   M17 老结构缺 poolKey 时不现算（连接池键退化成空串 → 老数据连不上）
  * 用法：node scripts/remote-project-selftest-mutation.mjs
  */
 import { spawnSync } from 'node:child_process'
@@ -171,9 +172,9 @@ const MUTATIONS = [
     file: 'src/main/remote/sshPool.ts',
     patch: (src) =>
       src.replace(
-        `    const entry = this.require(targetId)
+        `    const entry = this.require(poolKey)
     if (entry.sftp && !entry.sftp.destroyed) return entry.sftp`,
-        `    const entry = this.require(targetId)
+        `    const entry = this.require(poolKey)
     if (false) return entry.sftp!`
       ).replace(
         `    if (!entry.sftpPromise) {`,
@@ -205,7 +206,7 @@ const MUTATIONS = [
     patch: (src) =>
       src.replace(
         `    if (attrs.isDirectory() && !attrs.isSymbolicLink()) {
-      await this.removeDirectory(targetId, p)
+      await this.removeDirectory(poolKey, p)
       return
     }`,
         `    void attrs`
@@ -223,6 +224,16 @@ const MUTATIONS = [
         `      await callback<SftpAttrsLike>(sftp, 'stat', p)`
       ),
     expect: 'P8-11'
+  },
+  {
+    name: 'M17 老结构缺 poolKey 时不现算（连接池键退化成空串）',
+    file: 'src/shared/remoteProject.ts',
+    patch: (src) =>
+      src.replace(
+        "  const poolKey = typeof b.poolKey === 'string' && b.poolKey.trim() ? b.poolKey.trim() : remotePoolKey(keyInput)",
+        "  const poolKey = typeof b.poolKey === 'string' ? b.poolKey : ''"
+      ),
+    expect: 'P2-10'
   }
 ]
 

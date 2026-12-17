@@ -22,6 +22,9 @@ import type { HarnessConfig } from '../shared/harness'
 import { resolveHarnessModel } from '../shared/harness'
 import type { SessionMcpRegistry } from './mcp'
 import { loadPluginSkillPaths } from './pluginContext'
+import { createHostTools, remoteSessionPromptSection } from './hostTools'
+import { createRemoteGrepToolDefinition } from './remoteGrep'
+import { createRemoteOperations, type RemoteExecRegistry, type RemoteRpc } from './remoteOps'
 import type { ChatImage, ChatMessage } from './types'
 
 type PiModule = typeof import('@earendil-works/pi-coding-agent')
@@ -303,6 +306,89 @@ function wrapWithPermission(
   }
 }
 
+/**
+ * 远程容器会话的注入面（`null` / 缺省 = 本地会话，行为与之前完全一致）。
+ *
+ * 有它时：read/write/edit/ls/find/bash 六个工具用注入的**远程 operations** 构造，
+ * grep 用自写的远程版（Pi 内置 grep 的 ripgrep 一定在本地 spawn），
+ * 并额外注册一组 `host_*` 逃生命名空间。
+ *
+ * 关键：远程会话里**只构造远程版工具定义，不注册本地版** —— 结构上杜绝回退。
+ */
+export interface RemoteToolContext {
+  sessionId: string
+  rpc: RemoteRpc
+  registry?: RemoteExecRegistry
+}
+
+export interface BuildCustomToolsOptions {
+  pi: PiModule
+  cwd: string
+  mcp: SessionMcpRegistry
+  sessionRole: 'assistant-main' | 'assistant-branch' | 'worker'
+  checkPermission: (toolName: string, args: Record<string, unknown>) => Promise<void>
+  remote?: RemoteToolContext | null
+}
+
+/**
+ * 构造会话的全部工具定义（`noTools: 'builtin'` + 这里是唯一工具来源）。
+ *
+ * 单独导出是为了能被 selftest 直接断言：远程会话里确实没注册本地版 read/grep/find/ls/edit/write/bash。
+ */
+export function buildCustomTools(options: BuildCustomToolsOptions): ToolDefinition[] {
+  const { pi, cwd, mcp, sessionRole, checkPermission, remote } = options
+  const isMainAssistant = sessionRole === 'assistant-main'
+  // 主会话（assistant-main）物理剥离所有工程执行/仓库读取工具，仅保留 MCP 编排与控制桥工具。
+  if (isMainAssistant) return [...buildMcpCustomTools(mcp)]
+
+  if (remote) {
+    const ops = createRemoteOperations({
+      sessionId: remote.sessionId,
+      rpc: remote.rpc,
+      registry: remote.registry
+    })
+    return [
+      // 六个工具全部用注入的远程 operations 构造（没有本地版可回退）。
+      pi.createReadToolDefinition(cwd, { operations: ops.readOps }) as unknown as ToolDefinition,
+      createRemoteGrepToolDefinition({ cwd, sessionId: remote.sessionId, rpc: remote.rpc }),
+      pi.createFindToolDefinition(cwd, { operations: ops.findOps }) as unknown as ToolDefinition,
+      pi.createLsToolDefinition(cwd, { operations: ops.lsOps }) as unknown as ToolDefinition,
+      wrapWithPermission(
+        pi.createEditToolDefinition(cwd, { operations: ops.editOps }),
+        checkPermission
+      ),
+      wrapWithPermission(
+        pi.createWriteToolDefinition(cwd, { operations: ops.writeOps }),
+        checkPermission
+      ),
+      wrapWithPermission(
+        pi.createBashToolDefinition(cwd, { operations: ops.bashOps }),
+        checkPermission
+      ),
+      // 显式 host_* 逃生命名空间（host_bash 强制走权限审批）。
+      ...createHostTools({
+        sessionId: remote.sessionId,
+        rpc: remote.rpc,
+        wrapWithPermission: (def) =>
+          wrapWithPermission(def, checkPermission) as unknown as typeof def
+      }),
+      ...buildMcpCustomTools(mcp)
+    ]
+  }
+
+  // 本地会话：保持现状（Pi 内置工具定义 + 默认本地 operations）。
+  return [
+    pi.createReadToolDefinition(cwd) as unknown as ToolDefinition,
+    pi.createGrepToolDefinition(cwd) as unknown as ToolDefinition,
+    pi.createFindToolDefinition(cwd) as unknown as ToolDefinition,
+    pi.createLsToolDefinition(cwd) as unknown as ToolDefinition,
+    wrapWithPermission(pi.createEditToolDefinition(cwd), checkPermission),
+    wrapWithPermission(pi.createWriteToolDefinition(cwd), checkPermission),
+    wrapWithPermission(pi.createBashToolDefinition(cwd), checkPermission),
+    ...buildMcpCustomTools(mcp)
+  ]
+}
+
 function buildMcpCustomTools(mcp: SessionMcpRegistry): ToolDefinition[] {
   return mcp.getSpecs().map((spec) => ({
     name: spec.name,
@@ -396,6 +482,11 @@ export class PiSessionEngine {
   private turnAborted = false
   /** 跳过当前 L2 重试等待的唤醒器 */
   private skipRetryWaitResolver: (() => void) | null = null
+  /**
+   * 远程容器会话的执行面（`null` = 本地会话）。
+   * 必须在第一次 `ensureSession` 之前设好，因为工具定义只在建会话时构造一次。
+   */
+  private remoteTools: RemoteToolContext | null = null
 
   constructor(params: {
     cwd: string
@@ -414,6 +505,28 @@ export class PiSessionEngine {
    */
   setGenIndex(genIndex: number): void {
     this.genIndex = Number.isFinite(genIndex) && genIndex > 0 ? Math.round(genIndex) : 0
+  }
+
+  /**
+   * 设定远程容器执行面（远程会话的 branch/worker 用）。
+   * 传入 `null` 恢复本地会话（本地会话不会注册 host_* 工具）。
+   */
+  setRemoteTools(context: RemoteToolContext | null): void {
+    this.remoteTools = context
+    // 工具定义在 ensureSession 里一次性构造进 Pi runtime：
+    // 已经建过会话时直接置空，下一轮重建时按新的 remoteTools 重新构造
+    // （避免同一 runtime 里同时留着本地版与远程版工具）。
+    if (this.session) {
+      this.unsubscribeSessionEvents?.()
+      this.unsubscribeSessionEvents = null
+      this.session.dispose()
+      this.session = null
+    }
+  }
+
+  /** 当前是否远程会话（诊断 / 单测用）。 */
+  isRemoteSession(): boolean {
+    return this.remoteTools !== null
   }
 
   getGenIndex(): number {
@@ -587,20 +700,16 @@ export class PiSessionEngine {
     await loader.reload()
 
     // 主会话（assistant-main）物理剥离所有工程执行/仓库读取工具，仅保留 MCP 编排与控制桥工具；
-    // 分支/Worker 会话保留完整本地工具链（且不具备主会话派发工具）。
-    const isMainAssistant = this.sessionRole === 'assistant-main'
-    const customTools: ToolDefinition[] = isMainAssistant
-      ? [...buildMcpCustomTools(this.mcp)]
-      : [
-          pi.createReadToolDefinition(this.cwd) as unknown as ToolDefinition,
-          pi.createGrepToolDefinition(this.cwd) as unknown as ToolDefinition,
-          pi.createFindToolDefinition(this.cwd) as unknown as ToolDefinition,
-          pi.createLsToolDefinition(this.cwd) as unknown as ToolDefinition,
-          wrapWithPermission(pi.createEditToolDefinition(this.cwd), this.callbacks.checkPermission),
-          wrapWithPermission(pi.createWriteToolDefinition(this.cwd), this.callbacks.checkPermission),
-          wrapWithPermission(pi.createBashToolDefinition(this.cwd), this.callbacks.checkPermission),
-          ...buildMcpCustomTools(this.mcp)
-        ]
+    // 远程会话用注入的远程 operations 构造工具定义（不注册本地版，结构上杜绝回退）；
+    // 分支/Worker 的本地会话保持完整本地工具链（且不具备主会话派发工具）。
+    const customTools: ToolDefinition[] = buildCustomTools({
+      pi,
+      cwd: this.cwd,
+      mcp: this.mcp,
+      sessionRole: this.sessionRole,
+      checkPermission: this.callbacks.checkPermission,
+      remote: this.remoteTools
+    })
 
     const { session } = await pi.createAgentSession({
       cwd: this.cwd,

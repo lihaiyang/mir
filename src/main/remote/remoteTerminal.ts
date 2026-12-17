@@ -19,7 +19,7 @@ import { assertRemotePath } from './remoteFs'
 
 interface RemoteTerminalSession {
   tabId: string
-  targetId: string
+  poolKey: string
   remotePath: string
   channel: SshChannelLike
   owner: WebContents | null
@@ -42,25 +42,25 @@ export async function openRemoteTerminal(
   pool: RemoteSshPool,
   options: {
     tabId: string
-    targetId: string
+    poolKey: string
     remotePath: string
     cols?: number
     rows?: number
     sender?: WebContents
   }
 ): Promise<void> {
-  const { tabId, targetId } = options
+  const { tabId, poolKey } = options
   const remotePath = assertRemotePath(options.remotePath)
   const cols = Math.max(2, options.cols ?? 80)
   const rows = Math.max(2, options.rows ?? 24)
   // 同 tabId 重建（重启终端）先把旧通道关掉。
   closeRemoteTerminal(tabId)
 
-  const channel = await pool.shell(targetId, remotePath, cols, rows)
+  const channel = await pool.shell(poolKey, remotePath, cols, rows)
   const owner = options.sender && !options.sender.isDestroyed() ? options.sender : null
   const session: RemoteTerminalSession = {
     tabId,
-    targetId,
+    poolKey,
     remotePath,
     channel,
     owner,

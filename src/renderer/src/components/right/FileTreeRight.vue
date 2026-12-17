@@ -110,17 +110,17 @@ const rootName = computed(() => activeProject.value?.path.split('/').pop() || ''
 /** 远程项目：文件树内容在容器里，未连接时只能显示提示 + 「连接」 */
 const remoteMode = computed(() => Boolean(activeProject.value?.remote))
 const remoteConnecting = computed(() =>
-  remoteMode.value ? remoteStore.connecting[activeProject.value!.remote!.targetId] === true : false
+  remoteMode.value ? remoteStore.connecting[activeProject.value!.remote!.poolKey] === true : false
 )
 const remoteDisconnected = computed(() =>
-  remoteMode.value ? !remoteStore.isConnected(activeProject.value!.remote!.targetId) : false
+  remoteMode.value ? !remoteStore.isConnected(activeProject.value!.remote!.poolKey) : false
 )
 const remoteError = computed(() =>
-  remoteMode.value ? remoteStore.errorOf(activeProject.value!.remote!.targetId) : ''
+  remoteMode.value ? remoteStore.errorOf(activeProject.value!.remote!.poolKey) : ''
 )
 /** 连上了但 remotePath 不可用（主进程在 connect 成功后 stat 一次的结果） */
 const remoteDirError = computed(() =>
-  remoteMode.value ? remoteStore.dirErrorOf(activeProject.value!.remote!.targetId) : ''
+  remoteMode.value ? remoteStore.dirErrorOf(activeProject.value!.remote!.poolKey) : ''
 )
 
 async function connectRemote() {

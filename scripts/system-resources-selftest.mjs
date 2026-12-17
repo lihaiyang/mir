@@ -500,7 +500,7 @@ const FORBIDDEN_CLEAN_PATHS = [
   '/fake/home/.mir/workspaces',
   '/fake/home/.mir/ingress.json',
   '/fake/home/.mir/mir-wiki',
-  '/fake/home/.mir/cloud-dev-projects',
+  '/fake/home/.mir/remote-projects',
   '/fake/home/.mir-harness/config.json',
   '/fake/home/.mir-harness/sessions',
   '/fake/home/.pi/agent/sessions',
@@ -585,6 +585,16 @@ eq(
   ],
   [true, true]
 )
+// `~/.mir` 整棵树受保护：不靠逐个后缀点名，所以历史上改过名的目录（旧版锚点目录等）
+// 也自动在保护范围内，不会因为改名而掉出名单。
+check(
+  'G4: ~/.mir 下的任意子目录都受保护（含历史/改名目录）',
+  [
+    '/fake/home/.mir/legacy-projects',
+    '/fake/home/.mir/legacy-projects/abc123',
+    '/fake/home/.mir/any-future-dir/x/file.txt'
+  ].every((p) => shared.isProtectedCleanPath(p, ROOTS) === true)
+)
 eq(
   'G4: 可清理条目的「整体删除路径」都不在硬禁名单内',
   cleanable.filter((s) => s.match === 'path' && shared.isProtectedCleanPath(s.path, ROOTS)).map((s) => s.id),
@@ -603,15 +613,15 @@ check(
 
 // R5 未识别目录兜底
 const unknown = shared.buildUnknownMirSpecs(
-  ['mir-wiki', 'screenshots', '.DS_Store', 'cloud-dev-projects', 'workspaces'],
+  ['mir-wiki', 'screenshots', '.DS_Store', 'remote-projects', 'workspaces'],
   '/fake/home/.mir'
 )
 eq('只产出未识别项（已知识别项与隐藏文件被排除）', unknown.map((s) => s.id), [
-  'mirUnknown:cloud-dev-projects',
-  'mirUnknown:mir-wiki'
+  'mirUnknown:mir-wiki',
+  'mirUnknown:remote-projects'
 ])
 eq('未识别项归属 = pluginUnknown / other 组', [unknown[0].ownership, unknown[0].group, unknown[0].root], ['pluginUnknown', 'other', 'mir'])
-eq('未识别项路径正确拼出', unknown[0].path, '/fake/home/.mir/cloud-dev-projects')
+eq('未识别项路径正确拼出', unknown[0].path, '/fake/home/.mir/mir-wiki')
 
 // R4 分组与总计
 const entries = [

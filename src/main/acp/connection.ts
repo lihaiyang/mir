@@ -180,6 +180,12 @@ export interface OpenAcpConnectionOptions {
   onSessionUpdate: (notification: SessionNotification) => void
   requestPermission: (params: RequestPermissionRequest) => Promise<RequestPermissionResponse>
   onExtNotification?: (method: string, params: Record<string, unknown>) => void
+  /** Agent → 客户端的扩展方法（`mir/remote/*` 远程执行面） */
+  onExtMethod?: (method: string, params: Record<string, unknown>) => Promise<Record<string, unknown>>
+  /** 把主进程 → Agent 的推送通道（AcpClient.notify）交给调用方，供流式 exec 用 */
+  onPushReady?: (push: {
+    notify: (method: string, params: Record<string, unknown>) => void
+  }) => void
 }
 
 export interface AcpConnectionHandle {
@@ -214,7 +220,8 @@ export async function openAcpConnection(
     agentId: options.agent.id,
     onSessionUpdate: options.onSessionUpdate,
     requestPermission: options.requestPermission,
-    onExtNotification: options.onExtNotification
+    onExtNotification: options.onExtNotification,
+    onExtMethod: options.onExtMethod
   })
 
   // tap 挂在字节流上（ndJsonStream 之后拿到的是已解析的 JSON-RPC 对象流）
@@ -231,6 +238,9 @@ export async function openAcpConnection(
     client.setAgent(agent)
     return client
   }, stream)
+  // 主进程 → Agent 的 extNotification 推送通道（远程 exec 的流式输出 / 退出）
+  client.setConnection(connection)
+  options.onPushReady?.({ notify: (method, params) => client.notify(method, params) })
 
   let init: InitializeResponse
   try {

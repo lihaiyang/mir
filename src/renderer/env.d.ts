@@ -55,52 +55,53 @@ interface ElectronAPI {
   ptyCreate: (id: string, cwd: string, shell?: string) => Promise<void>
   ptyCreateRemote: (
     id: string,
-    params: { targetId: string; remotePath: string; anchorPath?: string; cols?: number; rows?: number }
+    params: { poolKey: string; remotePath: string; anchorPath?: string; cols?: number; rows?: number }
   ) => Promise<void>
   remoteProjectAdd: (input: {
-    env: string
-    targetId: string
+    host: string
+    port?: number
+    user?: string
     remotePath: string
   }) => Promise<{ anchorPath: string; created: boolean }>
   remoteConnect: (
     binding: import('@shared/remoteProject').RemoteProjectBinding,
     options?: import('@shared/remoteProject').RemoteConnectOptions
   ) => Promise<import('@shared/remoteProject').RemoteConnectResult>
-  remoteDisconnect: (targetId: string) => Promise<boolean>
+  remoteDisconnect: (poolKey: string) => Promise<boolean>
   remoteStatus: (
-    targetId: string,
+    poolKey: string,
     binding?: import('@shared/remoteProject').RemoteProjectBinding
   ) => Promise<import('@shared/remoteProject').RemoteConnectionStatus>
   remoteList: () => Promise<import('@shared/remoteProject').RemoteConnectionStatus[]>
-  remotePing: (targetId: string) => Promise<boolean>
+  remotePing: (poolKey: string) => Promise<boolean>
   remoteConnectionClosed: (
-    cb: (event: { targetId: string; expected: boolean; reason: string }) => void
+    cb: (event: { poolKey: string; expected: boolean; reason: string }) => void
   ) => () => void
   remoteReaddir: (
-    targetId: string,
+    poolKey: string,
     remotePath: string
   ) => Promise<import('@shared/remoteProject').RemoteDirEntry[]>
   remoteStat: (
-    targetId: string,
+    poolKey: string,
     remotePath: string
   ) => Promise<import('@shared/remoteProject').RemoteStat | null>
   remoteReadFile: (
-    targetId: string,
+    poolKey: string,
     remotePath: string
   ) => Promise<import('@shared/remoteProject').RemoteFileContent>
   remoteWriteFile: (
-    targetId: string,
+    poolKey: string,
     remotePath: string,
     content: string,
     revision: string
   ) => Promise<import('@shared/remoteProject').RemoteWriteResult>
   remoteCreateFile: (
-    targetId: string,
+    poolKey: string,
     remotePath: string
   ) => Promise<import('@shared/remoteProject').RemoteWriteResult>
-  remoteMkdir: (targetId: string, remotePath: string) => Promise<boolean>
-  remoteUnlink: (targetId: string, remotePath: string) => Promise<boolean>
-  remoteRename: (targetId: string, oldRemotePath: string, newRemotePath: string) => Promise<boolean>
+  remoteMkdir: (poolKey: string, remotePath: string) => Promise<boolean>
+  remoteUnlink: (poolKey: string, remotePath: string) => Promise<boolean>
+  remoteRename: (poolKey: string, oldRemotePath: string, newRemotePath: string) => Promise<boolean>
   ptyWrite: (id: string, data: string) => void
   ptyResize: (id: string, cols: number, rows: number) => Promise<void>
   ptyClose: (id: string) => Promise<void>

@@ -179,11 +179,11 @@ async function initTerminal() {
     // （见 src/main/remote/remoteTerminal.ts）—— 渲染层不另起协议。
     const remoteBinding = remoteBindingForCwd(cwd)
     if (remoteBinding) {
-      if (!remoteStore.isConnected(remoteBinding.targetId)) {
+      if (!remoteStore.isConnected(remoteBinding.poolKey)) {
         await remoteStore.connect(remoteBinding.project)
       }
       await window.electronAPI.ptyCreateRemote(props.tab.id, {
-        targetId: remoteBinding.targetId,
+        poolKey: remoteBinding.poolKey,
         remotePath: remoteBinding.remotePath,
         anchorPath: remoteBinding.anchorPath
       })
@@ -243,7 +243,7 @@ async function initTerminal() {
 function remoteBindingForCwd(
   dirPath: string
 ):
-  | { project: import('../../stores/projects').Project; targetId: string; remotePath: string; anchorPath: string }
+  | { project: import('../../stores/projects').Project; poolKey: string; remotePath: string; anchorPath: string }
   | null {
   for (const project of projectStore.projects) {
     const remote = project.remote
@@ -251,7 +251,7 @@ function remoteBindingForCwd(
     if (dirPath === remote.anchorPath || dirPath.startsWith(remote.anchorPath + '/')) {
       return {
         project,
-        targetId: remote.targetId,
+        poolKey: remote.poolKey,
         remotePath: toRemotePath(remote.anchorPath, remote.remotePath, dirPath),
         anchorPath: remote.anchorPath
       }

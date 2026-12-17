@@ -1,8 +1,9 @@
 /**
  * 远程项目 SSH 连接池（ssh2）。
  *
- * 设计照抄 dsh-cloud-dev / mir-cloud-dev 的 `class SSH`，并按 Phase 1 的需求裁剪：
- *   - `pool: Map<targetId, entry>`，transport 选项未变直接复用；
+ * 设计要点：
+ *   - `pool: Map<poolKey, entry>`（`poolKey = host:port:user:remotePath`），
+ *     transport 选项未变直接复用；
  *   - 认证：私钥 `keyPath`（可选，缺省走 ssh agent / ~/.ssh/config）；
  *     `tryKeyboard: true`、`readyTimeout: 120000`、`keepaliveInterval: 15000`、`keepaliveCountMax: 3`；
  *   - 主机指纹 **TOFU**：首次连接**不静默接受** —— 抛出 `host-key-unknown` 并把指纹带回渲染层，
@@ -18,6 +19,7 @@
 import { readFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { dirname as dirnamePath, join as joinPath } from 'node:path'
+import { remotePoolKey } from '../../shared/remoteProject'
 import type { RemoteConnectOptions, RemoteConnectResult, RemoteConnectionStatus, RemoteProjectBinding } from '../../shared/remoteProject'
 import type { SftpLike, SshChannelLike, SshClientCtor, SshClientLike } from './sshTypes'
 import { configureSSH } from './sshConfig'
@@ -46,6 +48,44 @@ export function fingerprintOf(key: Buffer | string): string {
   )
 }
 
+/** 远程 exec 的默认超时（毫秒）。 */
+export const EXEC_DEFAULT_TIMEOUT_MS = 120_000
+/** 远程 exec 的超时硬上限（1 小时，区间校验 1–3600000ms）。 */
+export const EXEC_MAX_TIMEOUT_MS = 3_600_000
+/** 单次 exec 累计输出硬上限（8 MiB）：超限即截断并关闭通道，避免把内存拉爆。 */
+export const EXEC_MAX_BYTES = 8 * 1024 * 1024
+/** 单条远程命令的最大长度（含 NUL 检查，防命令注入面）。 */
+export const EXEC_MAX_COMMAND_LENGTH = 65_536
+/** 发出 INT+close 后等 close 事件的兜底时长：半开连接上事件可能永远不来。 */
+const EXEC_CLOSE_GRACE_MS = 5_000
+
+export type RemoteExecStream = 'stdout' | 'stderr'
+
+export interface RemoteExecOptions {
+  /** 远程工作目录（绝对路径）：非空时命令会被拼成 `cd -- '<cwd>' && <command>`。 */
+  cwd?: string
+  /** 超时毫秒数（缺省 120s，上限 1h）。 */
+  timeoutMs?: number
+  /** 累计输出上限（缺省 8 MiB）。 */
+  maxBytes?: number
+  /** 额外环境变量（走 ssh2 exec 的 env 请求）。 */
+  env?: Record<string, string>
+  /** 取消信号：触发时先发 SIGINT 再关通道。 */
+  signal?: AbortSignal
+  /** 流式回调：stdout / stderr 数据一到就回调（数据已按 maxBytes 截断）。 */
+  onData?: (stream: RemoteExecStream, chunk: Buffer) => void
+}
+
+export interface RemoteExecResult {
+  exitCode: number | null
+  signal?: string
+  stdout: string
+  stderr: string
+  truncated: boolean
+  timedOut: boolean
+  aborted: boolean
+}
+
 export interface RemotePoolOptions {
   /** 注入假 ClientClass 做单测；缺省懒解析 ssh2 的 client.js。 */
   ClientClass?: SshClientCtor
@@ -60,7 +100,7 @@ export interface RemotePoolOptions {
 }
 
 interface PoolEntry {
-  targetId: string
+  poolKey: string
   connection: RemoteProjectBinding
   client: SshClientLike
   sftp?: SftpLike
@@ -75,7 +115,7 @@ interface PoolEntry {
 }
 
 export interface RemotePoolCloseEvent {
-  targetId: string
+  poolKey: string
   expected: boolean
   reason: string
 }
@@ -144,8 +184,8 @@ export class RemoteSshPool {
     this.home = options.home
     this.log = options.log ?? (() => {})
     this.supervisor = new RecoverySupervisor({
-      reconnect: async (targetId) => {
-        const binding = this.bindings.get(targetId)
+      reconnect: async (poolKey) => {
+        const binding = this.bindings.get(poolKey)
         if (!binding) throw permanentError('连接已不存在，放弃自动重连')
         const result = await this.connect(binding, { autoRotateHostKey: true })
         if (!result.ok) {
@@ -159,7 +199,7 @@ export class RemoteSshPool {
             code?: string
             permanent?: boolean
           }
-          const code = this.failureCodes.get(targetId)
+          const code = this.failureCodes.get(poolKey)
           if (code) error.code = code
           else error.permanent = false
           throw error
@@ -186,27 +226,28 @@ export class RemoteSshPool {
     binding: RemoteProjectBinding,
     options: RemoteConnectOptions = {}
   ): Promise<RemoteConnectResult> {
-    const targetId = String(binding.targetId)
+    // 老结构（无 poolKey）也走得通：缺就按 host:port:user:remotePath 现算。
+    const poolKey = String(binding.poolKey ?? '') || remotePoolKey(binding)
     if (this.disposed) {
       return {
         ok: false,
         code: 'error',
         error: '远程项目模块已卸载',
-        status: this.statusOf(targetId, binding)
+        status: this.statusOf(poolKey, binding)
       }
     }
     const transport = transportKey(binding)
-    const previous = this.pool.get(targetId)
+    const previous = this.pool.get(poolKey)
     if (previous && previous.transport === transport) {
       // transport 没变：直接复用，只更新绑定的其余字段（remotePath/alias 等）。
       previous.connection = binding
-      this.bindings.set(targetId, binding)
-      if (options.autoRotateHostKey !== true) this.supervisor.clear(targetId)
-      return { ok: true, status: this.statusOf(targetId, binding) }
+      this.bindings.set(poolKey, binding)
+      if (options.autoRotateHostKey !== true) this.supervisor.clear(poolKey)
+      return { ok: true, status: this.statusOf(poolKey, binding) }
     }
     // disconnect 会把绑定一并清掉，所以先断开再登记新绑定。
-    if (previous) this.disconnect(targetId, { expected: true, reason: '连接参数已变更，重新连接' })
-    this.bindings.set(targetId, binding)
+    if (previous) this.disconnect(poolKey, { expected: true, reason: '连接参数已变更，重新连接' })
+    this.bindings.set(poolKey, binding)
 
     const clients: SshClientLike[] = []
     const cleanup = (): void => {
@@ -316,22 +357,22 @@ export class RemoteSshPool {
 
       const live = await opened
       const entry: PoolEntry = {
-        targetId,
+        poolKey,
         connection: binding,
         client: live,
         since: Date.now(),
         intentional: false,
         transport
       }
-      this.pool.set(targetId, entry)
+      this.pool.set(poolKey, entry)
       this.attachLifecycle(entry)
       // 顺手把 Host 段写进 ~/.ssh/config，本地 `ssh <alias>` 也能直接排障。
       if (this.writeSshConfig) {
         void this.writeConfig(binding, privateKey ? binding.keyPath ?? '' : '')
       }
-      this.failureCodes.delete(targetId)
-      if (options.autoRotateHostKey !== true) this.supervisor.clear(targetId)
-      return { ok: true, status: this.statusOf(targetId, binding) }
+      this.failureCodes.delete(poolKey)
+      if (options.autoRotateHostKey !== true) this.supervisor.clear(poolKey)
+      return { ok: true, status: this.statusOf(poolKey, binding) }
     } catch (error) {
       cleanup()
       const tagged = error as TaggedError
@@ -340,10 +381,10 @@ export class RemoteSshPool {
         : /认证|Permission denied|All configured authentication methods failed/i.test(describe(error))
           ? 'auth-failed'
           : 'error'
-      const status = this.statusOf(targetId, binding)
+      const status = this.statusOf(poolKey, binding)
       status.lastError = describe(error)
       const errno = (error as NodeJS.ErrnoException)?.code
-      this.failureCodes.set(targetId, typeof errno === 'string' ? errno : undefined)
+      this.failureCodes.set(poolKey, typeof errno === 'string' ? errno : undefined)
       return {
         ok: false,
         code,
@@ -370,7 +411,7 @@ export class RemoteSshPool {
   }
 
   private attachLifecycle(entry: PoolEntry): void {
-    const key = entry.targetId
+    const key = entry.poolKey
     entry.client.on('close', () => {
       if (this.pool.get(key) === entry) this.pool.delete(key)
       this.endSftp(entry)
@@ -378,7 +419,7 @@ export class RemoteSshPool {
       const reason = entry.closeReason ?? 'SSH 连接已断开'
       for (const listener of this.closeListeners) {
         try {
-          listener({ targetId: key, expected, reason })
+          listener({ poolKey: key, expected, reason })
         } catch (error) {
           this.log('[remote-project] close 监听器抛错：' + describe(error))
         }
@@ -395,9 +436,9 @@ export class RemoteSshPool {
     if (entry.recovering) return
     entry.recovering = true
     try {
-      await this.supervisor.run(entry.targetId, { reason: entry.closeReason ?? 'SSH 连接已断开' })
+      await this.supervisor.run(entry.poolKey, { reason: entry.closeReason ?? 'SSH 连接已断开' })
     } catch (error) {
-      this.log('[remote-project] ' + entry.targetId + ' 自动重连终止：' + describe(error))
+      this.log('[remote-project] ' + entry.poolKey + ' 自动重连终止：' + describe(error))
     }
   }
 
@@ -408,22 +449,22 @@ export class RemoteSshPool {
   }
 
   /** 取已建立的连接，没有则抛错（上层据此提示用户点「连接」）。 */
-  require(targetId: string): PoolEntry {
-    const entry = this.pool.get(String(targetId))
+  require(poolKey: string): PoolEntry {
+    const entry = this.pool.get(String(poolKey))
     if (!entry) throw new Error('远程容器尚未连接，请先点击「连接」')
     return entry
   }
 
-  has(targetId: string): boolean {
-    return this.pool.has(String(targetId))
+  has(poolKey: string): boolean {
+    return this.pool.has(String(poolKey))
   }
 
   /** 主动断开（不会触发自动重连）。 */
   disconnect(
-    targetId: string,
+    poolKey: string,
     options: { expected?: boolean; reason?: string } = {}
   ): void {
-    const key = String(targetId)
+    const key = String(poolKey)
     const entry = this.pool.get(key)
     this.pool.delete(key)
     this.bindings.delete(key)
@@ -441,9 +482,9 @@ export class RemoteSshPool {
   }
 
   /** 心跳探测：半开连接（合盖休眠后）只有真跑一次往返才能发现。 */
-  async ping(targetId: string, options: { timeoutMs?: number } = {}): Promise<boolean> {
+  async ping(poolKey: string, options: { timeoutMs?: number } = {}): Promise<boolean> {
     const timeoutMs = options.timeoutMs ?? 2500
-    const entry = this.pool.get(String(targetId))
+    const entry = this.pool.get(String(poolKey))
     if (!entry) return false
     try {
       await new Promise<void>((resolve, reject) => {
@@ -480,17 +521,170 @@ export class RemoteSshPool {
     }
   }
 
-  /** 连接状态快照（无连接时也返回一份 host 信息，便于界面展示）。 */
-  status(targetId: string, binding?: RemoteProjectBinding): RemoteConnectionStatus {
-    return this.statusOf(String(targetId), binding)
+  /* --------------------------------- exec --------------------------------- */
+
+  /**
+   * 通用远程命令执行（**流式**，Phase 2 的 Agent 远程执行面）。
+   *
+   * 与 `ping` 的 `client.exec('true')` 不同，这里是真正的执行通道：
+   *   - 流式：`channel.data` / `channel.stderr.data` 一边收一边回调 `onData`，同时累积到返回值；
+   *   - 超时：缺省 120s、上限 1h，超时先 `signal('INT')` 再 `close()`（给进程收尾机会，不留孤儿）；
+   *   - 取消：`signal` 触发同样先 INT 再 close；
+   *   - 输出上限 8 MiB：超限置 `truncated=true` 并关闭通道；
+   *   - 命令注入防线：长度 ≤ 65536、含 `\0` 直接拒绝；cwd 必须是合法远程绝对路径并 shellQuote 转义。
+   *
+   * `exitCode` 来自 ssh2 channel 的 `close(code, signal)` 事件（服务端 `exit-status` / `exit-signal`）。
+   */
+  async exec(
+    poolKey: string,
+    command: string,
+    options: RemoteExecOptions = {}
+  ): Promise<RemoteExecResult> {
+    if (typeof command !== 'string' || !command.trim()) throw new Error('远程命令不能为空')
+    if (command.length > EXEC_MAX_COMMAND_LENGTH) {
+      throw new Error(`远程命令过长（上限 ${EXEC_MAX_COMMAND_LENGTH} 字符）`)
+    }
+    if (command.includes('\0')) throw new Error('远程命令不能包含 NUL 字符')
+    const timeoutMs = resolveExecTimeout(options.timeoutMs)
+    const maxBytes = resolveExecMaxBytes(options.maxBytes)
+    const cwd = options.cwd === undefined ? undefined : assertExecCwd(options.cwd)
+    if (options.signal?.aborted) throw new Error('远程命令已取消')
+
+    const entry = this.require(poolKey)
+    const full = cwd ? 'cd -- ' + shellQuote(cwd) + ' && ' + command : command
+
+    const channel = await new Promise<SshChannelLike>((resolve, reject) => {
+      if (typeof entry.client.exec !== 'function') {
+        reject(new Error('客户端不支持 exec 通道'))
+        return
+      }
+      const cb = (error: Error | undefined, stream: SshChannelLike): void => {
+        if (error) reject(error)
+        else resolve(stream)
+      }
+      const env = options.env && Object.keys(options.env).length > 0 ? options.env : undefined
+      if (env) {
+        ;(
+          entry.client.exec as unknown as (
+            cmd: string,
+            opts: Record<string, unknown>,
+            callback: typeof cb
+          ) => void
+        )(full, { env }, cb)
+      } else {
+        entry.client.exec(full, cb)
+      }
+    })
+
+    const outChunks: Buffer[] = []
+    const errChunks: Buffer[] = []
+    let totalBytes = 0
+    let truncated = false
+    let timedOut = false
+    let aborted = false
+    let settled = false
+    let stopRequested = false
+    let exitCode: number | null = null
+    let exitSignal: string | undefined
+    let channelError: Error | null = null
+    let timeoutTimer: ReturnType<typeof setTimeout> | undefined
+    let graceTimer: ReturnType<typeof setTimeout> | undefined
+
+    await new Promise<void>((resolve) => {
+      const finish = (): void => {
+        if (settled) return
+        settled = true
+        if (timeoutTimer) clearTimeout(timeoutTimer)
+        if (graceTimer) clearTimeout(graceTimer)
+        options.signal?.removeEventListener('abort', onAbort)
+        resolve()
+      }
+      /** 先给进程 SIGINT 机会收尾，再关通道；close 事件迟迟不来时有兜底定时器。 */
+      const stop = (name = 'INT'): void => {
+        if (stopRequested) return
+        stopRequested = true
+        try {
+          channel.signal?.(name)
+        } catch {
+          /* 通道可能已经关了 */
+        }
+        try {
+          channel.close?.()
+        } catch {
+          /* 同上 */
+        }
+        graceTimer = setTimeout(finish, EXEC_CLOSE_GRACE_MS)
+        ;(graceTimer as { unref?: () => void })?.unref?.()
+      }
+      const onAbort = (): void => {
+        aborted = true
+        stop('INT')
+      }
+      const accept = (stream: RemoteExecStream, chunk: Buffer | string): void => {
+        if (settled) return
+        const raw = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk))
+        const remaining = maxBytes - totalBytes
+        if (remaining <= 0) {
+          truncated = true
+          stop('INT')
+          return
+        }
+        const kept = raw.length > remaining ? raw.subarray(0, remaining) : raw
+        if (stream === 'stdout') outChunks.push(kept)
+        else errChunks.push(kept)
+        totalBytes += kept.length
+        options.onData?.(stream, kept)
+        if (raw.length > remaining) {
+          truncated = true
+          stop('INT')
+        }
+      }
+
+      channel.on('data', (chunk: Buffer | string) => accept('stdout', chunk))
+      channel.stderr?.on('data', ((chunk: Buffer | string) => accept('stderr', chunk)) as (
+        ...args: unknown[]
+      ) => void)
+      channel.on('close', ((code?: number, signal?: string) => {
+        if (typeof code === 'number') exitCode = code
+        if (typeof signal === 'string' && signal) exitSignal = signal
+        finish()
+      }) as (...args: unknown[]) => void)
+      channel.on('error', ((error: Error) => {
+        channelError = error instanceof Error ? error : new Error(String(error))
+        finish()
+      }) as (...args: unknown[]) => void)
+
+      timeoutTimer = setTimeout(() => {
+        timedOut = true
+        stop('INT')
+      }, timeoutMs)
+      ;(timeoutTimer as { unref?: () => void })?.unref?.()
+      options.signal?.addEventListener('abort', onAbort, { once: true })
+    })
+
+    if (channelError) throw channelError
+    return {
+      exitCode,
+      ...(exitSignal ? { signal: exitSignal } : {}),
+      stdout: Buffer.concat(outChunks).toString('utf-8'),
+      stderr: Buffer.concat(errChunks).toString('utf-8'),
+      truncated,
+      timedOut,
+      aborted
+    }
   }
 
-  private statusOf(targetId: string, binding?: RemoteProjectBinding): RemoteConnectionStatus {
-    const entry = this.pool.get(targetId)
+  /** 连接状态快照（无连接时也返回一份 host 信息，便于界面展示）。 */
+  status(poolKey: string, binding?: RemoteProjectBinding): RemoteConnectionStatus {
+    return this.statusOf(String(poolKey), binding)
+  }
+
+  private statusOf(poolKey: string, binding?: RemoteProjectBinding): RemoteConnectionStatus {
+    const entry = this.pool.get(poolKey)
     const connection = entry?.connection ?? binding
-    const recovery = this.supervisor.get(targetId)
+    const recovery = this.supervisor.get(poolKey)
     return {
-      targetId,
+      poolKey,
       connected: Boolean(entry),
       host: connection?.host ?? '',
       port: connection?.port ?? 22,
@@ -506,12 +700,12 @@ export class RemoteSshPool {
 
   /** 当前池里所有连接的状态（`remote:list`）。 */
   list(): RemoteConnectionStatus[] {
-    return [...this.pool.values()].map((entry) => this.statusOf(entry.targetId, entry.connection))
+    return [...this.pool.values()].map((entry) => this.statusOf(entry.poolKey, entry.connection))
   }
 
   /** 恢复调度器状态（单测/诊断用）。 */
-  recoveryState(targetId: string): RecoveryState | undefined {
-    return this.supervisor.get(String(targetId))
+  recoveryState(poolKey: string): RecoveryState | undefined {
+    return this.supervisor.get(String(poolKey))
   }
 
   disposeAll(): void {
@@ -536,10 +730,10 @@ export class RemoteSshPool {
   /**
    * 取（并缓存）该连接的 SFTP 子系统。
    *
-   * 与 mir-cloud-dev 每次新建不同：这里把 sftp 存在 entry 上复用，连接关闭/出错时清掉。
+   * 与每次新建 SFTP 子系统的做法不同：这里把 sftp 存在 entry 上复用，连接关闭/出错时清掉。
    */
-  async sftp(targetId: string): Promise<SftpLike> {
-    const entry = this.require(targetId)
+  async sftp(poolKey: string): Promise<SftpLike> {
+    const entry = this.require(poolKey)
     if (entry.sftp && !entry.sftp.destroyed) return entry.sftp
     if (!entry.sftpPromise) {
       entry.sftpPromise = callback<SftpLike>(entry.client, 'sftp')
@@ -577,12 +771,12 @@ export class RemoteSshPool {
    * 数据流仍走现有 `pty:data:<tabId>` / `pty:write` / `pty:resize` 通道（见 remoteTerminal.ts）。
    */
   async shell(
-    targetId: string,
+    poolKey: string,
     remotePath: string,
     cols: number,
     rows: number
   ): Promise<SshChannelLike> {
-    const entry = this.require(targetId)
+    const entry = this.require(poolKey)
     // 纵深防御：`cd -- <path>` 是拼进远端 shell 的命令，路径必须先过绝对路径校验
     // （调用方 openRemoteTerminal 已校验过一次，这里再校验一次避免漏网）。
     if (!remotePath.startsWith('/') || /[\0\r\n]/.test(remotePath) || remotePath.length > 4096) {
@@ -613,6 +807,29 @@ export class RemoteSshPool {
       throw error
     }
   }
+}
+
+/** exec 超时校验：缺省 120s，显式给出时必须落在 [1, 3600000] 毫秒。 */
+export function resolveExecTimeout(value?: number): number {
+  if (value === undefined || value === null) return EXEC_DEFAULT_TIMEOUT_MS
+  if (!Number.isFinite(value) || value < 1) throw new Error('远程命令超时必须是不小于 1 的毫秒数')
+  if (value > EXEC_MAX_TIMEOUT_MS) throw new Error('远程命令超时上限为 1 小时（3600000 毫秒）')
+  return Math.floor(value)
+}
+
+/** exec 输出上限校验：缺省 8 MiB，显式给出时必须是正数且不超过 8 MiB。 */
+export function resolveExecMaxBytes(value?: number): number {
+  if (value === undefined || value === null) return EXEC_MAX_BYTES
+  if (!Number.isFinite(value) || value < 1) throw new Error('远程命令输出上限必须是正整数')
+  return Math.min(Math.floor(value), EXEC_MAX_BYTES)
+}
+
+/** exec 的 cwd 校验：必须是远程绝对路径（与 remoteFs.assertRemotePath 同口径）。 */
+export function assertExecCwd(value: unknown): string {
+  if (typeof value !== 'string' || !value.startsWith('/') || /[\0\r\n]/.test(value) || value.length > 4096) {
+    throw new Error('远程工作目录必须是有效的绝对路径')
+  }
+  return value
 }
 
 /** shell 单引号转义（与 dsh protocol.js 的 shellQuote 一致）。 */

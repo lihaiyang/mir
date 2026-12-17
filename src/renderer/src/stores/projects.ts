@@ -5,7 +5,11 @@ import { toPlainObject } from '../utils'
 import i18n from '../i18n'
 import { useTabStore } from './tabs'
 import { BROWSER_PANEL_ORDER_KEY } from './browser'
-import type { RemoteProjectBinding } from '@shared/remoteProject'
+import {
+  normalizeRemoteBinding,
+  remotePoolKey,
+  type RemoteProjectBinding
+} from '../../../shared/remoteProject'
 
 export interface Project {
   id: string
@@ -19,7 +23,7 @@ export interface Project {
    */
   virtual?: 'mir-workspace'
   /**
-   * 真·远程项目绑定（Cloud IDE / CodeLab 远程目录）。
+   * 真·远程项目绑定（SSH 远程主机 / 容器内的目录）。
    *
    * 铁律：`path` 永远是**本地锚点目录**（真实存在的空目录），远程根只存在
    * `remote.remotePath`。把远程路径写进 `path` 会让 fs.existsSync / chokidar / git /
@@ -32,6 +36,20 @@ export interface Project {
 
 /** Mir 工作区（常驻虚拟项目）的固定 id，跨会话稳定，便于工具与自测引用。 */
 export const MIR_WORKSPACE_PROJECT_ID = 'mir-workspace'
+
+/**
+ * 磁盘上的老项目数据可能还是老的远程绑定结构（没有 `poolKey`）：
+ * 读取时统一走 `normalizeRemoteBinding` 转成当前结构（缺 `poolKey` 就现算，来源字段收进 `source`）。
+ * 转换失败（数据损坏）时原样保留，交给连接时的校验去报错。
+ */
+function normalizeStoredProject(project: Project): Project {
+  if (!project || typeof project !== 'object' || !project.remote) return project
+  try {
+    return { ...project, remote: normalizeRemoteBinding(project.remote) }
+  } catch {
+    return project
+  }
+}
 
 export const useProjectStore = defineStore('projects', () => {
   const projects = ref<Project[]>([])
@@ -48,7 +66,7 @@ export const useProjectStore = defineStore('projects', () => {
 
   async function load() {
     const stored = await window.electronAPI.storeGet('projects')
-    if (Array.isArray(stored)) projects.value = stored as Project[]
+    if (Array.isArray(stored)) projects.value = (stored as Project[]).map(normalizeStoredProject)
     const aid = await window.electronAPI.storeGet('activeProjectId')
     if (typeof aid === 'string') activeProjectId.value = aid
     const order = await window.electronAPI.storeGet('itemOrder')
@@ -152,18 +170,14 @@ export const useProjectStore = defineStore('projects', () => {
    * 登记一个「真·远程项目」：本地只建一个锚点目录，远程根存在 `remote.remotePath`。
    *
    * - 锚点目录由**主进程**创建（渲染层不直接碰 fs），路径规则见 src/main/remote/anchor.ts；
-   * - 同一 `(env, targetId, remotePath)` 已存在则**复用并激活**，不重复建；
+   * - 同一 `(host, port, user, remotePath)`（= poolKey）已存在则**复用并激活**，不重复建；
    * - **不设** `virtual`（否则用户无法移除项目）。
    */
   async function addRemoteProject(
     binding: Omit<RemoteProjectBinding, 'anchorPath'> & { anchorPath?: string }
   ): Promise<Project> {
     const existing = projects.value.find(
-      (p) =>
-        p.remote &&
-        p.remote.env === binding.env &&
-        p.remote.targetId === binding.targetId &&
-        p.remote.remotePath === binding.remotePath
+      (p) => p.remote && (p.remote.poolKey || remotePoolKey(p.remote)) === binding.poolKey
     )
     if (existing) {
       useTabStore().ensureProject(existing.id)
@@ -175,8 +189,9 @@ export const useProjectStore = defineStore('projects', () => {
     let anchorPath = binding.anchorPath || ''
     if (!anchorPath) {
       const created = await window.electronAPI.remoteProjectAdd({
-        env: binding.env,
-        targetId: binding.targetId,
+        host: binding.host,
+        port: binding.port,
+        user: binding.user,
         remotePath: binding.remotePath
       })
       anchorPath = created.anchorPath
@@ -213,13 +228,13 @@ export const useProjectStore = defineStore('projects', () => {
     // 远程项目：删项目必须同步断开 SSH（intentional=true 停掉自动重连）。
     // 否则连接池里那条连接会活到应用退出，而且意外断开后 supervisor 还会
     // 无限退避重连（后台永生）—— 项目已经不在列表里了。
-    // 同一 targetId 可能被多个项目（不同 remotePath）共用同一条连接，所以只在
-    // 没有任何剩余项目再用这个 targetId 时才断开。
+    // 同一 poolKey 可能被多个项目共用同一条连接，所以只在没有任何剩余项目
+    // 再用这个 poolKey 时才断开。
     if (removed.remote) {
-      const stillUsed = projects.value.some((p) => p.remote?.targetId === removed.remote!.targetId)
+      const stillUsed = projects.value.some((p) => p.remote?.poolKey === removed.remote!.poolKey)
       if (!stillUsed) {
         try {
-          await window.electronAPI.remoteDisconnect(removed.remote.targetId)
+          await window.electronAPI.remoteDisconnect(removed.remote.poolKey)
         } catch {
           // 断开失败不该阻断移除流程（应用退出时 pool.disposeAll 还会再收一次尾）
         }

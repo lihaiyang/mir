@@ -693,7 +693,7 @@ function refreshNow() {
 }
 
 watch(
-  () => [activeProject.value?.path, activeProject.value?.remote?.targetId] as const,
+  () => [activeProject.value?.path, activeProject.value?.remote?.poolKey] as const,
   ([path]) => {
     if (activeProject.value?.remote) return
     void gitStore.refreshAll(path || '')

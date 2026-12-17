@@ -1,5 +1,5 @@
 /**
- * `~/.ssh/config` 的 Host stanza 维护（照抄 mir-cloud-dev / dsh-cloud-dev 的做法）。
+ * `~/.ssh/config` 的 Host stanza 维护。
  *
  * 目标：连接成功后给用户自己的 `~/.ssh/config` 里写一段 `Host <alias>`，这样本地
  * `ssh <alias>` 也能直接排障。安全要求：

@@ -90,7 +90,7 @@ export async function readdirAware(
   const owner = resolveOwner(dirPath, projects, project)
   if (!owner?.remote) return window.electronAPI.readdir(dirPath)
   const remoteDir = toRemotePath(owner.remote.anchorPath, owner.remote.remotePath, dirPath)
-  const entries = await window.electronAPI.remoteReaddir(owner.remote.targetId, remoteDir)
+  const entries = await window.electronAPI.remoteReaddir(owner.remote.poolKey, remoteDir)
   return entries.map((e) => ({ name: e.name, isDirectory: e.isDirectory, isFile: !e.isDirectory }))
 }
 
@@ -106,7 +106,7 @@ export async function readFileAware(
   const owner = resolveOwner(localPath, projects, project)
   if (!owner?.remote) return window.electronAPI.readFile(localPath, encoding)
   const remotePath = toRemotePath(owner.remote.anchorPath, owner.remote.remotePath, localPath)
-  const result = await window.electronAPI.remoteReadFile(owner.remote.targetId, remotePath)
+  const result = await window.electronAPI.remoteReadFile(owner.remote.poolKey, remotePath)
   revisionCache.set(localPath, result.revision)
   return { content: result.content, encoding: result.encoding, revision: result.revision }
 }
@@ -129,11 +129,11 @@ export async function writeFileAware(
   const remotePath = toRemotePath(owner.remote.anchorPath, owner.remote.remotePath, localPath)
   let revision = revisionCache.get(localPath)
   if (!revision) {
-    const fresh = await window.electronAPI.remoteReadFile(owner.remote.targetId, remotePath)
+    const fresh = await window.electronAPI.remoteReadFile(owner.remote.poolKey, remotePath)
     revision = fresh.revision
   }
   const saved = await window.electronAPI.remoteWriteFile(
-    owner.remote.targetId,
+    owner.remote.poolKey,
     remotePath,
     content,
     revision
@@ -153,7 +153,7 @@ export async function mkdirAware(
     return
   }
   await window.electronAPI.remoteMkdir(
-    owner.remote.targetId,
+    owner.remote.poolKey,
     toRemotePath(owner.remote.anchorPath, owner.remote.remotePath, localPath)
   )
 }
@@ -169,7 +169,7 @@ export async function createFileAware(
     return
   }
   const res = await window.electronAPI.remoteCreateFile(
-    owner.remote.targetId,
+    owner.remote.poolKey,
     toRemotePath(owner.remote.anchorPath, owner.remote.remotePath, localPath)
   )
   revisionCache.set(localPath, res.revision)
@@ -187,7 +187,7 @@ export async function unlinkAware(
   }
   revisionCache.delete(localPath)
   await window.electronAPI.remoteUnlink(
-    owner.remote.targetId,
+    owner.remote.poolKey,
     toRemotePath(owner.remote.anchorPath, owner.remote.remotePath, localPath)
   )
 }
@@ -207,7 +207,7 @@ export async function renameAware(
   revisionCache.delete(oldLocalPath)
   if (cached) revisionCache.set(newLocalPath, cached)
   await window.electronAPI.remoteRename(
-    owner.remote.targetId,
+    owner.remote.poolKey,
     toRemotePath(owner.remote.anchorPath, owner.remote.remotePath, oldLocalPath),
     toRemotePath(owner.remote.anchorPath, owner.remote.remotePath, newLocalPath)
   )

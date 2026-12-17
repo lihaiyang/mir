@@ -492,7 +492,7 @@ export function setupIpcHandlers(): void {
   // --- Remote Control (QQ Bot etc.) ---
   registerRemoteIpc()
 
-  // --- 真·远程项目（Cloud IDE / CodeLab 远程目录） ---
+  // --- 真·远程项目（SSH 远程主机 / 容器内的目录） ---
   registerRemoteProjectIpc()
 
   // --- Mir Assistant Bridge ---

@@ -14,10 +14,11 @@ import { anchorDirPath } from './anchor'
 import { RemoteSshPool, type HostKeyStore } from './sshPool'
 import { RemoteFileSystem } from './remoteFs'
 import { closeAllRemoteTerminals, openRemoteTerminal } from './remoteTerminal'
-import type {
-  RemoteConnectOptions,
-  RemoteConnectionStatus,
-  RemoteProjectBinding
+import {
+  normalizeRemoteBinding,
+  type RemoteConnectOptions,
+  type RemoteConnectionStatus,
+  type RemoteProjectBinding
 } from '../../shared/remoteProject'
 
 const HOST_KEYS_STORE_KEY = 'remote.hostKeys'
@@ -67,34 +68,44 @@ export function getRemoteFileSystem(): RemoteFileSystem {
   return files
 }
 
-/** 把渲染层传来的绑定校验/归一化（远程路径必须是绝对路径，锚点必须是绝对路径）。 */
-function normalizeBinding(raw: unknown): RemoteProjectBinding {
-  if (!raw || typeof raw !== 'object') throw new Error('缺少远程项目绑定信息')
-  const b = raw as Partial<RemoteProjectBinding>
-  const targetId = String(b.targetId ?? '')
-  if (!/^(?:[1-9]\d{0,19}|codelab:[1-9]\d*)$/.test(targetId)) throw new Error('无效的远程目标 ID')
-  const remotePath = String(b.remotePath ?? '')
-  if (!remotePath.startsWith('/') || /[\0\r\n]/.test(remotePath)) throw new Error('远程路径必须是有效的绝对路径')
-  const host = String(b.host ?? '')
-  if (!/^[a-zA-Z0-9_.:-]+$/.test(host)) throw new Error('无效的主机名')
-  const port = Number(b.port ?? 22)
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('无效的 SSH 端口')
-  const anchorPath = String(b.anchorPath ?? '')
-  if (!anchorPath || !path.isAbsolute(anchorPath)) throw new Error('锚点目录必须是本地绝对路径')
-  return {
-    kind: b.kind === 'codelab' ? 'codelab' : 'cloudide',
-    targetId,
-    env: String(b.env ?? 'prod'),
-    host,
-    port,
-    user: String(b.user ?? ''),
-    alias: String(b.alias ?? ''),
-    ...(typeof b.keyPath === 'string' && b.keyPath ? { keyPath: b.keyPath } : {}),
-    remotePath,
-    anchorPath,
-    ...(b.useJumper === true ? { useJumper: true } : {}),
-    ...(typeof b.jumperHost === 'string' && b.jumperHost ? { jumperHost: b.jumperHost } : {})
+/**
+ * 从 `mir-state.json` 的 `projects` 里反查某个锚点目录对应的远程绑定。
+ *
+ * 为什么要反查：ACP 的 `session/new` 只带 `cwd`（= 本地锚点目录），而远程绑定存在
+ * 渲染层的项目列表里（同样落在主进程的 electron-store）。主进程拿不到渲染层 store，
+ * 所以这里读同一份持久化数据。
+ *
+ * 匹配用**路径归一后的全等**（不是前缀），避免嵌套锚点目录互相误命中。
+ */
+export function findRemoteBindingByAnchor(anchorPath: string): RemoteProjectBinding | undefined {
+  if (!anchorPath) return undefined
+  const target = path.resolve(anchorPath)
+  let raw: unknown
+  try {
+    raw = getStore().get('projects')
+  } catch {
+    return undefined
   }
+  if (!Array.isArray(raw)) return undefined
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const project = item as { path?: unknown; remote?: unknown }
+    const projectPath = typeof project.path === 'string' ? project.path : ''
+    if (!projectPath) continue
+    if (path.resolve(projectPath) !== target) continue
+    if (!project.remote || typeof project.remote !== 'object') continue
+    try {
+      return normalizeBinding(project.remote)
+    } catch {
+      return undefined
+    }
+  }
+  return undefined
+}
+
+/** 把渲染层传来的绑定校验/归一化（兼容老结构，实现在 shared 里以便渲染层与单测共用）。 */
+function normalizeBinding(raw: unknown): RemoteProjectBinding {
+  return normalizeRemoteBinding(raw)
 }
 
 export function registerRemoteProjectIpc(): void {
@@ -106,15 +117,18 @@ export function registerRemoteProjectIpc(): void {
     'remote:project-add',
     async (
       _e,
-      input: { env: string; targetId: string; remotePath: string }
+      input: { host: string; port?: number; user?: string; remotePath: string }
     ): Promise<{ anchorPath: string; created: boolean }> => {
-      const env = String(input?.env ?? 'prod')
-      const targetId = String(input?.targetId ?? '')
+      const host = String(input?.host ?? '').trim()
+      if (!/^[a-zA-Z0-9_.:-]+$/.test(host)) throw new Error('无效的主机名')
       const remotePath = String(input?.remotePath ?? '')
       if (!remotePath.startsWith('/') || /[\0\r\n]/.test(remotePath)) {
         throw new Error('远程路径必须是有效的绝对路径')
       }
-      const anchorPath = anchorDirPath(env, targetId, remotePath, os.homedir())
+      const anchorPath = anchorDirPath(
+        { host, port: Number(input?.port ?? 22) || 22, user: String(input?.user ?? '').trim(), remotePath },
+        os.homedir()
+      )
       const existed = fs.existsSync(anchorPath)
       await fs.promises.mkdir(anchorPath, { recursive: true, mode: 0o700 })
       return { anchorPath, created: !existed }
@@ -131,7 +145,7 @@ export function registerRemoteProjectIpc(): void {
       // 连上了就把 `remotePath` stat 一次：路径填错时项目依旧登记成功，但必须回报
       // 「目录不存在/不是目录」，否则用户只会看到一棵莫名空白的文件树（F18 同源）。
       try {
-        await getRemoteFileSystem().assertDirectory(binding.targetId, binding.remotePath)
+        await getRemoteFileSystem().assertDirectory(binding.poolKey, binding.remotePath)
         return { ...result, dirExists: true }
       } catch (error) {
         return { ...result, dirExists: false, dirError: String((error as Error)?.message ?? error) }
@@ -139,12 +153,12 @@ export function registerRemoteProjectIpc(): void {
     }
   )
 
-  ipcMain.handle('remote:disconnect', (_e, targetId: string) => {
-    getRemotePool().disconnect(String(targetId))
+  ipcMain.handle('remote:disconnect', (_e, poolKey: string) => {
+    getRemotePool().disconnect(String(poolKey))
     return true
   })
 
-  ipcMain.handle('remote:status', (_e, targetId: string, rawBinding?: unknown) => {
+  ipcMain.handle('remote:status', (_e, poolKey: string, rawBinding?: unknown) => {
     let binding: RemoteProjectBinding | undefined
     if (rawBinding) {
       try {
@@ -153,60 +167,60 @@ export function registerRemoteProjectIpc(): void {
         /* 绑定信息不完整时只返回已知状态 */
       }
     }
-    return getRemotePool().status(String(targetId), binding)
+    return getRemotePool().status(String(poolKey), binding)
   })
 
   ipcMain.handle('remote:list', (): RemoteConnectionStatus[] => getRemotePool().list())
 
-  ipcMain.handle('remote:ping', async (_e, targetId: string) => getRemotePool().ping(String(targetId)))
+  ipcMain.handle('remote:ping', async (_e, poolKey: string) => getRemotePool().ping(String(poolKey)))
 
   // --- 远程文件系统 ---
-  ipcMain.handle('remote:fs-readdir', async (_e, targetId: string, remotePath: string) => {
-    return getRemoteFileSystem().readdir(String(targetId), remotePath)
+  ipcMain.handle('remote:fs-readdir', async (_e, poolKey: string, remotePath: string) => {
+    return getRemoteFileSystem().readdir(String(poolKey), remotePath)
   })
 
   // `remote:fs-stat`：渲染层目前无直接调用方（`statAware` 已删），但它是与
   // readdir / readfile 对称的 stat 原语入口，`RemoteFileSystem.stat` 自身也在用
   // （assertDirectory / readFile / remove），留给 Phase 2 的分流用。
-  ipcMain.handle('remote:fs-stat', async (_e, targetId: string, remotePath: string) => {
+  ipcMain.handle('remote:fs-stat', async (_e, poolKey: string, remotePath: string) => {
     try {
-      return await getRemoteFileSystem().stat(String(targetId), remotePath)
+      return await getRemoteFileSystem().stat(String(poolKey), remotePath)
     } catch {
       return null
     }
   })
 
-  ipcMain.handle('remote:fs-readfile', async (_e, targetId: string, remotePath: string) => {
-    return getRemoteFileSystem().readFile(String(targetId), remotePath)
+  ipcMain.handle('remote:fs-readfile', async (_e, poolKey: string, remotePath: string) => {
+    return getRemoteFileSystem().readFile(String(poolKey), remotePath)
   })
 
   ipcMain.handle(
     'remote:fs-writefile',
-    async (_e, targetId: string, remotePath: string, content: string, revision: string) => {
-      return getRemoteFileSystem().writeFile(String(targetId), remotePath, content, revision)
+    async (_e, poolKey: string, remotePath: string, content: string, revision: string) => {
+      return getRemoteFileSystem().writeFile(String(poolKey), remotePath, content, revision)
     }
   )
 
-  ipcMain.handle('remote:fs-createfile', async (_e, targetId: string, remotePath: string) => {
-    return getRemoteFileSystem().createFile(String(targetId), remotePath, '')
+  ipcMain.handle('remote:fs-createfile', async (_e, poolKey: string, remotePath: string) => {
+    return getRemoteFileSystem().createFile(String(poolKey), remotePath, '')
   })
 
-  ipcMain.handle('remote:fs-mkdir', async (_e, targetId: string, remotePath: string) => {
-    await getRemoteFileSystem().mkdir(String(targetId), remotePath)
+  ipcMain.handle('remote:fs-mkdir', async (_e, poolKey: string, remotePath: string) => {
+    await getRemoteFileSystem().mkdir(String(poolKey), remotePath)
     return true
   })
 
-  ipcMain.handle('remote:fs-unlink', async (_e, targetId: string, remotePath: string) => {
+  ipcMain.handle('remote:fs-unlink', async (_e, poolKey: string, remotePath: string) => {
     // 右键菜单对**目录**也提供「删除」，而 SFTP 的 unlink 只能删文件：
     // `remove()` 先 stat 分流，目录走递归 rmdir（只走 SFTP 原语，不拼 shell）。
-    await getRemoteFileSystem().remove(String(targetId), remotePath)
+    await getRemoteFileSystem().remove(String(poolKey), remotePath)
     return true
   })
 
   ipcMain.handle(
     'remote:fs-rename',
-    async (_e, targetId: string, oldRemotePath: string, newRemotePath: string) => {
-      await getRemoteFileSystem().rename(String(targetId), oldRemotePath, newRemotePath)
+    async (_e, poolKey: string, oldRemotePath: string, newRemotePath: string) => {
+      await getRemoteFileSystem().rename(String(poolKey), oldRemotePath, newRemotePath)
       return true
     }
   )
@@ -217,13 +231,13 @@ export function registerRemoteProjectIpc(): void {
     async (
       e,
       id: string,
-      params: { targetId: string; remotePath: string; anchorPath?: string; cols?: number; rows?: number }
+      params: { poolKey: string; remotePath: string; anchorPath?: string; cols?: number; rows?: number }
     ) => {
-      const targetId = String(params?.targetId ?? '')
+      const poolKey = String(params?.poolKey ?? '')
       const remotePath = String(params?.remotePath ?? '')
       await openRemoteTerminal(getRemotePool(), {
         tabId: id,
-        targetId,
+        poolKey,
         remotePath,
         cols: params?.cols,
         rows: params?.rows,
