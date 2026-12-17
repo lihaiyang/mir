@@ -13,9 +13,16 @@
  * 重要：只有「已连接过又意外断开」才由主进程的退避 supervisor 自动重连；
  * 「未连接就按需连一次」由调用方显式传 `reason: 'auto'`（终端 / 文件树），
  * 失败有预算、绝不绕过主机指纹确认。
+ *
+ * ⚠️ 铁律：进 IPC 的对象必须先用 `unwrapReactiveDeep(...)` **深度**解包。
+ * 调用方传进来的 `project` 通常来自 Pinia 的深 ref（`projects = ref<Project[]>([])`），
+ * 读出来的 `project` 与 `project.remote` 都是 Vue 响应式 Proxy，直接 `ipcRenderer.invoke`
+ * 会被 structuredClone 拒绝，抛 `DataCloneError`（Electron 文案 `An object could not be cloned.`）。
+ * 浅展开 `{ ...obj }` 不够 —— 嵌套对象（如 `binding.source`）读出来仍然是代理。
  */
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
+import { unwrapReactiveDeep } from '../utils/reactivePlain'
 import type { RemoteConnectionStatus, RemoteProjectBinding } from '@shared/remoteProject'
 import type { Project } from './projects'
 
@@ -76,7 +83,9 @@ export const useRemoteProjectStore = defineStore('remoteProject', () => {
   }
 
   async function refresh(poolKey: string, binding?: RemoteProjectBinding): Promise<RemoteConnectionStatus> {
-    const status = await window.electronAPI.remoteStatus(poolKey, binding)
+    // binding 可能来自 store（响应式代理）：进 IPC 前深度解包成纯对象。
+    const plainBinding = binding ? unwrapReactiveDeep(binding) : undefined
+    const status = await window.electronAPI.remoteStatus(poolKey, plainBinding)
     setStatus(status)
     return status
   }
@@ -93,14 +102,16 @@ export const useRemoteProjectStore = defineStore('remoteProject', () => {
     project: Project,
     options: { acceptFingerprint?: string; autoRotateHostKey?: boolean; reason?: RemoteConnectReason } = {}
   ): Promise<RemoteConnectUiResult> {
-    const binding = project.remote
+    // store 里的 project / project.remote 是响应式代理：进 IPC 前深度解包成纯对象
+    // （浅展开不够，嵌套的 binding.source 仍是代理）。
+    const binding = project.remote ? unwrapReactiveDeep(project.remote) : undefined
     if (!binding) return Promise.resolve({ ok: false, error: '不是远程项目' })
     const poolKey = binding.poolKey
     const reason: RemoteConnectReason = options.reason ?? 'manual'
     const existing = inflight.get(poolKey)
     if (existing && !(existing.reason === 'auto' && reason === 'manual')) return existing.promise
     const run = (): Promise<RemoteConnectUiResult> => {
-      const task = doConnect(project, options)
+      const task = doConnect(binding, options)
       const entry = { promise: task, reason }
       inflight.set(poolKey, entry)
       const done = (): void => {
@@ -124,10 +135,9 @@ export const useRemoteProjectStore = defineStore('remoteProject', () => {
   }
 
   async function doConnect(
-    project: Project,
+    binding: RemoteProjectBinding,
     options: { acceptFingerprint?: string; autoRotateHostKey?: boolean; reason?: RemoteConnectReason } = {}
   ): Promise<RemoteConnectUiResult> {
-    const binding = project.remote!
     const poolKey = binding.poolKey
     const reason: RemoteConnectReason = options.reason ?? 'manual'
     // 只透传真正有值的选项：自动路径不带任何指纹相关字段（TOFU 红线在渲染层这一侧）。

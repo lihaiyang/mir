@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { v4 as uuidv4 } from 'uuid'
 import { toPlainObject } from '../utils'
+import { unwrapReactiveDeep } from '../utils/reactivePlain'
 import i18n from '../i18n'
 import { useTabStore } from './tabs'
 import { BROWSER_PANEL_ORDER_KEY } from './browser'
@@ -85,7 +86,9 @@ export const useProjectStore = defineStore('projects', () => {
    */
   async function ensureAnchorRemote(project: Project | null): Promise<RemoteProjectBinding | null> {
     if (!project) return null
-    if (project.remote) return project.remote
+    // 返回值会直接进 IPC（remoteConnect / remoteStatus）：必须是纯对象，
+    // 不能把 store 里的响应式代理交出去（与 addRemoteProject 口径保持一致）。
+    if (project.remote) return unwrapReactiveDeep(project.remote)
     if (project.virtual || !project.path) return null
     const inflight = anchorResolveInflight.get(project.id)
     if (inflight) return inflight
@@ -232,7 +235,8 @@ export const useProjectStore = defineStore('projects', () => {
     await persistOrder()
     // 运行期登记的锚点目录：立刻解析一次远程身份，用户不用重启就能拿到远程文件树/终端/Agent。
     await ensureAnchorRemote(project).catch(() => null)
-    return projects.value.find(p => p.id === project.id) ?? project
+    // 同上：返回给调用方的 project 必须是纯对象（而不是 projects 深 ref 里的代理）。
+    return unwrapReactiveDeep(projects.value.find(p => p.id === project.id) ?? project)
   }
 
   /**
@@ -252,7 +256,8 @@ export const useProjectStore = defineStore('projects', () => {
       useTabStore().ensureProject(existing.id)
       activeProjectId.value = existing.id
       await persist()
-      return existing
+      // 同口径：返回纯对象，不把 store 里的响应式代理交给调用方。
+      return unwrapReactiveDeep(existing)
     }
 
     let anchorPath = binding.anchorPath || ''

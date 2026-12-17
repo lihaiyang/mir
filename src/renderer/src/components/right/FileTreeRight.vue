@@ -165,7 +165,10 @@ async function loadTree() {
 }
 
 watch(
-  () => activeProject.value?.id,
+  // 同时观察 remote.poolKey：旧锚点项目初始没有 `remote`，自动连接会早退；随后 readDir 通过
+  // `ensureAnchorRemote` 把绑定写回 store，但 id 没变 —— 只 watch id 就永远不会再触发连接，
+  // 界面卡在「未连接到远程容器」。用特征串保证仅在 id 或绑定真的变了时才重跑。
+  () => `${activeProject.value?.id ?? ''}\u0000${activeProject.value?.remote?.poolKey ?? ''}`,
   async () => {
     // 远程项目：激活时按需自动连一次（有预算、不绕指纹确认）；3 秒轮询里的
     // isConnected 守卫仍然保留，所以自动连接不会退化成「每 3 秒拨号」。

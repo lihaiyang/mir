@@ -23,6 +23,9 @@
  *   P7  remoteTerminal：数据流复用 pty:data:<tabId> 通道（不另起协议），cd 命令带单引号转义。
  *   P8  remove/removeDirectory 递归删目录（只走 SFTP 原语，不拼 shell；符号链接不跟随）
  *       + assertDirectory 校验（存在/不存在/不是目录）。
+ *   P11 渲染层 remoteProject store 的运行时回归（Vite SSR + Pinia 真加载 store，
+ *       非源码字符串匹配）：从 store 取出的响应式 project 进 connect() 后，
+ *       remoteConnect 收到的第一个实参必须能被 structuredClone（不得是 Vue 代理）。
  *
  * 用法：node scripts/remote-project-selftest.mjs
  */
@@ -32,6 +35,9 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { createServer } from 'vite'
+import { createPinia, defineStore, setActivePinia } from 'pinia'
+import { computed, isProxy, ref } from 'vue'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const work = mkdtempSync(join(tmpdir(), 'mir-remote-project-selftest-'))
@@ -57,6 +63,22 @@ function bundle(entry, out, extraArgs = []) {
     { cwd: root, stdio: 'pipe' }
   )
   return out
+}
+
+/** 纯值深度比较（键序无关）：用来断言「逐字段相等」。 */
+function plainDeepEqual(a, b) {
+  if (a === b) return true
+  if (a === null || b === null) return false
+  if (typeof a !== 'object' || typeof b !== 'object') return false
+  if (Array.isArray(a) !== Array.isArray(b)) return false
+  const ka = Object.keys(a)
+  const kb = Object.keys(b)
+  if (ka.length !== kb.length) return false
+  for (const key of ka) {
+    if (!Object.prototype.hasOwnProperty.call(b, key)) return false
+    if (!plainDeepEqual(a[key], b[key])) return false
+  }
+  return true
 }
 
 /* ------------------------------------------------------------------ 假 ssh2 客户端 */
@@ -1842,6 +1864,183 @@ try {
       })
     )
     poolBoth.disposeAll()
+  }
+
+  /* ============ P11: 渲染层 store 进 IPC 的对象必须能结构化克隆（DataCloneError 回归） ============ */
+  // 以前的渲染层断言全是源码字符串匹配，从不真的跑 store，所以看不见：
+  // store 里 `projects = ref<Project[]>([])` 是深 ref，读出来的 `project.remote` 是 Vue 响应式 Proxy，
+  // 直接交给 ipcRenderer.invoke 会被 structuredClone 抦下（Electron 文案：An object could not be cloned.）。
+  console.log('\n[P11] 渲染层 remoteProject store：进 IPC 的绑定必须深度解包（可 structuredClone）')
+  {
+    const server = await createServer({
+      root,
+      configFile: false,
+      appType: 'custom',
+      logLevel: 'error',
+      cacheDir: join(work, 'vite-cache'),
+      resolve: {
+        alias: {
+          '@': join(root, 'src/renderer/src'),
+          '@shared': join(root, 'src/shared')
+        }
+      },
+      optimizeDeps: { noDiscovery: true },
+      server: { middlewareMode: true, watch: null, hmr: false }
+    })
+    const prevWindow = globalThis.window
+    try {
+      const { useRemoteProjectStore } = await server.ssrLoadModule(
+        '/src/renderer/src/stores/remoteProject.ts'
+      )
+
+      // 与真实 projects store 同构的最小 store：深 ref 持有项目列表 + computed 取当前项目。
+      const useSelftestProjectStore = defineStore('selftestProjects', () => {
+        const projects = ref([])
+        const activeProjectId = ref(null)
+        const activeProject = computed(
+          () => projects.value.find((p) => p.id === activeProjectId.value) ?? null
+        )
+        return { projects, activeProjectId, activeProject }
+      })
+
+      const plainBinding = {
+        host: 'ide.example.com',
+        port: 2222,
+        user: 'root',
+        alias: 'mir-remote-ide.example.com-0000aaaa',
+        keyPath: '/tmp/mir-selftest-ssh/id_ed25519',
+        remotePath: '/root/projects/demo',
+        anchorPath: '/tmp/mir-selftest-anchor/aaaa0000bbbb1111cccc',
+        poolKey: 'ide.example.com:2222:root:/root/projects/demo',
+        // 嵌套对象：浅展开 `{ ...project.remote }` 后这一层仍然是代理
+        source: { id: 'target-1', env: 'dev', label: '演示环境' }
+      }
+
+      const connectCalls = []
+      const statusCalls = []
+      globalThis.window = {
+        electronAPI: {
+          // 与真实 preload 同语义：入参过不了 structuredClone 就在 invoke 时报错。
+          remoteConnect: async (binding, options) => {
+            let cloneError = null
+            try {
+              structuredClone(binding)
+            } catch (e) {
+              cloneError = e
+            }
+            connectCalls.push({ binding, options, cloneError })
+            if (cloneError) throw cloneError
+            return {
+              ok: true,
+              status: {
+                poolKey: binding.poolKey,
+                connected: true,
+                host: binding.host,
+                port: binding.port,
+                user: binding.user,
+                alias: binding.alias
+              },
+              dirExists: true
+            }
+          },
+          remoteStatus: async (poolKey, binding) => {
+            let cloneError = null
+            try {
+              if (binding !== undefined) structuredClone(binding)
+            } catch (e) {
+              cloneError = e
+            }
+            statusCalls.push({ poolKey, binding, cloneError })
+            return {
+              poolKey,
+              connected: false,
+              host: 'ide.example.com',
+              port: 2222,
+              user: 'root',
+              alias: 'mir-remote-ide.example.com-0000aaaa'
+            }
+          },
+          remoteDisconnect: async () => true,
+          remoteConnectionClosed: () => () => {}
+        }
+      }
+
+      setActivePinia(createPinia())
+      const projectStore = useSelftestProjectStore()
+      projectStore.projects.push({
+        id: 'p-remote-1',
+        name: 'demo',
+        path: plainBinding.anchorPath,
+        remote: { ...plainBinding, source: { ...plainBinding.source } }
+      })
+      projectStore.activeProjectId = 'p-remote-1'
+      // 关键：像真实调用方（FileTreeRight / TerminalTab）一样，从 store 里取出项目。
+      const project = projectStore.activeProject
+
+      check(
+        'P11-0 从 Pinia store 取出的 project / project.remote / source 都是响应式代理（前置条件）',
+        isProxy(project) && isProxy(project.remote) && isProxy(project.remote.source),
+        JSON.stringify({
+          project: isProxy(project),
+          remote: isProxy(project.remote),
+          source: isProxy(project.remote.source)
+        })
+      )
+      // 反事实对照：浅展开不够（嵌套 source 仍是代理），所以修法必须是深度解包
+      let shallowCloneOk = true
+      let shallowError = ''
+      try {
+        structuredClone({ ...project.remote })
+      } catch (e) {
+        shallowCloneOk = false
+        shallowError = `${e.name}: ${e.message}`
+      }
+      check(
+        'P11-0b 反事实：浅展开 {...project.remote} 仍然 structuredClone 失败（证明必须深度解包）',
+        shallowCloneOk === false,
+        shallowCloneOk ? '浅展开居然能克隆（嵌套代理未复现）' : shallowError
+      )
+
+      const remoteStore = useRemoteProjectStore()
+      const result = await remoteStore.connect(project, { reason: 'auto' })
+      const first = connectCalls[0]
+      check(
+        'P11-1 connect 传给 remoteConnect 的第一个实参可被 structuredClone（无 Vue 代理残留）',
+        connectCalls.length === 1 && first.cloneError === null,
+        first?.cloneError
+          ? `${first.cloneError.name}: ${first.cloneError.message}`
+          : `calls=${connectCalls.length}`
+      )
+      check(
+        'P11-1b connect 真的连上了（不再因 DataCloneError 假失败）',
+        result.ok === true && remoteStore.isConnected(plainBinding.poolKey) === true,
+        JSON.stringify(result)
+      )
+      let cloned = null
+      try {
+        cloned = first ? structuredClone(first.binding) : null
+      } catch {
+        cloned = null
+      }
+      check(
+        'P11-2 收到的绑定与原始绑定逐字段相等（含嵌套 source）',
+        cloned !== null && plainDeepEqual(cloned, plainBinding),
+        JSON.stringify(cloned)
+      )
+
+      // refresh(poolKey, binding) 同样会把绑定送进 IPC（remote:status）
+      await remoteStore.refresh(plainBinding.poolKey, project.remote)
+      check(
+        'P11-3 refresh 传给 remoteStatus 的 binding 同样可 structuredClone',
+        statusCalls.length === 1 && statusCalls[0].cloneError === null,
+        statusCalls[0]?.cloneError
+          ? `${statusCalls[0].cloneError.name}: ${statusCalls[0].cloneError.message}`
+          : `calls=${statusCalls.length}`
+      )
+    } finally {
+      globalThis.window = prevWindow
+      await server.close()
+    }
   }
 
 } catch (error) {

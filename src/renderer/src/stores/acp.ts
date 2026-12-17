@@ -1775,7 +1775,10 @@ export const useAcpStore = defineStore('acp', () => {
   }
 
   async function saveConfig(patch: Partial<AcpConfig>): Promise<void> {
-    config.value = await window.electronAPI.acpSetConfig(patch)
+    // 根因修复（覆盖所有调用方）：patch 里的 agents / mcpServers 常常直接来自 store，
+    // 读出来是 Vue 响应式代理，进 IPC 会被 structuredClone 拦下（DataCloneError）。
+    // 浅展开 `{ ...a }` 不够 —— 嵌套字段仍是代理，必须深度解包。
+    config.value = await window.electronAPI.acpSetConfig(unwrapReactiveDeep(patch))
     await refreshAgents()
   }
 

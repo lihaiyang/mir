@@ -23,6 +23,7 @@
  *   M14 退避抖动删掉（固定 0，多个项目同时重连会形成尖峰）
  *   M15 remove() 对目录不递归（只 unlink → 远程目录删不掉，F17 回归）
  *   M17 老结构缺 poolKey 时不现算（连接池键退化成空串 → 老数据连不上）
+ *   M33 connect 不深度解包就把 store 里的响应式绑定传进 IPC（DataCloneError）
  * 用法：node scripts/remote-project-selftest-mutation.mjs
  */
 import { spawnSync } from 'node:child_process'
@@ -53,6 +54,8 @@ const SRC_FILES = [
   'src/preload/index.ts',
   'src/renderer/env.d.ts',
   'src/renderer/src/stores/projects.ts',
+  'src/renderer/src/stores/remoteProject.ts',
+  'src/renderer/src/utils/reactivePlain.ts',
   'src/renderer/src/composables/useFileTree.ts',
   'src/renderer/src/components/center/TerminalTab.vue',
   'src/renderer/src/utils/remoteProjectIo.ts',
@@ -360,6 +363,16 @@ const MUTATIONS = [
     file: 'src/main/remote/projectIpc.ts',
     patch: (src) => src.replace('Not connected|Channel open failure|No response from server|', ''),
     expect: 'P9-9'
+  },
+  {
+    name: 'M33 connect 不深度解包就把 store 里的响应式绑定传进 IPC（DataCloneError）',
+    file: 'src/renderer/src/stores/remoteProject.ts',
+    patch: (src) =>
+      src.replace(
+        'const binding = project.remote ? unwrapReactiveDeep(project.remote) : undefined',
+        'const binding = project.remote'
+      ),
+    expect: 'P11-1'
   }
 ]
 
