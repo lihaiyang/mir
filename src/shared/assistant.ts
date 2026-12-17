@@ -17,6 +17,8 @@ export interface AssistantCommandRequest {
     | 'open_file'
     | 'open_diff'
     | 'open_web'
+    | 'close_web_tab'
+    | 'close_web_tabs_for_task'
     | 'tab_manage'
     | 'set_layout'
     | 'ui_action'

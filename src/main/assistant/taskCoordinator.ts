@@ -53,6 +53,7 @@ import { MiraiIngressService } from './ingress'
 import { decideBlockedRecovery, classifyDispatchFailure, isSupersedableBlockedTask, type BlockedRecoveryDecision } from './recovery'
 import { getShutdownReason, isShuttingDown, readShutdownRecord } from './shutdownState'
 import { isTerminalStatus, MAX_RECOVERY_ATTEMPTS, TaskStore, TaskStoreError } from './taskStore'
+import { reclaimWebTabsForTask } from './webTabReclaim'
 import {
   AssistantWatchdog,
   createTaskStoreWatchdog,
@@ -109,6 +110,10 @@ export function ensureTaskCoordinator(): { store: TaskStore; outbox: AssistantOu
     outbox = new AssistantOutbox(dir)
     store.onCommitted = () => broadcastTasksSnapshot()
     store.onQueueEvent = (event) => handleQueueEvent(event)
+    // 任务链托管回收：任务进入终态时关闭该任务名下托管的 Mirai 网页标签（keep=true）
+    store.onTaskTerminal = (taskId) => {
+      void reclaimWebTabsForTask(taskId)
+    }
   }
   return { store, outbox }
 }

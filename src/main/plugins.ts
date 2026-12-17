@@ -101,20 +101,31 @@ export interface MainPluginContext {
     emitEvent: (event: PluginAssistantEmitEventInput) => Promise<MiraiIngressResult>
     notify: (text: string, opts?: PluginAssistantNotifyOptions) => Promise<MiraiIngressResult>
   }
-  /** 受控网页桥接 API：仅允许枚举并操作已登记的 `<webview>` 标签页，绝不触碰主窗口 renderer。 */
+  /**
+   * 受控网页桥接 API：仅允许枚举并操作**归属 Mirai 的** `<webview>` 标签页
+   * （`origin='assistant'`），绝不触碰主窗口 renderer，也不触碰用户自己的标签。
+   *
+   * 硬隔离：默认只列 / 只允许操作 Mirai 经 `mir_open_web` 自己打开的标签；
+   * 仅当调用方（= 用户明确要求）传 `includeForeign: true` 时才把用户自己的标签与
+   * 外部 webview 纳入范围（`origin` 字段标明来源）。
+   */
   browser: {
-    listTargets: () => Promise<
+    listTargets: (opts?: { includeForeign?: boolean }) => Promise<
       Array<{
         targetId: number
         no: number | null
         tabId?: string
         /** 恒为 'webview'：后台静默窗口池已下线，只剩工作区里的 `<webview>` 标签页。 */
         kind: 'webview'
+        /** 归属：assistant（Mirai 自建）/ user（用户自建）/ foreign（未登记的外部 webview） */
+        origin: 'assistant' | 'user' | 'foreign'
+        /** 是否属于 Mirai 自己打开的标签（= origin === 'assistant'） */
+        assistantOwned: boolean
         url: string
         title: string
       }>
     >
-    evalTarget: (targetId: number, code: string) => Promise<unknown>
+    evalTarget: (targetId: number, code: string, opts?: { includeForeign?: boolean }) => Promise<unknown>
   }
   notify: (text: string, type?: 'info' | 'success' | 'error') => void
   onDispose: (fn: () => void | Promise<void>) => void
@@ -700,30 +711,39 @@ export function createMainContext(
         }
       },
       browser: {
-        async listTargets() {
-          return listBrowserTargets().map((t) => ({
+        async listTargets(opts?: { includeForeign?: boolean }) {
+          // 归属硬隔离：默认只列 Mirai 自己打开的标签（origin='assistant'），
+          // 用户自己的浏览器标签 / 浏览器项目 / 独立网页 / 预览页一律不列。
+          return listBrowserTargets({ includeForeign: opts?.includeForeign === true }).map((t) => ({
             targetId: t.targetId,
             no: t.no,
             ...(t.tabId ? { tabId: t.tabId } : {}),
             kind: 'webview' as const,
+            origin: t.origin,
+            assistantOwned: t.assistantOwned,
             url: t.url,
             title: t.title
           }))
         },
-        async evalTarget(targetId: number, code: string) {
+        async evalTarget(targetId: number, code: string, opts?: { includeForeign?: boolean }) {
           if (typeof targetId !== 'number' || !Number.isInteger(targetId) || targetId <= 0) {
             throw new Error('targetId 必须为正整数')
           }
           if (typeof code !== 'string' || !code.trim()) {
             throw new Error('code 不能为空')
           }
-          // 只放行 `<webview>` 标签页（后台静默窗口池已下线，非 webview 目标一律拒绝）
-          const allowed = listBrowserTargets().some((t) => t.targetId === targetId && t.kind === 'webview')
+          // 只放行 `<webview>` 标签页，且必须与 listBrowserTargets 同一套归属过滤：
+          // 默认只允许 Mirai 自己打开的标签（origin='assistant'）。
+          const allowed = listBrowserTargets({ includeForeign: opts?.includeForeign === true }).some(
+            (t) => t.targetId === targetId && t.kind === 'webview'
+          )
           if (!allowed) {
             throw new Error(`目标浏览器页面不存在或不在受控范围内: ${targetId}`)
           }
           try {
-            return await evalTargetJs(code, targetId)
+            return await evalTargetJs(code, targetId, undefined, {
+              includeForeign: opts?.includeForeign === true
+            })
           } catch (err) {
             throw err instanceof Error ? err : new Error(String(err))
           }

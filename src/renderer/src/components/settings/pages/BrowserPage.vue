@@ -150,6 +150,8 @@
           <span class="br-unit">{{ t('settingsV2.browser.tabsUnit') }}</span>
         </div>
       </SettingRow>
+      <!-- 说明文案（纯文字，无控件）：Mirai 网页标签的读完即弃 / 保留规则 -->
+      <p class="br-hint">{{ t('settingsV2.browser.webTabRecycleDesc') }}</p>
     </SettingSection>
   </SettingPage>
 </template>
@@ -277,5 +279,12 @@ onMounted(() => {
   font-size: var(--text-xs);
   color: var(--text-faint);
   min-width: 34px;
+}
+
+.br-hint {
+  margin: 0;
+  font-size: var(--text-xs);
+  line-height: var(--leading-sm, 1.5);
+  color: var(--text-faint);
 }
 </style>

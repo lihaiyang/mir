@@ -387,6 +387,8 @@ export class TaskStore {
 
   onCommitted?: () => void
   onQueueEvent?: (event: QueueEvent) => void
+  /** 任务进入终态（done / failed / cancelled）时的回调（用于任务链托管回收网页标签） */
+  onTaskTerminal?: (taskId: string) => void
 
   constructor(stateDir: string) {
     this.stateDir = stateDir
@@ -1252,6 +1254,13 @@ export class TaskStore {
       this.onQueueEvent?.({ kind: 'invalidate', taskId: task.taskId, readyAt: prevReadyAt })
     }
     this.syncDependents(task.taskId, at)
+    if (isTerminalStatus(to)) {
+      try {
+        this.onTaskTerminal?.(task.taskId)
+      } catch {
+        // 回收钩子不得影响任务状态流转
+      }
+    }
     return { ...task }
   }
 

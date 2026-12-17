@@ -404,6 +404,9 @@ globalThis.__MIR_RENDERER_TEST__ = {
   activateViewCalls: [],
   addTabCalls: [],
   setActiveTabCalls: [],
+  closeTabCalls: [],
+  markConsumedCalls: [],
+  touchedCalls: [],
   ptyWriteCalls: [],
   lastResult: null,
   tabs: [{ id: 'tab-existing', type: 'file', filePath: '/existing.ts' }],
@@ -416,6 +419,9 @@ globalThis.__MIR_RENDERER_TEST__ = {
     this.activateViewCalls.length = 0
     this.addTabCalls.length = 0
     this.setActiveTabCalls.length = 0
+    this.closeTabCalls.length = 0
+    this.markConsumedCalls.length = 0
+    this.touchedCalls.length = 0
     this.ptyWriteCalls.length = 0
     this.lastResult = null
   }
@@ -474,7 +480,17 @@ const stubs = {
       globalThis.__MIR_RENDERER_TEST__.addTabCalls.push({ pid, type, opts, id, tabNo });
       return { id, tabNo };
     },
-    closeTab: async () => {},
+    closeTab: async (pid, tid) => { globalThis.__MIR_RENDERER_TEST__.closeTabCalls.push({ pid, tid }) },
+    markWebTabConsumed: async (pid, tid) => { globalThis.__MIR_RENDERER_TEST__.markConsumedCalls.push({ pid, tid }) },
+    markWebTabTouchedByUser: async (pid, tid) => { globalThis.__MIR_RENDERER_TEST__.touchedCalls.push({ pid, tid }) },
+    findTabByNo: (no) => {
+      const hit = globalThis.__MIR_RENDERER_TEST__.tabs.find((t) => t.tabNo === no);
+      return hit ? { projectId: hit.projectId || "mir-workspace", groupId: "g1", tabId: hit.id, tab: hit } : null;
+    },
+    findTabGroup: (pid, tid) => {
+      const hit = globalThis.__MIR_RENDERER_TEST__.tabs.find((t) => t.id === tid);
+      return hit ? { groupId: "g1", group: { id: "g1", tabs: [hit], activeTabId: hit.id } } : null;
+    },
     renameTab: async () => {},
     splitPane: async () => "g2"
   });\`,
@@ -556,7 +572,15 @@ check(
 )
 check('open_web 默认 focus=false 在后台打开（不 setActiveTab 抢焦点）', rt.setActiveTabCalls.length === 0, JSON.stringify(rt.setActiveTabCalls))
 
-rt.tabs.push({ id: 'tab-browser', type: 'browser', browserUrl: 'https://already-open.example/p', tabNo: 8 })
+/* 同 URL 复用只对「Mirai 自己开的标签」（webOrigin='assistant'）生效：
+   用户自己开的同 URL 标签绝不被接管（硬隔离），所以这里必须带 webOrigin。 */
+rt.tabs.push({
+  id: 'tab-browser',
+  type: 'browser',
+  browserUrl: 'https://already-open.example/p',
+  tabNo: 8,
+  webOrigin: 'assistant'
+})
 await runRendererAction('open_web', { url: 'https://already-open.example/p', projectId: 'mir-workspace', focus: false })
 check(
   'open_web 命中已有标签时同样返回 tabNo',
@@ -569,6 +593,78 @@ check(
   'open_web 命中已有标签且 focus=true 时才 setActiveTab 抢焦点',
   rt.setActiveTabCalls.length === 1 && rt.setActiveTabCalls[0]?.tid === 'tab-browser',
   JSON.stringify(rt.setActiveTabCalls)
+)
+rt.tabs.pop()
+
+/* 归属硬隔离（渲染侧）：用户自己开的同 URL 标签绝不被 Mirai 复用 / 接管 */
+rt.tabs.push({
+  id: 'tab-user-browser',
+  type: 'browser',
+  browserUrl: 'https://user-opened.example/q',
+  tabNo: 9,
+  webOrigin: 'user'
+})
+await runRendererAction('open_web', { url: 'https://user-opened.example/q', projectId: 'mir-workspace', focus: false })
+check(
+  'open_web 不复用用户自己开的同 URL 标签（新开一个 assistant 标签）',
+  rt.lastResult?.ok === true &&
+    rt.lastResult?.data?.reused === false &&
+    rt.lastResult?.data?.origin === 'assistant' &&
+    rt.lastResult?.data?.tabId !== 'tab-user-browser',
+  JSON.stringify(rt.lastResult)
+)
+check(
+  'open_web 新建标签时把归属落为 assistant（addTab opts 带 webOrigin=assistant）',
+  rt.addTabCalls.length === 1 && rt.addTabCalls[0]?.opts?.webOrigin === 'assistant',
+  JSON.stringify(rt.addTabCalls)
+)
+check(
+  'open_web 默认 keep=false：不往标签写 webKeep',
+  rt.addTabCalls[0]?.opts?.webKeep === undefined,
+  JSON.stringify(rt.addTabCalls[0]?.opts)
+)
+rt.tabs.pop()
+
+/* keep=true → 落到标签字段（读完不自动关闭） */
+await runRendererAction('open_web', {
+  url: 'https://keep.example/k',
+  projectId: 'mir-workspace',
+  keep: true,
+  ownerTaskId: 'task-123'
+})
+check(
+  'open_web keep=true 时把 webKeep / webOwnerTaskId 落到标签上',
+  rt.addTabCalls.length === 1 &&
+    rt.addTabCalls[0]?.opts?.webKeep === true &&
+    rt.addTabCalls[0]?.opts?.webOwnerTaskId === 'task-123',
+  JSON.stringify(rt.addTabCalls[0]?.opts)
+)
+
+/* close_web_tab：只关 assistant 归属的标签（读完即弃），用户标签一律拒绝 */
+rt.tabs.push({ id: 'tab-ai-close', type: 'browser', browserUrl: 'https://ai-close.example/z', tabNo: 11, projectId: 'mir-workspace', webOrigin: 'assistant' })
+await runRendererAction('close_web_tab', { tabNo: 11, tabId: 'tab-ai-close' })
+check(
+  'close_web_tab 对 assistant 标签先标已读再关闭（走 closeTab，URL 进最近关闭记录）',
+  rt.lastResult?.ok === true &&
+    rt.lastResult?.data?.closed === true &&
+    rt.markConsumedCalls.length === 1 &&
+    rt.markConsumedCalls[0]?.tid === 'tab-ai-close' &&
+    rt.closeTabCalls.length === 1 &&
+    rt.closeTabCalls[0]?.tid === 'tab-ai-close',
+  JSON.stringify({ res: rt.lastResult, mark: rt.markConsumedCalls, close: rt.closeTabCalls })
+)
+rt.tabs.pop()
+
+rt.tabs.push({ id: 'tab-user-close', type: 'browser', browserUrl: 'https://user-close.example/z', tabNo: 12, projectId: 'mir-workspace', webOrigin: 'user' })
+await runRendererAction('close_web_tab', { tabNo: 12, tabId: 'tab-user-close' })
+check(
+  'close_web_tab 拒绝关闭用户自己的标签（不 closeTab、不标已读）',
+  rt.lastResult?.ok === true &&
+    rt.lastResult?.data?.closed === false &&
+    rt.lastResult?.data?.reason === 'not-assistant-owned' &&
+    rt.closeTabCalls.length === 0 &&
+    rt.markConsumedCalls.length === 0,
+  JSON.stringify({ res: rt.lastResult, close: rt.closeTabCalls })
 )
 rt.tabs.pop()
 

@@ -121,7 +121,10 @@
     "acpChat": "ACP",
     "newAgentSession": "新建 Agent 会话",
     "more": "更多标签页",
-    "tabList": "编辑器标签页"
+    "tabList": "编辑器标签页",
+    "readSuffix": "· 已读",
+    "closeReadTabs": "关闭已读标签",
+    "keepWebTab": "保留此网页（读完不自动关闭）"
   },
   "rightPane": {
     "files": "文件",
@@ -2052,7 +2055,8 @@
         "assistantLimitsSubtitle": "控制 Mirai 工作区的自动清理上限（0 = 不限制）。",
         "mirWorkspaceMaxTabs": "Mirai 工作区标签上限",
         "mirWorkspaceMaxTabsDesc": "超过上限时按最近最少使用（LRU）自动关闭非激活、未固定且未修改的旧标签（0 = 不限制，1–50）。",
-        "tabsUnit": "个标签"
+        "tabsUnit": "个标签",
+        "webTabRecycleDesc": "Mirai 打开的网页标签默认「读完即弃」：mir_browser_read 成功返回正文后自动关闭该标签，URL 进最近关闭记录可一键重开；keep=true 的标签、以及用户自己点开过的标签不会被自动关闭。"
       },
       "registry": {
         "aiModelsDesc": "配置 MIR Harness 的接口地址、密钥与模型列表。",

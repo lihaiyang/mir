@@ -17,7 +17,7 @@ import { webContents, type WebContents } from 'electron'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { isRegisteredWebContents, resolveTabTargetSpec, tabIdOfWebContents, tabNoOfWebContents, type TabTargetSpec } from './tabTargets'
+import { isRegisteredWebContents, resolveTabTargetSpec, tabIdOfWebContents, tabNoOfWebContents, tabOriginOfWebContents, type TabTargetOrigin, type TabTargetSpec } from './tabTargets'
 
 /**
  * 标签引用：`{ kind: 'no', no }`（按编号，`target: "#3"`）或 `{ kind: 'id', id }`
@@ -25,6 +25,18 @@ import { isRegisteredWebContents, resolveTabTargetSpec, tabIdOfWebContents, tabN
  * tabTargets.ts 的 TabTargetSpec 注释 —— 两种写法绝不互相回退。
  */
 export type TargetRef = TabTargetSpec | null | undefined
+
+/**
+ * 浏览器工具的目标访问策略。
+ *
+ * 硬隔离：默认只能操作**归属 assistant 的标签**（Mirai 经 `mir_open_web` 自己开的）。
+ * 用户自己的标签（工作区里用户手动新建的浏览器标签 `origin: 'user'`、默认浏览器 / 浏览器项目 /
+ * 独立网页 / 预览 webview 等未登记 webview `origin: 'foreign'`）默认**既不可见也不可操作**；
+ * 只有用户明确要求时，调用方才传 `includeForeign: true` 把范围放开。
+ */
+export interface TargetAccessOptions {
+  includeForeign?: boolean
+}
 
 const MAX_NETWORK_ENTRIES = 500
 const MAX_WS_FRAMES = 200
@@ -224,7 +236,11 @@ function ensureAttached(wc: WebContents, state: TargetState): Promise<void> {
  *
  * 缺 `target` 时**不再回退到任何「默认/后台」窗口**：必须先 `mir_open_web` 拿到 `#N`。
  */
-function resolveTarget(targetId?: number, ref?: TargetRef): { wc: WebContents; state: TargetState } {
+function resolveTarget(
+  targetId?: number,
+  ref?: TargetRef,
+  opts?: TargetAccessOptions
+): { wc: WebContents; state: TargetState } {
   // `ref` 优先，且语义由 spec.kind 决定：编号查不到会在这里抛「未找到编号 #N」，不回退裸 wcId。
   let id: number | undefined
   if (ref) id = resolveTabTargetSpec(ref)
@@ -240,8 +256,16 @@ function resolveTarget(targetId?: number, ref?: TargetRef): { wc: WebContents; s
     throw new Error('目标浏览器标签页已关闭或不存在（可用 mir_browser_targets 查看当前可用编号）')
   }
 
+  // 归属隔离闸（默认拒绝）：不是 Mirai 自己打开的标签就不允许被操作。
+  // 用户自己的标签（origin 'user'）与未登记的外部 webview（origin 'foreign'）都在这里被拦下。
+  // 注意：已受控目标先过归属闸（它们早就过了类型闸）；未受控目标先走「未附着 / 非 webview」闸，
+  // 两道闸都必预通过，任一道不过都拒绝（两道闸各自保持可被单测命中）。
+  const origin = tabOriginOfWebContents(id)
+  const originAllowed = origin === 'assistant' || opts?.includeForeign === true
+
   const existing = targets.get(id)
   if (existing) {
+    if (!originAllowed) throw new Error(foreignTargetDeniedMessage(id, origin))
     existing.lastActiveAt = Date.now()
     ensureAttached(wc, existing)
     return { wc, state: existing }
@@ -253,11 +277,24 @@ function resolveTarget(targetId?: number, ref?: TargetRef): { wc: WebContents; s
       '该目标未附着且不允许按需附着：只能按编号引用工作区里已登记过的标签，或先调用 mir_browser_attach 显式附着'
     )
   }
+  if (!originAllowed) throw new Error(foreignTargetDeniedMessage(id, origin))
 
   const state = ensureTargetState(wc)
   state.lastActiveAt = Date.now()
   ensureAttached(wc, state)
   return { wc, state }
+}
+
+/** 非 assistant 归属目标的拒绝说明（把「为什么被拒」与「怎么才放行」说清楚）。 */
+function foreignTargetDeniedMessage(id: number, origin: TabTargetOrigin): string {
+  const no = tabNoOfWebContents(id)
+  const label = no === null ? '未登记的 <webview>（用户自己的浏览器面板 / 独立网页 / 预览页）' : `#${no}`
+  return (
+    `拒绝操作 ${label}：该标签不属于 Mirai（origin=${origin}），默认既不可见也不可操作。` +
+    'Mirai 只能操作自己经 mir_open_web 打开的标签；' +
+    '若用户明确要求操作默认浏览器 / 用户浏览器项目里的标签，请让用户确认后再传 includeForeign: true' +
+    '（mir_browser_targets 也要带 includeForeign: true 才能看到这些目标）。'
+  )
 }
 
 /**
@@ -304,14 +341,34 @@ export interface BrowserTargetInfo {
   url: string
   title: string
   capturedRequests: number
+  /** 归属：assistant（Mirai 自建）/ user（用户自己新建）/ foreign（未登记的外部 webview） */
+  origin: TabTargetOrigin
+  /** 是否属于 Mirai 自己打开的标签（= origin === 'assistant'） */
+  assistantOwned: boolean
 }
 
-export function listBrowserTargets(): BrowserTargetInfo[] {
+export interface ListBrowserTargetsOptions {
+  /** true 时才把非 assistant 归属的目标（用户自己的浏览器标签 / 未登记 webview）一并列出 */
+  includeForeign?: boolean
+}
+
+/**
+ * 列出可操作的 `<webview>` 目标。
+ *
+ * 默认**只列 Mirai 自己打开的标签**（已登记且 `origin === 'assistant'`）——
+ * 用户自己的浏览器标签、默认浏览器 / 浏览器项目、独立网页与预览抽屉里的 webview
+ * 一律不列、不计数、不参与任何自动回收。只有调用方明确传 `includeForeign: true`
+ * （= 用户明确要求）时才把其余目标一并返回，并在 `origin` 上标明来源。
+ */
+export function listBrowserTargets(opts?: ListBrowserTargetsOptions): BrowserTargetInfo[] {
+  const includeForeign = opts?.includeForeign === true
   const result: BrowserTargetInfo[] = []
 
   for (const wc of webContents.getAllWebContents()) {
     if (wc.isDestroyed()) continue
     if (!targets.has(wc.id) && wc.getType() !== 'webview') continue
+    const origin = tabOriginOfWebContents(wc.id)
+    if (!includeForeign && origin !== 'assistant') continue
     const no = tabNoOfWebContents(wc.id)
     const tabId = tabIdOfWebContents(wc.id)
     const tracked = targets.get(wc.id)
@@ -323,7 +380,9 @@ export function listBrowserTargets(): BrowserTargetInfo[] {
       attached: Boolean(tracked?.attached),
       url: wc.getURL(),
       title: wc.getTitle(),
-      capturedRequests: tracked?.requests.length ?? 0
+      capturedRequests: tracked?.requests.length ?? 0,
+      origin,
+      assistantOwned: origin === 'assistant'
     })
   }
   return result
@@ -384,14 +443,19 @@ async function navigateWithTimeout(wc: WebContents, rawUrl: string, timeoutMs = 
  *
  * 新开网页不走这里：新网页一律由 `mir_open_web` 在 mir-workspace 里新建标签页。
  */
-export async function navigateTargetTab(url: string, targetId?: number, ref?: TargetRef): Promise<{
+export async function navigateTargetTab(
+  url: string,
+  targetId?: number,
+  ref?: TargetRef,
+  opts?: TargetAccessOptions
+): Promise<{
   targetId: number
   no: number | null
   url: string
   title: string
   loading: boolean
 }> {
-  const { wc, state } = resolveTarget(targetId, ref)
+  const { wc, state } = resolveTarget(targetId, ref, opts)
   state.lastActiveAt = Date.now()
   // 先等 `Network.enable` 就绪再导航，「让这个已登记标签导航到新 URL」的首屏请求也抓得到
   await ensureAttached(wc, state).catch(() => {})
@@ -405,7 +469,11 @@ export async function navigateTargetTab(url: string, targetId?: number, ref?: Ta
   }
 }
 
-export function attachExistingTarget(targetId?: number, ref?: TargetRef): {
+export function attachExistingTarget(
+  targetId?: number,
+  ref?: TargetRef,
+  opts?: TargetAccessOptions
+): {
   targetId: number
   url: string
   title: string
@@ -418,6 +486,11 @@ export function attachExistingTarget(targetId?: number, ref?: TargetRef): {
   const wc = webContents.fromId(resolved)
   if (!wc || wc.isDestroyed()) {
     throw new Error('未找到目标浏览器标签页（可用 mir_browser_targets 查看当前可用编号）')
+  }
+  // 归属隔离闸：显式 attach 也不得把用户自己的标签 / 外部 webview 拖进来
+  const origin = tabOriginOfWebContents(resolved)
+  if (origin !== 'assistant' && opts?.includeForeign !== true) {
+    throw new Error(foreignTargetDeniedMessage(resolved, origin))
   }
   // 显式 attach 也只能针对 <webview>，不能把主窗口 renderer 拖进来（H2）
   const type = wc.getType()
@@ -433,8 +506,12 @@ export function attachExistingTarget(targetId?: number, ref?: TargetRef): {
   return { targetId: resolved, url: wc.getURL(), title: wc.getTitle() }
 }
 
-export async function readTargetPage(targetId?: number, ref?: TargetRef): Promise<Record<string, unknown>> {
-  const { wc } = resolveTarget(targetId, ref)
+export async function readTargetPage(
+  targetId?: number,
+  ref?: TargetRef,
+  opts?: TargetAccessOptions
+): Promise<Record<string, unknown>> {
+  const { wc } = resolveTarget(targetId, ref, opts)
   const res = (await wc.debugger.sendCommand('Runtime.evaluate', {
     expression: `(() => ({
       url: location.href,
@@ -448,8 +525,13 @@ export async function readTargetPage(targetId?: number, ref?: TargetRef): Promis
   return { targetId: wc.id, ...(res.result?.value as Record<string, unknown>) }
 }
 
-export async function evalTargetJs(code: string, targetId?: number, ref?: TargetRef): Promise<unknown> {
-  const { wc } = resolveTarget(targetId, ref)
+export async function evalTargetJs(
+  code: string,
+  targetId?: number,
+  ref?: TargetRef,
+  opts?: TargetAccessOptions
+): Promise<unknown> {
+  const { wc } = resolveTarget(targetId, ref, opts)
   const res = (await wc.debugger.sendCommand('Runtime.evaluate', {
     expression: code,
     returnByValue: true,
@@ -470,8 +552,9 @@ export function queryTargetNetwork(params: {
   status?: number
   resourceType?: string
   limit?: number
+  includeForeign?: boolean
 }): NetworkEntry[] {
-  const { state } = resolveTarget(params.targetId, params.ref)
+  const { state } = resolveTarget(params.targetId, params.ref, { includeForeign: params.includeForeign })
   const q = params.urlFilter?.toLowerCase()
   const method = params.method?.toUpperCase()
   const limit = Math.max(1, Math.min(200, params.limit ?? 50))
@@ -499,8 +582,13 @@ export function queryTargetNetwork(params: {
   }))
 }
 
-export async function getTargetNetworkDetail(requestId: string, targetId?: number, ref?: TargetRef): Promise<Record<string, unknown>> {
-  const { wc, state } = resolveTarget(targetId, ref)
+export async function getTargetNetworkDetail(
+  requestId: string,
+  targetId?: number,
+  ref?: TargetRef,
+  opts?: TargetAccessOptions
+): Promise<Record<string, unknown>> {
+  const { wc, state } = resolveTarget(targetId, ref, opts)
   const entry = state.requestMap.get(requestId)
   if (!entry) throw new Error(`未找到请求 ${requestId}`)
 
@@ -531,14 +619,20 @@ export function queryTargetWsFrames(params: {
   targetId?: number
   ref?: TargetRef
   limit?: number
+  includeForeign?: boolean
 }): WsFrameEntry[] {
-  const { state } = resolveTarget(params.targetId, params.ref)
+  const { state } = resolveTarget(params.targetId, params.ref, { includeForeign: params.includeForeign })
   const limit = Math.max(1, Math.min(200, params.limit ?? 50))
   return state.wsFrames.slice(-limit)
 }
 
-export async function getTargetCookies(targetId?: number, urls?: string[], ref?: TargetRef): Promise<unknown> {
-  const { wc } = resolveTarget(targetId, ref)
+export async function getTargetCookies(
+  targetId?: number,
+  urls?: string[],
+  ref?: TargetRef,
+  opts?: TargetAccessOptions
+): Promise<unknown> {
+  const { wc } = resolveTarget(targetId, ref, opts)
   const res = (await wc.debugger.sendCommand(
     'Network.getCookies',
     urls && urls.length > 0 ? { urls } : {}
@@ -546,25 +640,34 @@ export async function getTargetCookies(targetId?: number, urls?: string[], ref?:
   return res.cookies ?? []
 }
 
-export async function setTargetHeaders(headers: Record<string, string>, targetId?: number, ref?: TargetRef): Promise<void> {
-  const { wc } = resolveTarget(targetId, ref)
+export async function setTargetHeaders(
+  headers: Record<string, string>,
+  targetId?: number,
+  ref?: TargetRef,
+  opts?: TargetAccessOptions
+): Promise<void> {
+  const { wc } = resolveTarget(targetId, ref, opts)
   await wc.debugger.sendCommand('Network.setExtraHTTPHeaders', { headers })
 }
 
-export function clearTargetNetwork(targetId?: number, ref?: TargetRef): void {
-  const { state } = resolveTarget(targetId, ref)
+export function clearTargetNetwork(targetId?: number, ref?: TargetRef, opts?: TargetAccessOptions): void {
+  const { state } = resolveTarget(targetId, ref, opts)
   state.requests = []
   state.requestMap.clear()
   state.wsFrames = []
 }
 
-export async function captureTargetScreenshot(targetId?: number, ref?: TargetRef): Promise<{
+export async function captureTargetScreenshot(
+  targetId?: number,
+  ref?: TargetRef,
+  opts?: TargetAccessOptions
+): Promise<{
   targetId: number
   path: string
   width: number
   height: number
 }> {
-  const { wc } = resolveTarget(targetId, ref)
+  const { wc } = resolveTarget(targetId, ref, opts)
   const image = await wc.capturePage()
   mkdirSync(SCREENSHOT_DIR, { recursive: true })
   const filePath = join(SCREENSHOT_DIR, `browser-${Date.now()}.png`)
@@ -574,8 +677,8 @@ export async function captureTargetScreenshot(targetId?: number, ref?: TargetRef
 }
 
 /** 断开对 `<webview>` 标签页的 CDP 调试附着（标签页本身留在 mir-workspace 里）。 */
-export function closeBrowserTarget(targetId?: number, ref?: TargetRef): { closed: number } {
-  const { wc } = resolveTarget(targetId, ref)
+export function closeBrowserTarget(targetId?: number, ref?: TargetRef, opts?: TargetAccessOptions): { closed: number } {
+  const { wc } = resolveTarget(targetId, ref, opts)
   const id = wc.id
   try {
     if (wc.debugger.isAttached()) wc.debugger.detach()

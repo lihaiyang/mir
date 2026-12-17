@@ -157,7 +157,8 @@ import {
   setTargetHeaders,
   shutdownBrowserInspector
 } from './browserInspector'
-import { parseTabNo, type TabTargetSpec } from './tabTargets'
+import { parseTabNo, tabIdOfWebContents, tabNoOfWebContents, tabOriginOfWebContents, type TabTargetSpec } from './tabTargets'
+import { decideWebTabDisposition, setWebTabReclaimer } from './webTabReclaim'
 
 /**
  * 主会话（assistant-main）工具白名单 —— 默认拒绝（default-deny）。
@@ -562,6 +563,68 @@ export function targetRefFromArgs(args: Record<string, unknown>): TabTargetSpec 
   return undefined
 }
 
+/**
+ * 从参数里取目标访问策略。
+ *
+ * `includeForeign` 默认 false（硬隔离）：用户自己的标签与未登记 webview 默认既不可见也不可操作；
+ * 只有调用方（= 用户明确要求时）显式传 true 才放开。
+ */
+export function targetAccessFromArgs(args: Record<string, unknown>): { includeForeign: boolean } {
+  return { includeForeign: boolArg(args, 'includeForeign') === true }
+}
+
+/**
+ * 读完即弃（默认一次性取用）：`mir_browser_read` 成功拿到正文后关闭该 Mirai 标签。
+ *
+ * 保护条件（任一成立则不关）：
+ * 1. 调用方传了 `keep: true`；
+ * 2. 目标不是 Mirai 自己开的标签（`origin !== 'assistant'`，包括用户自建与外部 webview）；
+ * 3. 用户自己点开过（`webTouchedByUser`）—— 已永久交还用户手动管理；
+ * 4. 主进程拿不到编号（无法向渲染侧指定要关哪个标签）。
+ *
+ * 关闭走渲染侧的 `close_web_tab` action → `tabStore.closeTab`，因此 URL 会进
+ * `recentClosedTabs`（可一键重开）。关闭失败只记入返回值，不把已经读到的正文变错误。
+ */
+async function closeWebTabAfterRead(input: {
+  targetId?: number
+  keep: boolean
+}): Promise<Record<string, unknown> | undefined> {
+  const targetId = input.targetId
+  const origin = typeof targetId === 'number' ? tabOriginOfWebContents(targetId) : undefined
+  const no = typeof targetId === 'number' ? tabNoOfWebContents(targetId) : null
+  const decision = decideWebTabDisposition({
+    keep: input.keep,
+    targetId,
+    origin,
+    tabNo: no
+  })
+  if (!decision.close) {
+    return {
+      closed: false,
+      reason: decision.reason,
+      ...(decision.origin ? { origin: decision.origin } : {})
+    }
+  }
+  const tabId = tabIdOfWebContents(targetId as number)
+  try {
+    const res = (await callRenderer('close_web_tab', {
+      tabNo: no as number,
+      ...(tabId ? { tabId } : {})
+    })) as Record<string, unknown> | null
+    if (res && res.closed === true) {
+      return { closed: true, tabNo: no, ...(res.tabId ? { tabId: res.tabId } : {}) }
+    }
+    return {
+      closed: false,
+      tabNo: no,
+      ...(res && typeof res.reason === 'string' ? { reason: res.reason } : { reason: 'not-closed' })
+    }
+  } catch (err) {
+    // 关闭失败不影响已读到的正文：只把原因回传
+    return { closed: false, tabNo: no, reason: err instanceof Error ? err.message : String(err) }
+  }
+}
+
 /** 把非法的 `target` 值渲染成能看懂的片段（不铺 JSON.stringify，避免奇怪对象报错）。 */
 function formatTargetArg(raw: unknown): string {
   if (raw === null) return 'null'
@@ -758,7 +821,7 @@ const TOOLS: ToolDescriptor[] = [
   {
     name: 'mir_open_web',
     description:
-      '在 Mirai 工作区（mir-workspace）打开网页标签页（这是 Mirai 打开网页的唯一通道；Mirai 主会话与分支会话调用时将自动路由到 mir-workspace；仅当传 focus: true 时才切到前台，默认 focus=false 后台打开不打断用户当前视图），返回该标签的全局编号 tabNo（即 #N）。新建的标签会在首屏导航前就挂好 CDP 抓包，所以首屏的文档 / JS / 接口请求也都会进抓包缓冲区。打开后即可用 mir_browser_read / mir_browser_network_list 等 mir_browser_* 工具配合 target="#N" 读正文、执行 JS 或抓包。',
+      '在 Mirai 工作区（mir-workspace）打开网页标签页（这是 Mirai 打开网页的唯一通道；Mirai 主会话与分支会话调用时将自动路由到 mir-workspace；仅当传 focus: true 时才切到前台，默认 focus=false 后台打开不打断用户当前视图），返回该标签的全局编号 tabNo（即 #N）。新建的标签会在首屏导航前就挂好 CDP 抓包，所以首屏的文档 / JS / 接口请求也都会进抓包缓冲区。打开后即可用 mir_browser_read / mir_browser_network_list 等 mir_browser_* 工具配合 target="#N" 读正文、执行 JS 或抓包。\n\n【读完即弃】默认 keep=false：mir_browser_read 成功读到正文后，该标签会被自动关闭（URL 进最近关闭记录，可一键重开），以释放内存；需要保留（例如还要继续 eval / 抓包 / 对照）则传 keep=true，keep=true 的标签不会被读完即弃，但仍会被 mir-workspace 标签上限按 LRU 淘汰（用户自己点开过的标签永久保留）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -768,6 +831,14 @@ const TOOLS: ToolDescriptor[] = [
         focus: {
           type: 'boolean',
           description: '可选：是否将该视图切换到前台，默认 false（仅在后台 mir-workspace 打开，不打断用户当前视图）'
+        },
+        keep: {
+          type: 'boolean',
+          description: '可选：默认 false（读完即弃：mir_browser_read 成功返回正文后自动关闭该标签）。true = 保留标签不自动关闭（仍受工作区标签上限淘汰）。'
+        },
+        ownerTaskId: {
+          type: 'string',
+          description: '可选：keep=true 时的回收归属任务 ID（任务结束时可据此回收标签；不传则只靠上限淘汰）'
         }
       },
       required: ['url']
@@ -1291,8 +1362,17 @@ const TOOLS: ToolDescriptor[] = [
   },
   {
     name: 'mir_browser_targets',
-    description: '列出当前所有已打开的 <webview> 标签页（含全局标签编号 no、targetId、tabId、URL、标题、已抓包数）。no 即界面上标签栏显示的 #N，可直接作为其它浏览器工具的 target 传入。',
-    inputSchema: { type: 'object', properties: {} }
+    description:
+      '列出当前可操作的 `<webview>` 标签页（含全局标签编号 no、targetId、tabId、URL、标题、已抓包数、归属 origin）。no 即界面上标签栏显示的 #N，可直接作为其它浏览器工具的 target 传入。\n\n【归属硬隔离】**默认只列 Mirai 自己经 mir_open_web 打开的标签（origin="assistant"）**：用户自己新建的浏览器标签（origin="user"）、默认浏览器 / 用户自建浏览器项目、左栏独立网页、预览抽屉里的 webview（origin="foreign"）一律不列、不计数、不参与任何自动回收。仅当用户**明确要求**查看或操作这些用户自己的标签时，才传 includeForeign=true（返回条目上会标明 origin）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        includeForeign: {
+          type: 'boolean',
+          description: '可选：默认 false（只看 Mirai 自己的标签）。仅当用户明确要求时才传 true，才会把用户自己的浏览器标签 / 浏览器项目 / 独立网页 / 预览页等非 Mirai 目标一并列出。'
+        }
+      }
+    }
   },
   {
     name: 'mir_browser_attach',
@@ -1307,12 +1387,16 @@ const TOOLS: ToolDescriptor[] = [
   },
   {
     name: 'mir_browser_read',
-    description: '读取受控网页标签页（mir-workspace 里已登记的 <webview>，按 target="#N" 引用）的 URL、标题和正文文本摘要。',
+    description: '读取受控网页标签页（mir-workspace 里已登记的 <webview>，按 target="#N" 引用）的 URL、标题和正文文本摘要。默认**读完即弃**：读取成功后会自动关闭该 Mirai 自己打开的标签（URL 进最近关闭记录，可一键重开）以释放内存；若本次读完后仍需保留标签，传 keep=true。用户自己点开过（已被用户接管）的标签不会被关闭。',
     inputSchema: {
       type: 'object',
       properties: {
         target: TAB_TARGET_SCHEMA,
-        targetId: { type: 'number', description: '（旧参数）目标 targetId，默认当前活跃受控页' }
+        targetId: { type: 'number', description: '（旧参数）目标 targetId，默认当前活跃受控页' },
+        keep: {
+          type: 'boolean',
+          description: '可选：默认 false（读完即弃，成功返回正文后自动关闭该标签）。true = 本次读完后保留标签。'
+        }
       }
     }
   },
@@ -2000,14 +2084,17 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
       case 'mir_open_web': {
         const checked = validateHttpWebUrl(strArg(args, 'url'))
         if (!checked.ok) return errText(checked.error)
-        return okText(
-          await callRenderer('open_web', {
-            url: checked.url,
-            title: strArg(args, 'title') || undefined,
-            projectId: strArg(args, 'projectId') || MIR_WORKSPACE_PROJECT_ID,
-            focus: boolArg(args, 'focus') ?? false
-          })
-        )
+        const keep = boolArg(args, 'keep') === true
+        const ownerTaskId = strArg(args, 'ownerTaskId')
+        const res = await callRenderer('open_web', {
+          url: checked.url,
+          title: strArg(args, 'title') || undefined,
+          projectId: strArg(args, 'projectId') || MIR_WORKSPACE_PROJECT_ID,
+          focus: boolArg(args, 'focus') ?? false,
+          keep,
+          ...(ownerTaskId ? { ownerTaskId } : {})
+        })
+        return okText(res)
       }
       case 'mir_tab_manage':
         return okText(
@@ -2523,7 +2610,9 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
         const url = strArg(args, 'url')
         const ref = targetRefFromArgs(args)
         // 带 target：让该已登记标签页导航到新 URL，语义保持不变
-        if (ref !== undefined) return okText(await navigateTargetTab(url, undefined, ref))
+        if (ref !== undefined) {
+          return okText(await navigateTargetTab(url, undefined, ref, targetAccessFromArgs(args)))
+        }
         // 无 target：统一在 mir-workspace 新建标签页，把 #N 返回给调用方
         const checked = validateHttpWebUrl(url)
         if (!checked.ok) return errText(checked.error)
@@ -2536,22 +2625,35 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
         )
       }
       case 'mir_browser_targets':
-        return okText(listBrowserTargets())
+        return okText(listBrowserTargets({ includeForeign: boolArg(args, 'includeForeign') === true }))
       case 'mir_browser_attach': {
         const ref = targetRefFromArgs(args)
         if (ref === undefined) return errText('缺少 target（#N 标签编号）或 targetId')
-        return okText(attachExistingTarget(undefined, ref))
+        const access = targetAccessFromArgs(args)
+        return okText(attachExistingTarget(undefined, ref, access))
       }
-      case 'mir_browser_read':
-        return okText(await readTargetPage(undefined, targetRefFromArgs(args)))
+      case 'mir_browser_read': {
+        const ref = targetRefFromArgs(args)
+        const access = targetAccessFromArgs(args)
+        const page = await readTargetPage(undefined, ref, access)
+        // 读完即弃：只对 Mirai 自己开的标签生效，且需调用方没有显式 keep=true
+        const disposition = await closeWebTabAfterRead({
+          targetId: typeof page.targetId === 'number' ? page.targetId : undefined,
+          keep: boolArg(args, 'keep') === true
+        })
+        return okText({ ...page, ...(disposition ? { autoClose: disposition } : {}) })
+      }
       case 'mir_browser_eval':
-        return okText(await evalTargetJs(strArg(args, 'code'), undefined, targetRefFromArgs(args)))
+        return okText(
+          await evalTargetJs(strArg(args, 'code'), undefined, targetRefFromArgs(args), targetAccessFromArgs(args))
+        )
       case 'mir_browser_network_list': {
         // 目标来源统一由 targetRefFromArgs 归一（旧 targetId 已包成 { kind: 'id' }），
         // 不再把裸 targetId 并行传下去 —— 双通道容易再次出现「数字被当编号」的语义漂移。
         const targetRef = targetRefFromArgs(args)
+        const access = targetAccessFromArgs(args)
         if (boolArg(args, 'clear')) {
-          clearTargetNetwork(undefined, targetRef)
+          clearTargetNetwork(undefined, targetRef, access)
           return okText({ cleared: true })
         }
         return okText(
@@ -2561,32 +2663,45 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
             method: strArg(args, 'method') || undefined,
             status: numArg(args, 'status'),
             resourceType: strArg(args, 'resourceType') || undefined,
-            limit: numArg(args, 'limit')
+            limit: numArg(args, 'limit'),
+            includeForeign: access.includeForeign
           })
         )
       }
       case 'mir_browser_network_detail': {
         const requestId = strArg(args, 'requestId')
         if (!requestId) return errText('缺少 requestId')
-        return okText(await getTargetNetworkDetail(requestId, undefined, targetRefFromArgs(args)))
+        return okText(
+          await getTargetNetworkDetail(requestId, undefined, targetRefFromArgs(args), targetAccessFromArgs(args))
+        )
       }
       case 'mir_browser_ws_frames':
-        return okText(queryTargetWsFrames({ ref: targetRefFromArgs(args), limit: numArg(args, 'limit') }))
+        return okText(
+          queryTargetWsFrames({
+            ref: targetRefFromArgs(args),
+            limit: numArg(args, 'limit'),
+            includeForeign: targetAccessFromArgs(args).includeForeign
+          })
+        )
       case 'mir_browser_cookies': {
         const urls = Array.isArray(args.urls)
           ? args.urls.filter((u): u is string => typeof u === 'string')
           : undefined
-        return okText(await getTargetCookies(undefined, urls, targetRefFromArgs(args)))
+        return okText(
+          await getTargetCookies(undefined, urls, targetRefFromArgs(args), targetAccessFromArgs(args))
+        )
       }
       case 'mir_browser_set_headers': {
         const headers = (args.headers && typeof args.headers === 'object' ? args.headers : {}) as Record<string, string>
-        await setTargetHeaders(headers, undefined, targetRefFromArgs(args))
+        await setTargetHeaders(headers, undefined, targetRefFromArgs(args), targetAccessFromArgs(args))
         return okText({ ok: true })
       }
       case 'mir_browser_screenshot':
-        return okText(await captureTargetScreenshot(undefined, targetRefFromArgs(args)))
+        return okText(
+          await captureTargetScreenshot(undefined, targetRefFromArgs(args), targetAccessFromArgs(args))
+        )
       case 'mir_browser_close':
-        return okText(closeBrowserTarget(undefined, targetRefFromArgs(args)))
+        return okText(closeBrowserTarget(undefined, targetRefFromArgs(args), targetAccessFromArgs(args)))
       case 'mir_browser_tabs': {
         const op = strArg(args, 'op')
         if (op === 'set_vertical') {
@@ -3022,6 +3137,17 @@ export function registerAssistantIpc(): void {
 export async function ensureAssistantBridge(): Promise<void> {
   if (server) return
   token = randomBytes(24).toString('hex')
+
+  // 任务链托管回收：任务终态时请渲染侧关闭该任务名下托管的 Mirai 网页标签（keep=true）。
+  // 拿不到归属（未传 ownerTaskId）的标签不动，只靠工作区上限淘汰（保守）。
+  setWebTabReclaimer(async (taskId: string) => {
+    try {
+      return await callRenderer('close_web_tabs_for_task', { taskId })
+    } catch {
+      // 渲染窗口未打开 / IPC 超时等：回收是尽力而为，不影响任务状态流转
+      return { closed: [], reason: 'renderer-unavailable' }
+    }
+  })
 
   // 防回归告警：新增桥工具若忘记做主会话分类（既不在白名单、也未登记为已审计禁止），
   // 默认已被拒绝（安全），但必须显式提醒开发者补分类，避免主会话静默缺失能力。
