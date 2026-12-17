@@ -329,7 +329,7 @@ function setupTargets() {
 console.log('================ B1. 编号语义不得回退裸 wcId ================')
 {
   const t = setupTargets()
-  check('B1-0 登记 #1 → 银行页 webview', core.registerTabTarget({ no: 1, webContentsId: BANK, tabId: 'tab-bank' }).ok === true)
+  check('B1-0 登记 #1 → 银行页 webview', core.registerTabTarget({ no: 1, webContentsId: BANK, tabId: 'tab-bank', origin: 'assistant' }).ok === true)
   check('B1-1 `#1` 命中银行页', core.resolveTabTargetSpec({ kind: 'no', no: 1 }) === BANK)
 
   // 标签关闭 → 只注销映射，编号不回收
@@ -383,7 +383,7 @@ console.log('\n================ H1. 旧 targetId 与 #N 各走各的语义 =====
   check('H1-6 工具 schema 的 target 是单一 string 类型（不再用联合 type）', bridgeMod.TAB_TARGET_SCHEMA.type === 'string', String(bridgeMod.TAB_TARGET_SCHEMA.type))
 
   // 冲突场景：#2 → SHADOW(904)，而裸 wcId 2 是另一个 webview；两种写法不得串
-  core.registerTabTarget({ no: 2, webContentsId: SHADOW, tabId: 'tab-shadow' })
+  core.registerTabTarget({ no: 2, webContentsId: SHADOW, tabId: 'tab-shadow', origin: 'assistant' })
   const legacyTargetId = 2
   const legacyWc = stub.makeWc({ id: legacyTargetId, type: 'webview', dom: '旧 targetId=2 指向的页', title: 'legacy' })
 
@@ -396,6 +396,7 @@ console.log('\n================ H1. 旧 targetId 与 #N 各走各的语义 =====
   check('H1-9 旧 targetId=2 未附着时未命中 wc2，也未命中 #2 标签', legacyWc.__commands.length === 0 && byNo.targetId === SHADOW, `legacyCmds=${legacyWc.__commands.length}`)
 
   // 显式 attach 后旧 targetId 正常命中裸 wcId 2
+  core.registerTabTarget({ no: 6, webContentsId: legacyTargetId, tabId: 'tab-legacy', origin: 'assistant' })
   core.attachExistingTarget(undefined, { kind: 'id', id: legacyTargetId })
   const byId = await core.evalTargetJs('1', undefined, { kind: 'id', id: legacyTargetId })
   check('H1-10 attach 后旧 targetId=2 命中裸 wcId 2', byId.targetId === legacyTargetId && byId.targetId !== byNo.targetId, JSON.stringify(byId))
@@ -419,7 +420,7 @@ console.log('\n================ H2. 按需 attach 范围收敛 ================'
   check('H2-6 未登记 webview 未被 attach', t.other.__attachCalls === 0)
 
   // 已登记的 webview：允许按需补建（后台静默窗口池下线后，kind 恒为 'webview'）
-  core.registerTabTarget({ no: 1, webContentsId: BANK, tabId: 'tab-bank' })
+  core.registerTabTarget({ no: 1, webContentsId: BANK, tabId: 'tab-bank', origin: 'assistant' })
   const res = await core.evalTargetJs('1+1', undefined, { kind: 'no', no: 1 })
   check('H2-7 已登记 webview 可按编号按需附着', res.targetId === BANK && t.bank.__attachCalls === 1, JSON.stringify(res))
   const listed = core.listBrowserTargets().find((it) => it.targetId === BANK)
@@ -711,7 +712,7 @@ console.log('\n================ D1b. 登记即附着（首屏抓包）：attach 
 
   // ① AI 新建标签：attach: true → 返回前已附着，且 Network.enable 已发出
   const aiTab = stub.makeWc({ id: 6202, type: 'webview', dom: '首屏页面', title: 'ai-tab' })
-  const res = await tabRegister({ sender: main }, { no: 41, webContentsId: aiTab.id, tabId: 'tab-ai', attach: true })
+  const res = await tabRegister({ sender: main }, { no: 41, webContentsId: aiTab.id, tabId: 'tab-ai', origin: 'assistant', attach: true })
   const enableSent = aiTab.__commands.some((c) => c.method === 'Network.enable')
   check(
     'D1b-1 attach:true 登记返回时 CDP 已附着（attach 已调用 + Network.enable 已发出）',
@@ -754,7 +755,7 @@ console.log('\n================ D1b. 登记即附着（首屏抓包）：attach 
 
   // ⑤ 带 target 的 mir_browser_open（navigateTargetTab）：先 Network.enable 再 loadURL
   const navTab = stub.makeWc({ id: 6206, type: 'webview', dom: '导航目标', title: 'nav' })
-  core.registerTabTarget({ no: 44, webContentsId: navTab.id, tabId: 'tab-nav' })
+  core.registerTabTarget({ no: 44, webContentsId: navTab.id, tabId: 'tab-nav', origin: 'assistant' })
   await core.navigateTargetTab('https://nav.example/page', undefined, { kind: 'no', no: 44 })
   const enableAt = navTab.__log.findIndex((e) => e.kind === 'cdp' && e.method === 'Network.enable')
   const loadAt = navTab.__log.findIndex((e) => e.kind === 'loadURL')
@@ -882,6 +883,7 @@ console.log('\n================ D4. 显式 target 无法解析必须报错（不
   // 后台浏览器窗口池（默认目标）已下线：不带 target / targetId 时不再回退任何窗口，必须报错
   // 并提示先 mir_open_web 拿 #N（或 mir_browser_targets 查可用编号）；带 targetId 的旧路径照旧。
   const t = setupTargets()
+  core.registerTabTarget({ no: 61, webContentsId: BANK, tabId: 'tab-bank', origin: 'assistant' })
   core.attachExistingTarget(BANK, undefined)
   const noTarget = await throwsWith(() => core.evalTargetJs('1', undefined, bridgeMod.targetRefFromArgs({})))
   check(
@@ -912,6 +914,105 @@ console.log('\n================ D5. parseTabNo 拒绝非整数（不再静默取
     core.parseTabNo(undefined) === undefined && core.parseTabNo(null) === undefined && core.parseTabNo('') === undefined
   )
   check('D5-7 错误信息里给出了期望格式', /"#3" \/ "3" \/ 3/.test(r1.message), r1.message)
+}
+
+console.log('\n================ O1. 归属硬隔离：默认只看/只操作 Mirai 自己的标签 ================')
+/**
+ * 需求背景：用户明确要求「用户自己的默认浏览器 / 浏览器项目里的标签必须严格区分开，
+ * 不能与 assistant 的标签混在一起」。之前 `listBrowserTargets()` 只要 `getType()==='webview'`
+ * 就列，把浏览器面板 / 独立网页 / 预览抽屉的 webview 全列了出来（`no:null, attached:false`）。
+ * 本组锁死：
+ *   ① 默认只列已登记且 origin='assistant' 的标签；
+ *   ② `includeForeign:true` 才列 user / foreign 并标明 origin；
+ *   ③ 默认拒绍按 target 操作非 assistant 标签（错误信息要提示 includeForeign）。
+ */
+{
+  const t = setupTargets()
+  const AI = 910
+  const USER = 911
+  const FOREIGN = 912
+  const aiWc = stub.makeWc({ id: AI, type: 'webview', dom: 'Mirai 打开的页', title: 'ai-page' })
+  const userWc = stub.makeWc({ id: USER, type: 'webview', dom: '用户自己的页', title: 'user-page' })
+  const foreignWc = stub.makeWc({ id: FOREIGN, type: 'webview', dom: '浏览器面板/独立网页', title: 'foreign-page' })
+
+  // Mirai 自建标签（带 origin）
+  core.registerTabTarget({ no: 71, webContentsId: AI, tabId: 'tab-ai', origin: 'assistant' })
+  // 用户自己新建的浏览器标签（显式 user）
+  core.registerTabTarget({ no: 72, webContentsId: USER, tabId: 'tab-user', origin: 'user' })
+  // 旧数据（不带 origin）：保守按 user 处理
+  const LEGACY = 913
+  stub.makeWc({ id: LEGACY, type: 'webview', dom: '旧数据标签', title: 'legacy' })
+  core.registerTabTarget({ no: 73, webContentsId: LEGACY, tabId: 'tab-legacy' })
+  // FOREIGN 完全未登记（浏览器面板 / 独立网页 / 预览抽屉）
+
+  const def = core.listBrowserTargets()
+  check(
+    'O1-1 默认 listBrowserTargets 只包含 assistant 标签',
+    def.length === 1 && def[0].targetId === AI && def[0].no === 71 && def[0].origin === 'assistant' && def[0].assistantOwned === true,
+    JSON.stringify(def)
+  )
+  check(
+    'O1-2 默认不列用户自建标签 / 旧数据标签 / 未登记 webview',
+    def.every((it) => it.targetId !== USER && it.targetId !== LEGACY && it.targetId !== FOREIGN),
+    JSON.stringify(def.map((it) => it.targetId))
+  )
+  check(
+    'O1-3 未登记 webview 不再以 no:null 泄漏到默认清单里',
+    !def.some((it) => it.no === null),
+    JSON.stringify(def.map((it) => ({ no: it.no, id: it.targetId })))
+  )
+
+  const withForeign = core.listBrowserTargets({ includeForeign: true })
+  const byId = new Map(withForeign.map((it) => [it.targetId, it]))
+  check(
+    'O1-4 includeForeign:true 时才把 user / 旧数据 / foreign 一并列出并标明 origin',
+    byId.get(AI)?.origin === 'assistant' &&
+      byId.get(USER)?.origin === 'user' &&
+      byId.get(LEGACY)?.origin === 'user' &&
+      byId.get(FOREIGN)?.origin === 'foreign' &&
+      byId.get(FOREIGN)?.no === null &&
+      byId.get(FOREIGN)?.assistantOwned === false,
+    JSON.stringify(withForeign)
+  )
+  check('O1-5 主窗口 renderer 即使 includeForeign 也不列', withForeign.every((it) => it.targetId !== MAIN))
+
+  // 默认拒绍按 target 操作非 assistant 标签
+  const rUser = await throwsWith(() => core.readTargetPage(undefined, { kind: 'no', no: 72 }))
+  check(
+    'O1-6 默认拒绍读取用户自建标签（错误信息提示 includeForeign）',
+    rUser.threw && /includeForeign/.test(rUser.message) && /origin=user/.test(rUser.message),
+    rUser.message
+  )
+  check('O1-7 被拒后用户标签未被 attach、未被 eval', userWc.__attachCalls === 0 && userWc.__commands.length === 0, `attach=${userWc.__attachCalls} cmds=${userWc.__commands.length}`)
+
+  const rLegacy = await throwsWith(() => core.readTargetPage(undefined, { kind: 'no', no: 73 }))
+  check('O1-8 旧数据（缺 origin）保守按 user 处理，默认也被拒', rLegacy.threw && /includeForeign/.test(rLegacy.message), rLegacy.message)
+
+  const rForeign = await throwsWith(() => core.evalTargetJs('1', undefined, { kind: 'id', id: FOREIGN }))
+  check('O1-9 未登记 webview（foreign）默认也被拒', rForeign.threw, rForeign.message)
+  const rForeignWide = await throwsWith(() =>
+    core.evalTargetJs('1', undefined, { kind: 'id', id: FOREIGN }, { includeForeign: true })
+  )
+  check(
+    'O1-9b 即使 includeForeign:true，未登记 webview 仍不可 eval（登记闸不得被放开）',
+    rForeignWide.threw && /未附着|attach/i.test(rForeignWide.message),
+    rForeignWide.message
+  )
+  check('O1-10 被拒的 foreign webview 未被 attach / eval', foreignWc.__attachCalls === 0 && foreignWc.__commands.length === 0)
+
+  const rAttach = await throwsWith(() => core.attachExistingTarget(undefined, { kind: 'no', no: 72 }))
+  check('O1-11 显式 attach 也不得把用户标签拖进来', rAttach.threw && /includeForeign/.test(rAttach.message), rAttach.message)
+
+  // 显式 includeForeign:true（= 用户明确要求）才放行
+  const readUser = await core.readTargetPage(undefined, { kind: 'no', no: 72 }, { includeForeign: true })
+  check('O1-12 传 includeForeign:true 后才允许读取用户标签', readUser && readUser.targetId === USER, JSON.stringify(readUser))
+  const readAi = await core.readTargetPage(undefined, { kind: 'no', no: 71 })
+  check('O1-13 Mirai 自己的标签不传 includeForeign 也能正常读', readAi && readAi.targetId === AI, JSON.stringify(readAi))
+
+  // 无归属信息时绝不当作 assistant（保守）
+  check('O1-14 未登记 wc 的归属恒为 foreign', core.tabOriginOfWebContents(FOREIGN) === 'foreign')
+  check('O1-15 登记时缺 origin 默认落为 user（不静默升为 assistant）', core.listTabTargets().find((r) => r.no === 73)?.origin === 'user', JSON.stringify(core.listTabTargets()))
+  core.__clearTabTargetsForTest()
 }
 
 console.log('\n================ 汇总 ================')

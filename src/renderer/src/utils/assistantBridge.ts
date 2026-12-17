@@ -226,11 +226,27 @@ async function runAction(req: AssistantCommandRequest): Promise<unknown> {
       if (!proj) throw new Error('当前没有可用的项目')
       // 仅 focus=true 才抢前台：默认 focus=false 只在后台开标签页，不动用户当前视图
       const wantFocus = p.focus === true
+      // keep=true：读完不自动关闭（改由任务链 / 上限淘汰回收）
+      const wantKeep = p.keep === true
+      const ownerTaskId = typeof p.ownerTaskId === 'string' ? p.ownerTaskId.trim() : ''
       if (wantFocus) {
         activateView({ kind: 'project', id: proj.id })
       }
-      const existing = tabStore.getAllTabs(proj.id).find((t) => t.type === 'browser' && t.browserUrl === url)
+      // 同 URL 复用：**只复用 Mirai 自己开的标签**（webOrigin === 'assistant'）。
+      // 用户自己开的同 URL 标签绝不被接管（也不被复用）：新开一个 assistant 标签，
+      // 保持「用户标签不被 Mirai 动」的硬隔离。
+      const existing = tabStore
+        .getAllTabs(proj.id)
+        .find(
+          (t) => t.type === 'browser' && t.browserUrl === url && t.webOrigin === 'assistant'
+        )
       if (existing) {
+        // 复用也要把 keep / ownerTaskId 补上（否则 keep 会被默默忽略），
+        // 并清掉上一次的「已读」标记（这个标签又被用起来了，不应该被优先淘汰）
+        const patch: Partial<import('../stores/tabs').Tab> = { webConsumed: false }
+        if (wantKeep) patch.webKeep = true
+        if (ownerTaskId) patch.webOwnerTaskId = ownerTaskId
+        await tabStore.updateTab(proj.id, existing.id, patch)
         if (wantFocus) await tabStore.setActiveTab(proj.id, existing.id)
         const existingNo = tabNoOfTab(existing)
         const registered = await waitForTabNoRegistered(existingNo, TAB_NO_REGISTER_TIMEOUT_MS)
@@ -239,7 +255,9 @@ async function runAction(req: AssistantCommandRequest): Promise<unknown> {
           projectId: proj.id,
           url,
           ...(existingNo ? { tabNo: existingNo } : {}),
-          tabRegistered: registered
+          tabRegistered: registered,
+          reused: true,
+          origin: 'assistant'
         }
       }
       // 首屏抓包：上闸让 BrowserTab 先挂 about:blank，等「登记 + CDP attach」完成后再导航
@@ -247,7 +265,11 @@ async function runAction(req: AssistantCommandRequest): Promise<unknown> {
       armFirstLoadAttachGate(url)
       const tab = await tabStore.addTab(proj.id, 'browser', {
         title,
-        browserUrl: url
+        browserUrl: url,
+        // 归属：只有这一条路径创建的浏览器标签才是 assistant 的（其余一律 user）
+        webOrigin: 'assistant',
+        ...(wantKeep ? { webKeep: true } : {}),
+        ...(ownerTaskId ? { webOwnerTaskId: ownerTaskId } : {})
       })
       // `<webview>` 要等 dom-ready 才把 `#N → webContentsId` 登记到主进程；
       // 模型拿到 #N 后会立刻 mir_browser_read target="#N"，这里短等一下避免撞「未找到编号」
@@ -258,8 +280,98 @@ async function runAction(req: AssistantCommandRequest): Promise<unknown> {
         projectId: proj.id,
         url,
         ...(tabNo ? { tabNo } : {}),
-        tabRegistered: registered
+        tabRegistered: registered,
+        reused: false,
+        origin: 'assistant'
       }
+    }
+
+    /**
+     * 读完即弃：Mirai 读完网页后要求关闭自己开的标签。
+     *
+     * 只允许关闭 **assistant 归属** 的标签（`webOrigin === 'assistant'`），
+     * 用户自己的浏览器标签一律拒绝——即便模型把 #N 填对了也不允许。
+     * 关闭走 `tabStore.closeTab`，所以 URL 会进 `recentClosedTabs`（可一键重开）。
+     */
+    case 'close_web_tab': {
+      const no = typeof p.tabNo === 'number' && Number.isInteger(p.tabNo) && p.tabNo > 0 ? p.tabNo : undefined
+      const tabId = typeof p.tabId === 'string' ? p.tabId.trim() : ''
+      if (!no && !tabId) throw new Error('close_web_tab 需要 tabNo 或 tabId')
+      const found = no ? tabStore.findTabByNo(no) : null
+      let projectId = found?.projectId
+      let targetTabId = found?.tabId
+      if (!targetTabId && tabId) {
+        for (const proj of projectStore.projects) {
+          const hit = tabStore.findTabGroup(proj.id, tabId)
+          if (hit) {
+            projectId = proj.id
+            targetTabId = tabId
+            break
+          }
+        }
+      }
+      if (!projectId || !targetTabId) {
+        return { closed: false, reason: 'not-found', ...(no ? { tabNo: no } : {}) }
+      }
+      const tab = tabStore.getAllTabs(projectId).find((t) => t.id === targetTabId)
+      if (!tab) return { closed: false, reason: 'not-found', ...(no ? { tabNo: no } : {}) }
+      if (tab.webOrigin !== 'assistant') {
+        return {
+          closed: false,
+          reason: 'not-assistant-owned',
+          tabId: targetTabId,
+          ...(no ? { tabNo: no } : {})
+        }
+      }
+      // keep=true（读完不自动关闭）与已被用户接管（用户自己点开过）的标签一律不自动关
+      if (tab.webKeep === true) {
+        return { closed: false, reason: 'keep', tabId: targetTabId, ...(no ? { tabNo: no } : {}) }
+      }
+      if (tab.webTouchedByUser === true) {
+        return { closed: false, reason: 'touched-by-user', tabId: targetTabId, ...(no ? { tabNo: no } : {}) }
+      }
+      const before = tab.webConsumed === true
+      if (!before) {
+        await tabStore.markWebTabConsumed(projectId, targetTabId)
+      }
+      await tabStore.closeTab(projectId, targetTabId)
+      return {
+        closed: true,
+        tabId: targetTabId,
+        projectId,
+        ...(no ? { tabNo: no } : {}),
+        url: tab.browserUrl ?? null
+      }
+    }
+
+    /**
+     * 任务链托管回收（keep=true 的标签）：任务进入终态时关闭该任务名下托管的标签。
+     * 只关 `webOwnerTaskId === taskId` 且未被用户接管的 assistant 标签；
+     * 拿不到归属（无 ownerTaskId）的标签不动，只依赖上限淘汰（保守）。
+     */
+    case 'close_web_tabs_for_task': {
+      const ownerTaskId = String(p.taskId || '').trim()
+      if (!ownerTaskId) return { closed: [], reason: 'missing-task-id' }
+      const closed: string[] = []
+      for (const pid of Object.keys(tabStore.tabGroups ?? {})) {
+        const groups = tabStore.tabGroups[pid]
+        if (!groups) continue
+        for (const group of Object.values(groups)) {
+          const targets = group.tabs.filter(
+            (t) =>
+              t.type === 'browser' &&
+              t.webOrigin === 'assistant' &&
+              t.webOwnerTaskId === ownerTaskId &&
+              t.webTouchedByUser !== true
+          )
+          for (const t of targets) {
+            await tabStore.markWebTabConsumed(pid, t.id)
+            await tabStore.closeTab(pid, t.id)
+            closed.push(t.id)
+          }
+        }
+      }
+      return { closed, taskId: ownerTaskId }
     }
 
     case 'tab_manage': {

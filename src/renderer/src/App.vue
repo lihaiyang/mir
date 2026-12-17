@@ -590,7 +590,8 @@ function handleBrowserAction(payload: { action: string; index?: number }) {
     const idx = tabs.findIndex(tab => tab.id === activeId)
     if (idx !== -1 && tabs.length > 1) {
       const next = (idx + dir + tabs.length) % tabs.length
-      if (tabs[next]) tabStore.setActiveTab(pid, tabs[next].id)
+      // 用户快捷键切换标签 → 视为用户触碰（Mirai 自建网页标签将永久交还手动管理）
+      if (tabs[next]) tabStore.setActiveTab(pid, tabs[next].id, { userInitiated: true })
     }
     return
   }

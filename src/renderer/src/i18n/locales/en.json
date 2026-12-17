@@ -121,7 +121,10 @@
     "acpChat": "ACP",
     "newAgentSession": "New Agent Session",
     "more": "More tabs",
-    "tabList": "Editor tabs"
+    "tabList": "Editor tabs",
+    "readSuffix": "· read",
+    "closeReadTabs": "Close read tabs",
+    "keepWebTab": "Keep this page (do not auto-close after read)"
   },
   "rightPane": {
     "files": "Files",
@@ -2052,7 +2055,8 @@
         "assistantLimitsSubtitle": "Auto-cleanup limits for Mirai Workspace tabs (0 = unlimited).",
         "mirWorkspaceMaxTabs": "Mirai Workspace max tabs",
         "mirWorkspaceMaxTabsDesc": "Evict least-recently-used inactive, unpinned, unmodified tabs when exceeded (0 = unlimited, 1–50).",
-        "tabsUnit": "tabs"
+        "tabsUnit": "tabs",
+        "webTabRecycleDesc": "Web tabs opened by Mirai are single-use by default: they are closed right after mir_browser_read returns the page text, and the URL goes to recently closed tabs (one click to reopen). Tabs opened with keep=true, and tabs you clicked yourself, are never auto-closed."
       },
       "registry": {
         "aiModelsDesc": "Configure the MIR Harness API base, key and model list.",

@@ -27,6 +27,14 @@ export interface TabTargetInput {
   tabId?: string
   projectId?: string
   /**
+   * 标签归属（硬隔离）：
+   * - `'assistant'`：只有 Mirai 经 `mir_open_web` 创建的网页标签；
+   * - `'user'`：用户自己新建的网页标签。
+   * **缺省按 `'user'` 处理**（保守）：拿不到归属时绝不当作 assistant 标签，
+   * 从而不会把用户自己的标签列给模型或自动回收。
+   */
+  origin?: 'assistant' | 'user'
+  /**
    * 登记成功后是否**立刻**做一次 CDP 附着（`Network.enable` 在导航前就绪）。
    *
    * 只有「AI 新建的网页标签」会带这个标记（渲染侧挂 about:blank → 登记 + 附着 → 再导航，
@@ -36,11 +44,15 @@ export interface TabTargetInput {
   attach?: boolean
 }
 
+/** 标签归属：assistant（Mirai 自建）/ user（用户自建）/ foreign（未登记的外部 webview） */
+export type TabTargetOrigin = 'assistant' | 'user' | 'foreign'
+
 export interface TabTargetRecord {
   no: number
   webContentsId: number
   tabId?: string
   projectId?: string
+  origin: TabTargetOrigin
 }
 
 /** 登记被拒的原因（明确报错，绝不静默 ok）。 */
@@ -79,8 +91,8 @@ export type TabTargetSpec = { kind: 'no'; no: number } | { kind: 'id'; id: numbe
 const noToTarget = new Map<number, number>()
 /** webContentsId → 编号（listBrowserTargets 反查用） */
 const targetToNo = new Map<number, number>()
-/** 编号 → 标签元数据（tabId / projectId），便于后续工具引用标签本体 */
-const noToMeta = new Map<number, { tabId?: string; projectId?: string }>()
+/** 编号 → 标签元数据（tabId / projectId / origin），便于后续工具引用标签本体 */
+const noToMeta = new Map<number, { tabId?: string; projectId?: string; origin: 'assistant' | 'user' }>()
 /** 已经挂过 destroyed 监听的 wcId，避免重复挂载 */
 const watchedWcIds = new Set<number>()
 
@@ -201,7 +213,12 @@ export function registerTabTarget(input: TabTargetInput): TabTargetRegisterResul
 
   noToTarget.set(no, wcId)
   targetToNo.set(wcId, no)
-  noToMeta.set(no, { tabId: input.tabId, projectId: input.projectId })
+  // origin 缺省按 'user'（保守）：只有渲染侧明确上报 'assistant' 的才是 Mirai 自建标签
+  noToMeta.set(no, {
+    tabId: input.tabId,
+    projectId: input.projectId,
+    origin: input.origin === 'assistant' ? 'assistant' : 'user'
+  })
   watchWebContentsDestroyed(wcId)
   return { no, ok: true }
 }
@@ -260,6 +277,18 @@ export function tabNoOfWebContents(webContentsId: number): number | null {
 export function tabIdOfWebContents(webContentsId: number): string | undefined {
   const no = targetToNo.get(webContentsId)
   return no === undefined ? undefined : noToMeta.get(no)?.tabId
+}
+
+/**
+ * 某个 webContents 的归属：
+ * - `'assistant'`：渲染侧登记过且标记为 Mirai 自建标签；
+ * - `'user'`：渲染侧登记过但属于用户自己的标签（含旧数据缺 origin 的保守默认）；
+ * - `'foreign'`：根本没登记的 webview（浏览器面板 / 独立网页 / 预览抽屉等）。
+ */
+export function tabOriginOfWebContents(webContentsId: number): TabTargetOrigin {
+  const no = targetToNo.get(webContentsId)
+  if (no === undefined) return 'foreign'
+  return noToMeta.get(no)?.origin ?? 'user'
 }
 
 /** 该 wcId 是否在登记表里（= 渲染侧声明过「这是我工作区里的标签」）。 */
@@ -341,7 +370,13 @@ export function listTabTargets(): TabTargetRecord[] {
   const out: TabTargetRecord[] = []
   for (const [no, wcId] of noToTarget) {
     const meta = noToMeta.get(no)
-    out.push({ no, webContentsId: wcId, tabId: meta?.tabId, projectId: meta?.projectId })
+    out.push({
+      no,
+      webContentsId: wcId,
+      tabId: meta?.tabId,
+      projectId: meta?.projectId,
+      origin: meta?.origin ?? 'user'
+    })
   }
   return out.sort((a, b) => a.no - b.no)
 }

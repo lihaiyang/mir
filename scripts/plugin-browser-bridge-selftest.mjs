@@ -5,9 +5,12 @@
  * 验证重点：
  *   1. `createMainContext()` 返回的 `ctx.browser.listTargets()` 仅列出受控目标（已登记的 `<webview>` 标签页；
  *      后台静默窗口池已下线，`kind` 恒为 `'webview'`），绝不包含主窗口 renderer (`window`)。
- *   2. `ctx.browser.evalTarget(targetId, code)` 仅允许对 `listTargets()` 中的受控目标执行 JS，
+ *   2. 归属硬隔离：默认只列 / 只允许操作**归属 assistant 的标签**（`origin='assistant'`）；
+ *      用户自建标签（`origin='user'`）与未登记 webview（`origin='foreign'`）默认不列、不可 eval，
+ *      只有传 `{ includeForeign: true }` 才放开。
+ *   3. `ctx.browser.evalTarget(targetId, code)` 仅允许对 `listTargets()` 中的受控目标执行 JS，
  *      对主窗口 renderer、未登记或不存在的 `targetId` 必须拒绝且不触发任何 debugger attach / eval。
- *   3. `targetId` / `code` 参数校验及底层执行异常能合理透传。
+ *   4. `targetId` / `code` 参数校验及底层执行异常能合理透传。
  *
  * 运行：node scripts/plugin-browser-bridge-selftest.mjs（无需先 build）
  */
@@ -151,36 +154,58 @@ mkdirSync(pluginDir, { recursive: true })
 writeFileSync(join(pluginDir, 'package.json'), JSON.stringify({ name: 'sample-plugin', version: '0.1.0' }))
 
 async function main() {
-  // 构造 3 个 webContents：
+  // 构造 4 个 webContents：
   // - id=1: 主窗口 renderer (type='window') -> 绝不允许出现在 listTargets 中，也不允许 evalTarget
-  // - id=101: 已登记的 webview -> 允许 listTargets 与 evalTarget
-  // - id=102: 存在异常的 webview -> 用于验证异常透传
+  // - id=101: 已登记的 webview（assistant 归属） -> 允许 listTargets 与 evalTarget
+  // - id=102: 存在异常的 webview（assistant 归属） -> 用于验证异常透传
+  // - id=103: 用户自己新建的浏览器标签（origin='user'） -> 默认不列不可 eval，includeForeign 才放开
   electronStub.__makeWc({ id: 1, type: 'window', url: 'file:///index.html', title: 'MIR Main' })
   electronStub.__makeWc({ id: 101, type: 'webview', url: 'https://example.com/a', title: 'Page A' })
   electronStub.__makeWc({ id: 102, type: 'webview', url: 'https://example.com/b', title: 'Page B', throwEval: true })
+  electronStub.__makeWc({ id: 103, type: 'webview', url: 'https://user.example/c', title: 'User Page' })
 
-  registerTabTarget({ tabId: 'tab-a', no: 3, webContentsId: 101 })
-  registerTabTarget({ tabId: 'tab-b', no: 4, webContentsId: 102 })
+  registerTabTarget({ tabId: 'tab-a', no: 3, webContentsId: 101, origin: 'assistant' })
+  registerTabTarget({ tabId: 'tab-b', no: 4, webContentsId: 102, origin: 'assistant' })
+  registerTabTarget({ tabId: 'tab-user', no: 5, webContentsId: 103, origin: 'user' })
 
   const { ctx } = createMainContext('com.example.demo', pluginDir)
   assert.ok(ctx.browser, 'ctx.browser must be defined')
   assert.equal(typeof ctx.browser.listTargets, 'function')
   assert.equal(typeof ctx.browser.evalTarget, 'function')
 
-  // 1. listTargets 不包含主窗口 renderer，且字段完整；kind 恒为 webview（后台窗口池已下线）
+  // 1. listTargets 默认只列 assistant 归属；不包含主窗口 renderer、不包含用户自建标签；kind 恒为 webview
   const targets = await ctx.browser.listTargets()
   assert.equal(targets.length, 2)
   assert.equal(targets.every((t) => t.kind === 'webview'), true, 'kind must always be webview')
+  assert.equal(
+    targets.every((t) => t.origin === 'assistant' && t.assistantOwned === true),
+    true,
+    'default listTargets must only include assistant-owned targets'
+  )
   assert.equal(targets.some((t) => t.targetId === 1), false, 'main window must never be listed')
+  assert.equal(targets.some((t) => t.targetId === 103), false, 'user-owned tab must not be listed by default')
   const t101 = targets.find((t) => t.targetId === 101)
   assert.deepEqual(t101, {
     targetId: 101,
     no: 3,
     tabId: 'tab-a',
     kind: 'webview',
+    origin: 'assistant',
+    assistantOwned: true,
     url: 'https://example.com/a',
     title: 'Page A'
   })
+
+  // 1b. 归属硬隔离：默认拒绝 eval 用户自建标签；includeForeign 才放开（并标明 origin）
+  await assert.rejects(() => ctx.browser.evalTarget(103, '1+1'), /不在受控范围内|不存在/)
+  assert.equal(electronStub.__stub.attachCalls, 0, 'blocked user tab must not attach debugger')
+  const wideTargets = await ctx.browser.listTargets({ includeForeign: true })
+  assert.equal(
+    wideTargets.some((t) => t.targetId === 103 && t.origin === 'user' && t.assistantOwned === false),
+    true,
+    'includeForeign must list user tabs with origin=user'
+  )
+  assert.equal(wideTargets.some((t) => t.targetId === 1), false, 'main window must never be listed even with includeForeign')
 
   // 2. 安全边界：尝试对主窗口 renderer (id=1) 或不存在目标 (id=999) evalTarget 必须被拦截，且零 attach / eval
   await assert.rejects(() => ctx.browser.evalTarget(1, '1+1'), /不在受控范围内|不存在/)

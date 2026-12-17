@@ -356,6 +356,8 @@ interface ElectronAPI {
     webContentsId: number
     tabId?: string
     projectId?: string
+    /** 标签归属（硬隔离）：assistant = Mirai 经 mir_open_web 自建；缺省按 user 处理 */
+    origin?: 'assistant' | 'user'
     attach?: boolean
   }) => Promise<{
     no: number | null

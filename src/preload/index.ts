@@ -570,6 +570,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     webContentsId: number
     tabId?: string
     projectId?: string
+    /** 标签归属（硬隔离）：assistant = Mirai 经 mir_open_web 自建；缺省按 user 处理 */
+    origin?: 'assistant' | 'user'
     /** true 时登记成功后立刻 CDP 附着（主进程等 Network.enable 就绪后才返回，用于首屏抓包） */
     attach?: boolean
   }): Promise<{

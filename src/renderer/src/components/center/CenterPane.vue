@@ -713,7 +713,8 @@ function cycleTab(pid: string, direction: 1 | -1) {
   const idx = tabs.findIndex(t => t.id === activeTabId)
   if (idx === -1) return
   const next = (idx + direction + tabs.length) % tabs.length
-  if (tabs[next]) tabStore.setActiveTab(pid, tabs[next].id)
+  // 用户快捷键切换标签 → 视为用户触碰（Mirai 自建网页标签将永久交还手动管理）
+  if (tabs[next]) tabStore.setActiveTab(pid, tabs[next].id, { userInitiated: true })
 }
 
 async function doSplit(direction: 'horizontal' | 'vertical') {

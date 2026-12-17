@@ -17,7 +17,11 @@
       role="tab"
       :aria-selected="tab.id === activeTabId"
       :tabindex="tab.id === activeTabId ? 0 : -1"
-      :class="{ active: tab.id === activeTabId, modified: tab.modified }"
+      :class="{
+        active: tab.id === activeTabId,
+        modified: tab.modified,
+        'web-consumed': tab.webConsumed === true && tab.webTouchedByUser !== true
+      }"
       :title="tabTooltip(tab)"
       :style="tabDragStyle(idx)"
       @mousedown.left="onTabMouseDown($event, idx, tab)"
@@ -43,6 +47,11 @@
         @keydown.esc="cancelTabRename"
         @click.stop
       />
+      <!-- 读完即弃：已被 Mirai 读完待回收的标签，纯文字后缀（不用胶囊/边框） -->
+      <span
+        v-if="tab.webConsumed === true && tab.webTouchedByUser !== true"
+        class="tab-read-suffix"
+      >{{ t('tab.readSuffix') }}</span>
       <span v-if="tab.pinned" class="tab-pin-icon" :title="t('tab.pinned')"><Icon name="pin" :size="12" /></span>
       <span v-if="tab.modified" class="tab-modified-dot"></span>
       <button
@@ -119,6 +128,13 @@
         <span class="tab-dropdown-icon"><Icon name="x" :size="16" /></span>
         <div class="tab-dropdown-name">{{ t('tab.closePane') }}</div>
       </div>
+      <template v-if="consumedWebTabCount > 0">
+        <div class="tab-dropdown-separator"></div>
+        <div class="tab-dropdown-item" @click="closeConsumedWebTabs(); showMoreDropdown = false">
+          <span class="tab-dropdown-icon"><Icon name="x-circle" :size="16" /></span>
+          <div class="tab-dropdown-name">{{ t('tab.closeReadTabs') }}</div>
+        </div>
+      </template>
     </div>
   </div>
 </template>
@@ -409,7 +425,10 @@ function onTabPointerUp() {
 
 function onTabClick(tabId: string) {
   if (suppressNextTabClick) return
-  tabStore.setActiveTab(props.projectId, tabId)
+  // 用户亲自点开了一个 Mirai 自己开的网页标签 → 永久交还用户手动管理
+  // （之后绝不参与读完即弃 / 上限淘汰 / 任务链回收）。
+  // userInitiated 只能由用户触发路径传：Mirai 的 mir_tab_manage activate 不传。
+  tabStore.setActiveTab(props.projectId, tabId, { userInitiated: true })
 }
 
 function onTabKeydown(e: KeyboardEvent, idx: number, tab: Tab) {
@@ -427,7 +446,7 @@ function onTabKeydown(e: KeyboardEvent, idx: number, tab: Tab) {
     const dir = e.key === 'ArrowRight' ? 1 : -1
     const next = list[(idx + dir + list.length) % list.length]
     if (!next) return
-    tabStore.setActiveTab(props.projectId, next.id)
+    tabStore.setActiveTab(props.projectId, next.id, { userInitiated: true })
     tabEls.get(next.id)?.focus()
   }
 }
@@ -524,6 +543,18 @@ function showTabMenu(e: MouseEvent, tab: Tab, _idx: number) {
     { label: t('tab.close'), icon: 'x', action: () => confirmCloseTab(tab) },
     { label: t('tab.closeOthers'), icon: 'x-circle', action: () => confirmCloseOtherTabs(tab.id) },
     { label: t('tab.closeToRight'), icon: 'chevrons-right', action: () => confirmCloseTabsToRight(tab.id) },
+    ...(consumedWebTabCount.value > 0
+      ? [{ label: t('tab.closeReadTabs'), icon: 'x-circle', action: () => closeConsumedWebTabs() }]
+      : []),
+    ...(tab.webOrigin === 'assistant' && tab.webTouchedByUser !== true && tab.webKeep !== true
+      ? [
+          {
+            label: t('tab.keepWebTab'),
+            icon: 'pin',
+            action: () => tabStore.updateTab(props.projectId, tab.id, { webKeep: true })
+          }
+        ]
+      : []),
     { separator: true },
     {
       label: t('tab.closePane'),
@@ -537,6 +568,19 @@ function showTabMenu(e: MouseEvent, tab: Tab, _idx: number) {
 function confirmCloseTab(tab: Tab): void {
   if (tab.modified && !confirm(t('editor.unsavedCloseConfirm', { name: tab.title }))) return
   tabStore.closeTab(props.projectId, tab.id)
+}
+
+/** 已被 Mirai 读完待回收的标签数（用于「关闭已读标签」入口是否显示） */
+const consumedWebTabCount = computed(
+  () =>
+    tabs.value.filter(
+      (t) => t.type === 'browser' && t.webConsumed === true && t.webTouchedByUser !== true
+    ).length
+)
+
+/** 一次性关闭所有「已被 Mirai 读完且用户未接管」的网页标签（纯文字操作，无弹窗） */
+function closeConsumedWebTabs(): void {
+  void tabStore.closeConsumedWebTabs(props.projectId)
 }
 
 function confirmCloseOtherTabs(keepTabId: string): void {
@@ -716,6 +760,17 @@ onUnmounted(() => {
   flex-shrink: 0;
 }
 .tab.active .tab-modified-dot { background: var(--text-warning); }
+/* 读完即弃：标题变灰 + 纯文字后缀（不用胶囊/边框） */
+.tab.web-consumed .tab-title { color: var(--text-faint); }
+.tab-read-suffix {
+  flex: 0 0 auto;
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-size: var(--text-xs, 11px);
+  line-height: 1;
+  color: var(--text-faint);
+  pointer-events: none;
+}
 .tab-close {
   color: var(--text-faint);
   flex-shrink: 0;

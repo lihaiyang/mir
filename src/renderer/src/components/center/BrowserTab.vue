@@ -557,6 +557,9 @@ function registerTabNo(opts?: { attach?: boolean; onSettled?: () => void }): voi
         webContentsId: wcId,
         tabId: props.tab.id,
         projectId: props.tab.projectId,
+        // 归属上报（硬隔离）：只有 Mirai 经 mir_open_web 建的标签才是 'assistant'，
+        // 其余（含旧数据缺字段）一律 'user'——主进程默认只列/只操作 assistant 标签
+        origin: props.tab.webOrigin === 'assistant' ? 'assistant' : 'user',
         // attach：请求主进程登记成功后立即 CDP 附着（首屏抓包，IPC 返回即 Network.enable 就绪）
         ...(opts?.attach ? { attach: true } : {})
       })

@@ -57,6 +57,21 @@ export interface Tab {
   lastAccessedAt?: number
   /** 是否固定（固定标签不参与自动淘汰）。 */
   pinned?: boolean
+  /**
+   * 网页标签归属（硬隔离）：
+   * - `'assistant'`：只有 Mirai 经 `mir_open_web` 创建的浏览器标签；
+   * - `'user'`：用户自己新建的浏览器标签（默认）。
+   * 旧数据没有该字段时按「非 assistant」处理（保守，绝不误回收用户标签）。
+   */
+  webOrigin?: 'assistant' | 'user'
+  /** Mirai 打开网页时传 `keep: true`（读完不自动关闭，改由任务链/上限回收）。 */
+  webKeep?: boolean
+  /** 已被 Mirai 读完（待回收/已回收），上限淘汰时优先淘汰。 */
+  webConsumed?: boolean
+  /** 用户自己点开过该标签 → 永久交还用户手动管理，绝不参与任何自动回收。 */
+  webTouchedByUser?: boolean
+  /** 托管回收归属任务（`keep: true` 且提供了 ownerTaskId 时记录）。 */
+  webOwnerTaskId?: string
 }
 
 // --- Split pane tree types ---
@@ -642,6 +657,8 @@ export const useTabStore = defineStore('tabs', () => {
       type,
       title: defaultTitle(type),
       ...extra,
+      // 归属缺省按用户（保守）：只有 assistantBridge 的 mir_open_web 分支会显式传 'assistant'
+      ...(type === 'browser' && extra?.webOrigin === undefined ? { webOrigin: 'user' as const } : {}),
       // Spread first, then issue: callers must never be able to hand us a
       // duplicate global number.
       tabNo: allocateTabNo(),
@@ -695,14 +712,65 @@ export const useTabStore = defineStore('tabs', () => {
     doPersist()
   }
 
-  async function setActiveTab(projectId: string, tabId: string) {
+  /**
+   * 切换当前标签。
+   *
+   * `opts.userInitiated` 必须由**用户触发**的入口（标签栏点击/键盘切换/浏览器式快捷键）
+   * 显式传 `true`：此时若目标是 Mirai 自建的网页标签，会永久标记 `webTouchedByUser`
+   * （之后绝不参与任何自动回收）。Mirai 自己的 `mir_tab_manage activate` 等不传，
+   * 从而不会把待回收的标签误判为用户已接管。
+   */
+  async function setActiveTab(projectId: string, tabId: string, opts?: { userInitiated?: boolean }) {
     const result = findTabGroup(projectId, tabId)
     if (!result) return
     result.group.activeTabId = tabId
     const tab = result.group.tabs.find(t => t.id === tabId)
-    if (tab) tab.lastAccessedAt = Date.now()
+    if (tab) {
+      tab.lastAccessedAt = Date.now()
+      if (opts?.userInitiated === true && tab.webOrigin === 'assistant') {
+        tab.webTouchedByUser = true
+      }
+    }
     focusedGroupId.value[projectId] = result.groupId
     doPersist()
+  }
+
+  /** 标记网页标签已被 Mirai 读完（上限淘汰时优先被淘汰）。 */
+  async function markWebTabConsumed(projectId: string, tabId: string) {
+    const result = findTabGroup(projectId, tabId)
+    if (!result) return
+    const tab = result.group.tabs.find(t => t.id === tabId)
+    if (!tab) return
+    if (tab.webConsumed === true) return
+    tab.webConsumed = true
+    doPersist()
+  }
+
+  /**
+   * 一次性关闭所有「已被 Mirai 读完且用户未接管」的 assistant 网页标签。
+   * 返回被关闭的标签 id 列表（供 UI 反馈）。
+   */
+  async function closeConsumedWebTabs(projectId?: string): Promise<string[]> {
+    const closed: string[] = []
+    const projectIds = projectId ? [projectId] : Object.keys(tabGroups.value)
+    for (const pid of projectIds) {
+      const groups = tabGroups.value[pid]
+      if (!groups) continue
+      for (const group of Object.values(groups)) {
+        const targets = group.tabs.filter(
+          (t) =>
+            t.type === 'browser' &&
+            t.webOrigin === 'assistant' &&
+            t.webConsumed === true &&
+            t.webTouchedByUser !== true
+        )
+        for (const t of targets) {
+          await closeTab(pid, t.id)
+          closed.push(t.id)
+        }
+      }
+    }
+    return closed
   }
 
   async function renameTab(projectId: string, tabId: string, title: string) {
@@ -728,12 +796,28 @@ export const useTabStore = defineStore('tabs', () => {
     }
   }
 
+  /** 按全局标签编号反查标签（跨项目 / 跨分屏组）。 */
+  function findTabByNo(tabNo: number): { projectId: string; groupId: string; tabId: string; tab: Tab } | null {
+    if (typeof tabNo !== 'number' || !Number.isInteger(tabNo) || tabNo <= 0) return null
+    for (const [projectId, groups] of Object.entries(tabGroups.value)) {
+      if (!groups) continue
+      for (const [groupId, group] of Object.entries(groups)) {
+        for (const tab of group.tabs) {
+          if (tab.tabNo === tabNo) return { projectId, groupId, tabId: tab.id, tab }
+        }
+      }
+    }
+    return null
+  }
+
   async function togglePinTab(projectId: string, tabId: string) {
     const result = findTabGroup(projectId, tabId)
     if (!result) return
     const tab = result.group.tabs.find(t => t.id === tabId)
     if (tab) {
       tab.pinned = !tab.pinned
+      // 用户主动固定 = 用户接管该标签，之后绝不参与任何自动回收
+      if (tab.pinned && tab.webOrigin === 'assistant') tab.webTouchedByUser = true
       tab.lastAccessedAt = Date.now()
       doPersist()
     }
@@ -840,6 +924,7 @@ export const useTabStore = defineStore('tabs', () => {
     getActiveTabId,
     getActiveTab,
     findTabGroup,
+    findTabByNo,
     load,
     doPersist,
     backfillTabNumbers,
@@ -851,6 +936,8 @@ export const useTabStore = defineStore('tabs', () => {
     addTab,
     closeTab,
     setActiveTab,
+    markWebTabConsumed,
+    closeConsumedWebTabs,
     renameTab,
     updateTab,
     togglePinTab,
