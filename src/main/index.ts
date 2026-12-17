@@ -33,6 +33,7 @@ import { warmupShellPath } from '../shared/commandPath'
 import { initScheduler, shutdownAssistantBridge, stopScheduler } from './assistant'
 import { isShuttingDown, markShuttingDown, recordShutdownReason, type ShutdownReason } from './assistant/shutdownState'
 import { shutdownRemote } from './remote'
+import { shutdownRemoteProjects } from './remote/projectIpc'
 import { initUpdater, setUpdaterStateListener, performPendingUpdate, hasPendingUpdate } from './updater'
 import { registerPluginProtocol, initMainPlugins, PLUGIN_SCHEME } from './plugins'
 import { registerDocPreviewProtocol, clearDocRootTokens, DOC_PREVIEW_SCHEME } from './docPreview'
@@ -665,6 +666,7 @@ app.on('before-quit', (event) => {
   stopScheduler()
   shutdownAssistantBridge()
   shutdownRemote()
+  shutdownRemoteProjects()
   shutdownAcp()
   if (isApplyingUpdate) return
   if (process.platform !== 'darwin') return

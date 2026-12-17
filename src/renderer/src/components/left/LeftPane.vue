@@ -10,6 +10,7 @@
             <div class="add-dropdown-item" @click="startNewFolder"><Icon name="folder-plus" :size="16" /> {{ $t('leftPane.newFolder') }}</div>
             <div class="add-dropdown-item" @click="addBrowserProject"><Icon name="globe" :size="16" /> {{ $t('leftPane.addBrowserProject') }}</div>
             <div class="add-dropdown-item" @click="startAddWebPage"><Icon name="globe" :size="16" /> {{ $t('titlebar.addWebPage') }}</div>
+            <div class="add-dropdown-item" @click="startAddRemoteProject"><Icon name="terminal" :size="16" /> {{ $t('leftPane.addRemoteProject') }}</div>
           </div>
         </div>
       </div>
@@ -171,6 +172,12 @@
           @keydown.esc="cancelEdit"
           @click.stop
         />
+        <!-- 远程项目标记：纯文字小字（不要胶囊），紧跟在项目名后面 -->
+        <span
+          v-if="row.item.type === 'project' && (row.item.data as Project).remote"
+          class="item-remote-tag"
+          :title="t('leftPane.remoteProject')"
+        >{{ t('leftPane.remoteTag') }}</span>
         <span class="item-subtitle" :title="itemSubtitle(row.item)">{{ itemSubtitle(row.item) }}</span>
         <!-- 「N 个标签」灰 pill：与未读红角标是两回事，排在动作组左侧 -->
         <span
@@ -242,6 +249,43 @@
       </button>
     </div>
 
+    <!-- Add remote project dialog（Phase 1 最小入口：填连接信息 → 建本地锚点 → 登记远程项目） -->
+    <div v-if="showAddRemote" class="modal-overlay" @click.self="showAddRemote = false">
+      <div class="modal">
+        <div class="modal-title">{{ $t('leftPane.addRemoteProjectTitle') }}</div>
+        <div class="modal-field">
+          <label class="modal-label">{{ $t('leftPane.remoteTargetId') }}</label>
+          <input v-model="remoteForm.targetId" class="modal-input" placeholder="2080112288084856833 / codelab:12345" />
+        </div>
+        <div class="modal-field">
+          <label class="modal-label">{{ $t('leftPane.remotePath') }}</label>
+          <input v-model="remoteForm.remotePath" class="modal-input" placeholder="/root/projects/my-app" />
+        </div>
+        <div class="modal-field">
+          <label class="modal-label">{{ $t('leftPane.remoteHost') }}</label>
+          <input v-model="remoteForm.host" class="modal-input" placeholder="host.example.com" />
+        </div>
+        <div class="modal-field">
+          <label class="modal-label">{{ $t('leftPane.remoteUserPort') }}</label>
+          <div class="path-row">
+            <input v-model="remoteForm.user" class="modal-input" placeholder="root" />
+            <input v-model="remoteForm.port" class="modal-input" style="max-width:90px" placeholder="22" />
+          </div>
+        </div>
+        <div class="modal-field">
+          <label class="modal-label">{{ $t('leftPane.remoteKeyPath') }}</label>
+          <input v-model="remoteForm.keyPath" class="modal-input" placeholder="~/.ssh/cloud_ide_prod" />
+        </div>
+        <div v-if="remoteFormError" class="remote-form-error">{{ remoteFormError }}</div>
+        <div class="modal-actions">
+          <button class="btn-secondary" @click="showAddRemote = false">{{ $t('common.cancel') }}</button>
+          <button class="btn-primary" :disabled="!remoteFormValid || remoteSubmitting" @click="confirmAddRemote">
+            {{ remoteSubmitting ? $t('fileTree.remoteConnecting') : $t('common.add') }}
+          </button>
+        </div>
+      </div>
+    </div>
+
     <!-- Add web page dialog -->
     <div v-if="showAddWebPage" class="modal-overlay" @click.self="showAddWebPage = false">
       <div class="modal">
@@ -306,6 +350,8 @@ import { useProjectStore, type Project, MIR_WORKSPACE_PROJECT_ID } from '../../s
 import { useWebPageStore, type WebPage } from '../../stores/webPages'
 import { useBrowserStore, type BrowserProject, PINNED_BROWSER_PROJECT_ID } from '../../stores/browser'
 import { useRemoteStore } from '../../stores/remote'
+import { useRemoteProjectStore } from '../../stores/remoteProject'
+import { remoteAliasFor } from '@shared/remoteProject'
 import { useTabStore } from '../../stores/tabs'
 import { useAcpStore } from '../../stores/acp'
 import { useAcpUnreadStore } from '../../stores/acpUnread'
@@ -327,6 +373,7 @@ const webPageStore = useWebPageStore()
 const browserStore = useBrowserStore()
 const tabStore = useTabStore()
 const remoteStore = useRemoteStore()
+const remoteProjectStore = useRemoteProjectStore()
 const acpStore = useAcpStore()
 const acpUnreadStore = useAcpUnreadStore()
 const settingsStore = useSettingsStore()
@@ -691,8 +738,11 @@ function itemTitle(item: OrderedItem): string {
 
 function itemIcon(item: OrderedItem): string {
   if (item.type === 'project') {
+    const p = item.data as Project
     // 虚拟项目不是目录，用 layers（工作区/堆叠）图标，避免误导成真实文件夹
-    return (item.data as Project).virtual ? 'layers' : 'folder'
+    if (p.virtual) return 'layers'
+    // 远程项目不是本地目录：用 globe，避免误导成真实文件夹
+    return p.remote ? 'globe' : 'folder'
   }
   return 'globe'
 }
@@ -705,6 +755,8 @@ function itemSubtitle(item: OrderedItem): string {
       const count = tabStore.getProjectTabs(p.id).length
       return t('leftPane.openTabsCount', { count })
     }
+    // 远程项目：副标题显示远程目标（host:remotePath），本地锚点路径对用户毫无意义
+    if (p.remote) return p.remote.host + ':' + p.remote.remotePath
     const parts = p.path.split('/')
     if (parts.length <= 3) return p.path
     return '…/' + parts.slice(-2).join('/')
@@ -942,6 +994,73 @@ function addBrowserProject() {
   onItemClick({ type: 'browser', data: bp, orderKey: 'browser:' + bp.id })
 }
 
+// Add remote project（Phase 1 最小入口）
+const showAddRemote = ref(false)
+const remoteSubmitting = ref(false)
+const remoteFormError = ref('')
+const remoteForm = ref({
+  targetId: '',
+  remotePath: '',
+  host: '',
+  user: 'root',
+  port: '22',
+  keyPath: ''
+})
+const remoteFormValid = computed(() => {
+  const f = remoteForm.value
+  return Boolean(f.targetId.trim()) && f.remotePath.trim().startsWith('/') && Boolean(f.host.trim())
+})
+
+function startAddRemoteProject() {
+  showAddMenu.value = false
+  remoteFormError.value = ''
+  showAddRemote.value = true
+}
+
+async function confirmAddRemote() {
+  if (!remoteFormValid.value || remoteSubmitting.value) return
+  remoteSubmitting.value = true
+  remoteFormError.value = ''
+  try {
+    const f = remoteForm.value
+    const targetId = f.targetId.trim()
+    const kind = targetId.startsWith('codelab:') ? 'codelab' : 'cloudide'
+    const port = Number(f.port) || 22
+    const keyPath = f.keyPath.trim()
+    const proj = await projectStore.addRemoteProject({
+      kind,
+      targetId,
+      env: 'prod',
+      host: f.host.trim(),
+      port,
+      user: f.user.trim() || 'root',
+      alias: remoteAliasFor(kind, targetId),
+      ...(keyPath ? { keyPath } : {}),
+      remotePath: f.remotePath.trim()
+    })
+    showAddRemote.value = false
+    activateView({ kind: 'project', id: proj.id }, { userInitiated: true })
+    // 连一次（首次会弹主机指纹确认）；连不上不阻塞：项目已登记，文件树会显示提示 + 连接。
+    const res = await remoteProjectStore.connect(proj)
+    if (!res.ok && !res.rejected) remoteFormError.value = res.error || ''
+    // 连上了但 remotePath 不是个存在的目录（路径填错）：必须告知，否则只会看到空文件树。
+    const dirErr = remoteProjectStore.dirErrorOf(proj.remote!.targetId)
+    if (res.ok && dirErr) {
+      window.dispatchEvent(new CustomEvent('mir-notification', {
+        detail: {
+          type: 'error',
+          text: t('fileTree.remoteDirInvalid', '远程项目路径不可用（不存在或不是目录）') + '：' + dirErr,
+          force: true
+        }
+      }))
+    }
+  } catch (e) {
+    remoteFormError.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    remoteSubmitting.value = false
+  }
+}
+
 // Add web page
 const showAddWebPage = ref(false)
 const newWebPageUrl = ref('')
@@ -1078,7 +1197,9 @@ function showItemMenu(e: MouseEvent, row: DisplayItem) {
             action: () => { void acpUnreadStore.markAllRead(project.path) }
           }]
         : []),
-      { label: t('common.rename'), icon: 'file-text', action: () => startEdit(item) },
+      // 远程项目：重命名只改显示名（不动锚点路径），但为免误解成「重命名路径」，
+      // 与虚拟项目同口径——不提供重命名入口。
+      ...(project.remote ? [] : [{ label: t('common.rename'), icon: 'file-text', action: () => startEdit(item) }]),
       { label: pinLabel(item), icon: 'pin', action: () => projectStore.togglePin(item.orderKey) },
       { label: t('common.moveUp'), icon: 'arrow-up', disabled: row.idx === 0, action: () => moveWithinGroup(row, -1) },
       { label: t('common.moveDown'), icon: 'arrow-down', disabled: row.idx === groupSize - 1, action: () => moveWithinGroup(row, 1) },
@@ -1164,6 +1285,8 @@ function startEdit(item: OrderedItem) {
   if (item.type === 'browser' && (item.data as BrowserProject).id === PINNED_BROWSER_PROJECT_ID) return
   // Mir 工作区（虚拟项目）同理：名称由 i18n 决定，不提供重命名
   if (isVirtualProject(item)) return
+  // 远程项目的路径是本地锚点（改不了），不提供「重命名路径」入口
+  if (item.type === 'project' && (item.data as Project).remote) return
   editing.value = true
   editingId.value = item.orderKey
   editValue.value = itemTitle(item)
@@ -1607,6 +1730,20 @@ function cancelEdit() { editing.value = false }
   justify-content: flex-end;
   gap: 10px;
   margin-top: 20px;
+}
+.remote-form-error {
+  font-size: var(--text-xs);
+  color: var(--danger, var(--text-primary));
+  margin-bottom: 8px;
+  word-break: break-word;
+}
+.item-remote-tag {
+  flex-shrink: 0;
+  font-size: var(--text-3xs);
+  line-height: 1;
+  color: var(--text-faint);
+  margin-left: 4px;
+  white-space: nowrap;
 }
 .path-row {
   display: flex;

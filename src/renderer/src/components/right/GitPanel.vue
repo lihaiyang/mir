@@ -1,6 +1,9 @@
 <template>
   <div class="git-panel">
     <div v-if="!activeProject" class="git-empty">{{ $t('git.noProject') }}</div>
+    <!-- 远程项目的 path 是本地锚点空目录：git 在本地跑只会得到「不是 git 仓库」。
+         不做假失败，直接一行纯文字告知（Phase 2 再做 git 远程分流）。 -->
+    <div v-else-if="activeProject.remote" class="git-empty">{{ $t('git.remoteUnsupported') }}</div>
     <template v-else>
       <!-- Header: Branch Capsule + Sync & Graph Actions -->
       <div class="git-header">
@@ -685,12 +688,14 @@ const filteredRemoteBranches = computed(() => {
 })
 
 function refreshNow() {
-  if (activeProject.value) void gitStore.refreshAll(activeProject.value.path)
+  // 远程项目不跑本地 git（锚点目录是空的）
+  if (activeProject.value && !activeProject.value.remote) void gitStore.refreshAll(activeProject.value.path)
 }
 
 watch(
-  () => activeProject.value?.path,
-  (path) => {
+  () => [activeProject.value?.path, activeProject.value?.remote?.targetId] as const,
+  ([path]) => {
+    if (activeProject.value?.remote) return
     void gitStore.refreshAll(path || '')
   },
   { immediate: true }
@@ -705,7 +710,9 @@ function onDocClick() {
 onMounted(() => {
   gitStore.bindGlobalListeners()
   pollTimer = setInterval(() => {
-    if (!document.hidden && activeProject.value) void gitStore.refreshAll(activeProject.value.path)
+    if (!document.hidden && activeProject.value && !activeProject.value.remote) {
+      void gitStore.refreshAll(activeProject.value.path)
+    }
   }, 4000)
   window.addEventListener('focus', refreshNow)
   window.addEventListener('click', onDocClick)
@@ -878,6 +885,8 @@ async function openGraphTab() {
 function showFileMenu(e: MouseEvent, f: GitFile, staged: boolean, conflicted: boolean) {
   if (!activeProject.value) return
   const fullPath = `${activeProject.value.path}/${f.path}`
+  // 远程项目的 fullPath 在本地锚点下（本地没这个文件），showItemInFolder 只会开个空目录。
+  const isRemote = Boolean(activeProject.value.remote)
   const items: { label: string; icon: string; action: () => void | Promise<void> }[] = [
     {
       label: t('git.openFile'),
@@ -895,11 +904,15 @@ function showFileMenu(e: MouseEvent, f: GitFile, staged: boolean, conflicted: bo
       icon: staged ? 'minus' : 'plus',
       action: () => { void (staged ? unstageFile(f.path) : stageFile(f.path)) }
     },
-    {
-      label: t('git.revealInFinder'),
-      icon: 'folder-open',
-      action: () => { void window.electronAPI.showItemInFolder(fullPath) }
-    },
+    ...(isRemote
+      ? []
+      : [
+          {
+            label: t('git.revealInFinder'),
+            icon: 'folder-open',
+            action: () => { void window.electronAPI.showItemInFolder(fullPath) }
+          }
+        ]),
     { label: t('fileTree.copyPath'), icon: 'copy', action: () => { void navigator.clipboard.writeText(f.path) } }
   ]
 

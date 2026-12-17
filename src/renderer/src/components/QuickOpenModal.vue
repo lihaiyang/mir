@@ -14,7 +14,8 @@
       <div v-if="parsedQuery.line" class="qo-line-hint">
         {{ $t('quickOpen.lineHint', { line: parsedQuery.line }) }}
       </div>
-      <div class="qo-list">
+      <div v-if="remoteUnsupported" class="qo-empty">{{ $t('quickOpen.remoteUnsupported') }}</div>
+      <div v-else class="qo-list">
         <div
           v-for="(item, idx) in renderedItems"
           :key="item.path"
@@ -32,7 +33,7 @@
           {{ $t('quickOpen.noResults') }}
         </div>
       </div>
-      <div v-if="totalMatched > MAX_RENDER" class="qo-footer">
+      <div v-if="!remoteUnsupported && totalMatched > MAX_RENDER" class="qo-footer">
         {{ $t('quickOpen.truncated', { shown: MAX_RENDER, total: totalMatched }) }}
       </div>
     </div>
@@ -55,6 +56,9 @@ const emit = defineEmits<{
 
 const projectStore = useProjectStore()
 const recentStore = useRecentStore()
+
+/** 远程项目的 path 是本地锚点空目录，本地枚举文件没有意义 → 直接一行纯文字提示 */
+const remoteUnsupported = computed(() => Boolean(projectStore.activeProject?.remote))
 
 const inputEl = ref<HTMLInputElement | null>(null)
 const query = ref('')
@@ -133,6 +137,11 @@ onMounted(async () => {
 async function loadFiles() {
   const project = projectStore.activeProject
   if (!project) return
+  // 远程项目的 path 是本地锚点空目录：本地 searchFiles 只会得到空列表。
+  if (project.remote) {
+    allFiles.value = []
+    return
+  }
   try {
     const res = await window.electronAPI.searchFiles({
       rootPath: project.path,

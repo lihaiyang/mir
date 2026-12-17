@@ -41,6 +41,15 @@
     "search": "Search"
   },
   "leftPane": {
+    "addRemoteProject": "Add Remote Project",
+    "addRemoteProjectTitle": "Add Remote Project (Cloud IDE / CodeLab)",
+    "remoteTargetId": "Target ID (Cloud IDE workspace id or codelab:<id>)",
+    "remotePath": "Project path inside the container",
+    "remoteHost": "SSH host",
+    "remoteUserPort": "SSH user / port",
+    "remoteKeyPath": "Private key path (optional; falls back to ssh agent)",
+    "remoteTag": "remote",
+    "remoteProject": "Remote project (directory inside a Cloud IDE / CodeLab container)",
     "emptyHint": "Drop a folder or browser tab here\nor click + to add",
     "openTabsCount": "{count} open tab(s)",
     "addWebPageTitle": "Add Web Page",
@@ -265,6 +274,7 @@
   },
   "git": {
     "noProject": "No project selected",
+    "remoteUnsupported": "Git is not supported for remote projects yet (Phase 2)",
     "fetch": "Fetch",
     "pull": "Pull",
     "push": "Push",
@@ -396,6 +406,7 @@
     "noResults": "No results",
     "resultsSummary": "{count} results in {files} files ({scanned} scanned)",
     "truncated": "Result limit reached, showing first {count} matches",
+    "remoteUnsupported": "Search is not supported for remote projects yet (Phase 2)",
     "invalidRegex": "Invalid regex: {message}",
     "replaceAll": "Replace All",
     "replaceConfirm": "Replace {count} occurrences of \"{from}\" with \"{to}\"?",
@@ -432,7 +443,14 @@
     "deleteConfirmDetail": "Delete \"{name}\"? This cannot be undone.",
     "create": "Create",
     "noProject": "No project selected",
-    "refresh": "Refresh"
+    "refresh": "Refresh",
+    "remoteDisconnected": "Not connected to the remote container",
+    "remoteConnect": "Connect",
+    "remoteConnecting": "Connecting…",
+    "remoteStaleRevision": "The remote file has been modified. Please reload.",
+    "remoteReload": "Reload",
+    "remoteSaveFailed": "Save failed: {message}",
+    "remoteDirInvalid": "Remote project path is not usable (missing or not a directory)"
   },
   "fileRef": {
     "open": "Open",
@@ -589,7 +607,8 @@
     "noResults": "No matching files",
     "recent": "Recent",
     "lineHint": "Go to line {line}",
-    "truncated": "Showing top {shown} of {total} matches"
+    "truncated": "Showing top {shown} of {total} matches",
+    "remoteUnsupported": "Quick Open is not supported for remote projects yet (Phase 2)"
   },
   "status": {
     "uncommittedChanges": "Uncommitted Changes",

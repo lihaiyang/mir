@@ -5,6 +5,7 @@ import { toPlainObject } from '../utils'
 import i18n from '../i18n'
 import { useTabStore } from './tabs'
 import { BROWSER_PANEL_ORDER_KEY } from './browser'
+import type { RemoteProjectBinding } from '@shared/remoteProject'
 
 export interface Project {
   id: string
@@ -17,6 +18,16 @@ export interface Project {
    * （新 view kind 会卸载 PaneGroup → 杀 PTY / webview 全量重载）。
    */
   virtual?: 'mir-workspace'
+  /**
+   * 真·远程项目绑定（Cloud IDE / CodeLab 远程目录）。
+   *
+   * 铁律：`path` 永远是**本地锚点目录**（真实存在的空目录），远程根只存在
+   * `remote.remotePath`。把远程路径写进 `path` 会让 fs.existsSync / chokidar / git /
+   * path.resolve 全部误判成本地命中。
+   *
+   * 注意：远程项目**不设** `virtual`（那是 mir-workspace 专用，设了用户无法移除项目）。
+   */
+  remote?: RemoteProjectBinding
 }
 
 /** Mir 工作区（常驻虚拟项目）的固定 id，跨会话稳定，便于工具与自测引用。 */
@@ -137,11 +148,57 @@ export const useProjectStore = defineStore('projects', () => {
     return project
   }
 
+  /**
+   * 登记一个「真·远程项目」：本地只建一个锚点目录，远程根存在 `remote.remotePath`。
+   *
+   * - 锚点目录由**主进程**创建（渲染层不直接碰 fs），路径规则见 src/main/remote/anchor.ts；
+   * - 同一 `(env, targetId, remotePath)` 已存在则**复用并激活**，不重复建；
+   * - **不设** `virtual`（否则用户无法移除项目）。
+   */
+  async function addRemoteProject(
+    binding: Omit<RemoteProjectBinding, 'anchorPath'> & { anchorPath?: string }
+  ): Promise<Project> {
+    const existing = projects.value.find(
+      (p) =>
+        p.remote &&
+        p.remote.env === binding.env &&
+        p.remote.targetId === binding.targetId &&
+        p.remote.remotePath === binding.remotePath
+    )
+    if (existing) {
+      useTabStore().ensureProject(existing.id)
+      activeProjectId.value = existing.id
+      await persist()
+      return existing
+    }
+
+    let anchorPath = binding.anchorPath || ''
+    if (!anchorPath) {
+      const created = await window.electronAPI.remoteProjectAdd({
+        env: binding.env,
+        targetId: binding.targetId,
+        remotePath: binding.remotePath
+      })
+      anchorPath = created.anchorPath
+    }
+    const remote: RemoteProjectBinding = { ...binding, anchorPath }
+    const name = binding.remotePath.split('/').filter(Boolean).pop() || binding.host
+    const project: Project = { id: uuidv4(), name, path: anchorPath, remote }
+    projects.value.push(project)
+    useTabStore().ensureProject(project.id)
+    activeProjectId.value = project.id
+    itemOrder.value.push('project:' + project.id)
+    await persist()
+    await persistOrder()
+    return project
+  }
+
   async function removeProject(id: string) {
     const idx = projects.value.findIndex(p => p.id === id)
     if (idx === -1) return
     // 虚拟项目不可移除（左栏 UI 已禁用入口，这里是最后一道守卫）
     if (projects.value[idx].virtual) return
+    const removed = projects.value[idx]
     projects.value.splice(idx, 1)
     if (activeProjectId.value === id) {
       activeProjectId.value = projects.value[0]?.id ?? null
@@ -153,6 +210,21 @@ export const useProjectStore = defineStore('projects', () => {
     // in memory (and in the persisted state) after the project is gone.
     // Terminal scrollback sessions are pruned reactively by App.vue's watcher.
     await useTabStore().purgeProject(id)
+    // 远程项目：删项目必须同步断开 SSH（intentional=true 停掉自动重连）。
+    // 否则连接池里那条连接会活到应用退出，而且意外断开后 supervisor 还会
+    // 无限退避重连（后台永生）—— 项目已经不在列表里了。
+    // 同一 targetId 可能被多个项目（不同 remotePath）共用同一条连接，所以只在
+    // 没有任何剩余项目再用这个 targetId 时才断开。
+    if (removed.remote) {
+      const stillUsed = projects.value.some((p) => p.remote?.targetId === removed.remote!.targetId)
+      if (!stillUsed) {
+        try {
+          await window.electronAPI.remoteDisconnect(removed.remote.targetId)
+        } catch {
+          // 断开失败不该阻断移除流程（应用退出时 pool.disposeAll 还会再收一次尾）
+        }
+      }
+    }
     await persist()
     await persistOrder()
     await persistPinned()
@@ -267,7 +339,7 @@ export const useProjectStore = defineStore('projects', () => {
 
   return {
     projects, activeProjectId, activeProject, itemOrder, pinnedOrder,
-    load, persist, persistOrder, persistPinned, addProject, removeProject,
+    load, persist, persistOrder, persistPinned, addProject, addRemoteProject, removeProject,
     renameProject, ensureMirWorkspace, reorderItems, reorderItemsByKey, moveItem, addToOrder, removeFromOrder,
     isPinned, pinItem, unpinItem, togglePin, reorderPinnedByKey,
     setActiveProject

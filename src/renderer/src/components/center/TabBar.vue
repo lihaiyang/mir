@@ -520,8 +520,13 @@ function closeThisPane() {
 
 function showTabMenu(e: MouseEvent, tab: Tab, _idx: number) {
   // 有本地文件路径的标签才提供「在访达中显示」（file / diff 标签；terminal / browser / acp 无路径）。
+  // 远程项目的 filePath 在本地锚点下（本地没有这个文件），交给 shell.showItemInFolder 只会打开空目录，
+  // 所以远程项目一律不提供。
   const revealPath = tab.filePath || tab.diffFilePath || ''
-  const revealItems: MenuItemDef[] = revealPath
+  const projectIsRemote = Boolean(
+    projectStore.projects.find((p) => p.id === props.projectId)?.remote
+  )
+  const revealItems: MenuItemDef[] = revealPath && !projectIsRemote
     ? [
         {
           label: t('fileRef.revealInFinder', '在访达中显示'),

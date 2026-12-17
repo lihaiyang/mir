@@ -157,8 +157,11 @@ const projectName = computed(() => {
  * 虚拟项目（mir-workspace）的 path 是用户 home 目录（见 stores/projects.ts 的 createMirWorkspaceProject），
  * 不是真实项目目录：不显示「打开目录」，也不启用项目记忆（否则会把项目记忆键到 home，
  * `<用户名>-<hash8>.md`，与「在 home 下开真实项目」互相覆盖）。
+ * 远程项目的 path 是本地锚点空目录：打开它只会开个空文件夹，同样不显示。
  */
-const showOpenDir = computed(() => !isVirtualProject.value && Boolean(projectPath.value))
+const showOpenDir = computed(
+  () => !isVirtualProject.value && !project.value?.remote && Boolean(projectPath.value)
+)
 const showProjectMemory = computed(() => shouldShowProjectMemory(project.value, projectPath.value))
 
 /** 当前项目的会话数：不含已归档（activeOnly），避免把归档会话也算进「活跃会话」 */

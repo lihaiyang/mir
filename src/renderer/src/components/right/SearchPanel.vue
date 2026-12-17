@@ -149,6 +149,9 @@
 
     <!-- 状态提示 -->
     <div v-if="!activeProject" class="search-empty">{{ $t('search.noProject') }}</div>
+    <!-- 远程项目的 path 是本地锚点空目录：本地搜索只会得到「无结果」。
+         直接一行纯文字告知，Phase 2 再做远程搜索分流。 -->
+    <div v-else-if="activeProject.remote" class="search-empty">{{ $t('search.remoteUnsupported') }}</div>
     <div v-else-if="searching" class="search-progress">
       {{ $t('search.searching') }} — {{ matchCount }}
     </div>
@@ -510,6 +513,7 @@ function toggleCollapseAll() {
 
 function runSearch() {
   if (!query.value.trim() || !activeProject.value) return
+  if (activeProject.value.remote) return
   if (regexValidationError.value) {
     searchError.value = regexValidationError.value
     return
