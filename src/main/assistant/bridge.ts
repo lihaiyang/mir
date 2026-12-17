@@ -584,8 +584,23 @@ export function targetAccessFromArgs(args: Record<string, unknown>): { includeFo
  *
  * 关闭走渲染侧的 `close_web_tab` action → `tabStore.closeTab`，因此 URL 会进
  * `recentClosedTabs`（可一键重开）。关闭失败只记入返回值，不把已经读到的正文变错误。
+ *
+ * `requestClose` 可注入（缺省就是 `callRenderer('close_web_tab')`）：
+ * 用于端到端断言「参数 → 调用点」这一跳（见 scripts/web-tab-recycle-selftest.mjs W4），
+ * 避免只靠正则匹配 schema / 源码而漏接参数。
  */
-async function closeWebTabAfterRead(input: {
+export type WebTabCloseRequester = (params: Record<string, unknown>) => Promise<unknown>
+
+const defaultWebTabCloseRequester: WebTabCloseRequester = (params) => callRenderer('close_web_tab', params)
+
+let webTabCloseRequester: WebTabCloseRequester = defaultWebTabCloseRequester
+
+/** 自测用：注入 / 还原「请求渲染侧关闭网页标签」的实现。生产代码不调用。 */
+export function __setWebTabCloseRequesterForTest(fn: WebTabCloseRequester | null): void {
+  webTabCloseRequester = fn ?? defaultWebTabCloseRequester
+}
+
+export async function closeWebTabAfterRead(input: {
   targetId?: number
   keep: boolean
 }): Promise<Record<string, unknown> | undefined> {
@@ -607,7 +622,7 @@ async function closeWebTabAfterRead(input: {
   }
   const tabId = tabIdOfWebContents(targetId as number)
   try {
-    const res = (await callRenderer('close_web_tab', {
+    const res = (await webTabCloseRequester({
       tabNo: no as number,
       ...(tabId ? { tabId } : {})
     })) as Record<string, unknown> | null

@@ -13,6 +13,9 @@
  *   W3 归属硬隔离的静态锁：main 侧没有任何地方默认把用户标签当 assistant（缺省 origin 落 user）
  *   W4 读完即弃的桥接链路静态锁：mir_browser_read 成功后才关、keep 参数存在、
  *      close_web_tab 只关 assistant 标签
+ *   W5 **参数 → 调用点** 的端到端断言（走真实 HTTP 控制桥 `/call`）：把 `mir_browser_read`
+ *      的 `keep: boolArg(args,'keep') === true` 硬编码成 `false` 时本组必须变红
+ *      （W1/W3 只在纯函数层与源码正则层，捕获不到这一跳的接线回归）
  *
  * 运行：node scripts/web-tab-recycle-selftest.mjs（无需先 build）
  */
@@ -61,7 +64,17 @@ module.exports = {
   },
   BrowserWindow: { getFocusedWindow: () => null, getAllWindows: () => [] },
   ipcMain: { handle: noop, on: noop, removeHandler: noop },
-  webContents: { getAllWebContents: () => [], fromId: () => null },
+  webContents: {
+    // W5 组用：由 globalThis.__MIR_WEBBTAB_STUB.contents 驱动（未装夹具时返回空）
+    getAllWebContents: () => {
+      const G = globalThis.__MIR_WEBBTAB_STUB
+      return G ? [...G.contents.values()] : []
+    },
+    fromId: (id) => {
+      const G = globalThis.__MIR_WEBBTAB_STUB
+      return G ? G.contents.get(id) : undefined
+    }
+  },
   clipboard: { readText: () => '', writeText: noop },
   shell: { openPath: async () => '', showItemInFolder: noop },
   protocol: { handle: noop, registerSchemesAsPrivileged: noop },
@@ -222,6 +235,56 @@ console.log('\n================ W2. 任务链托管回收钩子 ================
   )
 }
 
+console.log('\n— W2b. reopen / retry 会清掉「已回收」记录（生产调用点接线） —')
+{
+  // 反证：taskCoordinator 的 reopen / retry 分支若漏调 forgetReclaimedTask，
+  // 第二次终态会因幂等去重而静默不回收，本组必须变红。
+  const tc = readFileSync(join(root, 'src/main/assistant/taskCoordinator.ts'), 'utf8')
+  const reopenBranch = /action === 'reopen'\)([\s\S]{0,400})action === 'retry'/.exec(tc)
+  const retryBranch = /action === 'retry'\)([\s\S]{0,700})o\.enqueue/.exec(tc)
+  check(
+    'W2-9 taskCoordinator 的 reopen 分支调用 forgetReclaimedTask',
+    Boolean(reopenBranch) && /forgetReclaimedTask\(taskId\)/.test(reopenBranch[1]),
+    reopenBranch ? reopenBranch[1].slice(0, 200) : 'reopen branch not found'
+  )
+  check(
+    'W2-10 taskCoordinator 的 retry 分支也调用 forgetReclaimedTask',
+    Boolean(retryBranch) && /forgetReclaimedTask\(taskId\)/.test(retryBranch[1]),
+    retryBranch ? retryBranch[1].slice(0, 200) : 'retry branch not found'
+  )
+  check(
+    'W2-11 taskCoordinator 从 webTabReclaim 导入 forgetReclaimedTask',
+    /import \{[^}]*forgetReclaimedTask[^}]*\} from '\.\/webTabReclaim'/.test(tc)
+  )
+
+  // 行为层：done → reopen → cancelled 两轮都能回收
+  mod.__resetWebTabReclaimForTest()
+  const seen = []
+  mod.setWebTabReclaimer(async (taskId) => {
+    seen.push(taskId)
+    return { closed: [] }
+  })
+  const store2 = new mod.TaskStore(join(work, 'tasks-reopen'))
+  store2.onTaskTerminal = (id) => {
+    void mod.reclaimWebTabsForTask(id)
+  }
+  const t = store2.createTask({ goal: 'W2b 重开自测', kind: 'requirement' })
+  store2.transitionTask(t.taskId, 'done', { actor: 'user', resolution: { kind: 'done', summary: 'ok' } })
+  await new Promise((r) => setTimeout(r, 20))
+  check('W2-12 第一轮终态回收一次', seen.length === 1, JSON.stringify(seen))
+  store2.transitionTask(t.taskId, 'open', { actor: 'user', reason: 'reopen' })
+  // ① 不清记录 → 幂等去重生效，第二轮终态静默跳过（这正是生产侧必须调 forgetReclaimedTask 的原因）
+  store2.transitionTask(t.taskId, 'cancelled', { actor: 'user', reason: '第二轮终态（未清记录）' })
+  await new Promise((r) => setTimeout(r, 20))
+  check('W2-13 未清「已回收」记录时第二轮终态被幂等去重跳过', seen.length === 1, JSON.stringify(seen))
+  // ② 清记录（= 生产侧 reopen / retry 分支做的事）→ 第二轮终态可再回收一次
+  store2.transitionTask(t.taskId, 'open', { actor: 'user', reason: '再次 reopen' })
+  mod.forgetReclaimedTask(t.taskId)
+  store2.transitionTask(t.taskId, 'cancelled', { actor: 'user', reason: '第三轮终态（已清记录）' })
+  await new Promise((r) => setTimeout(r, 20))
+  check('W2-14 清记录后（= reopen / retry 生产路径）可再回收一轮', seen.length === 2, JSON.stringify(seen))
+}
+
 console.log('\n================ W3. 归属硬隔离（源码级静态锁） ================')
 {
   const readSrc = (p) => readFileSync(join(root, p), 'utf8')
@@ -315,6 +378,181 @@ console.log('\n================ W3. 归属硬隔离（源码级静态锁） ====
       readSrc('src/main/assistant/taskCoordinator.ts')
     )
   )
+}
+
+console.log('\n================ W5. mir_browser_read 的 keep 参数 → 调用点（端到端走真实 HTTP 桥） ================')
+/**
+ * 这一组是「参数接线」的端到端断言，补 W1（纯函数）与 W3-14（源码正则）的盲区：
+ * 把 `bridge.ts` 里 `keep: boolArg(args, 'keep') === true` 硬编码成 `false`，
+ * W1/W3 全绿但本组必须变红。
+ *
+ * 做法：打真实的 `bridge.ts` + `tabTargets.ts` + `browserInspector.ts`，起真实本地 HTTP
+ * 控制桥，用真 `x-mir-token` 打 `/call mir_browser_read`，并用注入的 close-requester
+ * 记录「渲染侧被请求关闭了哪个 #N」。
+ */
+{
+  const bridgeEntry = join(work, 'bridge-entry.ts')
+  writeFileSync(
+    bridgeEntry,
+    `export {
+  ensureAssistantBridge,
+  getMirControlMcpServer,
+  shutdownAssistantBridge,
+  closeWebTabAfterRead,
+  __setWebTabCloseRequesterForTest
+} from ${JSON.stringify(join(root, 'src/main/assistant/bridge.ts'))}
+export * from ${JSON.stringify(join(root, 'src/main/assistant/tabTargets.ts'))}
+export * from ${JSON.stringify(join(root, 'src/main/assistant/browserInspector.ts'))}
+`
+  )
+  const bridgeBundle = join(work, 'bridge.cjs')
+  execFileSync(
+    join(root, 'node_modules/.bin/esbuild'),
+    [
+      bridgeEntry,
+      '--bundle',
+      '--format=cjs',
+      '--platform=node',
+      '--target=node20',
+      `--alias:electron=${stubPath}`,
+      `--alias:@shared=${join(root, 'src/shared')}`,
+      `--alias:@main=${join(root, 'src/main')}`,
+      `--outfile=${bridgeBundle}`,
+      '--log-level=warning'
+    ],
+    { cwd: root, stdio: 'inherit' }
+  )
+  const bmod = require(bridgeBundle)
+
+  // 造一个真实的假 webview（browserInspector 的 stub 环境：debugger 可附着、Runtime.evaluate 有返回）
+  const G = (globalThis.__MIR_WEBBTAB_STUB = globalThis.__MIR_WEBBTAB_STUB || { contents: new Map() })
+  function makeWc(id) {
+    const wc = {
+      id,
+      __attached: false,
+      __listeners: new Map(),
+      getType: () => 'webview',
+      getURL: () => 'https://keep.example/page',
+      getTitle: () => 'keep page',
+      isDestroyed: () => false,
+      isLoading: () => false,
+      loadURL: async () => {},
+      on(ev, fn) {
+        const arr = wc.__listeners.get(ev) || []
+        arr.push(fn)
+        wc.__listeners.set(ev, arr)
+        return wc
+      },
+      once(ev, fn) {
+        return wc.on(ev, fn)
+      },
+      removeListener: () => wc,
+      capturePage: async () => ({ toPNG: () => Buffer.from('png'), getSize: () => ({ width: 1, height: 1 }) }),
+      debugger: {
+        isAttached: () => wc.__attached,
+        attach() {
+          wc.__attached = true
+        },
+        detach() {
+          wc.__attached = false
+        },
+        on() {},
+        once() {},
+        async sendCommand(method) {
+          if (method === 'Runtime.evaluate') {
+            return {
+              result: {
+                value: { url: 'https://keep.example/page', title: 'keep page', text: '页面正文', linksCount: 0 }
+              }
+            }
+          }
+          return {}
+        }
+      }
+    }
+    G.contents.set(id, wc)
+    return wc
+  }
+
+  const TARGET_ID = 4321
+  const wc = makeWc(TARGET_ID)
+  const closeRequests = []
+  bmod.__setWebTabCloseRequesterForTest(async (params) => {
+    closeRequests.push(params)
+    return { closed: true, tabId: 'tab-keep', tabNo: params.tabNo }
+  })
+  // 登记为 assistant 归属（读完即弃只对 Mirai 自己的标签生效）
+  bmod.registerTabTarget({ no: 51, webContentsId: TARGET_ID, tabId: 'tab-keep', origin: 'assistant' })
+  // 预附着，避免 resolveTarget 走「未附着」分支
+  bmod.attachExistingTarget(undefined, { kind: 'no', no: 51 })
+
+  await bmod.ensureAssistantBridge()
+  const server = await bmod.getMirControlMcpServer('assistant-main')
+  const env = Object.fromEntries(server.env.map((e) => [e.name, e.value]))
+  const base = env.MIR_CONTROL_URL
+  const token = env.MIR_CONTROL_TOKEN
+  async function callRead(args) {
+    const res = await fetch(`${base}/call`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-mir-token': token, 'x-mir-role': 'assistant-main' },
+      body: JSON.stringify({ name: 'mir_browser_read', arguments: args })
+    })
+    return (await res.json()).data
+  }
+
+  // ① keep 缺省 → 读完即弃：请求渲染侧关闭一次
+  closeRequests.length = 0
+  const rDefault = await callRead({ target: '#51' })
+  check(
+    'W5-1 mir_browser_read 不传 keep → 请求关闭该标签一次',
+    closeRequests.length === 1 && closeRequests[0]?.tabNo === 51 && rDefault?.isError !== true,
+    JSON.stringify({ closeRequests, res: rDefault })
+  )
+  check(
+    'W5-2 返回体带 autoClose.closed=true（读完即弃已生效）',
+    rDefault?.text && JSON.parse(rDefault.text).autoClose?.closed === true,
+    String(rDefault?.text).slice(0, 300)
+  )
+
+  // ② keep=false 显式 → 同样关闭一次
+  closeRequests.length = 0
+  await callRead({ target: '#51', keep: false })
+  check(
+    'W5-3 mir_browser_read 显式 keep=false → 仍然请求关闭一次',
+    closeRequests.length === 1 && closeRequests[0]?.tabNo === 51,
+    JSON.stringify(closeRequests)
+  )
+
+  // ③ keep=true → 绝不请求关闭（这是本次返工要锁死的那一跳）
+  closeRequests.length = 0
+  const rKeep = await callRead({ target: '#51', keep: true })
+  check(
+    'W5-4 mir_browser_read 传 keep=true → 一次 closeTab 都不触发',
+    closeRequests.length === 0,
+    JSON.stringify(closeRequests)
+  )
+  check(
+    'W5-5 keep=true 时返回体 autoClose.closed=false 且 reason=keep',
+    rKeep?.text && JSON.parse(rKeep.text).autoClose?.closed === false && JSON.parse(rKeep.text).autoClose?.reason === 'keep',
+    String(rKeep?.text).slice(0, 300)
+  )
+
+  // ④ 归属保护在参数之上：用户标签即使 keep 缺省也不关
+  const USER_ID = 4322
+  makeWc(USER_ID)
+  bmod.registerTabTarget({ no: 52, webContentsId: USER_ID, tabId: 'tab-user-keep', origin: 'user' })
+  bmod.attachExistingTarget(undefined, { kind: 'no', no: 52 }, { includeForeign: true })
+  closeRequests.length = 0
+  const rUser = await callRead({ target: '#52', includeForeign: true })
+  check(
+    'W5-6 用户归属标签（origin=user）即使 includeForeign 且 keep 缺省也不被关闭',
+    closeRequests.length === 0 && JSON.parse(rUser.text).autoClose?.closed === false,
+    JSON.stringify({ closeRequests, res: String(rUser?.text).slice(0, 300) })
+  )
+
+  bmod.__setWebTabCloseRequesterForTest(null)
+  bmod.shutdownAssistantBridge()
+  void wc
 }
 
 console.log(`\n================ 结果: ${pass} PASS / ${fail} FAIL ================`)

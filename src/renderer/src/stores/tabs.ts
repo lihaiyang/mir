@@ -735,24 +735,6 @@ export const useTabStore = defineStore('tabs', () => {
     doPersist()
   }
 
-  /**
-   * 用户自己点开了一个 Mirai 创建的网页标签：永久交还用户手动管理。
-   *
-   * 只能由「用户触发」的路径调用（TabBar 点击 / 键盘切换 / 浏览器式快捷键切换）；
-   * Mirai 自己的 `mir_tab_manage activate` 等**不得**调用它，否则会自动把
-   * 待回收的标签变成「用户已接管」，自动回收全部失效。
-   */
-  async function markWebTabTouchedByUser(projectId: string, tabId: string) {
-    const result = findTabGroup(projectId, tabId)
-    if (!result) return
-    const tab = result.group.tabs.find(t => t.id === tabId)
-    if (!tab) return
-    if (tab.webOrigin !== 'assistant') return
-    if (tab.webTouchedByUser === true) return
-    tab.webTouchedByUser = true
-    doPersist()
-  }
-
   /** 标记网页标签已被 Mirai 读完（上限淘汰时优先被淘汰）。 */
   async function markWebTabConsumed(projectId: string, tabId: string) {
     const result = findTabGroup(projectId, tabId)
@@ -954,7 +936,6 @@ export const useTabStore = defineStore('tabs', () => {
     addTab,
     closeTab,
     setActiveTab,
-    markWebTabTouchedByUser,
     markWebTabConsumed,
     closeConsumedWebTabs,
     renameTab,

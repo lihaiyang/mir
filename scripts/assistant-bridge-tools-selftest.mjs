@@ -406,10 +406,11 @@ globalThis.__MIR_RENDERER_TEST__ = {
   setActiveTabCalls: [],
   closeTabCalls: [],
   markConsumedCalls: [],
-  touchedCalls: [],
   ptyWriteCalls: [],
   lastResult: null,
   tabs: [{ id: 'tab-existing', type: 'file', filePath: '/existing.ts' }],
+  // close_web_tabs_for_task 直接遍历 tabGroups（跨项目 / 跨分屏组）
+  tabGroups: {},
   dispatch(req) {
     if (!listener) throw new Error('listener not registered')
     listener(req)
@@ -421,8 +422,8 @@ globalThis.__MIR_RENDERER_TEST__ = {
     this.setActiveTabCalls.length = 0
     this.closeTabCalls.length = 0
     this.markConsumedCalls.length = 0
-    this.touchedCalls.length = 0
     this.ptyWriteCalls.length = 0
+    this.tabGroups = {}
     this.lastResult = null
   }
 }
@@ -470,6 +471,7 @@ const stubs = {
   '../stores/remote': 'export const useRemoteStore = () => ({ active: false });',
   '../stores/settings': 'export const useSettingsStore = () => ({ settings: {} });',
   '../stores/tabs': \`export const useTabStore = () => ({
+    get tabGroups() { return globalThis.__MIR_RENDERER_TEST__.tabGroups },
     getAllTabs: () => globalThis.__MIR_RENDERER_TEST__.tabs,
     getActiveTabId: () => "tab-existing",
     updateTab: async () => {},
@@ -482,7 +484,6 @@ const stubs = {
     },
     closeTab: async (pid, tid) => { globalThis.__MIR_RENDERER_TEST__.closeTabCalls.push({ pid, tid }) },
     markWebTabConsumed: async (pid, tid) => { globalThis.__MIR_RENDERER_TEST__.markConsumedCalls.push({ pid, tid }) },
-    markWebTabTouchedByUser: async (pid, tid) => { globalThis.__MIR_RENDERER_TEST__.touchedCalls.push({ pid, tid }) },
     findTabByNo: (no) => {
       const hit = globalThis.__MIR_RENDERER_TEST__.tabs.find((t) => t.tabNo === no);
       return hit ? { projectId: hit.projectId || "mir-workspace", groupId: "g1", tabId: hit.id, tab: hit } : null;
@@ -667,6 +668,108 @@ check(
   JSON.stringify({ res: rt.lastResult, close: rt.closeTabCalls })
 )
 rt.tabs.pop()
+
+/* -------------------------------------------------------------------------- */
+/* 11c. close_web_tabs_for_task 的过滤条件（任务链托管回收，破坏性最强的一条路径）
+/*                                                                              */
+/* 反证：把三行过滤整体换成「关掉所有 browser 标签」，本组必须变红。                */
+/* -------------------------------------------------------------------------- */
+{
+  const mkGroup = (tabs) => ({ g1: { id: 'g1', tabs, activeTabId: tabs[0]?.id ?? null } })
+  const groups = {
+    'mir-workspace': mkGroup([
+      // ① 同 ownerTaskId 的 assistant 标签 → 应被关闭
+      { id: 'tab-own', type: 'browser', browserUrl: 'https://own.example/1', tabNo: 21, projectId: 'mir-workspace', webOrigin: 'assistant', webOwnerTaskId: 'task-A', webKeep: true },
+      // ② 同 ownerTaskId 但用户已点开过（webTouchedByUser）→ 应保留
+      { id: 'tab-own-touched', type: 'browser', browserUrl: 'https://own.example/2', tabNo: 22, projectId: 'mir-workspace', webOrigin: 'assistant', webOwnerTaskId: 'task-A', webTouchedByUser: true },
+      // ③ 不同 ownerTaskId 的 assistant 标签 → 应保留
+      { id: 'tab-other-task', type: 'browser', browserUrl: 'https://own.example/3', tabNo: 23, projectId: 'mir-workspace', webOrigin: 'assistant', webOwnerTaskId: 'task-B' },
+      // ④ 同 ownerTaskId 但归属是用户（webOrigin=user）→ 应保留（硬隔离）
+      { id: 'tab-own-user', type: 'browser', browserUrl: 'https://user.example/4', tabNo: 24, projectId: 'mir-workspace', webOrigin: 'user', webOwnerTaskId: 'task-A' },
+      // ⑤ 无 ownerTaskId 的 assistant 标签 → 应保留（保守：不自动回收）
+      { id: 'tab-no-owner', type: 'browser', browserUrl: 'https://own.example/5', tabNo: 25, projectId: 'mir-workspace', webOrigin: 'assistant' },
+      // ⑥ 非 browser 标签（文件）→ 绝不关
+      { id: 'tab-file', type: 'file', title: 'a.ts', filePath: '/a.ts', tabNo: 26, projectId: 'mir-workspace' }
+    ]),
+    'user-proj': mkGroup([
+      // ⑦ 另一个项目里同 ownerTaskId 的 assistant 标签 → 应被关闭（跨项目回收）
+      { id: 'tab-own-p2', type: 'browser', browserUrl: 'https://own.example/7', tabNo: 27, projectId: 'user-proj', webOrigin: 'assistant', webOwnerTaskId: 'task-A' }
+    ])
+  }
+  // rt.reset() 会清空 tabGroups，所以这里 reset 之后再挂夹具
+  rt.reset()
+  rt.tabGroups = groups
+  rt.dispatch({ requestId: `r-${Math.random()}`, action: 'close_web_tabs_for_task', params: { taskId: 'task-A' } })
+  await new Promise((r) => setTimeout(r, 10))
+  const closedIds = rt.closeTabCalls.map((c) => c.tid)
+  const consumedIds = rt.markConsumedCalls.map((c) => c.tid)
+  check(
+    '11c-1 close_web_tabs_for_task 只关闭同 ownerTaskId 的 assistant 标签（跨项目）',
+    JSON.stringify(closedIds) === JSON.stringify(['tab-own', 'tab-own-p2']),
+    JSON.stringify(closedIds)
+  )
+  check(
+    '11c-2 被回收的标签都先标了「已读」（markWebTabConsumed）',
+    JSON.stringify(consumedIds) === JSON.stringify(['tab-own', 'tab-own-p2']),
+    JSON.stringify(consumedIds)
+  )
+  check(
+    '11c-3 用户已点开过的标签（webTouchedByUser）不被回收',
+    !closedIds.includes('tab-own-touched'),
+    JSON.stringify(closedIds)
+  )
+  check(
+    '11c-4 不同 ownerTaskId 的标签不被回收',
+    !closedIds.includes('tab-other-task'),
+    JSON.stringify(closedIds)
+  )
+  check(
+    '11c-5 用户归属标签（webOrigin=user）不被回收（硬隔离）',
+    !closedIds.includes('tab-own-user'),
+    JSON.stringify(closedIds)
+  )
+  check(
+    '11c-6 无 ownerTaskId 的 assistant 标签不被回收（保守降级）',
+    !closedIds.includes('tab-no-owner'),
+    JSON.stringify(closedIds)
+  )
+  check(
+    '11c-7 非 browser 标签（文件）不被回收',
+    !closedIds.includes('tab-file'),
+    JSON.stringify(closedIds)
+  )
+  check(
+    '11c-8 返回体列出被关闭的 tabId',
+    JSON.stringify(rt.lastResult?.data?.closed) === JSON.stringify(['tab-own', 'tab-own-p2']) &&
+      rt.lastResult?.data?.taskId === 'task-A',
+    JSON.stringify(rt.lastResult)
+  )
+
+  // ownerTaskId 为空 / 缺失时不关闭任何标签
+  const oneTaskGroup = {
+    'mir-workspace': mkGroup([
+      { id: 'tab-own-2', type: 'browser', browserUrl: 'https://own.example/8', tabNo: 31, projectId: 'mir-workspace', webOrigin: 'assistant', webOwnerTaskId: 'task-A' }
+    ])
+  }
+  rt.reset()
+  rt.tabGroups = oneTaskGroup
+  rt.dispatch({ requestId: `r-${Math.random()}`, action: 'close_web_tabs_for_task', params: { taskId: '   ' } })
+  await new Promise((r) => setTimeout(r, 10))
+  check(
+    '11c-9 ownerTaskId 为空时不关闭任何标签（reason=missing-task-id）',
+    rt.closeTabCalls.length === 0 && rt.lastResult?.data?.reason === 'missing-task-id',
+    JSON.stringify({ close: rt.closeTabCalls, res: rt.lastResult })
+  )
+  rt.reset()
+  rt.tabGroups = oneTaskGroup
+  rt.dispatch({ requestId: `r-${Math.random()}`, action: 'close_web_tabs_for_task', params: {} })
+  await new Promise((r) => setTimeout(r, 10))
+  check(
+    '11c-10 ownerTaskId 缺失时不关闭任何标签',
+    rt.closeTabCalls.length === 0 && rt.lastResult?.data?.reason === 'missing-task-id',
+    JSON.stringify({ close: rt.closeTabCalls, res: rt.lastResult })
+  )
+}
 
 rendererMod.disposeAssistantBridge()
 

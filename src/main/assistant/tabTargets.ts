@@ -291,13 +291,6 @@ export function tabOriginOfWebContents(webContentsId: number): TabTargetOrigin {
   return noToMeta.get(no)?.origin ?? 'user'
 }
 
-/** 按编号取归属（未登记也返回 `'foreign'`）。 */
-export function tabOriginOfNo(no: number | null | undefined): TabTargetOrigin {
-  const n = normalizeNo(no)
-  if (!n) return 'foreign'
-  return noToMeta.get(n)?.origin ?? 'foreign'
-}
-
 /** 该 wcId 是否在登记表里（= 渲染侧声明过「这是我工作区里的标签」）。 */
 export function isRegisteredWebContents(webContentsId: number): boolean {
   return targetToNo.has(webContentsId)

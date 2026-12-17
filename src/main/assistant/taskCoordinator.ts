@@ -53,7 +53,7 @@ import { MiraiIngressService } from './ingress'
 import { decideBlockedRecovery, classifyDispatchFailure, isSupersedableBlockedTask, type BlockedRecoveryDecision } from './recovery'
 import { getShutdownReason, isShuttingDown, readShutdownRecord } from './shutdownState'
 import { isTerminalStatus, MAX_RECOVERY_ATTEMPTS, TaskStore, TaskStoreError } from './taskStore'
-import { reclaimWebTabsForTask } from './webTabReclaim'
+import { forgetReclaimedTask, reclaimWebTabsForTask } from './webTabReclaim'
 import {
   AssistantWatchdog,
   createTaskStoreWatchdog,
@@ -1981,6 +1981,9 @@ export async function performUiTaskAction(
       actor: 'user',
       reason: opts?.reason?.trim() || '用户在看板重开任务'
     })
+    // 任务被重开：清掉「已回收」记录，让它下一次进入终态时还能再回收一轮
+    // （webTabReclaim 的幂等去重是按任务一次性生效的，不清会静默跳过第二次回收）
+    forgetReclaimedTask(taskId)
   } else if (action === 'retry') {
     const known = task ?? s.findKnownTask(taskId)
     if (!known) {
@@ -1991,6 +1994,7 @@ export async function performUiTaskAction(
       waitingOn: 'assistant',
       reason: opts?.reason?.trim() || '用户在看板手动重试任务'
     })
+    forgetReclaimedTask(taskId)
     o.enqueue({
       kind: 'assistant_wake',
       dedupeKey: `ui_retry:${taskId}:${reopened.revision}`,

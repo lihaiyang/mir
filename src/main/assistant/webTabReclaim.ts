@@ -84,7 +84,13 @@ export async function reclaimWebTabsForTask(taskId: string): Promise<void> {
   }
 }
 
-/** 清空「已回收」记录（任务被重开并再次终态时允许再回收一次）。 */
+/**
+ * 清空「已回收」记录：任务被重开（reopen / retry / resume 回到 open）时调用，
+ * 这样它下一次进入终态时还能再回收一轮（例如重开后新开的 keep=true 标签）。
+ *
+ * 生产调用点：`taskCoordinator.performUiTaskAction` 的 reopen / retry 分支
+ * （见 `scripts/web-tab-recycle-selftest.mjs` W2-9）。
+ */
 export function forgetReclaimedTask(taskId: string): void {
   reclaimedTaskIds.delete(taskId)
 }
