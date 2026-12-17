@@ -133,6 +133,7 @@ import { useAcpStore } from '../../stores/acp'
 import { openSettings } from '../../composables/useGlobalActions'
 import { getRegistry } from '../../composables/useCommandPalette'
 import { resolveTabTitle } from '../../plugins/registries'
+import { getSelectableAgents } from '@shared/acp'
 import type { AcpAgentConfig } from '@shared/acp'
 import Icon from '../ui/Icon.vue'
 
@@ -159,7 +160,7 @@ const resolvedTitle = computed(() => props.title ?? t('tab.noTabs'))
 const resolvedSubtitle = computed(() => (props.subtitle === undefined ? t('tab.noTabsHint') : props.subtitle))
 
 const availableAgents = computed<AcpAgentConfig[]>(() =>
-  (acpStore.config?.agents ?? []).filter((agent) => agent.enabled !== false)
+  getSelectableAgents(acpStore.config?.agents ?? [])
 )
 
 const selectedAgentName = computed(() => {

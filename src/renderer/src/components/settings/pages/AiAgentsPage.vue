@@ -1,182 +1,278 @@
 <template>
-  <SettingPage
-    :title="t('settingsV2.nav.aiAgents')"
-    :subtitle="t('settingsV2.ai.agents.subtitle')"
-    :breadcrumbs="breadcrumbs"
-    width="standard"
-    :compact="compact"
-    setting-id="ai.agents"
-  >
-    <template #actions>
-      <SettingStatusPill
-        v-if="saved"
-        status="online"
-        :label="t('settingsV2.ai.common.saved')"
-        size="sm"
-      />
-      <button class="ag-btn" type="button" :disabled="refreshing" @click="refreshRuntime">
-        {{ t('settingsV2.ai.agents.refresh') }}
-      </button>
-      <button class="ag-btn" type="button" :disabled="restoring" @click="restoreDefaults">
-        {{ t('settingsV2.ai.agents.restoreDefaults') }}
-      </button>
-      <button class="ag-btn" type="button" @click="addAgent">
-        {{ t('settingsV2.ai.agents.addAgent') }}
-      </button>
-      <button class="ag-btn ag-btn-primary" type="button" :disabled="saving" @click="saveAgents">
-        {{ saving ? t('settingsV2.ai.common.saving') : t('settingsV2.ai.common.save') }}
-      </button>
-    </template>
+  <div class="ag-layout">
+    <!-- 左侧页内目录（TOC）：纯文字，sticky 跟随 .shell-content 滚动 -->
+    <aside v-if="!compact" class="ag-toc-rail" :aria-label="t('settingsV2.ai.agents.tocLabel')">
+      <nav class="ag-toc">
+        <span class="ag-toc-label">{{ t('settingsV2.ai.agents.tocLabel') }}</span>
+        <button
+          v-for="item in tocItems"
+          :key="item.id"
+          type="button"
+          class="ag-toc-link"
+          :class="{ 'is-active': activeTocId === item.id }"
+          :aria-current="activeTocId === item.id ? 'true' : undefined"
+          @click="jumpToAnchor(item.id)"
+        >
+          {{ t(item.labelKey) }}
+        </button>
+      </nav>
+    </aside>
 
-    <div v-if="errorMsg" class="ag-error">{{ errorMsg }}</div>
-    <div v-if="saved" class="ag-success">{{ savedHintText }}</div>
-
-    <!-- 智能体（点条目就地展开编辑） -------------------------------------------- -->
-    <SettingSection
-      setting-id="ai.agents.list"
-      :title="t('settingsV2.ai.agents.listSection')"
-      :subtitle="t('settingsV2.ai.agents.listHint')"
+    <SettingPage
+      :title="t('settingsV2.nav.aiAgents')"
+      :subtitle="t('settingsV2.ai.agents.subtitle')"
+      :breadcrumbs="breadcrumbs"
+      width="standard"
+      :compact="compact"
+      setting-id="ai.agents"
     >
       <template #actions>
-        <button class="ag-btn ag-btn-sm" type="button" @click="toggleRegistry">
-          {{ showRegistry ? t('settingsV2.ai.agents.registryHide') : t('settingsV2.ai.agents.registryShow') }}
+        <SettingStatusPill
+          v-if="saved"
+          status="online"
+          :label="t('settingsV2.ai.common.saved')"
+          size="sm"
+        />
+        <button class="ag-btn" type="button" :disabled="refreshing" @click="refreshRuntime">
+          {{ t('settingsV2.ai.agents.refresh') }}
+        </button>
+        <button class="ag-btn" type="button" :disabled="restoring" @click="restoreDefaults">
+          {{ t('settingsV2.ai.agents.restoreDefaults') }}
+        </button>
+        <button class="ag-btn ag-btn-primary" type="button" :disabled="saving" @click="saveAgents">
+          {{ saving ? t('settingsV2.ai.common.saving') : t('settingsV2.ai.common.save') }}
         </button>
       </template>
 
-      <!-- 空列表态：给明确的新建 / 浏览注册表 CTA -->
-      <div v-if="draft.agents.length === 0" class="ag-empty-block">
-        <p class="ag-empty-text">{{ t('settingsV2.ai.agents.empty') }}</p>
-        <div class="ag-empty-actions">
-          <button class="ag-btn" type="button" @click="addAgent">
-            {{ t('settingsV2.ai.agents.addAgent') }}
-          </button>
-          <button class="ag-btn" type="button" @click="toggleRegistry">
-            {{ t('settingsV2.ai.agents.registryShow') }}
-          </button>
-        </div>
-      </div>
+      <div v-if="errorMsg" class="ag-error">{{ errorMsg }}</div>
+      <div v-if="saved" class="ag-success">{{ savedHintText }}</div>
 
-      <div v-else class="ag-list">
-        <SettingAccordionItem
-          v-for="agent in draft.agents"
-          :key="agent.draftKey"
-          :expanded="expandedId === agent.draftKey"
-          :active="expandedId === agent.draftKey"
-          :muted="agent.enabled === false"
-          @toggle="toggleAgentRow(agent)"
-        >
-          <template #summary>
+      <!-- ① 内置引擎 · MIR Harness（独立卡片，不是列表里的一行） ----------------- -->
+      <SettingSection
+        setting-id="ai.agents.builtin"
+        :title="t('settingsV2.ai.agents.builtinSection')"
+      >
+        <!-- 卡头：标题 + 纯文字状态（无胶囊 / 无徽章 / 无边框） -->
+        <div class="ag-engine-head">
+          <div class="ag-engine-head-main">
+            <span class="ag-engine-title">{{ t('settingsV2.ai.agents.builtinTitle') }}</span>
+            <span class="ag-engine-desc">{{ t('settingsV2.ai.agents.builtinDesc') }}</span>
+          </div>
+          <span class="ag-status-text">
             <span
               class="ag-dot"
-              :class="`ag-dot--${agentStatusTone(runtimeStatus(agent.id))}`"
-              :style="agentStatusColorVars(runtimeStatus(agent.id))"
-              :title="statusLabel(runtimeStatus(agent.id))"
+              :class="`ag-dot--${agentStatusTone(builtinStatus)}`"
+              :style="agentStatusColorVars(builtinStatus)"
             />
-            <span class="ag-list-main">
-              <span class="ag-list-title-row">
-                <span class="ag-list-title">{{ agent.name.trim() || agent.id }}</span>
-                <span v-if="isBuiltin(agent)" class="ag-badge-builtin">
-                  {{ t('settingsV2.ai.agents.builtinBadge') }}
-                </span>
-              </span>
-              <span class="ag-list-sub">
-                {{
-                  isBuiltin(agent)
-                    ? t('settingsV2.ai.agents.builtinSummarySub')
-                    : agent.command.trim() || t('settingsV2.ai.agents.commandEmpty')
-                }}
-                · {{ statusLabel(runtimeStatus(agent.id)) }}
-                · {{ t('settingsV2.ai.agents.sessionCount', { count: acpStore.sessionsForAgent(agent.id).length }) }}
-              </span>
-            </span>
-            <span v-if="agent.enabled === false" class="ag-badge-muted">
-              {{ t('settingsV2.ai.agents.summaryDisabled') }}
-            </span>
-            <SettingSwitch
-              :model-value="agent.enabled !== false"
-              :aria-label="t('settingsV2.ai.agents.enabled')"
-              @click.stop
-              @update:model-value="(value) => toggleAgent(agent, value)"
-            />
-          </template>
+            {{ statusLabel(builtinStatus) }}
+            <span v-if="builtinPid" class="ag-meta">· pid {{ builtinPid }}</span>
+          </span>
+        </div>
 
-          <!-- 就地展开：内置智能体隐藏内部启动细节，外部智能体提供完整编辑与命令探测 -->
-          <SettingRow
-            setting-id="ai.agents.runtime"
-            :label="t('settingsV2.ai.agents.runtime')"
-            :description="t('settingsV2.ai.agents.runtimeHint')"
-            hug
+        <!-- 模型（只读展示 + 跳转 ai.models，真实编辑入口在那里） -->
+        <SettingRow
+          setting-id="ai.agents.builtinModel"
+          :label="t('settingsV2.ai.agents.builtinModel')"
+          :description="t('settingsV2.ai.agents.builtinModelHint')"
+        >
+          <span class="ag-readonly">{{ harnessModelText }}</span>
+          <button class="ag-link" type="button" @click="goToModels">
+            {{ t('settingsV2.ai.agents.configureModels') }}
+          </button>
+        </SettingRow>
+
+        <SettingRow
+          setting-id="ai.agents.builtinEffort"
+          :label="t('settingsV2.ai.agents.builtinEffort')"
+          :description="t('settingsV2.ai.agents.builtinEffortHint')"
+        >
+          <span class="ag-readonly">{{ harnessEffortText }}</span>
+        </SettingRow>
+
+        <SettingRow
+          setting-id="ai.agents.builtinMode"
+          :label="t('settingsV2.ai.agents.builtinMode')"
+          :description="t('settingsV2.ai.agents.builtinModeHint')"
+        >
+          <span class="ag-readonly">{{ harnessModeText }}</span>
+        </SettingRow>
+
+        <SettingRow
+          setting-id="ai.agents.builtinContext"
+          :label="t('settingsV2.ai.agents.builtinContext')"
+          :description="t('settingsV2.ai.agents.builtinContextHint')"
+        >
+          <span class="ag-readonly">{{ harnessContextText }}</span>
+        </SettingRow>
+
+        <SettingRow
+          setting-id="ai.agents.builtinMcp"
+          :label="t('settingsV2.ai.agents.builtinMcp')"
+          :description="t('settingsV2.ai.agents.builtinMcpHint')"
+          vertical
+        >
+          <div class="ag-mcp-list">
+            <div v-if="mcpServers.length === 0" class="ag-hint">
+              {{ t('settingsV2.ai.agents.builtinMcpEmpty') }}
+            </div>
+            <div v-for="server in mcpServers" :key="server.id" class="ag-mcp-item">
+              <span class="ag-mcp-name">{{ server.name }}</span>
+              <span class="ag-mcp-cmd">{{ mcpCommandLine(server) }}</span>
+            </div>
+            <button class="ag-link" type="button" @click="goToMcp">
+              {{ t('settingsV2.ai.agents.builtinMcpManage') }}
+            </button>
+          </div>
+        </SettingRow>
+      </SettingSection>
+
+      <!-- ② 外部 ACP Agent（可插拔紧凑列表） ------------------------------------ -->
+      <SettingSection
+        setting-id="ai.agents.list"
+        :title="t('settingsV2.ai.agents.listSection')"
+        :subtitle="t('settingsV2.ai.agents.listHint')"
+      >
+        <template #actions>
+          <button class="ag-link" type="button" @click="addAgent">
+            {{ t('settingsV2.ai.agents.addAgent') }}
+          </button>
+          <button class="ag-link ag-link--muted" type="button" @click="toggleRegistry">
+            {{ showRegistry ? t('settingsV2.ai.agents.registryHide') : t('settingsV2.ai.agents.registryShow') }}
+          </button>
+        </template>
+
+        <!-- 空列表态 -->
+        <div v-if="draft.agents.length === 0" class="ag-empty-block">
+          <p class="ag-empty-text">{{ t('settingsV2.ai.agents.empty') }}</p>
+          <div class="ag-empty-actions">
+            <button class="ag-link" type="button" @click="addAgent">
+              {{ t('settingsV2.ai.agents.addAgent') }}
+            </button>
+            <button class="ag-link ag-link--muted" type="button" @click="toggleRegistry">
+              {{ t('settingsV2.ai.agents.registryShow') }}
+            </button>
+          </div>
+        </div>
+
+        <div v-else class="ag-list">
+          <SettingAccordionItem
+            v-for="agent in draft.agents"
+            :key="agent.draftKey"
+            :expanded="expandedId === agent.draftKey"
+            :active="expandedId === agent.draftKey"
+            :muted="agent.enabled === false"
+            @toggle="toggleAgentRow(agent)"
           >
-            <div class="ag-runtime">
+            <template #summary>
               <span
                 class="ag-dot"
                 :class="`ag-dot--${agentStatusTone(runtimeStatus(agent.id))}`"
                 :style="agentStatusColorVars(runtimeStatus(agent.id))"
+                :title="statusLabel(runtimeStatus(agent.id))"
               />
-              <span class="ag-runtime-text">{{ statusLabel(runtimeStatus(agent.id)) }}</span>
-              <span v-if="runtimePid(agent.id)" class="ag-meta">pid {{ runtimePid(agent.id) }}</span>
-              <span class="ag-meta">
-                {{ t('settingsV2.ai.agents.sessionCount', { count: acpStore.sessionsForAgent(agent.id).length }) }}
+              <span class="ag-list-main">
+                <span class="ag-list-title">{{ agent.name.trim() || agent.id }}</span>
+                <span class="ag-list-sub">
+                  <span class="ag-mono">{{ agent.id }}</span>
+                  · {{ statusLabel(runtimeStatus(agent.id)) }}
+                  · {{ t('settingsV2.ai.agents.sessionCount', { count: acpStore.sessionsForAgent(agent.id).length }) }}
+                </span>
               </span>
-            </div>
-          </SettingRow>
+              <!-- 文字式开关（无胶囊 / 无滑块底色） -->
+              <button
+                class="ag-text-toggle"
+                :class="{ 'is-on': agent.enabled !== false }"
+                type="button"
+                @click.stop="toggleAgent(agent, agent.enabled === false)"
+              >
+                {{
+                  agent.enabled === false
+                    ? t('settingsV2.ai.agents.enabledOff')
+                    : t('settingsV2.ai.agents.enabledOn')
+                }}
+              </button>
+              <button
+                class="ag-link ag-link--danger"
+                type="button"
+                @click.stop="removeAgent(agent)"
+              >
+                {{
+                  pendingRemoveId === agent.draftKey
+                    ? t('settingsV2.ai.agents.removeConfirm')
+                    : t('common.remove')
+                }}
+              </button>
+            </template>
 
-          <SettingRow
-            v-if="!isBuiltin(agent)"
-            setting-id="ai.agents.id"
-            :label="t('settingsV2.ai.agents.id')"
-            :description="agent.isNew ? t('settingsV2.ai.agents.idHint') : t('settingsV2.ai.agents.idReadonlyHint')"
-            vertical
-            :max-control-width="420"
-          >
-            <input
-              v-model="agent.id"
-              class="ag-input ag-mono"
-              type="text"
-              spellcheck="false"
-              :readonly="!agent.isNew"
-              :disabled="!agent.isNew"
-              :placeholder="t('settingsV2.ai.agents.idPlaceholder')"
-            />
-          </SettingRow>
+            <SettingRow
+              setting-id="ai.agents.runtime"
+              :label="t('settingsV2.ai.agents.runtime')"
+              :description="t('settingsV2.ai.agents.runtimeHint')"
+              hug
+            >
+              <div class="ag-runtime">
+                <span
+                  class="ag-dot"
+                  :class="`ag-dot--${agentStatusTone(runtimeStatus(agent.id))}`"
+                  :style="agentStatusColorVars(runtimeStatus(agent.id))"
+                />
+                <span class="ag-runtime-text">{{ statusLabel(runtimeStatus(agent.id)) }}</span>
+                <span v-if="runtimePid(agent.id)" class="ag-meta">pid {{ runtimePid(agent.id) }}</span>
+                <span class="ag-meta">
+                  {{ t('settingsV2.ai.agents.sessionCount', { count: acpStore.sessionsForAgent(agent.id).length }) }}
+                </span>
+              </div>
+            </SettingRow>
 
-          <SettingRow
-            setting-id="ai.agents.name"
-            :label="t('settingsV2.ai.agents.name')"
-            :description="t('settingsV2.ai.agents.nameHint')"
-            vertical
-            :max-control-width="420"
-          >
-            <input v-model="agent.name" class="ag-input" type="text" :placeholder="agent.id" />
-          </SettingRow>
+            <SettingRow
+              setting-id="ai.agents.id"
+              :label="t('settingsV2.ai.agents.id')"
+              :description="agent.isNew ? t('settingsV2.ai.agents.idHint') : t('settingsV2.ai.agents.idReadonlyHint')"
+              vertical
+              :max-control-width="420"
+            >
+              <input
+                v-model="agent.id"
+                class="ag-input ag-mono"
+                type="text"
+                spellcheck="false"
+                :readonly="!agent.isNew"
+                :disabled="!agent.isNew"
+                :placeholder="t('settingsV2.ai.agents.idPlaceholder')"
+              />
+            </SettingRow>
 
-          <SettingRow
-            setting-id="ai.agents.enabled"
-            :label="t('settingsV2.ai.agents.enabled')"
-            :description="t('settingsV2.ai.agents.enabledHint')"
-            hug
-          >
-            <SettingSwitch
-              :model-value="agent.enabled !== false"
-              :aria-label="t('settingsV2.ai.agents.enabled')"
-              @update:model-value="(value) => toggleAgent(agent, value)"
-            />
-          </SettingRow>
+            <SettingRow
+              setting-id="ai.agents.name"
+              :label="t('settingsV2.ai.agents.name')"
+              :description="t('settingsV2.ai.agents.nameHint')"
+              vertical
+              :max-control-width="420"
+            >
+              <input v-model="agent.name" class="ag-input" type="text" :placeholder="agent.id" />
+            </SettingRow>
 
-          <!-- 内置 mir-harness：隐藏 {{EXEC_PATH}}/{{APP_PATH}}/ELECTRON_RUN_AS_NODE=1 等内部实现，提供快捷跳转模型配置 -->
-          <SettingRow
-            v-if="isBuiltin(agent)"
-            setting-id="ai.agents.builtinCore"
-            :label="t('settingsV2.ai.agents.builtinCoreNotice')"
-            :description="t('settingsV2.ai.agents.builtinCoreHint')"
-            hug
-          >
-            <button class="ag-btn ag-btn-sm" type="button" @click="goToModels">
-              {{ t('settingsV2.ai.agents.configureModels') }}
-            </button>
-          </SettingRow>
+            <SettingRow
+              setting-id="ai.agents.enabled"
+              :label="t('settingsV2.ai.agents.enabled')"
+              :description="t('settingsV2.ai.agents.enabledHint')"
+              hug
+            >
+              <button
+                class="ag-text-toggle"
+                :class="{ 'is-on': agent.enabled !== false }"
+                type="button"
+                :aria-pressed="agent.enabled !== false"
+                @click="toggleAgent(agent, agent.enabled === false)"
+              >
+                {{
+                  agent.enabled === false
+                    ? t('settingsV2.ai.agents.enabledOff')
+                    : t('settingsV2.ai.agents.enabledOn')
+                }}
+              </button>
+            </SettingRow>
 
-          <template v-else>
             <SettingRow
               setting-id="ai.agents.command"
               :label="t('settingsV2.ai.agents.command')"
@@ -192,7 +288,7 @@
                   placeholder="npx"
                 />
                 <button
-                  class="ag-btn ag-btn-sm"
+                  class="ag-link ag-link--muted"
                   type="button"
                   :disabled="probingKey === agent.draftKey"
                   @click="probeAgent(agent)"
@@ -246,181 +342,191 @@
                 placeholder="KEY=VALUE"
               />
             </SettingRow>
-          </template>
 
-          <SettingRow
-            setting-id="ai.agents.description"
-            :label="t('settingsV2.ai.agents.description')"
-            :description="t('settingsV2.ai.agents.descriptionHint')"
-            vertical
-          >
-            <input v-model="agent.description" class="ag-input" type="text" />
-          </SettingRow>
-
-          <SettingRow
-            v-if="!isBuiltin(agent)"
-            setting-id="ai.agents.remove"
-            :label="t('settingsV2.ai.agents.remove')"
-            :description="t('settingsV2.ai.agents.removeHint')"
-            hug
-          >
-            <button
-              class="ag-btn ag-btn-sm"
-              :class="pendingRemoveId === agent.draftKey ? 'ag-btn-danger-solid' : 'ag-btn-danger'"
-              type="button"
-              @click="removeAgent(agent)"
+            <SettingRow
+              setting-id="ai.agents.description"
+              :label="t('settingsV2.ai.agents.description')"
+              :description="t('settingsV2.ai.agents.descriptionHint')"
+              vertical
             >
-              {{ pendingRemoveId === agent.draftKey ? t('settingsV2.ai.agents.removeConfirm') : t('common.remove') }}
-            </button>
-          </SettingRow>
-        </SettingAccordionItem>
-      </div>
+              <input v-model="agent.description" class="ag-input" type="text" />
+            </SettingRow>
 
-      <!-- 内联注册表 -->
-      <div v-if="showRegistry" class="ag-registry">
-        <div class="ag-registry-head">
-          <input
-            v-model="registryQuery"
-            class="ag-input"
-            type="text"
-            :placeholder="t('settingsV2.ai.agents.registrySearch')"
-          />
-        </div>
-        <div v-if="registryLoading" class="ag-hint">{{ t('settingsV2.ai.agents.registryLoading') }}</div>
-        <div v-else-if="registryError" class="ag-error">{{ registryError }}</div>
-        <div v-else-if="filteredRegistry.length === 0" class="ag-hint">
-          {{ t('settingsV2.ai.agents.registryEmpty') }}
-        </div>
-        <div v-else class="ag-registry-list">
-          <div v-for="item in filteredRegistry" :key="item.id" class="ag-registry-row">
-            <span class="ag-registry-name" :title="item.description || item.name">{{ item.name }}</span>
-            <span v-if="item.installed" class="ag-badge">{{ t('settingsV2.ai.agents.registryInstalled') }}</span>
-            <span v-if="item.unavailableReason" class="ag-registry-unavailable">{{ item.unavailableReason }}</span>
-            <button
-              class="ag-btn ag-btn-sm"
-              type="button"
-              :disabled="Boolean(item.unavailableReason) || isRegistryAgentAdded(item)"
-              @click="addFromRegistry(item)"
+            <SettingRow
+              setting-id="ai.agents.remove"
+              :label="t('settingsV2.ai.agents.remove')"
+              :description="t('settingsV2.ai.agents.removeHint')"
+              hug
             >
-              {{ isRegistryAgentAdded(item) ? t('settingsV2.ai.agents.registryAdded') : t('settingsV2.ai.agents.registryAdd') }}
-            </button>
+              <button
+                class="ag-link ag-link--danger"
+                type="button"
+                @click="removeAgent(agent)"
+              >
+                {{
+                  pendingRemoveId === agent.draftKey
+                    ? t('settingsV2.ai.agents.removeConfirm')
+                    : t('common.remove')
+                }}
+              </button>
+            </SettingRow>
+          </SettingAccordionItem>
+        </div>
+
+        <!-- 内联注册表 -->
+        <div v-if="showRegistry" class="ag-registry">
+          <div class="ag-registry-head">
+            <input
+              v-model="registryQuery"
+              class="ag-input"
+              type="text"
+              :placeholder="t('settingsV2.ai.agents.registrySearch')"
+            />
+          </div>
+          <div v-if="registryLoading" class="ag-hint">{{ t('settingsV2.ai.agents.registryLoading') }}</div>
+          <div v-else-if="registryError" class="ag-error">{{ registryError }}</div>
+          <div v-else-if="filteredRegistry.length === 0" class="ag-hint">
+            {{ t('settingsV2.ai.agents.registryEmpty') }}
+          </div>
+          <div v-else class="ag-registry-list">
+            <div v-for="item in filteredRegistry" :key="item.id" class="ag-registry-row">
+              <span class="ag-registry-name" :title="item.description || item.name">{{ item.name }}</span>
+              <span v-if="item.installed" class="ag-registry-installed">
+                {{ t('settingsV2.ai.agents.registryInstalled') }}
+              </span>
+              <span v-if="item.unavailableReason" class="ag-registry-unavailable">{{ item.unavailableReason }}</span>
+              <button
+                class="ag-link"
+                type="button"
+                :disabled="Boolean(item.unavailableReason) || isRegistryAgentAdded(item)"
+                @click="addFromRegistry(item)"
+              >
+                {{ isRegistryAgentAdded(item) ? t('settingsV2.ai.agents.registryAdded') : t('settingsV2.ai.agents.registryAdd') }}
+              </button>
+            </div>
           </div>
         </div>
-      </div>
-    </SettingSection>
+      </SettingSection>
 
-    <!-- 全局权限与行为（v0.3.64 的 ACP「General」子页，改动即时生效） -->
-    <SettingSection
-      setting-id="ai.agents.general"
-      :title="t('settingsV2.ai.agents.generalSection')"
-      :subtitle="t('settingsV2.ai.agents.generalHint')"
-    >
-      <SettingRow
-        setting-id="ai.agents.permissionMode"
-        :label="t('settingsV2.ai.agents.permissionMode')"
-        :description="t('settingsV2.ai.agents.permissionModeHint')"
-        vertical
-        :max-control-width="520"
+      <!-- ③ 全局权限与行为（改动即时生效） ------------------------------------- -->
+      <SettingSection
+        setting-id="ai.agents.general"
+        :title="t('settingsV2.ai.agents.generalSection')"
+        :subtitle="t('settingsV2.ai.agents.generalHint')"
       >
-        <SettingSegmented
-          :model-value="general.autoApprovePermissions"
-          :options="permissionOptions"
-          :aria-label="t('settingsV2.ai.agents.permissionMode')"
-          @update:model-value="setPermissionMode"
-        />
-      </SettingRow>
-
-      <SettingRow
-        setting-id="ai.agents.restrictFs"
-        :label="t('settingsV2.ai.agents.restrictFs')"
-        :description="t('settingsV2.ai.agents.restrictFsHint')"
-      >
-        <SettingSwitch
-          :model-value="general.restrictFsToWorkspace"
-          :aria-label="t('settingsV2.ai.agents.restrictFs')"
-          @update:model-value="(value) => setGeneral({ restrictFsToWorkspace: value })"
-        />
-      </SettingRow>
-
-      <SettingRow
-        setting-id="ai.agents.autoOpenModified"
-        :label="t('settingsV2.ai.agents.autoOpenModified')"
-        :description="t('settingsV2.ai.agents.autoOpenModifiedHint')"
-      >
-        <SettingSwitch
-          :model-value="general.autoOpenModifiedFiles"
-          :aria-label="t('settingsV2.ai.agents.autoOpenModified')"
-          @update:model-value="(value) => setGeneral({ autoOpenModifiedFiles: value })"
-        />
-      </SettingRow>
-
-      <SettingRow
-        setting-id="ai.agents.smoothStreaming"
-        :label="t('settingsV2.ai.agents.smoothStreaming')"
-        :description="t('settingsV2.ai.agents.smoothStreamingHint')"
-      >
-        <SettingSwitch
-          :model-value="general.smoothStreaming"
-          :aria-label="t('settingsV2.ai.agents.smoothStreaming')"
-          @update:model-value="(value) => setGeneral({ smoothStreaming: value })"
-        />
-      </SettingRow>
-
-      <SettingRow
-        setting-id="ai.agents.logTraffic"
-        :label="t('settingsV2.ai.agents.logTraffic')"
-        :description="t('settingsV2.ai.agents.logTrafficHint')"
-      >
-        <SettingSwitch
-          :model-value="general.logTraffic"
-          :aria-label="t('settingsV2.ai.agents.logTraffic')"
-          @update:model-value="(value) => setGeneral({ logTraffic: value })"
-        />
-      </SettingRow>
-
-      <SettingRow
-        setting-id="ai.agents.defaultCwd"
-        :label="t('settingsV2.ai.agents.defaultCwd')"
-        :description="t('settingsV2.ai.agents.defaultCwdHint')"
-        vertical
-      >
-        <div class="ag-cwd">
-          <input
-            v-model="general.defaultWorkingDirectory"
-            class="ag-input ag-mono"
-            type="text"
-            spellcheck="false"
-            :placeholder="t('settingsV2.ai.agents.defaultCwdHint')"
-            @blur="saveGeneral"
-            @keydown.enter="saveGeneral"
+        <SettingRow
+          setting-id="ai.agents.permissionMode"
+          :label="t('settingsV2.ai.agents.permissionMode')"
+          :description="t('settingsV2.ai.agents.permissionModeHint')"
+          vertical
+          :max-control-width="520"
+        >
+          <SettingSegmented
+            :model-value="general.autoApprovePermissions"
+            :options="permissionOptions"
+            :aria-label="t('settingsV2.ai.agents.permissionMode')"
+            @update:model-value="setPermissionMode"
           />
-          <button class="ag-btn ag-btn-sm" type="button" @click="browseWorkingDirectory">
-            {{ t('settingsV2.ai.agents.browse') }}
-          </button>
-        </div>
-      </SettingRow>
-    </SettingSection>
+        </SettingRow>
 
-    <SettingDirtyBar
-      :visible="dirty"
-      :saving="saving"
-      :message="t('settingsV2.ai.agents.unsaved')"
-      @save="saveAgents"
-      @discard="discard"
-    />
-  </SettingPage>
+        <SettingRow
+          setting-id="ai.agents.restrictFs"
+          :label="t('settingsV2.ai.agents.restrictFs')"
+          :description="t('settingsV2.ai.agents.restrictFsHint')"
+        >
+          <SettingSwitch
+            :model-value="general.restrictFsToWorkspace"
+            :aria-label="t('settingsV2.ai.agents.restrictFs')"
+            @update:model-value="(value) => setGeneral({ restrictFsToWorkspace: value })"
+          />
+        </SettingRow>
+
+        <SettingRow
+          setting-id="ai.agents.autoOpenModified"
+          :label="t('settingsV2.ai.agents.autoOpenModified')"
+          :description="t('settingsV2.ai.agents.autoOpenModifiedHint')"
+        >
+          <SettingSwitch
+            :model-value="general.autoOpenModifiedFiles"
+            :aria-label="t('settingsV2.ai.agents.autoOpenModified')"
+            @update:model-value="(value) => setGeneral({ autoOpenModifiedFiles: value })"
+          />
+        </SettingRow>
+
+        <SettingRow
+          setting-id="ai.agents.smoothStreaming"
+          :label="t('settingsV2.ai.agents.smoothStreaming')"
+          :description="t('settingsV2.ai.agents.smoothStreamingHint')"
+        >
+          <SettingSwitch
+            :model-value="general.smoothStreaming"
+            :aria-label="t('settingsV2.ai.agents.smoothStreaming')"
+            @update:model-value="(value) => setGeneral({ smoothStreaming: value })"
+          />
+        </SettingRow>
+
+        <SettingRow
+          setting-id="ai.agents.logTraffic"
+          :label="t('settingsV2.ai.agents.logTraffic')"
+          :description="t('settingsV2.ai.agents.logTrafficHint')"
+        >
+          <SettingSwitch
+            :model-value="general.logTraffic"
+            :aria-label="t('settingsV2.ai.agents.logTraffic')"
+            @update:model-value="(value) => setGeneral({ logTraffic: value })"
+          />
+        </SettingRow>
+
+        <SettingRow
+          setting-id="ai.agents.defaultCwd"
+          :label="t('settingsV2.ai.agents.defaultCwd')"
+          :description="t('settingsV2.ai.agents.defaultCwdHint')"
+          vertical
+        >
+          <div class="ag-cwd">
+            <input
+              v-model="general.defaultWorkingDirectory"
+              class="ag-input ag-mono"
+              type="text"
+              spellcheck="false"
+              :placeholder="t('settingsV2.ai.agents.defaultCwdHint')"
+              @blur="saveGeneral"
+              @keydown.enter="saveGeneral"
+            />
+            <button class="ag-btn ag-btn-sm" type="button" @click="browseWorkingDirectory">
+              {{ t('settingsV2.ai.agents.browse') }}
+            </button>
+          </div>
+        </SettingRow>
+      </SettingSection>
+
+      <!-- ④ 底部说明（纯文字，无下拉 / 无单选框） -->
+      <p class="ag-foot-note">{{ t('settingsV2.ai.agents.fixedEngineNote') }}</p>
+
+      <SettingDirtyBar
+        :visible="dirty"
+        :saving="saving"
+        :message="t('settingsV2.ai.agents.unsaved')"
+        @save="saveAgents"
+        @discard="discard"
+      />
+    </SettingPage>
+  </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type {
-  AcpAgentConfig,
-  AcpAgentStatus,
-  AcpAutoApprove,
-  AcpRegistryAgent,
-  AgentProbeResult
+import {
+  BUILTIN_HARNESS_AGENT_ID,
+  type AcpAgentConfig,
+  type AcpAgentStatus,
+  type AcpAutoApprove,
+  type AcpMcpServerConfig,
+  type AcpRegistryAgent,
+  type AgentProbeResult
 } from '@shared/acp'
+import { harnessModelLabel, type HarnessConfigSnapshot } from '@shared/harness'
 import { agentStatusColorVars, agentStatusTone } from '@shared/statusColors'
 import { useUIStore } from '../../../stores/ui'
 import { useAcpStore } from '../../../stores/acp'
@@ -448,6 +554,18 @@ const STATUS_KEY: Record<AcpAgentStatus, string> = {
   error: 'settingsV2.ai.agents.status.error',
   closed: 'settingsV2.ai.agents.status.closed'
 }
+
+/** 页内目录（TOC）：一行一项，对应页面里的 `data-setting-id` 锚点。 */
+const TOC_ITEMS: Array<{ id: string; labelKey: string }> = [
+  { id: 'ai.agents.builtin', labelKey: 'settingsV2.ai.agents.tocEngine' },
+  { id: 'ai.agents.builtinModel', labelKey: 'settingsV2.ai.agents.tocModel' },
+  { id: 'ai.agents.builtinEffort', labelKey: 'settingsV2.ai.agents.tocEffort' },
+  { id: 'ai.agents.builtinMode', labelKey: 'settingsV2.ai.agents.tocMode' },
+  { id: 'ai.agents.builtinContext', labelKey: 'settingsV2.ai.agents.tocContext' },
+  { id: 'ai.agents.builtinMcp', labelKey: 'settingsV2.ai.agents.tocMcp' },
+  { id: 'ai.agents.list', labelKey: 'settingsV2.ai.agents.tocExternal' },
+  { id: 'ai.agents.general', labelKey: 'settingsV2.ai.agents.tocGeneral' }
+]
 
 const { t } = useI18n()
 const uiStore = useUIStore()
@@ -490,12 +608,74 @@ const seedSignature = ref('')
 
 const VALID_ID_RE = /^[a-z0-9][a-z0-9_-]*$/
 
-function isBuiltin(agent: { id: string; builtin?: boolean }): boolean {
-  return agent.builtin === true || agent.id === 'mir-harness'
-}
-
 function goToModels(): void {
   uiStore.setSettingsRoute('ai.models')
+}
+
+function goToMcp(): void {
+  uiStore.setSettingsRoute('ai.mcp')
+}
+
+/* ---------------------- 内置引擎（只读展示 + 跳转） ---------------------- */
+
+const harnessSnapshot = ref<HarnessConfigSnapshot | null>(null)
+const harnessError = ref('')
+
+const harnessConfig = computed(() => harnessSnapshot.value?.config ?? null)
+
+const harnessCurrentModel = computed(() => {
+  const cfg = harnessConfig.value
+  if (!cfg) return null
+  return cfg.models.find((item) => item.id === cfg.model) ?? cfg.models[0] ?? null
+})
+
+const harnessModelText = computed(() => {
+  if (harnessError.value) return t('settingsV2.ai.agents.builtinUnavailable')
+  if (!harnessConfig.value) return t('settingsV2.ai.agents.builtinLoading')
+  const model = harnessCurrentModel.value
+  if (!model) return t('settingsV2.ai.agents.builtinModelUnset')
+  return harnessModelLabel(model)
+})
+
+const harnessEffortText = computed(() => {
+  const model = harnessCurrentModel.value
+  if (!model) return '—'
+  return model.reasoningEffort === 'high' ? 'High' : 'Max'
+})
+
+const harnessModeText = computed(() => {
+  const cfg = harnessConfig.value
+  if (!cfg) return '—'
+  return cfg.approvalMode === 'auto'
+    ? t('settingsV2.ai.agents.builtinModeAuto')
+    : t('settingsV2.ai.agents.builtinModeAsk')
+})
+
+const harnessContextText = computed(() => {
+  const model = harnessCurrentModel.value
+  if (!model || typeof model.contextWindow !== 'number') return '—'
+  return model.contextWindow.toLocaleString('en-US')
+})
+
+const mcpServers = computed<AcpMcpServerConfig[]>(() => acpStore.config.mcpServers ?? [])
+
+function mcpCommandLine(server: AcpMcpServerConfig): string {
+  return [server.command, ...(server.args ?? [])].join(' ')
+}
+
+const builtinStatus = computed<AcpAgentStatus>(
+  () => acpStore.runtimeFor(BUILTIN_HARNESS_AGENT_ID)?.status ?? 'idle'
+)
+
+const builtinPid = computed<number | undefined>(() => acpStore.runtimeFor(BUILTIN_HARNESS_AGENT_ID)?.pid)
+
+async function loadHarnessSnapshot(): Promise<void> {
+  try {
+    harnessSnapshot.value = await window.electronAPI.acpGetHarnessConfig()
+    harnessError.value = ''
+  } catch (e) {
+    harnessError.value = errorText(e)
+  }
 }
 
 /* ------------------------------- 转换层 -------------------------------- */
@@ -520,18 +700,21 @@ function envFromText(text: string): Record<string, string> | undefined {
   return Object.keys(env).length > 0 ? env : undefined
 }
 
+/** 草稿只承载外部 ACP Agent：内置引擎（mir-harness）即使混进落盘数据也不展示 */
 function toDraft(agents: AcpAgentConfig[]): AgentDraft[] {
-  return agents.map((agent) => ({
-    ...agent,
-    draftKey: agent.id,
-    isNew: false,
-    args: [...(agent.args ?? [])],
-    env: { ...(agent.env ?? {}) },
-    argsText: (agent.args ?? []).join('\n'),
-    envText: Object.entries(agent.env ?? {})
-      .map(([key, value]) => `${key}=${value}`)
-      .join('\n')
-  }))
+  return agents
+    .filter((agent) => agent.id !== BUILTIN_HARNESS_AGENT_ID)
+    .map((agent) => ({
+      ...agent,
+      draftKey: agent.id,
+      isNew: false,
+      args: [...(agent.args ?? [])],
+      env: { ...(agent.env ?? {}) },
+      argsText: (agent.args ?? []).join('\n'),
+      envText: Object.entries(agent.env ?? {})
+        .map(([key, value]) => `${key}=${value}`)
+        .join('\n')
+    }))
 }
 
 function normalizeAgent(agent: AgentDraft): AcpAgentConfig {
@@ -543,9 +726,6 @@ function normalizeAgent(agent: AgentDraft): AcpAgentConfig {
     name: agent.name.trim() || command || id,
     command,
     enabled: agent.enabled !== false
-  }
-  if (isBuiltin(agent)) {
-    config.builtin = true
   }
   const args = argsFromText(agent.argsText)
   if (args.length > 0) config.args = args
@@ -571,7 +751,7 @@ function validateAgents(agents: AgentDraft[]): string | null {
       return t('settingsV2.ai.agents.idDuplicateError', { id })
     }
     seen.add(id)
-    if (!isBuiltin(agent) && !agent.command.trim()) {
+    if (!agent.command.trim()) {
       return t('settingsV2.ai.agents.commandRequiredError', { name: label })
     }
   }
@@ -864,7 +1044,6 @@ async function toggleAgent(agent: AgentDraft | undefined, value: boolean): Promi
  * 若已落盘，仅从持久化配置中删除该目标项，不顺带提交其他条目的未保存草稿。
  */
 async function removeAgent(agent: AgentDraft): Promise<void> {
-  if (isBuiltin(agent)) return
   if (pendingRemoveId.value !== agent.draftKey) {
     pendingRemoveId.value = agent.draftKey
     if (removeTimer) clearTimeout(removeTimer)
@@ -1027,6 +1206,75 @@ function addFromRegistry(agent: AcpRegistryAgent): void {
   expandedId.value = draftKey
 }
 
+/* ------------------------- 页内目录（TOC / scrollspy） ------------------- */
+
+const tocItems = TOC_ITEMS
+const activeTocId = ref<string>(TOC_ITEMS[0].id)
+/** 页面滚动容器（`.shell-content`），由 onMounted 定位 */
+let scrollRoot: HTMLElement | null = null
+let flashTimer: ReturnType<typeof setTimeout> | null = null
+
+function anchorEl(id: string): HTMLElement | null {
+  return document.querySelector<HTMLElement>(`[data-setting-id="${id}"]`)
+}
+
+function flashAnchor(el: HTMLElement): void {
+  el.classList.remove('mir-toc-flash')
+  void el.offsetWidth
+  el.classList.add('mir-toc-flash')
+  if (flashTimer) clearTimeout(flashTimer)
+  flashTimer = setTimeout(() => {
+    el.classList.remove('mir-toc-flash')
+    flashTimer = null
+  }, 1500)
+}
+
+const TOC_SCROLL_OFFSET = 16
+
+function jumpToAnchor(id: string): void {
+  const el = anchorEl(id)
+  if (!el) return
+  const root = scrollRoot ?? document.querySelector<HTMLElement>('.shell-content')
+  activeTocId.value = id
+  if (root) {
+    const top =
+      el.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop - TOC_SCROLL_OFFSET
+    root.scrollTo({ top: Math.max(0, top), behavior: 'smooth' })
+  } else {
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+  flashAnchor(el)
+}
+
+function computeActiveToc(): void {
+  const root = scrollRoot
+  if (!root) return
+  const line = root.scrollTop + TOC_SCROLL_OFFSET + 24
+  let best = TOC_ITEMS[0].id
+  for (const item of TOC_ITEMS) {
+    const el = anchorEl(item.id)
+    if (!el) continue
+    const top = el.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop
+    if (top <= line) best = item.id
+  }
+  // 触底时高亮最后一项
+  if (root.scrollTop + root.clientHeight >= root.scrollHeight - 8) {
+    best = TOC_ITEMS[TOC_ITEMS.length - 1].id
+  }
+  activeTocId.value = best
+}
+
+function bindScrollSpy(): void {
+  scrollRoot = document.querySelector<HTMLElement>('.shell-content')
+  scrollRoot?.addEventListener('scroll', computeActiveToc, { passive: true })
+  computeActiveToc()
+}
+
+function unbindScrollSpy(): void {
+  scrollRoot?.removeEventListener('scroll', computeActiveToc)
+  scrollRoot = null
+}
+
 /* ------------------------- 深链高亮（搜索面板跳转） ---------------------- */
 
 /** 只存在于展开区里的锚点：命中时先展开当前条目。 */
@@ -1035,7 +1283,6 @@ const BODY_ANCHORS = new Set([
   'ai.agents.id',
   'ai.agents.name',
   'ai.agents.enabled',
-  'ai.agents.builtinCore',
   'ai.agents.command',
   'ai.agents.args',
   'ai.agents.env',
@@ -1059,7 +1306,11 @@ async function refreshRuntime(): Promise<void> {
   refreshing.value = true
   errorMsg.value = ''
   try {
-    await Promise.all([acpStore.refreshAgents(), acpStore.refreshHistory()])
+    await Promise.all([
+      acpStore.refreshAgents(),
+      acpStore.refreshHistory(),
+      loadHarnessSnapshot()
+    ])
   } catch (e) {
     errorMsg.value = errorText(e)
   } finally {
@@ -1078,7 +1329,18 @@ watch(
   { deep: true }
 )
 
+onMounted(() => {
+  void loadHarnessSnapshot()
+  // 等 DOM 落地后再定位滚动容器与锚点
+  requestAnimationFrame(() => bindScrollSpy())
+})
+
 onBeforeUnmount(() => {
+  unbindScrollSpy()
+  if (flashTimer) {
+    clearTimeout(flashTimer)
+    flashTimer = null
+  }
   if (savedTimer) {
     clearTimeout(savedTimer)
     savedTimer = null
@@ -1091,6 +1353,147 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+/* ── 布局：内容区左侧页内目录 + 主内容 ─────────────────────────────────── */
+.ag-layout {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  width: 100%;
+  max-width: 1010px;
+  margin: 0 auto;
+}
+
+/* 页内目录：整列 sticky 在 .shell-content 视口内，纯文字无边框无胶囊 */
+.ag-toc-rail {
+  position: sticky;
+  top: 0;
+  align-self: flex-start;
+  flex-shrink: 0;
+  width: 166px;
+  padding: 26px 0 0 8px;
+}
+
+.ag-toc {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.ag-toc-label {
+  padding: 0 8px 5px;
+  font-size: var(--text-3xs);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--text-faint);
+}
+
+.ag-toc-link {
+  display: block;
+  width: 100%;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+  line-height: 1.45;
+  color: var(--text-secondary);
+  text-align: left;
+  transition: background var(--transition-fast) ease, color var(--transition-fast) ease;
+}
+
+.ag-toc-link:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+/* 激活态与 SettingsShell 左侧导航保持一致：--accent-soft 底 + --text-accent 字 */
+.ag-toc-link.is-active {
+  background: var(--accent-soft);
+  color: var(--text-accent);
+  font-weight: 600;
+}
+
+.ag-toc-link.is-active:hover {
+  background: var(--accent-soft);
+}
+
+/* SettingPage 在 flex 行里吃掉剩余宽度，不再自己居中 */
+.ag-layout :deep(.sp-page) {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+
+/* 窄视口：收起页内目录，内容不被挤压。
+   阈值推导：.shell-panel 宽 min(90vw, 1360px) − 左侧设置导航 228px = 内容区宽度；
+   目录 166px + gap 4px + 页面 780px = 950px，1340px 视口下内容区 978px，留 28px 余量。 */
+@media (max-width: 1340px) {
+  .ag-toc-rail {
+    display: none;
+  }
+
+  .ag-layout {
+    max-width: 780px;
+  }
+
+  .ag-layout :deep(.sp-page) {
+    max-width: none;
+  }
+}
+
+/* ── 内置引擎卡头 ────────────────────────────────────────────────────── */
+.ag-engine-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 16px 11px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.ag-engine-head-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.ag-engine-title {
+  font-size: var(--text-md);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.ag-engine-desc {
+  font-size: var(--text-xs);
+  line-height: var(--leading-xs);
+  color: var(--text-faint);
+}
+
+/* 状态：纯文字 + 小圆点（无胶囊、无边框） */
+.ag-status-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.ag-meta {
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  color: var(--text-faint);
+}
+
+.ag-readonly {
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+}
+
+/* ── 输入控件 ────────────────────────────────────────────────────────── */
 .ag-input {
   width: 100%;
   min-width: 0;
@@ -1120,6 +1523,70 @@ onBeforeUnmount(() => {
   line-height: 1.5;
 }
 
+/* ── 纯文字操作入口（无边框、无背景） ───────────────────────────────── */
+.ag-link {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-size: var(--text-xs);
+  color: var(--text-accent);
+  padding: 3px 2px;
+  border-radius: var(--radius-xs);
+  transition: color var(--transition-fast) ease;
+}
+
+.ag-link:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.ag-link:not(:disabled):hover {
+  color: var(--accent-strong);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.ag-link--muted {
+  color: var(--text-secondary);
+}
+
+.ag-link--muted:not(:disabled):hover {
+  color: var(--text-primary);
+}
+
+.ag-link--danger {
+  color: var(--text-faint);
+}
+
+.ag-link--danger:not(:disabled):hover {
+  color: var(--text-danger);
+  text-decoration: none;
+}
+
+/* ── 文字式开关（无胶囊、无滑块底色） ──────────────────────────────── */
+.ag-text-toggle {
+  flex-shrink: 0;
+  padding: 2px 6px;
+  border-radius: var(--radius-xs);
+  font-size: var(--text-2xs);
+  color: var(--text-faint);
+  white-space: nowrap;
+  transition: background var(--transition-fast) ease, color var(--transition-fast) ease;
+}
+
+.ag-text-toggle:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.ag-text-toggle.is-on {
+  color: var(--text-accent);
+}
+
+.ag-text-toggle.is-on:hover {
+  color: var(--accent-strong);
+}
+
+/* ── 顶部动作按钮（沿用既有外观，仅保留必要按钮） ──────────────────── */
 .ag-btn {
   display: inline-flex;
   align-items: center;
@@ -1162,20 +1629,41 @@ onBeforeUnmount(() => {
   font-size: var(--text-2xs);
 }
 
-.ag-btn-danger {
-  color: var(--text-danger);
+/* ── MCP 服务器紧凑列表 ─────────────────────────────────────────────── */
+.ag-mcp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  width: 100%;
 }
 
-.ag-btn-danger:not(:disabled):hover {
-  background: var(--danger-soft);
+.ag-mcp-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 28px;
+  padding: 2px 0;
+  min-width: 0;
 }
 
-.ag-btn-danger-solid {
-  background: var(--danger-soft);
-  border-color: transparent;
-  color: var(--text-danger);
+.ag-mcp-name {
+  font-size: var(--text-sm);
+  color: var(--text-primary);
+  white-space: nowrap;
 }
 
+.ag-mcp-cmd {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── 外部 ACP Agent 列表 ───────────────────────────────────────────── */
 .ag-list {
   display: flex;
   flex-direction: column;
@@ -1189,13 +1677,6 @@ onBeforeUnmount(() => {
   flex: 1;
 }
 
-.ag-list-title-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
 .ag-list-title {
   font-size: var(--text-sm);
   font-weight: 500;
@@ -1205,14 +1686,12 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
-.ag-badge-builtin {
-  flex-shrink: 0;
-  padding: 1px 6px;
-  border-radius: var(--radius-pill);
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: var(--text-3xs);
-  font-weight: 600;
+.ag-list-sub {
+  font-size: var(--text-2xs);
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ag-cmd-row {
@@ -1235,14 +1714,6 @@ onBeforeUnmount(() => {
 
 .ag-probe-result--fail {
   color: var(--text-danger);
-}
-
-.ag-list-sub {
-  font-size: var(--text-2xs);
-  color: var(--text-faint);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .ag-dot {
@@ -1292,12 +1763,7 @@ onBeforeUnmount(() => {
   color: var(--text-secondary);
 }
 
-.ag-meta {
-  font-family: var(--font-mono);
-  font-size: var(--text-2xs);
-  color: var(--text-faint);
-}
-
+/* ── 内联注册表 ─────────────────────────────────────────────────────── */
 .ag-registry {
   display: flex;
   flex-direction: column;
@@ -1344,6 +1810,12 @@ onBeforeUnmount(() => {
   color: var(--text-primary);
 }
 
+.ag-registry-installed {
+  flex-shrink: 0;
+  font-size: var(--text-2xs);
+  color: var(--text-success);
+}
+
 .ag-registry-unavailable {
   flex-shrink: 0;
   max-width: 40%;
@@ -1354,29 +1826,19 @@ onBeforeUnmount(() => {
   color: var(--text-warning);
 }
 
-.ag-badge {
-  flex-shrink: 0;
-  padding: 1px 6px;
-  border-radius: var(--radius-pill);
-  background: var(--success-soft);
-  color: var(--text-success);
-  font-size: var(--text-3xs);
-  font-weight: 600;
-}
-
 .ag-hint {
   font-size: var(--text-xs);
   line-height: 1.5;
   color: var(--text-faint);
 }
 
-/* 空列表态：给明确的新建 / 浏览注册表 CTA，而不是一行居中灰字 */
+/* ── 空列表态 ───────────────────────────────────────────────────────── */
 .ag-empty-block {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
-  padding: 26px 16px;
+  gap: 8px;
+  padding: 22px 16px;
   text-align: center;
 }
 
@@ -1390,20 +1852,17 @@ onBeforeUnmount(() => {
 .ag-empty-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 12px;
   flex-wrap: wrap;
   justify-content: center;
 }
 
-/* 摘要行的「已停用」轻量标签 */
-.ag-badge-muted {
-  flex-shrink: 0;
-  padding: 1px 6px;
-  border-radius: var(--radius-pill);
-  background: var(--bg-tertiary);
+/* ── 底部说明 ───────────────────────────────────────────────────────── */
+.ag-foot-note {
+  padding: 0 2px;
+  font-size: var(--text-xs);
+  line-height: var(--leading-xs);
   color: var(--text-faint);
-  font-size: var(--text-3xs);
-  font-weight: 600;
 }
 
 .ag-error {
@@ -1419,5 +1878,27 @@ onBeforeUnmount(() => {
 .ag-success {
   font-size: var(--text-xs);
   color: var(--text-success);
+}
+</style>
+
+<!-- 页内目录点击 / 跳转后的高亮脉冲：目标是子组件内部的锚点元素，只能走全局类 -->
+<style>
+@keyframes mir-toc-pulse {
+  0% {
+    background: var(--accent-soft);
+    box-shadow: inset 3px 0 0 var(--accent);
+  }
+  70% {
+    background: var(--accent-soft);
+    box-shadow: inset 3px 0 0 var(--accent);
+  }
+  100% {
+    background: transparent;
+    box-shadow: inset 0 0 0 transparent;
+  }
+}
+
+.mir-toc-flash {
+  animation: mir-toc-pulse 1.4s var(--ease-out);
 }
 </style>

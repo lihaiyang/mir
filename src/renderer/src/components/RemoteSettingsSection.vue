@@ -132,7 +132,7 @@
           </div>
           <div class="remote-info-item">
             <span class="info-label">当前默认 Agent</span>
-            <code class="info-value">{{ qq.activeAgentId || config.defaultAgentId }}</code>
+            <code class="info-value">{{ qq.activeAgentId || BUILTIN_HARNESS_AGENT_ID }}</code>
           </div>
           <div class="remote-info-item">
             <span class="info-label">活跃会话</span>
@@ -489,22 +489,6 @@
 
       <div class="remote-row">
         <div class="row-info">
-          <div class="row-label">默认对话 Agent</div>
-          <div class="row-hint">手机发来消息时自动创建/复用的 Agent（默认 mir-harness）</div>
-        </div>
-        <select
-          class="remote-select"
-          :value="config.defaultAgentId"
-          @change="updateConfig({ defaultAgentId: ($event.target as HTMLSelectElement).value })"
-        >
-          <option v-for="agent in agentChoices" :key="agent.id" :value="agent.id">
-            {{ agent.name }} ({{ agent.id }})
-          </option>
-        </select>
-      </div>
-
-      <div class="remote-row">
-        <div class="row-info">
           <div class="row-label">{{ t('remote.launchIntoMirMovedTitle') }}</div>
           <div class="row-hint">{{ t('remote.launchIntoMirMovedHint') }}</div>
         </div>
@@ -588,8 +572,7 @@
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import SettingSecretInput from './settings/ui/SettingSecretInput.vue'
-import type { AcpAgentConfig } from '@shared/acp'
-import { DEFAULT_ACP_AGENTS } from '@shared/acp'
+import { BUILTIN_HARNESS_AGENT_ID } from '@shared/acp'
 import {
   DEFAULT_REMOTE_CONFIG,
   type FeishuBotStatusView,
@@ -615,7 +598,6 @@ const feishuOAuthQr = ref<FeishuOAuthQrStartResult | null>(null)
 const feishuOAuthSuccessMsg = ref('')
 const wechatFormError = ref('')
 const config = ref<RemoteConfig>({ ...DEFAULT_REMOTE_CONFIG })
-const agentChoices = ref<AcpAgentConfig[]>([...DEFAULT_ACP_AGENTS])
 
 const web = ref<WebTunnelStatusView>({
   running: false,
@@ -807,10 +789,7 @@ const cloudflaredStatusText = computed(() => {
 })
 
 async function loadState(): Promise<void> {
-  const [remoteSnap, acpCfg] = await Promise.all([
-    window.electronAPI.remoteGetState(),
-    window.electronAPI.acpGetConfig()
-  ])
+  const remoteSnap = await window.electronAPI.remoteGetState()
   config.value = remoteSnap.config
   qq.value = remoteSnap.qq
   feishu.value = remoteSnap.feishu
@@ -818,9 +797,6 @@ async function loadState(): Promise<void> {
   web.value = remoteSnap.web
   syncFeishuForm(remoteSnap.feishu)
   syncWechatForm(remoteSnap.wechat)
-  if (acpCfg.agents?.length) {
-    agentChoices.value = acpCfg.agents.filter((a) => a.enabled !== false)
-  }
 }
 
 async function startWeb(): Promise<void> {

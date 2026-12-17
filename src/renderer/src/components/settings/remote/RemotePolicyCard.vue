@@ -1,6 +1,6 @@
 <!--
   [Phase2-C] 通用「会话与安全策略」折叠卡（默认折叠，展开后完整可用）。
-  与旧 RemoteSettingsSection 的策略卡逐项对齐：默认对话 Agent、启动页设置迁移入口、
+  与旧 RemoteSettingsSection 的策略卡逐项对齐：启动页设置迁移入口、
   进入 Mir 助理的默认会话策略、仅允许扫码主人控制、启动时自动重连、IM 回复引用桌面端提问。
 -->
 <template>
@@ -16,23 +16,6 @@
     </template>
 
     <template v-if="open">
-      <SettingRow
-        setting-id="connect.remote.policy.defaultAgent"
-        :label="t('settingsV2.remote.policyDefaultAgentLabel')"
-        :description="t('settingsV2.remote.policyDefaultAgentHint')"
-      >
-        <select
-          class="rp-select"
-          :value="config.defaultAgentId"
-          :aria-label="t('settingsV2.remote.policyDefaultAgentLabel')"
-          @change="updateConfig({ defaultAgentId: ($event.target as HTMLSelectElement).value })"
-        >
-          <option v-for="agent in agentChoices" :key="agent.id" :value="agent.id">
-            {{ agent.name }} ({{ agent.id }})
-          </option>
-        </select>
-      </SettingRow>
-
       <SettingRow
         setting-id="connect.remote.policy.launchIntoMir"
         :label="t('remote.launchIntoMirMovedTitle')"
@@ -110,7 +93,7 @@ const emit = defineEmits<{ 'update:open': [value: boolean] }>()
 
 const { t } = useI18n()
 const remote = injectRemoteControl()
-const { config, agentChoices } = remote
+const { config } = remote
 const { updateConfig, openStartupPageSettings } = remote
 
 function toggle(): void {
@@ -124,9 +107,5 @@ const sessionPolicyOptions = computed<Array<SegmentedOption<RemoteSessionPolicy>
 </script>
 
 <style scoped>
-.rp-select {
-  min-width: 210px;
-  max-width: 280px;
-  font-size: var(--text-xs);
-}
+/* 主会话固定内置引擎后不再有「默认对话 Agent」下拉，保留样式块以便后续策略项复用。 */
 </style>

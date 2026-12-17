@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
+import { BUILTIN_HARNESS_AGENT_ID } from '@shared/acp'
 import type { AcpHistoryEntry } from '@shared/acp'
 import type { AssistantTaskView, AssistantTasksSnapshot } from '@shared/assistantTasks'
 import {
@@ -50,7 +51,7 @@ export const useRemoteStore = defineStore('remote', () => {
     startedAt: '',
     error: '',
     activeSessionId: '',
-    activeAgentId: 'mir-harness',
+    activeAgentId: BUILTIN_HARNESS_AGENT_ID,
     activeCwd: '',
     login: { phase: 'idle', message: '' }
   })
@@ -176,8 +177,8 @@ export const useRemoteStore = defineStore('remote', () => {
   }): boolean {
     if (entry.role === 'assistant-main') return true
     if (taskSessionIds.value.has(entry.sessionId)) return true
-    const defaultAgentId = config.value.defaultAgentId || 'mir-harness'
-    if (entry.agentId === defaultAgentId && isAssistantGlobalWorkspace(entry.cwd)) return true
+    // 主会话固定内置引擎
+    if (entry.agentId === BUILTIN_HARNESS_AGENT_ID && isAssistantGlobalWorkspace(entry.cwd)) return true
     return false
   }
 
@@ -341,7 +342,7 @@ export const useRemoteStore = defineStore('remote', () => {
       candidate === primarySessionId.value ||
       entry?.role === 'assistant-main'
     void acpStore.preloadLocalSnapshot(candidate, {
-      agentId: entry?.agentId || qqStatus.value.activeAgentId || config.value.defaultAgentId || 'mir-harness',
+      agentId: entry?.agentId || qqStatus.value.activeAgentId || BUILTIN_HARNESS_AGENT_ID,
       cwd: entry?.cwd || qqStatus.value.activeCwd || '',
       role: entry?.role ?? (isPrimary ? 'assistant-main' : undefined),
       title: entry?.role === 'assistant-main' ? undefined : entry?.title,

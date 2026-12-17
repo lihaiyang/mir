@@ -14,6 +14,7 @@ import http from 'node:http'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import type { McpServer } from '@agentclientprotocol/sdk'
+import { getBuiltinHarnessAgent } from '../../shared/acp'
 import type { AcpEvent, AcpSessionRole } from '../../shared/acp'
 import type { MemoryEntryApplyRequest } from '../../shared/memoryDoc'
 import type { AssistantCommandRequest, AssistantCommandResult } from '../../shared/assistant'
@@ -1032,7 +1033,7 @@ const TOOLS: ToolDescriptor[] = [
   },
   {
     name: 'mir_list_agents',
-    description: '列出 MIR 已配置的所有 ACP Agent（如 mir-harness、pi、deepseek-harness）及当前活跃会话。',
+    description: '列出内置引擎 MIR Harness（engine=builtin，永远启用）与所有外部 ACP Agent（engine=acp）及当前活跃会话。',
     inputSchema: { type: 'object', properties: {} }
   },
   {
@@ -2251,13 +2252,28 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
       }
       case 'mir_list_agents': {
         const cfg = getAcpConfig()
+        const builtin = getBuiltinHarnessAgent()
         return okText({
-          configured: cfg.agents.map((a) => ({
-            id: a.id,
-            name: a.name,
-            enabled: a.enabled !== false,
-            engine: a.id === 'mir-harness' ? 'pi-coding-agent (@mariozechner/pi-coding-agent)' : 'acp-process'
-          })),
+          // 内置引擎永远在首位且不可禁用（它是 MIR 本体），外部 ACP Agent 照常列出。
+          // 用 `engine` / `builtin` 明确区分两者，避免调用方再靠 id 猜。
+          configured: [
+            {
+              id: builtin.id,
+              name: builtin.name,
+              enabled: true,
+              builtin: true,
+              engine: 'builtin',
+              engineDetail: 'pi-coding-agent (@mariozechner/pi-coding-agent)'
+            },
+            ...cfg.agents.map((a) => ({
+              id: a.id,
+              name: a.name,
+              enabled: a.enabled !== false,
+              builtin: false,
+              engine: 'acp',
+              engineDetail: 'acp-process'
+            }))
+          ],
           runtimes: getAcpAgents(),
           sessions: getAcpState().sessions
         })

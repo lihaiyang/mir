@@ -919,7 +919,7 @@
 
         <div v-else class="remote-empty">
           <div class="remote-empty-card">
-            <div class="remote-empty-title">Mirai · {{ remoteStore.config.defaultAgentId || 'mir-harness' }}</div>
+            <div class="remote-empty-title">Mirai · {{ BUILTIN_HARNESS_AGENT_ID }}</div>
             <p class="remote-empty-desc">
               {{
                 remoteStore.opening
@@ -954,6 +954,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { describeScheduleJob, type ScheduleLocale } from '@shared/scheduleNaturalLanguage'
+import { BUILTIN_HARNESS_AGENT_ID } from '@shared/acp'
 import type { AcpHistoryEntry, AgentMonitorEntry, AgentRunState } from '@shared/acp'
 import type {
   AssistantTaskStage,
@@ -1765,8 +1766,8 @@ function branchDisplayTitle(entry: AcpHistoryEntry): string {
 }
 
 function branchAgentBadge(entry: AcpHistoryEntry): string {
-  const defaultAgent = remoteStore.config.defaultAgentId || 'mir-harness'
-  if (entry.agentId && entry.agentId !== defaultAgent) {
+  // 主会话固定内置引擎：分支会话若跑在外部 Agent 上，展示其 agentId 作为区分
+  if (entry.agentId && entry.agentId !== BUILTIN_HARNESS_AGENT_ID) {
     return entry.agentId
   }
   return ''

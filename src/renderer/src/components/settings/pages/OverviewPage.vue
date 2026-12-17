@@ -167,7 +167,8 @@ const enabledPluginCount = ref(0)
 const userscriptsCount = ref(0)
 
 const mcpCount = computed(() => acpStore.config?.mcpServers?.length ?? 0)
-const agentCount = computed(() => acpStore.config?.agents?.length ?? 0)
+// 概览计数 = 外部 ACP Agent 数 + 内置引擎（内置引擎不在 config.agents 里，但它始终可用）
+const agentCount = computed(() => (acpStore.config?.agents?.length ?? 0) + 1)
 
 const aiCardStatus = computed<StatusPillKind>(() => {
   if (harnessModel.value && harnessHasKey.value) return 'online'

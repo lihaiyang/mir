@@ -505,6 +505,7 @@ import {
   type NaturalScheduleParseOutput,
   type ScheduleLocale
 } from '@shared/scheduleNaturalLanguage'
+import { getSelectableAgents } from '@shared/acp'
 import { useAcpStore } from '../../stores/acp'
 import {
   useSchedulesStore,
@@ -623,7 +624,7 @@ const oncePresets = computed(() => [
 ])
 
 const agentOptions = computed(() =>
-  acpStore.config.agents.map((a) => ({ id: a.id, name: a.name || a.id }))
+  getSelectableAgents(acpStore.config.agents).map((a) => ({ id: a.id, name: a.name || a.id }))
 )
 
 function toLocalDatetimeInput(ts: number): string {

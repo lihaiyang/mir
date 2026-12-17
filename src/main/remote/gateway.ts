@@ -12,6 +12,7 @@ import { existsSync, mkdirSync, readdirSync, rmdirSync } from 'node:fs'
 import os from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { BUILTIN_HARNESS_AGENT_ID } from '../../shared/acp'
 import type { AcpEvent, AcpInputChannel, AcpPermissionRequest, AcpPromptBlock } from '../../shared/acp'
 import { stripExplicitSilentMarkerLines } from '../../shared/silentTurn'
 import {
@@ -119,10 +120,6 @@ const pendingRemotePermissions: AcpPermissionRequest[] = []
 function loadConfig(): RemoteConfig {
   const raw = getStore().get(STORE_CONFIG_KEY) as Partial<RemoteConfig> | undefined
   return {
-    defaultAgentId:
-      typeof raw?.defaultAgentId === 'string' && raw.defaultAgentId.trim()
-        ? raw.defaultAgentId.trim()
-        : DEFAULT_REMOTE_CONFIG.defaultAgentId,
     defaultCwd: typeof raw?.defaultCwd === 'string' ? raw.defaultCwd.trim() : '',
     autoConnect: typeof raw?.autoConnect === 'boolean' ? raw.autoConnect : DEFAULT_REMOTE_CONFIG.autoConnect,
     ownerOnly: typeof raw?.ownerOnly === 'boolean' ? raw.ownerOnly : DEFAULT_REMOTE_CONFIG.ownerOnly,
@@ -141,10 +138,6 @@ function loadConfig(): RemoteConfig {
 function saveConfig(patch: Partial<RemoteConfig>): RemoteConfig {
   const current = loadConfig()
   const next: RemoteConfig = {
-    defaultAgentId:
-      typeof patch.defaultAgentId === 'string' && patch.defaultAgentId.trim()
-        ? patch.defaultAgentId.trim()
-        : current.defaultAgentId,
     defaultCwd: typeof patch.defaultCwd === 'string' ? patch.defaultCwd.trim() : current.defaultCwd,
     autoConnect: typeof patch.autoConnect === 'boolean' ? patch.autoConnect : current.autoConnect,
     ownerOnly: typeof patch.ownerOnly === 'boolean' ? patch.ownerOnly : current.ownerOnly,
@@ -165,7 +158,6 @@ function saveConfig(patch: Partial<RemoteConfig>): RemoteConfig {
 
 function loadBinding(): ActiveBinding {
   const raw = getStore().get(STORE_BINDING_KEY) as Partial<ActiveBinding> | undefined
-  const cfg = loadConfig()
   const sessionId = typeof raw?.sessionId === 'string' ? raw.sessionId : ''
   const primarySessionId =
     typeof raw?.primarySessionId === 'string' && raw.primarySessionId
@@ -174,7 +166,7 @@ function loadBinding(): ActiveBinding {
   return {
     sessionId,
     primarySessionId,
-    agentId: typeof raw?.agentId === 'string' && raw.agentId ? raw.agentId : cfg.defaultAgentId,
+    agentId: typeof raw?.agentId === 'string' && raw.agentId ? raw.agentId : BUILTIN_HARNESS_AGENT_ID,
     cwd: typeof raw?.cwd === 'string' ? raw.cwd : ''
   }
 }
@@ -332,8 +324,9 @@ const webConsole = new WebConsoleService({
 })
 
 async function ensurePrimarySession(): Promise<string> {
-  const cfg = loadConfig()
-  const targetAgent = cfg.defaultAgentId || activeBinding.agentId || 'mir-harness'
+  // Mirai 主会话固定使用内置引擎（MIR Harness），不再读 remote.config.defaultAgentId：
+  // 主会话是 Mir 本体，永远跑在内置引擎上，不可更改。
+  const targetAgent = BUILTIN_HARNESS_AGENT_ID
   const acpState = getAcpState()
   const primaryId = activeBinding.primarySessionId || activeBinding.sessionId
 
@@ -417,8 +410,8 @@ async function ensurePrimarySession(): Promise<string> {
 }
 
 async function createBranchSession(): Promise<string> {
-  const cfg = loadConfig()
-  const targetAgent = cfg.defaultAgentId || activeBinding.agentId || 'mir-harness'
+  // 分支/支线会话允许用 `/agent <id>` 切到外部 Agent（会话级切换，不影响主会话）。
+  const targetAgent = activeBinding.agentId || BUILTIN_HARNESS_AGENT_ID
   const acpState = getAcpState()
 
   // 若当前正在一个未对话过的空支线中，直接复用，避免产生大量空支线
@@ -635,7 +628,6 @@ async function handleRemoteInbound(
     }
 
     if (text === '/status') {
-      const cfg = loadConfig()
       const cwd = activeBinding.cwd || '(待新建)'
       const primaryId = activeBinding.primarySessionId || activeBinding.sessionId
       const acpSessions = getAcpState().sessions
@@ -652,7 +644,7 @@ async function handleRemoteInbound(
       if (webConsole.statusView().running) channels.push('Web')
       await channel.reply(
         [
-          `📡 Agent：${activeBinding.agentId || cfg.defaultAgentId}`,
+          `📡 Agent：${activeBinding.agentId || BUILTIN_HARNESS_AGENT_ID}`,
           `📁 工作区：${cwd}`,
           `💬 本体主会话：${primaryId ? `${primaryId.slice(0, 12)}（${primaryBusy}）` : '未创建（发消息自动创建）'}`,
           `🔀 分身会话：${activeBranches.length} 个活跃（${busyBranches.length} 个执行中）`,
@@ -684,8 +676,8 @@ async function handleRemoteInbound(
     }
 
     if (text === '/clear') {
-      const cfg = loadConfig()
-      const targetAgent = activeBinding.agentId || cfg.defaultAgentId || 'mir-harness'
+      // 重置主会话：主会话固定内置引擎（不可被 /agent 切到外部 Agent）
+      const targetAgent = BUILTIN_HARNESS_AGENT_ID
       const cwd = getAssistantWorkspace()
       const created = await createSession(targetAgent, cwd, { role: 'assistant-main' })
       saveBinding({
@@ -713,7 +705,8 @@ async function handleRemoteInbound(
 
     if (text.startsWith('/agent ')) {
       const nextAgent = text.slice(7).trim()
-      const available = getAcpConfig().agents.map((a) => a.id)
+      // 内置引擎永远可选（`/agent mir-harness` 切回内置引擎），外部 Agent 来自 agents[]
+      const available = [BUILTIN_HARNESS_AGENT_ID, ...getAcpConfig().agents.map((a) => a.id)]
       if (!available.includes(nextAgent)) {
         await channel.reply(`❌ 未找到 Agent「${nextAgent}」，可用：${available.join(', ')}`)
         return
@@ -993,10 +986,8 @@ export function getRemoteState(): RemoteStateSnapshot {
 }
 
 export function setRemoteConfig(patch: Partial<RemoteConfig>): RemoteStateSnapshot {
-  const config = saveConfig(patch)
-  if (patch.defaultAgentId && !activeBinding.sessionId) {
-    saveBinding({ ...activeBinding, agentId: config.defaultAgentId })
-  }
+  // 主会话固定内置引擎，不再有「默认 Agent」可配置项：只落盘其它远程设置。
+  saveConfig(patch)
   return getRemoteState()
 }
 
@@ -1101,8 +1092,7 @@ export async function switchRemoteSession(sessionId: string): Promise<string> {
     return live.sessionId
   }
 
-  const cfg = loadConfig()
-  const targetAgent = activeBinding.agentId || cfg.defaultAgentId || 'mir-harness'
+  const targetAgent = activeBinding.agentId || BUILTIN_HARNESS_AGENT_ID
   const history = getAcpHistory().find((h) => h.sessionId === sessionId)
   const agentId = history?.agentId || targetAgent
   const role =
@@ -1137,9 +1127,8 @@ export function installCloudflaredBin(): Promise<WebTunnelStatusView> {
 }
 
 export async function archiveRemoteSession(sessionId: string, archived: boolean): Promise<string> {
-  const cfg = loadConfig()
   const historyEntry = getAcpHistory().find((h) => h.sessionId === sessionId)
-  const agentId = historyEntry?.agentId || activeBinding.agentId || cfg.defaultAgentId || 'mir-harness'
+  const agentId = historyEntry?.agentId || activeBinding.agentId || BUILTIN_HARNESS_AGENT_ID
   archiveSession(agentId, sessionId, archived)
 
   const wasPrimary = activeBinding.primarySessionId === sessionId
@@ -1156,9 +1145,8 @@ export async function archiveRemoteSession(sessionId: string, archived: boolean)
 }
 
 export async function deleteRemoteSession(sessionId: string): Promise<string> {
-  const cfg = loadConfig()
   const historyEntry = getAcpHistory().find((h) => h.sessionId === sessionId)
-  const agentId = historyEntry?.agentId || activeBinding.agentId || cfg.defaultAgentId || 'mir-harness'
+  const agentId = historyEntry?.agentId || activeBinding.agentId || BUILTIN_HARNESS_AGENT_ID
   const wasPrimary = activeBinding.primarySessionId === sessionId
   const wasActive = activeBinding.sessionId === sessionId
   const sessionCwd = historyEntry?.cwd || (wasActive ? activeBinding.cwd : '')

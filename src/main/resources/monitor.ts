@@ -20,6 +20,7 @@ import { listPtySessions } from '../pty'
 import { listAcpTerminals } from '../acp/handlers/terminal'
 import { getAgents } from '../acp/sessionManager'
 import { getAcpConfig } from '../acp/config'
+import { getBuiltinHarnessAgent } from '../../shared/acp'
 import {
   buildProcessRows,
   parsePsOutput,
@@ -275,8 +276,11 @@ async function collectSnapshot(): Promise<ResourcesSnapshot> {
 
   const agents: AgentRef[] = []
   try {
-    // AcpAgentRuntimeInfo 只有 agentId/pid/sessionCount，展示名要从 ACP 配置里查（agents[].name）
+    // AcpAgentRuntimeInfo 只有 agentId/pid/sessionCount，展示名要从 ACP 配置里查（agents[].name）；
+    // 内置引擎不在 agents[] 里，用合成描述符补上它的展示名。
     const nameById = new Map<string, string>()
+    const builtin = getBuiltinHarnessAgent()
+    nameById.set(builtin.id, builtin.name)
     for (const cfg of getAcpConfig().agents ?? []) {
       if (cfg?.id) nameById.set(cfg.id, cfg.name)
     }

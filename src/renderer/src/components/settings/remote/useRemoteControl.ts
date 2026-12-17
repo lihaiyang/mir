@@ -28,8 +28,6 @@ import {
   type Ref
 } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { AcpAgentConfig } from '@shared/acp'
-import { DEFAULT_ACP_AGENTS } from '@shared/acp'
 import {
   DEFAULT_REMOTE_CONFIG,
   type FeishuBotStatusView,
@@ -186,11 +184,10 @@ export function useRemoteControl() {
   const feishu = ref<FeishuBotStatusView>(emptyFeishuStatus())
   const wechat = ref<WechatClawStatusView>(emptyWechatStatus())
   const telegram = ref<TelegramBotStatusView>(emptyTelegramStatus())
-  const agentChoices = ref<AcpAgentConfig[]>([...DEFAULT_ACP_AGENTS])
 
   /** 首次 `remoteGetState()` 已返回（页面据此自动选中第一个在线通道）。 */
   const loaded = ref(false)
-  /** 首次 `remoteGetState()` / `acpGetConfig()` 失败的原始错误信息（页面顶部可见提示 + 重试）。 */
+  /** 首次 `remoteGetState()` 失败的原始错误信息（页面顶部可见提示 + 重试）。 */
   const loadError = ref('')
   /** `remoteSetConfig` 失败的原始错误信息（页面顶部可见提示）。 */
   const configError = ref('')
@@ -940,17 +937,12 @@ export function useRemoteControl() {
 
   async function loadState(): Promise<void> {
     try {
-      const [remoteSnap, acpCfg] = await Promise.all([
-        window.electronAPI.remoteGetState(),
-        window.electronAPI.acpGetConfig()
-      ])
+      // 主会话固定内置引擎，远程设置页不再需要 ACP Agent 候选列表。
+      const remoteSnap = await window.electronAPI.remoteGetState()
       applySnapshot(remoteSnap)
       syncFeishuForm(remoteSnap.feishu)
       syncWechatForm(remoteSnap.wechat)
       syncTelegramForm(remoteSnap.telegram)
-      if (acpCfg.agents?.length) {
-        agentChoices.value = acpCfg.agents.filter((a) => a.enabled !== false)
-      }
       loaded.value = true
       loadError.value = ''
     } catch (err) {
@@ -1009,7 +1001,6 @@ export function useRemoteControl() {
     feishu,
     wechat,
     telegram,
-    agentChoices,
     loaded,
     busy,
     loadError,

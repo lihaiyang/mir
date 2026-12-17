@@ -51,6 +51,7 @@ import type {
   AgentRunState
 } from '../../shared/acp'
 import { getAcpConfig, getAgentConfig } from './config'
+import { BUILTIN_HARNESS_AGENT_ID } from '../../shared/acp'
 import { getEnabledPluginMcpServers } from '../plugins'
 import { buildAugmentedPathEnv, getShellPath } from '../../shared/commandPath'
 import { recordTokenUsage } from './tokenStats'
@@ -2585,9 +2586,12 @@ export function getSessionDetail(sessionId: string): AcpSessionDetail | undefine
 
 export function getState(): AcpStateSnapshot {
   const config = getAcpConfig()
-  const infos = config.agents.map((agent) => {
-    const runtime = agents.get(agent.id)
-    return runtime ? toRuntimeInfo(runtime) : { agentId: agent.id, status: 'idle' as const, sessionCount: 0 }
+  // 内置引擎 MIR Harness 不在 agents[] 里，但它有真实 runtime（pid / 会话数），
+  // 设置页与监视器都要看到它，所以合成一份排在首位。
+  const ids = [BUILTIN_HARNESS_AGENT_ID, ...config.agents.map((agent) => agent.id)]
+  const infos = ids.map((agentId) => {
+    const runtime = agents.get(agentId)
+    return runtime ? toRuntimeInfo(runtime) : { agentId, status: 'idle' as const, sessionCount: 0 }
   })
 
   return {
