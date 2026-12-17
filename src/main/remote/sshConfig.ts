@@ -195,13 +195,3 @@ export function configureSSH(
   const key = join(home, '.ssh', 'config')
   return serialize(key, () => writeSSHConfig(connection, keyPath, home, updateSSHConfigText))
 }
-
-/** 移除自己拥有的 Host 段。 */
-export function forgetSSH(alias: string, home: string = homedir()): Promise<string> {
-  const key = join(home, '.ssh', 'config')
-  return serialize(key, () =>
-    writeSSHConfig({ alias, host: '', port: 22, user: '' }, '', home, (original, conn) =>
-      removeSSHConfigStanza(original, conn.alias)
-    )
-  )
-}

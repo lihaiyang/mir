@@ -43,6 +43,16 @@
             @click="connectRemote"
           >{{ remoteConnecting ? t('fileTree.remoteConnecting', '连接中…') : t('fileTree.remoteConnect', '连接') }}</button>
         </div>
+        <!-- 连上了但 remotePath 不可用（路径填错/目录被删）：一行纯文字，不能只给空树 -->
+        <div v-else-if="remoteDirError" class="remote-hint">
+          <span class="remote-hint-text">{{ t('fileTree.remoteDirInvalid', '远程项目路径不可用（不存在或不是目录）') }}：{{ remoteDirError }}</span>
+          <button
+            class="remote-hint-action"
+            type="button"
+            :disabled="remoteConnecting"
+            @click="connectRemote"
+          >{{ t('common.retry', '重试') }}</button>
+        </div>
         <RightTreeNode
           v-for="node in nodes"
           :key="node.path"
@@ -107,6 +117,10 @@ const remoteDisconnected = computed(() =>
 )
 const remoteError = computed(() =>
   remoteMode.value ? remoteStore.errorOf(activeProject.value!.remote!.targetId) : ''
+)
+/** 连上了但 remotePath 不可用（主进程在 connect 成功后 stat 一次的结果） */
+const remoteDirError = computed(() =>
+  remoteMode.value ? remoteStore.dirErrorOf(activeProject.value!.remote!.targetId) : ''
 )
 
 async function connectRemote() {

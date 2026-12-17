@@ -198,6 +198,7 @@ export const useProjectStore = defineStore('projects', () => {
     if (idx === -1) return
     // 虚拟项目不可移除（左栏 UI 已禁用入口，这里是最后一道守卫）
     if (projects.value[idx].virtual) return
+    const removed = projects.value[idx]
     projects.value.splice(idx, 1)
     if (activeProjectId.value === id) {
       activeProjectId.value = projects.value[0]?.id ?? null
@@ -209,6 +210,21 @@ export const useProjectStore = defineStore('projects', () => {
     // in memory (and in the persisted state) after the project is gone.
     // Terminal scrollback sessions are pruned reactively by App.vue's watcher.
     await useTabStore().purgeProject(id)
+    // 远程项目：删项目必须同步断开 SSH（intentional=true 停掉自动重连）。
+    // 否则连接池里那条连接会活到应用退出，而且意外断开后 supervisor 还会
+    // 无限退避重连（后台永生）—— 项目已经不在列表里了。
+    // 同一 targetId 可能被多个项目（不同 remotePath）共用同一条连接，所以只在
+    // 没有任何剩余项目再用这个 targetId 时才断开。
+    if (removed.remote) {
+      const stillUsed = projects.value.some((p) => p.remote?.targetId === removed.remote!.targetId)
+      if (!stillUsed) {
+        try {
+          await window.electronAPI.remoteDisconnect(removed.remote.targetId)
+        } catch {
+          // 断开失败不该阻断移除流程（应用退出时 pool.disposeAll 还会再收一次尾）
+        }
+      }
+    }
     await persist()
     await persistOrder()
     await persistPinned()

@@ -274,6 +274,7 @@
   },
   "git": {
     "noProject": "没有选中的项目",
+    "remoteUnsupported": "远程项目暂不支持 Git（Phase 2）",
     "fetch": "拉取",
     "pull": "同步",
     "push": "推送",
@@ -405,6 +406,7 @@
     "noResults": "没有结果",
     "resultsSummary": "{count} 条结果（{files} 个文件，已扫描 {scanned} 个）",
     "truncated": "结果已达上限，仅显示前 {count} 条",
+    "remoteUnsupported": "远程项目暂不支持搜索（Phase 2）",
     "invalidRegex": "正则表达式无效：{message}",
     "replaceAll": "替换全部",
     "replaceConfirm": "将 {count} 处 \"{from}\" 替换为 \"{to}\"？",
@@ -444,7 +446,11 @@
     "refresh": "刷新",
     "remoteDisconnected": "未连接到远程容器",
     "remoteConnect": "连接",
-    "remoteConnecting": "连接中…"
+    "remoteConnecting": "连接中…",
+    "remoteStaleRevision": "远程文件已被修改，请重新加载",
+    "remoteReload": "重新加载",
+    "remoteSaveFailed": "保存失败：{message}",
+    "remoteDirInvalid": "远程项目路径不可用（不存在或不是目录）"
   },
   "fileRef": {
     "open": "打开",
@@ -601,7 +607,8 @@
     "noResults": "没有匹配的文件",
     "recent": "最近",
     "lineHint": "跳转到第 {line} 行",
-    "truncated": "仅显示前 {shown} 条（共 {total} 条匹配）"
+    "truncated": "仅显示前 {shown} 条（共 {total} 条匹配）",
+    "remoteUnsupported": "远程项目暂不支持快速打开（Phase 2）"
   },
   "status": {
     "uncommittedChanges": "存在未提交更改",

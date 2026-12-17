@@ -13,7 +13,7 @@ import { getStore } from '../store'
 import { anchorDirPath } from './anchor'
 import { RemoteSshPool, type HostKeyStore } from './sshPool'
 import { RemoteFileSystem } from './remoteFs'
-import { closeRemoteTerminal, closeAllRemoteTerminals, openRemoteTerminal, resizeRemoteTerminal, writeRemoteTerminal } from './remoteTerminal'
+import { closeAllRemoteTerminals, openRemoteTerminal } from './remoteTerminal'
 import type {
   RemoteConnectOptions,
   RemoteConnectionStatus,
@@ -126,7 +126,16 @@ export function registerRemoteProjectIpc(): void {
     'remote:connect',
     async (_e, rawBinding: unknown, options?: RemoteConnectOptions) => {
       const binding = normalizeBinding(rawBinding)
-      return getRemotePool().connect(binding, options ?? {})
+      const result = await getRemotePool().connect(binding, options ?? {})
+      if (!result.ok) return result
+      // 连上了就把 `remotePath` stat 一次：路径填错时项目依旧登记成功，但必须回报
+      // 「目录不存在/不是目录」，否则用户只会看到一棵莫名空白的文件树（F18 同源）。
+      try {
+        await getRemoteFileSystem().assertDirectory(binding.targetId, binding.remotePath)
+        return { ...result, dirExists: true }
+      } catch (error) {
+        return { ...result, dirExists: false, dirError: String((error as Error)?.message ?? error) }
+      }
     }
   )
 
@@ -156,6 +165,9 @@ export function registerRemoteProjectIpc(): void {
     return getRemoteFileSystem().readdir(String(targetId), remotePath)
   })
 
+  // `remote:fs-stat`：渲染层目前无直接调用方（`statAware` 已删），但它是与
+  // readdir / readfile 对称的 stat 原语入口，`RemoteFileSystem.stat` 自身也在用
+  // （assertDirectory / readFile / remove），留给 Phase 2 的分流用。
   ipcMain.handle('remote:fs-stat', async (_e, targetId: string, remotePath: string) => {
     try {
       return await getRemoteFileSystem().stat(String(targetId), remotePath)
@@ -185,7 +197,9 @@ export function registerRemoteProjectIpc(): void {
   })
 
   ipcMain.handle('remote:fs-unlink', async (_e, targetId: string, remotePath: string) => {
-    await getRemoteFileSystem().unlink(String(targetId), remotePath)
+    // 右键菜单对**目录**也提供「删除」，而 SFTP 的 unlink 只能删文件：
+    // `remove()` 先 stat 分流，目录走递归 rmdir（只走 SFTP 原语，不拼 shell）。
+    await getRemoteFileSystem().remove(String(targetId), remotePath)
     return true
   })
 
@@ -217,18 +231,6 @@ export function registerRemoteProjectIpc(): void {
       })
     }
   )
-
-  ipcMain.handle('pty:remote-write', (_e, id: string, data: string) => {
-    return writeRemoteTerminal(id, data)
-  })
-
-  ipcMain.handle('pty:remote-resize', (_e, id: string, cols: number, rows: number) => {
-    return resizeRemoteTerminal(id, cols, rows)
-  })
-
-  ipcMain.handle('pty:remote-close', (_e, id: string) => {
-    return closeRemoteTerminal(id)
-  })
 }
 
 /** 应用退出时收尾：关掉所有远程终端并断开连接池。 */

@@ -10,7 +10,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { RemoteDirEntry, RemoteFileContent, RemoteStat, RemoteWriteResult } from '../../shared/remoteProject'
 import type { RemoteSshPool } from './sshPool'
-import type { SftpAttrsLike, SftpEntryLike, SftpLike, SshChannelLike } from './sshTypes'
+import type { SftpAttrsLike, SftpEntryLike, SftpLike } from './sshTypes'
 
 /** 单文件读写上限（与 dsh 的 MAX_FILE_BYTES 一致）。 */
 export const MAX_FILE_BYTES = 4 * 1024 * 1024
@@ -18,6 +18,8 @@ export const MAX_FILE_BYTES = 4 * 1024 * 1024
 export const MAX_REMOTE_PATH_LENGTH = 4096
 /** 单次 readdir 返回的最大条目数。 */
 const MAX_DIR_ENTRIES = 5000
+/** 递归删除目录的最大层级（防止异常目录树无限递归）。 */
+const MAX_REMOVE_DEPTH = 32
 
 export class RemoteFsError extends Error {
   code: string
@@ -258,6 +260,63 @@ export class RemoteFileSystem {
     await callback<void>(sftp, 'unlink', p)
   }
 
+  /**
+   * 删除路径（文件或**目录**）：SFTP 的 `unlink` 只能删文件，而右键菜单对目录也提供
+   * 「删除」，所以这里先判类型分流：目录 → `removeDirectory` 递归删。
+   *
+   * 用 `lstat`（不跟随链接）：`remove` 的目标本身是符号链接时只能 `unlink` 链接本身，
+   * 否则 `stat` 会把「指向目录的链接」报成目录，递归下去就把链接目标删了。
+   *
+   * 注意：递归删只走 SFTP 原语（`readdir` / `unlink` / `rmdir`），**不拼 shell 命令**
+   * —— 从根上消除了 `rm -rf` 的注入面；每条子路径都重新过 `assertRemotePath` 校验。
+   */
+  async remove(targetId: string, remotePath: string): Promise<void> {
+    const p = assertRemotePath(remotePath)
+    const sftp = await this.sftp(targetId)
+    const attrs =
+      typeof sftp.lstat === 'function'
+        ? await callback<SftpAttrsLike>(sftp, 'lstat', p)
+        : await callback<SftpAttrsLike>(sftp, 'stat', p)
+    if (attrs.isDirectory() && !attrs.isSymbolicLink()) {
+      await this.removeDirectory(targetId, p)
+      return
+    }
+    await this.unlink(targetId, p)
+  }
+
+  /**
+   * 递归删除目录（后序：先删空子项再 `rmdir` 自己）。
+   *
+   * 安全约束：
+   *   - 拒绝删 `/`（家目录）与空路径，避免一次误调用把容器删空；
+   *   - 深度上限 32 层（超过就报错，不无限递归）；
+   *   - 符号链接**不跟随**（`attrs.isSymbolicLink()` 判出链接后只 `unlink` 链接本身）。
+   */
+  async removeDirectory(targetId: string, remotePath: string, depth = 0): Promise<void> {
+    const p = assertRemotePath(remotePath)
+    if (p === '/' || p === '') {
+      throw new RemoteFsError('拒绝删除远程根目录', 'FS_INVALID_PATH')
+    }
+    if (depth > MAX_REMOVE_DEPTH) {
+      throw new RemoteFsError('目录层级过深，已停止递归删除', 'FS_TOO_DEEP')
+    }
+    const sftp = await this.sftp(targetId)
+    const entries = await callback<SftpEntryLike[]>(sftp, 'readdir', p)
+    for (const entry of entries) {
+      if (entry.filename === '.' || entry.filename === '..') continue
+      const child = p === '/' ? '/' + entry.filename : p + '/' + entry.filename
+      assertRemotePath(child)
+      const attrs = entry.attrs
+      const isDir = attrs.isDirectory() && !attrs.isSymbolicLink()
+      if (isDir) {
+        await this.removeDirectory(targetId, child, depth + 1)
+      } else {
+        await callback<void>(sftp, 'unlink', child)
+      }
+    }
+    await callback<void>(sftp, 'rmdir', p)
+  }
+
   /** 改名（同目录重命名）。 */
   async rename(targetId: string, oldRemotePath: string, newRemotePath: string): Promise<void> {
     const from = assertRemotePath(oldRemotePath)
@@ -270,13 +329,10 @@ export class RemoteFileSystem {
     })
   }
 
-  /** 一次 exec 探测远程目录是否真实存在且是目录（注册远程项目前用）。 */
+  /** 一次 exec 探测远程目录是否真实存在且是目录（注册/连接后校验远程项目根）。 */
   async assertDirectory(targetId: string, remotePath: string): Promise<void> {
     const p = assertRemotePath(remotePath)
     const stat = await this.stat(targetId, p)
     if (!stat.isDirectory) throw new RemoteFsError('远程项目路径不是已存在的目录', 'FS_NOT_DIRECTORY')
   }
 }
-
-/** 只是为了让类型引用不被 tree-shake 掉（shell 通道类型在上层用）。 */
-export type RemoteChannel = SshChannelLike

@@ -16,6 +16,12 @@
  *   M7 writeFile 去掉 revision 乐观锁校验（覆盖别人改动）
  *   M8 assertRemotePath 允许相对路径
  *   M9 退避重连次数上限失效（maxAttempts 变成无限）
+ *   M10 shellQuote 不转义内嵌单引号（命令注入面）
+ *   M11 SFTP 不复用（每次新建，丢掉 entry.sftp 缓存）
+ *   M12 无 keyPath 时也写 IdentityFile / IdentitiesOnly
+ *   M13 主动断开也重连（去掉 close 监听里的 !expected 守卫）
+ *   M14 退避抖动删掉（固定 0，多个项目同时重连会形成尖峰）
+ *   M15 remove() 对目录不递归（只 unlink → 远程目录删不掉，F17 回归）
  * 用法：node scripts/remote-project-selftest-mutation.mjs
  */
 import { spawnSync } from 'node:child_process'
@@ -144,6 +150,79 @@ const MUTATIONS = [
     file: 'src/main/remote/recovery.ts',
     patch: (src) => src.replace('        if (state.attempts >= this.maxAttempts) {', '        if (false) {'),
     expect: 'P3-13 重连次数不超过'
+  },
+  {
+    name: 'M10 shellQuote 不转义内嵌单引号（命令注入面）',
+    file: 'src/main/remote/sshPool.ts',
+    patch: (src) => {
+      const start = src.indexOf('export function shellQuote')
+      const end = src.indexOf('\n}', start)
+      if (start === -1 || end === -1) return src
+      return (
+        src.slice(0, start) +
+        'export function shellQuote(value: string): string {\n  return "\'" + String(value) + "\'"' +
+        src.slice(end)
+      )
+    },
+    expect: 'P7-1b'
+  },
+  {
+    name: 'M11 SFTP 不复用（每次新建，丢掉 entry.sftp 缓存）',
+    file: 'src/main/remote/sshPool.ts',
+    patch: (src) =>
+      src.replace(
+        `    const entry = this.require(targetId)
+    if (entry.sftp && !entry.sftp.destroyed) return entry.sftp`,
+        `    const entry = this.require(targetId)
+    if (false) return entry.sftp!`
+      ).replace(
+        `    if (!entry.sftpPromise) {`,
+        `    if (true) {`
+      ),
+    expect: 'P3-21'
+  },
+  {
+    name: 'M12 无 keyPath 时也写 IdentityFile / IdentitiesOnly',
+    file: 'src/main/remote/sshConfig.ts',
+    patch: (src) => src.replace('  if (keyPath) {\n    directives.push(', '  if (true) {\n    directives.push('),
+    expect: 'P6-2b'
+  },
+  {
+    name: 'M13 主动断开也重连（去掉 close 监听里的 !expected 守卫）',
+    file: 'src/main/remote/sshPool.ts',
+    patch: (src) => src.replace('      if (!expected && !this.disposed) void this.recover(entry)', '      if (!this.disposed) void this.recover(entry)'),
+    expect: 'P3-14 主动断开后未创建任何恢复记录'
+  },
+  {
+    name: 'M14 退避抖动删掉（固定 0，多个项目同时重连会形成尖峰）',
+    file: 'src/main/remote/recovery.ts',
+    patch: (src) => src.replace('  const jitter = base * 0.2 * (random() * 2 - 1)', '  const jitter = 0'),
+    expect: 'P3-20 backoffDelay 带'
+  },
+  {
+    name: 'M15 remove() 对目录不递归（只 unlink → 远程目录删不掉）',
+    file: 'src/main/remote/remoteFs.ts',
+    patch: (src) =>
+      src.replace(
+        `    if (attrs.isDirectory() && !attrs.isSymbolicLink()) {
+      await this.removeDirectory(targetId, p)
+      return
+    }`,
+        `    void attrs`
+      ),
+    expect: 'P8-4'
+  },
+  {
+    name: 'M16 remove() 跟随符号链接（lstat 变 stat → 递归删掉链接目标）',
+    file: 'src/main/remote/remoteFs.ts',
+    patch: (src) =>
+      src.replace(
+        `      typeof sftp.lstat === 'function'
+        ? await callback<SftpAttrsLike>(sftp, 'lstat', p)
+        : await callback<SftpAttrsLike>(sftp, 'stat', p)`,
+        `      await callback<SftpAttrsLike>(sftp, 'stat', p)`
+      ),
+    expect: 'P8-11'
   }
 ]
 

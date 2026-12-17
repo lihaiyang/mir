@@ -45,7 +45,10 @@ export interface SftpLike {
   stat(path: string, cb: (err: Error | null | undefined, attrs: SftpAttrsLike) => void): void
   realpath(path: string, cb: (err: Error | null | undefined, resolved: string) => void): void
   unlink(path: string, cb: (err?: Error | null) => void): void
+  rmdir?(path: string, cb: (err?: Error | null) => void): void
   mkdir(path: string, cb: (err?: Error | null) => void): void
+  /** 不跟随符号链接的 stat：递归删除前用它判链接，避免删穿到链接目标 */
+  lstat?(path: string, cb: (err: Error | null | undefined, attrs: SftpAttrsLike) => void): void
   writeFile(
     path: string,
     data: string | Buffer,

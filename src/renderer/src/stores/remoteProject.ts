@@ -29,6 +29,15 @@ export const useRemoteProjectStore = defineStore('remoteProject', () => {
   const connecting = ref<Record<string, boolean>>({})
   /** 最近一次连接错误（每个 targetId 一份，供文件树展示） */
   const errors = ref<Record<string, string>>({})
+  /**
+   * 连接后对 `remote.remotePath` 的目录校验结果（每个 targetId 一份）。
+   * 填错路径时项目依旧能登记，但这里会把「目录不存在」回报给文件树/左栏。
+   */
+  const dirErrors = ref<Record<string, string>>({})
+
+  function dirErrorOf(targetId: string): string {
+    return dirErrors.value[targetId] ?? ''
+  }
 
   function statusOf(targetId: string): RemoteConnectionStatus | undefined {
     return statuses.value[targetId]
@@ -90,6 +99,11 @@ export const useRemoteProjectStore = defineStore('remoteProject', () => {
         const nextErrors = { ...errors.value }
         delete nextErrors[targetId]
         errors.value = nextErrors
+        // 目录校验（主进程在 connect 成功后 stat 一次）：路径填错要让用户看得见。
+        const nextDirErrors = { ...dirErrors.value }
+        if (result.dirExists === false && result.dirError) nextDirErrors[targetId] = result.dirError
+        else delete nextDirErrors[targetId]
+        dirErrors.value = nextDirErrors
         return { ok: true }
       }
       errors.value = { ...errors.value, [targetId]: result.error ?? '连接失败' }
@@ -109,6 +123,9 @@ export const useRemoteProjectStore = defineStore('remoteProject', () => {
     await window.electronAPI.remoteDisconnect(targetId)
     const status = statuses.value[targetId]
     if (status) setStatus({ ...status, connected: false, reconnecting: false, attempts: 0 })
+    const nextDirErrors = { ...dirErrors.value }
+    delete nextDirErrors[targetId]
+    dirErrors.value = nextDirErrors
   }
 
   /** 从主进程同步一次全量状态（app 启动 / 面板打开时调用）。 */
@@ -137,7 +154,7 @@ export const useRemoteProjectStore = defineStore('remoteProject', () => {
   }
 
   return {
-    statuses, connecting, errors,
-    statusOf, isConnected, errorOf, setStatus, refresh, connect, disconnect, load, bindEvents
+    statuses, connecting, errors, dirErrors,
+    statusOf, isConnected, errorOf, dirErrorOf, setStatus, refresh, connect, disconnect, load, bindEvents
   }
 })

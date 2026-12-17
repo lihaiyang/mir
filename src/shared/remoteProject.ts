@@ -82,6 +82,12 @@ export interface RemoteConnectResult {
   /** 需要用户确认时带上主机指纹信息（`previous` 仅指纹变化时有值） */
   hostKey?: { host: string; fingerprint: string; previous?: string }
   error?: string
+  /**
+   * 连接成功后对 `binding.remotePath` 做的一次 stat 校验结果。
+   * 填错路径时项目依旧登记成功，但必须告诉用户「目录不存在」而不是让文件树莫名空白。
+   */
+  dirExists?: boolean
+  dirError?: string
 }
 
 export interface RemoteConnectOptions {

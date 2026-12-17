@@ -7,15 +7,43 @@
  *
  * 未连接时的行为：**抛错**（不是静默返回空），由调用方（文件树）展示「未连接到远程容器」。
  */
-import { toLocalPath, toRemotePath, isInsideAnchor } from '@shared/pathMap'
+import { toRemotePath, isInsideAnchor } from '@shared/pathMap'
+import i18n from '../i18n'
 import type { Project } from '../stores/projects'
 
 /** 读到的远程文件 revision 缓存（乐观锁 token），保存时按本地路径取回。 */
 const revisionCache = new Map<string, string>()
 
-/** 这个项目是不是远程项目。 */
-export function isRemoteProject(project: Project | null | undefined): boolean {
-  return Boolean(project?.remote)
+/**
+ * 保存失败是不是「乐观锁拒绝」（远程文件已被别人改过）。
+ *
+ * 注意：Electron 的 IPC 只把**消息**带过渲染层，主进程 `RemoteFsError.code`
+ * 会丢掉，所以不能只靠 `error.code` 判——必须同时匹配消息文本。
+ */
+export function isStaleRevisionError(error: unknown): boolean {
+  const raw = error as { code?: unknown; message?: unknown } | null
+  const code = typeof raw?.code === 'string' ? raw.code : ''
+  const message = String(raw?.message ?? error ?? '')
+  return code === 'FS_STALE_REVISION' || /FS_STALE_REVISION|远程文件已被修改/.test(message)
+}
+
+/** 保存失败时给用户看的文案（乐观锁拒绝 → 专门一句；其它 → 带上原始错误）。 */
+export function remoteSaveErrorMessage(error: unknown): string {
+  const t = i18n.global.t
+  if (isStaleRevisionError(error)) {
+    return t('fileTree.remoteStaleRevision', '远程文件已被修改，请重新加载')
+  }
+  const raw = String((error as Error)?.message ?? error ?? '').trim() || 'unknown'
+  return t('fileTree.remoteSaveFailed', '保存失败：{message}', { named: { message: raw } })
+}
+
+/** 发一条**强制可见**的错误提示（`force` 让它在 toasts 关闭时也弹出）。 */
+export function notifySaveError(error: unknown): void {
+  window.dispatchEvent(
+    new CustomEvent('mir-notification', {
+      detail: { type: 'error', text: remoteSaveErrorMessage(error), force: true }
+    })
+  )
 }
 
 /** 找出 `localPath` 属于哪个远程项目（按锚点前缀匹配）。 */
@@ -43,18 +71,6 @@ function resolveOwner(
 ): Project | undefined {
   if (project?.remote && isInsideAnchor(project.remote.anchorPath, localPath)) return project
   return findRemoteProject(projects, localPath)
-}
-
-/** 本地锚点路径 → 远程路径（无远程项目则原样返回）。 */
-export function localToRemote(project: Project | undefined, localPath: string): string {
-  if (!project?.remote) return localPath
-  return toRemotePath(project.remote.anchorPath, project.remote.remotePath, localPath)
-}
-
-/** 远程路径 → 本地锚点路径。 */
-export function remoteToLocal(project: Project | undefined, remotePath: string): string {
-  if (!project?.remote) return remotePath
-  return toLocalPath(project.remote.anchorPath, project.remote.remotePath, remotePath)
 }
 
 export interface RemoteAwareEntry {
@@ -123,25 +139,6 @@ export async function writeFileAware(
     revision
   )
   revisionCache.set(localPath, saved.revision)
-}
-
-/** 丢弃某个文件的 revision 缓存（外部改动后重新读取时用）。 */
-export function forgetRevision(localPath: string): void {
-  revisionCache.delete(localPath)
-}
-
-/** 读 stat（远程分流，未连接时返回 null）。 */
-export async function statAware(
-  localPath: string,
-  projects: Project[],
-  project?: Project | null
-): Promise<{ mtime: number; size: number; isDirectory: boolean } | null> {
-  const owner = resolveOwner(localPath, projects, project)
-  if (!owner?.remote) return window.electronAPI.stat(localPath)
-  const remotePath = toRemotePath(owner.remote.anchorPath, owner.remote.remotePath, localPath)
-  const stat = await window.electronAPI.remoteStat(owner.remote.targetId, remotePath)
-  if (!stat) return null
-  return { mtime: stat.mtime * 1000, size: stat.size, isDirectory: stat.isDirectory }
 }
 
 /** 建目录 / 建文件 / 删除 / 改名（远程分流；本地回落原有 IPC）。 */

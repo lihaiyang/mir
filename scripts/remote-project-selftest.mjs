@@ -11,12 +11,18 @@
  *       - transport 未变时复用同一条连接（不重新拨号）；
  *       - 主机指纹 TOFU 首次：**不静默接受**，返回 host-key-unknown + 指纹；带 acceptFingerprint 重连才通过；
  *       - 主机指纹变化：手动连接返回 host-key-changed；自动重连（autoRotateHostKey）只告警并轮换写回；
- *       - 退避重连次数上限：意外断开后最多 maxAttempts 次，超过即停；主动断开绝不重连；
+ *       - 退避重连次数上限：意外断开后最多 maxAttempts 次，超过即停；主动断开绝不重连
+ *         （假 client 的 destroy() 会 emit close，与真实 ssh2 同语义 —— 否则这条断言恒真）；
+ *       - SFTP 子系统缓存复用：连续/并发 sftp() 只创建一次（走 entry.sftpPromise 合并）；
+ *       - shellQuote：内嵌单引号必须转义成 `'\''`（命令注入面）；
  *       - 瞬时错误 vs 需重新登录（isTransientError）；
  *   P4  remoteFs 路径校验：拒绝非 `/` 开头、含 \0 / \r / \n、超长路径；
  *   P5  writeFileRemote 的 sha256 revision 乐观锁：revision 不匹配必须报错且**不写**（假 SFTP 记录写入次数）；
  *   P6  ~/.ssh/config stanza：只重写自己拥有的 Host 段，其余字节原样保留（含注释/Match 块）；
+ *       无 keyPath 时不写 IdentityFile / IdentitiesOnly；
  *   P7  remoteTerminal：数据流复用 pty:data:<tabId> 通道（不另起协议），cd 命令带单引号转义。
+ *   P8  remove/removeDirectory 递归删目录（只走 SFTP 原语，不拼 shell；符号链接不跟随）
+ *       + assertDirectory 校验（存在/不存在/不是目录）。
  *
  * 用法：node scripts/remote-project-selftest.mjs
  */
@@ -69,6 +75,9 @@ function makeFakeClient(hostKeyBytes, behaviour = {}) {
       this.destroyed = false
       this.config = null
       this.execCount = 0
+      this.sftpCount = 0
+      this.fakeSftp = null
+      this.closeEmitted = false
       this.shellCommands = []
       created.push(this)
     }
@@ -115,9 +124,26 @@ function makeFakeClient(hostKeyBytes, behaviour = {}) {
     }
     destroy() {
       this.destroyed = true
+      // 真实 ssh2 的 destroy() 会触发 'close'：假 client 必须同语义，
+      // 否则「主动断开不重连」那条断言是恒真的（永远看不到 close 事件）。
+      if (!this.closeEmitted) {
+        this.closeEmitted = true
+        setImmediate(() => this.emit('close'))
+      }
     }
     end() {
       this.destroyed = true
+      if (!this.closeEmitted) {
+        this.closeEmitted = true
+        setImmediate(() => this.emit('close'))
+      }
+    }
+    /** SFTP 子系统：记录被创建了几次（用于断言「缓存复用」而不是每次新建）。 */
+    sftp(cb) {
+      this.sftpCount += 1
+      if (!this.fakeSftp) this.fakeSftp = makeFakeSftp(new Map()).sftp
+      const sftp = this.fakeSftp
+      setImmediate(() => cb(null, sftp))
     }
     exec(_cmd, cb) {
       this.execCount += 1
@@ -247,6 +273,138 @@ function makeFakeSftp(files = new Map()) {
   return { sftp, writes, stats }
 }
 
+/**
+ * 带目录树的假 SFTP（用于递归删除 / assertDirectory 断言）。
+ *
+ * `tree` 是 `Map<path, { dir?: boolean, content?: string }>`；目录必须显式登记。
+ * 操作历史记在 `calls` 里（unlink / rmdir），供断言「删了哪些、用什么原语」。
+ */
+function makeTreeSftp(tree) {
+  const calls = []
+  const dirs = new Set()
+  for (const [p, node] of tree.entries()) if (node.dir) dirs.add(p)
+  const sftp = {
+    destroyed: false,
+    calls,
+    on: () => {},
+    end() {},
+    readdir(dir, cb) {
+      if (!dirs.has(dir)) {
+        setImmediate(() => cb(new Error('Not a directory: ' + dir), null))
+        return
+      }
+      const entries = []
+      for (const [p, node] of tree.entries()) {
+        const idx = p.lastIndexOf('/')
+        const parent = idx <= 0 ? '/' : p.slice(0, idx)
+        if (parent !== dir) continue
+        const filename = p.slice(idx + 1)
+        const isDir = Boolean(node.dir)
+        entries.push({
+          filename,
+          attrs: {
+            size: isDir ? 0 : Buffer.byteLength(node.content ?? ''),
+            mtime: 1700000000,
+            isDirectory: () => isDir && !node.linkTarget,
+            isFile: () => !isDir && !node.linkTarget,
+            isSymbolicLink: () => Boolean(node.linkTarget)
+          }
+        })
+      }
+      setImmediate(() => cb(null, entries))
+    },
+    // stat 会**跟随**符号链接（与真实 SFTP 一致）：链接目标是什么类型就报什么类型。
+    stat(p, cb) {
+      const resolve = (path, depth = 0) => {
+        const node = tree.get(path) ?? (dirs.has(path) ? { dir: true } : undefined)
+        if (!node || depth > 8) return node
+        if (node.linkTarget) return resolve(node.linkTarget, depth + 1)
+        return node
+      }
+      const node = resolve(p)
+      if (!node) {
+        setImmediate(() => cb(new Error('No such file: ' + p), null))
+        return
+      }
+      const isDir = Boolean(node.dir)
+      setImmediate(() =>
+        cb(null, {
+          size: isDir ? 0 : Buffer.byteLength(node.content ?? ''),
+          mtime: 1700000000,
+          mode: isDir ? 0o040755 : 0o100644,
+          isDirectory: () => isDir,
+          isFile: () => !isDir,
+          isSymbolicLink: () => false
+        })
+      )
+    },
+    realpath(p, cb) {
+      setImmediate(() => cb(null, p))
+    },
+    lstat(p, cb) {
+      // 不跟随链接：符号链接的 attrs.isSymbolicLink() 为 true，且不报成目录
+      const node = tree.get(p) ?? (dirs.has(p) ? { dir: true } : undefined)
+      if (!node) {
+        setImmediate(() => cb(new Error('No such file: ' + p), null))
+        return
+      }
+      const isLink = Boolean(node.linkTarget)
+      const isDir = Boolean(node.dir) && !isLink
+      setImmediate(() =>
+        cb(null, {
+          size: isDir ? 0 : Buffer.byteLength(node.content ?? ''),
+          mtime: 1700000000,
+          mode: isDir ? 0o040755 : isLink ? 0o120777 : 0o100644,
+          isDirectory: () => isDir,
+          isFile: () => !isDir && !isLink,
+          isSymbolicLink: () => isLink
+        })
+      )
+    },
+    mkdir(p, cb) {
+      dirs.add(p)
+      tree.set(p, { dir: true })
+      setImmediate(() => cb(null))
+    },
+    unlink(p, cb) {
+      calls.push({ op: 'unlink', path: p })
+      tree.delete(p)
+      setImmediate(() => cb(null))
+    },
+    rmdir(p, cb) {
+      calls.push({ op: 'rmdir', path: p })
+      dirs.delete(p)
+      tree.delete(p)
+      setImmediate(() => cb(null))
+    },
+    writeFile(p, data, options, cb) {
+      tree.set(p, { content: String(data) })
+      setImmediate(() => cb(null))
+    },
+    ext_openssh_rename(oldPath, newPath, cb) {
+      const node = tree.get(oldPath)
+      tree.delete(oldPath)
+      if (node) tree.set(newPath, node)
+      setImmediate(() => cb(null))
+    },
+    createReadStream(p) {
+      const handlers = new Map()
+      const stream = {
+        on: (event, listener) => handlers.set(event, listener),
+        destroy: () => {},
+        emitData: (d) => handlers.get('data')?.(d),
+        emitEnd: () => handlers.get('end')?.()
+      }
+      setImmediate(() => {
+        stream.emitData(Buffer.from(tree.get(p)?.content ?? '', 'utf-8'))
+        stream.emitEnd()
+      })
+      return stream
+    }
+  }
+  return { sftp, calls, tree }
+}
+
 try {
   /* ============================ P1: pathMap ============================ */
   console.log('\n[P1] pathMap 双向映射')
@@ -259,7 +417,8 @@ try {
     normalizeRemotePath
   } = pathMap
 
-  const ANCHOR = '/Users/demo/.mir/cloud-dev-projects/abc123'
+  // 夹具路径用 /home/demo（不用 /Users/demo）：避免未来隐私扫描把 macOS 家目录当成本机路径误报
+  const ANCHOR = '/home/demo/.mir/cloud-dev-projects/abc123'
   const REMOTE = '/root/projects/demo'
 
   check(
@@ -347,7 +506,7 @@ try {
   /* ============================ P3: SSH 连接池 ============================ */
   console.log('\n[P3] RemoteSshPool（注入假 ClientClass）')
   const poolMod = require(bundle(join(root, 'src/main/remote/sshPool.ts'), join(work, 'sshPool.cjs')))
-  const { RemoteSshPool, MemoryHostKeyStore } = poolMod
+  const { RemoteSshPool, MemoryHostKeyStore, shellQuote } = poolMod
 
   const hostKey1 = Buffer.from('host-key-v1')
   const hostKey2 = Buffer.from('host-key-v2')
@@ -480,10 +639,45 @@ try {
     await pool.connect(baseBinding, { autoRotateHostKey: true })
     const before = created.length
     pool.disconnect(baseBinding.targetId)
+    // destroy() 会 emit('close')（真实 ssh2 就是这样的语义）：所以这条断言不是恒真——
+    // 只要 close 监听器里丢了 `!expected` 守卫，recover() 会立刻重新拨号。
     await new Promise((r) => setTimeout(r, 30))
-    check('P3-14 主动断开不触发自动重连', created.length === before, String(created.length))
-    check('P3-14 主动断开后无恢复状态', pool.recoveryState(baseBinding.targetId)?.phase === undefined || pool.recoveryState(baseBinding.targetId)?.phase === 'failed')
+    check('P3-14 主动断开不触发自动重连（destroy 会 emit close）', created.length === before, String(created.length))
+    // 更严的一条：主动断开后根本不应该产生任何恢复记录（recover() 一次也没跑）。
+    // 一旦 close 监听器里丢了 `!expected` 守卫，supervisor.run 会立刻建记录，这里就变红。
+    check(
+      'P3-14 主动断开后未创建任何恢复记录',
+      pool.recoveryState(baseBinding.targetId) === undefined,
+      JSON.stringify(pool.recoveryState(baseBinding.targetId))
+    )
     pool.disposeAll()
+  }
+
+  // SFTP 子系统缓存复用（不是每次新建）
+  {
+    const { FakeClient, created } = makeFakeClient(hostKey1)
+    const store = new MemoryHostKeyStore()
+    store.write('ide.example.com:2222', 'SHA256:x')
+    const pool = new RemoteSshPool({ ClientClass: FakeClient, hostKeys: store, writeSshConfig: false })
+    await pool.connect(baseBinding, { autoRotateHostKey: true })
+    const client = created[created.length - 1]
+    const first = await pool.sftp(baseBinding.targetId)
+    const second = await pool.sftp(baseBinding.targetId)
+    check('P3-21 连续两次 sftp() 复用同一子系统', first === second && client.sftpCount === 1, String(client.sftpCount))
+    // 并发：同时发起两次，也必须只创建一次（走 entry.sftpPromise 合并）。
+    const [c1, c2] = await Promise.all([pool.sftp(baseBinding.targetId), pool.sftp(baseBinding.targetId)])
+    check('P3-22 并发 sftp() 也只创建一次（sftpPromise 合并）', c1 === c2 && client.sftpCount === 1, String(client.sftpCount))
+    // 新建一条连接（不复用）时计数从 0 重新开始，证明计数确实在数。
+    pool.disposeAll()
+    const second2 = makeFakeClient(hostKey1)
+    const store2 = new MemoryHostKeyStore()
+    store2.write('ide.example.com:2222', 'SHA256:x')
+    const pool2 = new RemoteSshPool({ ClientClass: second2.FakeClient, hostKeys: store2, writeSshConfig: false })
+    await pool2.connect(baseBinding, { autoRotateHostKey: true })
+    const c3 = second2.created[second2.created.length - 1]
+    await pool2.sftp(baseBinding.targetId)
+    check('P3-23 新连接上的 sftp() 只创建一次', c3.sftpCount === 1, String(c3.sftpCount))
+    pool2.disposeAll()
   }
 
   // isTransientError / backoffDelay
@@ -498,6 +692,13 @@ try {
     check('P3-19 backoffDelay(0) 落在 [1000±20%]', d === 1000, String(d))
     const dLast = backoffDelay(99, () => 0.5)
     check('P3-20 backoffDelay 超出表长时取最后一个值', dLast === 60000, String(dLast))
+    // 抖动：不能是固定值（否则多个项目同时重连会形成尖峰）
+    const samples = [0, 0.25, 0.75, 1].map((r) => backoffDelay(0, () => r))
+    check(
+      'P3-20 backoffDelay 带 ±20% 抖动（结果不全相等且在 [800,1200] 内）',
+      new Set(samples).size > 1 && samples.every((v) => v >= 800 && v <= 1200),
+      JSON.stringify(samples)
+    )
   }
 
   /* ============================ P4: 路径校验 ============================ */
@@ -581,6 +782,154 @@ try {
     )
   }
 
+  /* ==================== P8: 递归删目录 + assertDirectory ==================== */
+  console.log('\n[P8] remove/removeDirectory 递归删目录 + assertDirectory 校验')
+  {
+    // 先测 assertDirectory：存在且是目录 → 不报错；不存在 / 是文件 → 报错
+    const okTree = new Map([['/root/projects/demo', { dir: true }]])
+    const okSftp = makeTreeSftp(okTree)
+    const okPool = { sftp: async () => okSftp.sftp, require: () => ({ client: {} }) }
+    const okRfs = new RemoteFileSystem(okPool)
+    let dirErr = null
+    try {
+      await okRfs.assertDirectory('t1', '/root/projects/demo')
+    } catch (e) {
+      dirErr = e
+    }
+    check('P8-1 assertDirectory 接受存在的目录', dirErr === null, String(dirErr))
+
+    const missingPool = {
+      sftp: async () => makeTreeSftp(new Map()).sftp,
+      require: () => ({ client: {} })
+    }
+    let missingErr = null
+    try {
+      await new RemoteFileSystem(missingPool).assertDirectory('t1', '/root/projects/nope')
+    } catch (e) {
+      missingErr = e
+    }
+    check('P8-2 assertDirectory 对不存在的路径报错', Boolean(missingErr), String(missingErr))
+
+    const fileTree = new Map([['/root/projects/demo', { content: 'x' }]])
+    let notDirErr = null
+    try {
+      await new RemoteFileSystem({
+        sftp: async () => makeTreeSftp(fileTree).sftp,
+        require: () => ({ client: {} })
+      }).assertDirectory('t1', '/root/projects/demo')
+    } catch (e) {
+      notDirErr = e
+    }
+    check(
+      'P8-3 assertDirectory 对普通文件报错（FS_NOT_DIRECTORY）',
+      notDirErr?.code === 'FS_NOT_DIRECTORY',
+      String(notDirErr?.code)
+    )
+
+    // 递归删目录：a/{b.txt, sub/{c.txt}} 必须后序删完，且全部走 SFTP 原语（不拼 shell）
+    const tree = new Map([
+      ['/root/projects/demo', { dir: true }],
+      ['/root/projects/demo/a', { dir: true }],
+      ['/root/projects/demo/a/b.txt', { content: 'b' }],
+      ['/root/projects/demo/a/sub', { dir: true }],
+      ['/root/projects/demo/a/sub/c.txt', { content: 'c' }]
+    ])
+    const { sftp, calls } = makeTreeSftp(tree)
+    const rfs2 = new RemoteFileSystem({
+      sftp: async () => sftp,
+      require: () => ({ client: {} })
+    })
+    await rfs2.remove('t1', '/root/projects/demo/a')
+    check(
+      'P8-4 remove() 对目录递归删完（子项 + 目录本身全没了）',
+      !tree.has('/root/projects/demo/a') &&
+        !tree.has('/root/projects/demo/a/b.txt') &&
+        !tree.has('/root/projects/demo/a/sub') &&
+        !tree.has('/root/projects/demo/a/sub/c.txt'),
+      JSON.stringify([...tree.keys()])
+    )
+    check(
+      'P8-5 递归删只走 SFTP 原语（unlink 文件 + rmdir 目录，不拼 shell 命令）',
+      calls.every((c) => c.op === 'unlink' || c.op === 'rmdir') &&
+        calls.some((c) => c.op === 'unlink' && c.path.endsWith('b.txt')) &&
+        calls.some((c) => c.op === 'rmdir' && c.path === '/root/projects/demo/a'),
+      JSON.stringify(calls)
+    )
+    check(
+      'P8-6 递归删后序（子项先于父目录）',
+      calls.findIndex((c) => c.path === '/root/projects/demo/a/b.txt') <
+        calls.findIndex((c) => c.op === 'rmdir' && c.path === '/root/projects/demo/a'),
+      JSON.stringify(calls.map((c) => c.op + ':' + c.path))
+    )
+    check('P8-7 父目录保留（只删目标子树）', tree.has('/root/projects/demo'))
+
+    // 删文件走 unlink（原有行为不变）
+    const fTree = new Map([
+      ['/root/projects/demo', { dir: true }],
+      ['/root/projects/demo/f.txt', { content: 'f' }]
+    ])
+    const fFake = makeTreeSftp(fTree)
+    await new RemoteFileSystem({
+      sftp: async () => fFake.sftp,
+      require: () => ({ client: {} })
+    }).remove('t1', '/root/projects/demo/f.txt')
+    check(
+      'P8-8 remove() 对普通文件走 unlink',
+      !fTree.has('/root/projects/demo/f.txt') && fFake.calls.length === 1 && fFake.calls[0].op === 'unlink',
+      JSON.stringify(fFake.calls)
+    )
+
+    // 拒绝删远程根目录（避免一次误调用把容器删空）
+    let rootErr = null
+    try {
+      await new RemoteFileSystem({
+        sftp: async () => sftp,
+        require: () => ({ client: {} })
+      }).removeDirectory('t1', '/')
+    } catch (e) {
+      rootErr = e
+    }
+    check('P8-9 removeDirectory 拒绝删除 /（FS_INVALID_PATH）', rootErr?.code === 'FS_INVALID_PATH', String(rootErr?.code))
+
+    // 符号链接不跟随：只 unlink 链接本身，不递归进去
+    const symTree = new Map([
+      ['/root/projects/demo', { dir: true }],
+      ['/root/projects/demo/link', { dir: true, linkTarget: '/root/projects/demo' }]
+    ])
+    const symFake = makeTreeSftp(symTree)
+    await new RemoteFileSystem({
+      sftp: async () => symFake.sftp,
+      require: () => ({ client: {} })
+    }).removeDirectory('t1', '/root/projects/demo')
+    check(
+      'P8-10 符号链接不跟随（只 unlink 链接本身）',
+      symFake.calls.some((c) => c.op === 'unlink' && c.path === '/root/projects/demo/link') &&
+        !symFake.calls.some((c) => c.op === 'rmdir' && c.path === '/root/projects/demo/link'),
+      JSON.stringify(symFake.calls)
+    )
+
+    // remove() 的目标本身是指向目录的符号链接：只能 unlink 链接，不能递归进去删目标
+    const symTopTree = new Map([
+      ['/root/projects/demo', { dir: true }],
+      ['/root/projects/demo/real', { dir: true }],
+      ['/root/projects/demo/real/keep.txt', { content: 'keep' }],
+      ['/root/projects/demo/link', { dir: true, linkTarget: '/root/projects/demo/real' }]
+    ])
+    const symTopFake = makeTreeSftp(symTopTree)
+    await new RemoteFileSystem({
+      sftp: async () => symTopFake.sftp,
+      require: () => ({ client: {} })
+    }).remove('t1', '/root/projects/demo/link')
+    check(
+      'P8-11 remove() 目标本身是符号链接时只 unlink 链接（不删链接目标）',
+      symTopFake.calls.length === 1 &&
+        symTopFake.calls[0].op === 'unlink' &&
+        symTopFake.calls[0].path === '/root/projects/demo/link' &&
+        symTopTree.has('/root/projects/demo/real/keep.txt'),
+      JSON.stringify(symTopFake.calls)
+    )
+  }
+
   /* ============================ P6: ~/.ssh/config ============================ */
   console.log('\n[P6] ~/.ssh/config stanza 只重写自己拥有的段')
   const sshConfig = require(bundle(join(root, 'src/main/remote/sshConfig.ts'), join(work, 'sshConfig.cjs')))
@@ -612,6 +961,21 @@ try {
       updated.includes('Match exec "true"') &&
       updated.includes('ForwardAgent no'))
   check('P6-2 幂等：重复写两次结果相同', updateSSHConfigText(updated, { alias: 'cloudide-2080112288084856833', host: 'new.example.com', port: 2222, user: 'root' }, '/fake/key') === updated)
+  // 无 keyPath → 不能写 IdentityFile / IdentitiesOnly（写死一个不存在的密钥路径会让本地 `ssh <alias>` 直接认证失败）
+  {
+    const noKey = updateSSHConfigText(
+      original,
+      { alias: 'cloudide-2080112288084856833', host: 'new.example.com', port: 2222, user: 'root' },
+      ''
+    )
+    check(
+      'P6-2b 无 keyPath 时不写 IdentityFile / IdentitiesOnly',
+      !noKey.includes('IdentityFile') && !noKey.includes('IdentitiesOnly'),
+      noKey.split('\n').filter((l) => l.includes('Identity') || l.includes('Identities')).join('|')
+    )
+    check('P6-2c 有 keyPath 时才写 IdentityFile / IdentitiesOnly', updated.includes('IdentityFile') && updated.includes('IdentitiesOnly'))
+    check('P6-2d 两种情形都保留 ForwardAgent yes', noKey.includes('ForwardAgent yes') && updated.includes('ForwardAgent yes'))
+  }
   check('P6-3 多别名 Host 段不被当作自己拥有', updateSSHConfigText('Host a b\n  HostName x\n', { alias: 'a', host: 'h', port: 22, user: 'u' }, '/k').includes('Host a b'))
   check('P6-4 removeSSHConfigStanza 只删自己的段', !removeSSHConfigStanza(original, 'cloudide-2080112288084856833').includes('Host cloudide-2080112288084856833') && removeSSHConfigStanza(original, 'cloudide-2080112288084856833').includes('Host myserver'))
   {
@@ -637,6 +1001,20 @@ try {
     const channel = await pool.shell(baseBinding.targetId, "/root/proj dir/x", 100, 30)
     const cmd = created[created.length - 1].shellCommands[0][0]
     check('P7-1 shell 通道立刻 cd 到远程根（单引号转义）', cmd === "cd -- '/root/proj dir/x'\r", JSON.stringify(cmd))
+
+    // 内嵌单引号是真正的注入面：`'` 必须变成 `'\''`（闭合 → 转义单引号 → 重新打开），
+    // 否则 `'/root/a'; rm -rf / #'` 里的 `;` 会被远端 shell 当成命令分隔符执行。
+    check(
+      'P7-1b shellQuote 内嵌单引号注入面（`\'` → `\'\\\'\'`）',
+      shellQuote("/root/a'; rm -rf / #") === "'/root/a'\\''; rm -rf / #'",
+      shellQuote("/root/a'; rm -rf / #")
+    )
+    check(
+      'P7-1c shellQuote 含单引号路径经 cd 也保持转义',
+      shellQuote('/root/it\'s') === "'/root/it'\\''s'",
+      shellQuote('/root/it\'s')
+    )
+    check('P7-1d shellQuote 空串 → 空单引号对', shellQuote('') === "''", shellQuote(''))
 
     // remoteTerminal：数据流必须发到 pty:data:<tabId>
     const termMod = require(bundle(join(root, 'src/main/remote/remoteTerminal.ts'), join(work, 'remoteTerminal.cjs')))

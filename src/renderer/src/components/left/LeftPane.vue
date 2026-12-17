@@ -1043,6 +1043,17 @@ async function confirmAddRemote() {
     // 连一次（首次会弹主机指纹确认）；连不上不阻塞：项目已登记，文件树会显示提示 + 连接。
     const res = await remoteProjectStore.connect(proj)
     if (!res.ok && !res.rejected) remoteFormError.value = res.error || ''
+    // 连上了但 remotePath 不是个存在的目录（路径填错）：必须告知，否则只会看到空文件树。
+    const dirErr = remoteProjectStore.dirErrorOf(proj.remote!.targetId)
+    if (res.ok && dirErr) {
+      window.dispatchEvent(new CustomEvent('mir-notification', {
+        detail: {
+          type: 'error',
+          text: t('fileTree.remoteDirInvalid', '远程项目路径不可用（不存在或不是目录）') + '：' + dirErr,
+          force: true
+        }
+      }))
+    }
   } catch (e) {
     remoteFormError.value = e instanceof Error ? e.message : String(e)
   } finally {

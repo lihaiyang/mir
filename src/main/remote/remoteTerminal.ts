@@ -161,12 +161,3 @@ export function closeRemoteTerminal(tabId: string): boolean {
 export function closeAllRemoteTerminals(): void {
   for (const id of [...sessions.keys()]) closeRemoteTerminal(id)
 }
-
-/** 只读快照（诊断/资源管理器用）。 */
-export function listRemoteTerminals(): Array<{ tabId: string; targetId: string; remotePath: string }> {
-  return [...sessions.values()].map((s) => ({
-    tabId: s.tabId,
-    targetId: s.targetId,
-    remotePath: s.remotePath
-  }))
-}

@@ -274,6 +274,7 @@
   },
   "git": {
     "noProject": "No project selected",
+    "remoteUnsupported": "Git is not supported for remote projects yet (Phase 2)",
     "fetch": "Fetch",
     "pull": "Pull",
     "push": "Push",
@@ -405,6 +406,7 @@
     "noResults": "No results",
     "resultsSummary": "{count} results in {files} files ({scanned} scanned)",
     "truncated": "Result limit reached, showing first {count} matches",
+    "remoteUnsupported": "Search is not supported for remote projects yet (Phase 2)",
     "invalidRegex": "Invalid regex: {message}",
     "replaceAll": "Replace All",
     "replaceConfirm": "Replace {count} occurrences of \"{from}\" with \"{to}\"?",
@@ -444,7 +446,11 @@
     "refresh": "Refresh",
     "remoteDisconnected": "Not connected to the remote container",
     "remoteConnect": "Connect",
-    "remoteConnecting": "Connecting…"
+    "remoteConnecting": "Connecting…",
+    "remoteStaleRevision": "The remote file has been modified. Please reload.",
+    "remoteReload": "Reload",
+    "remoteSaveFailed": "Save failed: {message}",
+    "remoteDirInvalid": "Remote project path is not usable (missing or not a directory)"
   },
   "fileRef": {
     "open": "Open",
@@ -601,7 +607,8 @@
     "noResults": "No matching files",
     "recent": "Recent",
     "lineHint": "Go to line {line}",
-    "truncated": "Showing top {shown} of {total} matches"
+    "truncated": "Showing top {shown} of {total} matches",
+    "remoteUnsupported": "Quick Open is not supported for remote projects yet (Phase 2)"
   },
   "status": {
     "uncommittedChanges": "Uncommitted Changes",

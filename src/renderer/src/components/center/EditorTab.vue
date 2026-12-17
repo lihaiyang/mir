@@ -9,6 +9,21 @@
           <DocumentPreview v-else-if="currentFilePath" :file-path="currentFilePath" :reload-key="previewReloadKey" />
         </div>
       </div>
+      <!-- 保存失败提示（乐观锁拒绝 / 未连接 / 权限…）：一行纯文字 + 「重新加载」纯文字操作 -->
+      <div v-if="saveError" class="file-tab-save-error" role="alert">
+        <span class="file-tab-save-error-text">{{ saveError }}</span>
+        <button
+          v-if="saveErrorStale"
+          type="button"
+          class="file-tab-save-error-action"
+          @click="reloadFromDisk"
+        >{{ t('fileTree.remoteReload', '重新加载') }}</button>
+        <button
+          type="button"
+          class="file-tab-save-error-action"
+          @click="saveError = ''"
+        >{{ t('common.close', '关闭') }}</button>
+      </div>
       <button
         v-if="isMarkdown || isSourcePreview"
         class="preview-toggle-btn"
@@ -32,7 +47,7 @@ import { useTabStore } from '../../stores/tabs'
 import { useSettingsStore } from '../../stores/settings'
 import { useRecentStore } from '../../stores/recent'
 import { useFileMetaStore } from '../../stores/fileMeta'
-import { readFileAware, writeFileAware } from '../../utils/remoteProjectIo'
+import { readFileAware, writeFileAware, notifySaveError, isStaleRevisionError, remoteSaveErrorMessage } from '../../utils/remoteProjectIo'
 import type { Tab } from '../../stores/tabs'
 import { acquireModel, releaseModel } from '../../utils/monacoModels'
 import { ensureMirMonacoThemes, getMonacoThemeName } from '../../utils/monacoTheme'
@@ -55,6 +70,9 @@ const modified = ref(false)
 const previewContent = ref('')
 const showPreview = ref(true)
 const previewReloadKey = ref(0)
+/** 保存失败提示（乐观锁拒绝 / 未连接 / 权限…）——带一个「重新加载」入口 */
+const saveError = ref('')
+const saveErrorStale = ref(false)
 
 const isSourcePreview = computed(() => isSourceWithPreviewDocument(currentFilePath.value || ''))
 const isDocPreview = computed(() => isPreviewableDocument(currentFilePath.value || '') && !isSourcePreview.value)
@@ -392,12 +410,24 @@ async function saveCurrentFile() {
   }
 
   const encoding = props.tab.encoding || fileMetaStore.get(fp)?.encoding
-  await writeFileAware(
-    fp,
-    content,
-    projectStore.projects,
-    encoding
-  )
+  try {
+    await writeFileAware(
+      fp,
+      content,
+      projectStore.projects,
+      encoding
+    )
+  } catch (e) {
+    // 乐观锁拒绝（远程文件已被别人改过）/ 未连接 / 权限不足：绝不静默失败。
+    // 数据层不会静默覆盖（主进程已拦住），但用户必须看得到发生了什么。
+    saveErrorStale.value = isStaleRevisionError(e)
+    saveError.value = remoteSaveErrorMessage(e)
+    notifySaveError(e)
+    console.error('Failed to save file', fp, e)
+    return
+  }
+  saveError.value = ''
+  saveErrorStale.value = false
   cleanContent = content
   modified.value = false
   tabStore.updateTab(props.tab.projectId, props.tab.id, { modified: false })
@@ -409,13 +439,40 @@ async function saveCurrentFile() {
   }))
 }
 
+/** 乐观锁拒绝后的「重新加载」：重读远程内容并写回编辑器（丢弃本地未保存改动）。 */
+async function reloadFromDisk() {
+  const fp = currentFilePath.value
+  if (!fp || !model || isScratchPath(fp)) return
+  try {
+    const encoding = props.tab.encoding || fileMetaStore.get(fp)?.encoding
+    const { content } = await readFileAware(fp, projectStore.projects, encoding)
+    cleanContent = content
+    if (model.getValue() !== content) model.setValue(content)
+    if (isMarkdown.value && showPreview.value) previewContent.value = content
+    modified.value = false
+    tabStore.updateTab(props.tab.projectId, props.tab.id, { modified: false })
+    saveError.value = ''
+    saveErrorStale.value = false
+  } catch (e) {
+    saveError.value = remoteSaveErrorMessage(e)
+    notifySaveError(e)
+  }
+}
+
 function scheduleAutoSave() {
   const fp = currentFilePath.value
   if (!fp || isScratchPath(fp)) return
   if (!settingsStore.settings.autoSaveInterval) return
   if (autoSaveTimer !== null) clearTimeout(autoSaveTimer)
   autoSaveTimer = window.setTimeout(async () => {
-    if (currentFilePath.value === fp) await saveCurrentFile()
+    if (currentFilePath.value === fp) {
+      try {
+        await saveCurrentFile()
+      } catch (e) {
+        // saveCurrentFile() 已自行 catch 并提示；这里仅防未捕获 rejection。
+        console.error('Auto save failed', fp, e)
+      }
+    }
   }, settingsStore.settings.autoSaveInterval * 1000)
 }
 
@@ -555,4 +612,33 @@ defineExpose({ openFile })
   background: var(--bg-hover);
   color: var(--text-primary);
 }
+/* 保存失败提示：一行纯文字，不要胶囊/大按钮 */
+.file-tab-save-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  padding: 4px 10px;
+  font-size: var(--text-xs);
+  color: var(--text-danger);
+  background: var(--bg-secondary);
+  border-top: 1px solid var(--border-color);
+}
+.file-tab-save-error-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.file-tab-save-error-action {
+  flex-shrink: 0;
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: var(--text-xs);
+  color: var(--text-accent);
+  cursor: pointer;
+}
+.file-tab-save-error-action:hover { text-decoration: underline; }
 </style>

@@ -41,10 +41,3 @@ export function anchorDirPath(
  * 同一份口径生成别名），这里只做转导出。
  */
 export { remoteAliasFor as sshAliasFor } from '../../shared/remoteProject'
-
-/** 从锚点路径反查它属于哪个 targetId（别名反解，仅用于诊断/日志）。 */
-export function aliasTargetId(alias: string): string | undefined {
-  const m = /^(cloudide|codelab)-(.+)$/.exec(alias)
-  if (!m) return undefined
-  return m[1] === 'codelab' ? `codelab:${m[2]}` : m[2]
-}
