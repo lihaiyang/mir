@@ -561,7 +561,7 @@
         <li><code>/clear</code>：重置上下文并开启新的主会话</li>
         <li><code>/stop</code>：立即中止正在运行的轮次</li>
         <li><code>/cd &lt;路径&gt;</code>：切换工作区目录并创建新会话</li>
-        <li><code>/agent &lt;id&gt;</code>：切换 Agent（如 <code>mir-harness</code> / <code>pi</code>）</li>
+        <li><code>/agent &lt;id&gt;</code>：切换支线会话的 Agent（如 <code>pi</code>）；只作用于支线会话，主会话固定使用内置引擎</li>
         <li><code>1</code> / <code>2</code> / <code>3</code>（或 <code>y</code> / <code>n</code>）：快速响应权限审批请求</li>
       </ul>
     </div>

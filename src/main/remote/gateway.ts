@@ -620,7 +620,7 @@ async function handleRemoteInbound(
           '/clear - 重置并新建主会话',
           '/stop - 中止当前执行',
           '/cd <路径> - 切换工作区目录并新建会话',
-          '/agent <id> - 切换 Agent（默认 mir-harness）',
+          '/agent <id> - 切换支线会话的 Agent（只作用于支线会话，主会话固定使用内置引擎 mir-harness）',
           '直接发送文字、图片或文件即可与 mir-harness 对话。'
         ].join('\n')
       )

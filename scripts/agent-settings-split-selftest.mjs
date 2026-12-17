@@ -59,6 +59,33 @@ function stripComments(src) {
   return src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
 }
 
+/**
+ * 按行剥掉注释（`//` 行与块注释续行 `*`）。
+ * 与 `stripComments` 的区别：整行丢弃注释行后仍保留代码的原始缩进与行结构，
+ * 便于后续按「函数 → 语句」两级精确定位（参考 web-tab-recycle-selftest 的 W3-15 做法）。
+ */
+function stripCommentLines(src) {
+  return src
+    .split('\n')
+    .filter((line) => {
+      const t = line.trim()
+      return t !== '' && !t.startsWith('//') && !t.startsWith('*') && !t.startsWith('/*')
+    })
+    .join('\n')
+}
+
+/** 截出 `function <name>(...) {` 到顶层 `}` 的函数体；找不到返回 '' */
+function extractFnBody(code, name) {
+  const m = new RegExp(`(?:async )?function ${name}\\([\\s\\S]*?\\n\\}`).exec(code)
+  return m ? m[0] : ''
+}
+
+/** 取代码块内某变量赋值语句的右侧（去掉行尾分号与空白）；找不到返回 null */
+function assignedRhs(block, varName) {
+  const m = new RegExp(`(?:const|let|var)\\s+${varName}\\s*=\\s*([^\\n]+)`).exec(block)
+  return m ? m[1].trim().replace(/;\s*$/, '').trim() : null
+}
+
 function eq(label, actual, expected) {
   const ok = JSON.stringify(actual) === JSON.stringify(expected)
   return check(label, ok, ok ? undefined : `actual=${JSON.stringify(actual)} expected=${JSON.stringify(expected)}`)
@@ -361,6 +388,31 @@ check(
 )
 check('setAcpConfig 保留外部 agent', afterPatch.agents.some((a) => a.id === 'pi'))
 
+/* D9（变异反证补强）：上面两条只看 `getAcpConfig()` 的返回值，而 getAcpConfig 在 v4 分支里
+   有「幂等兜底剔除」逻辑，会掩盖 setAcpConfig 自己漏删的问题（实测：删掉
+   setAcpConfig 里的 stripBuiltinHarness 后，落盘值是 ["mir-harness","pi"]，
+   但读回来的却是 ["pi"]，旧断言全部 survived）。
+   因此这里直接断言 store 内部**原始落盘值**。 */
+Store.__reset()
+Store.__set('acpSchemaVersion', 4)
+acpConfigMod.setAcpConfig({
+  agents: [
+    { id: 'mir-harness', name: 'MIR Harness', command: '{{EXEC_PATH}}', enabled: true, builtin: true },
+    { id: 'pi', name: 'pi', command: 'npx', enabled: true }
+  ]
+})
+const rawPersistedAgents = Store.__data.get('acp')?.agents ?? null
+eq(
+  'D9 setAcpConfig 落盘的原始 agents[] 只有外部 agent（store 内无 mir-harness）',
+  (rawPersistedAgents ?? []).map((a) => a.id),
+  ['pi']
+)
+check(
+  'D9 落盘原始值里确实没有 mir-harness（不靠 getAcpConfig 的幂等兜底掩盖）',
+  Array.isArray(rawPersistedAgents) && !rawPersistedAgents.some((a) => a.id === 'mir-harness'),
+  JSON.stringify(rawPersistedAgents)
+)
+
 // v4 数据里被手写混入 mir-harness：读取时也要被清掉
 Store.__reset()
 Store.__set('acpSchemaVersion', 4)
@@ -383,6 +435,10 @@ section('4. 主会话固定内置引擎（不受 remote.config.defaultAgentId �
 
 const gatewaySrcRaw = readFileSync(join(root, 'src/main/remote/gateway.ts'), 'utf8')
 const gatewaySrc = stripComments(gatewaySrcRaw)
+// 按行剥注释后的源码：用于「函数 → 赋值语句」两级精确锚定（防止注释里的字面量误满足）
+const gatewayCode = stripCommentLines(gatewaySrcRaw)
+const ensurePrimaryBody = extractFnBody(gatewayCode, 'ensurePrimarySession')
+const createBranchBody = extractFnBody(gatewayCode, 'createBranchSession')
 check(
   'gateway.ts 的 ensurePrimarySession 不再读 cfg.defaultAgentId',
   (() => {
@@ -399,6 +455,69 @@ check(
 check(
   'gateway.ts 主会话创建固定 targetAgent = BUILTIN_HARNESS_AGENT_ID',
   /const targetAgent = BUILTIN_HARNESS_AGENT_ID/.test(gatewaySrc)
+)
+/* D7（变异反证补强）：旧断言只查 `includes('defaultAgentId')` / `includes('BUILTIN_HARNESS_AGENT_ID')`，
+   把 `const targetAgent = BUILTIN_HARNESS_AGENT_ID` 改成
+   `const targetAgent = activeBinding.agentId || BUILTIN_HARNESS_AGENT_ID` 时依旧全绿。
+   现在锚定到 ensurePrimarySession 函数体内 targetAgent 的**赋值右侧**，要求恰好是常量。 */
+check(
+  'D7 ensurePrimarySession 内 targetAgent 赋值右侧恰好是 BUILTIN_HARNESS_AGENT_ID（无 || / activeBinding / cfg 兜底）',
+  (() => {
+    if (!ensurePrimaryBody) return false
+    const rhs = assignedRhs(ensurePrimaryBody, 'targetAgent')
+    return (
+      rhs === 'BUILTIN_HARNESS_AGENT_ID' &&
+      !rhs.includes('||') &&
+      !rhs.includes('activeBinding') &&
+      !rhs.includes('cfg') &&
+      !rhs.includes('defaultAgentId')
+    )
+  })(),
+  `ensurePrimarySession.targetAgent = ${JSON.stringify(assignedRhs(ensurePrimaryBody, 'targetAgent'))}`
+)
+/* D8（变异反证补强）：/clear 分支有自己的 targetAgent 赋值，全文正则会被 ensurePrimarySession 的
+   另一份字面量满足；这里单独定位到 `/clear` 分支块内断言。 */
+const clearBranchBlock = (() => {
+  const start = gatewayCode.indexOf("if (text === '/clear')")
+  if (start < 0) return ''
+  // 到下一个同级指令分支（/cd）之间即为 /clear 分支
+  const end = gatewayCode.indexOf("if (text.startsWith('/cd '))", start)
+  return end > start ? gatewayCode.slice(start, end) : gatewayCode.slice(start)
+})()
+check(
+  'D8 /clear 分支内 targetAgent 赋值右侧恰好是 BUILTIN_HARNESS_AGENT_ID（重置主会话固定内置引擎）',
+  (() => {
+    if (!clearBranchBlock) return false
+    const rhs = assignedRhs(clearBranchBlock, 'targetAgent')
+    return (
+      rhs === 'BUILTIN_HARNESS_AGENT_ID' &&
+      !rhs.includes('||') &&
+      !rhs.includes('activeBinding') &&
+      !rhs.includes('defaultAgentId')
+    )
+  })(),
+  `/clear.targetAgent = ${JSON.stringify(assignedRhs(clearBranchBlock, 'targetAgent'))}`
+)
+check(
+  'D8 /clear 分支确实用该 targetAgent 创建 assistant-main 主会话',
+  Boolean(clearBranchBlock) &&
+    /await createSession\(targetAgent, cwd, \{ role: 'assistant-main' \}\)/.test(clearBranchBlock)
+)
+/* D10（变异反证补强）：反向断言 —— createBranchSession 必须保留 activeBinding.agentId，
+   否则分支/会话级 `/agent <id>` 切换会被误删（且不会被任何正向断言发现）。 */
+check(
+  'D10 createBranchSession 仍使用 activeBinding.agentId（分支级 /agent 切换保留）',
+  (() => {
+    if (!createBranchBody) return false
+    const rhs = assignedRhs(createBranchBody, 'targetAgent')
+    return Boolean(rhs) && rhs.includes('activeBinding.agentId') && rhs.includes('BUILTIN_HARNESS_AGENT_ID')
+  })(),
+  `createBranchSession.targetAgent = ${JSON.stringify(assignedRhs(createBranchBody, 'targetAgent'))}`
+)
+check(
+  'D10 createBranchSession 用该 targetAgent 创建 assistant-branch 会话（分支级切换真的生效）',
+  Boolean(createBranchBody) &&
+    /await createSession\(targetAgent, cwd, \{ role: 'assistant-branch', origin: 'user' \}\)/.test(createBranchBody)
 )
 check(
   '/agent <id> 分支级切换仍然保留（不是主会话）',
@@ -609,6 +728,66 @@ check(
   !('policyDefaultAgentLabel' in zh.settingsV2.remote) &&
     !('policyDefaultAgentHint' in zh.settingsV2.remote) &&
     !('policyDefaultAgentLabel' in en.settingsV2.remote)
+)
+
+/* 文案残留：下拉已删，用户可见文案不得再提「默认 Agent」 */
+check(
+  'policySubtitle / policyDesc 两语言都不再提「默认 Agent」（下拉已删）',
+  !/默认\s*(对话\s*)?Agent/.test(zh.settingsV2.remote.policySubtitle) &&
+    !/默认\s*(对话\s*)?Agent/.test(zh.settingsV2.remote.policyDesc) &&
+    !/default (chat )?agent/i.test(en.settingsV2.remote.policySubtitle) &&
+    !/default (chat )?agent/i.test(en.settingsV2.remote.policyDesc),
+  JSON.stringify({
+    zhSubtitle: zh.settingsV2.remote.policySubtitle,
+    zhDesc: zh.settingsV2.remote.policyDesc,
+    enSubtitle: en.settingsV2.remote.policySubtitle,
+    enDesc: en.settingsV2.remote.policyDesc
+  })
+)
+check(
+  'cmdAgentDesc 两语言都说明「只作用于支线会话 / 主会话固定内置引擎」',
+  /支线/.test(zh.settingsV2.remote.cmdAgentDesc) &&
+    /主会话/.test(zh.settingsV2.remote.cmdAgentDesc) &&
+    /内置引擎/.test(zh.settingsV2.remote.cmdAgentDesc) &&
+    /branch/i.test(en.settingsV2.remote.cmdAgentDesc) &&
+    /main session/i.test(en.settingsV2.remote.cmdAgentDesc) &&
+    /built-in engine/i.test(en.settingsV2.remote.cmdAgentDesc)
+)
+check(
+  'gateway /help 的 /agent 说明已补「只作用于支线会话、主会话固定内置引擎」',
+  /\/agent <id> - 切换支线会话的 Agent（只作用于支线会话，主会话固定使用内置引擎/.test(gatewaySrc)
+)
+check(
+  'legacy RemoteSettingsSection 的 /agent 说明同步（不再写「切换 Agent（如 mir-harness / pi）」）',
+  !legacyRemoteSrc.includes('切换 Agent（如') &&
+    /\/agent &lt;id&gt;<\/code>：切换支线会话的 Agent/.test(legacyRemoteSrc)
+)
+
+/* 保留 ID 校验：外部 agent 不得占用内置引擎 ID（否则 setAcpConfig 静默剔除 → 该行凭空消失） */
+check(
+  'validateAgents 校验保留 ID（用 BUILTIN_HARNESS_AGENT_ID 常量，非字面量）',
+  (() => {
+    const fn = /function validateAgents\(agents: AgentDraft\[\]\): string \| null \{[\s\S]*?\n\}/.exec(pageSrc)
+    if (!fn) return false
+    return (
+      fn[0].includes('BUILTIN_HARNESS_AGENT_ID') &&
+      fn[0].includes('idReservedError') &&
+      !fn[0].includes("'mir-harness'")
+    )
+  })()
+)
+check(
+  '新增 i18n key idReservedError 两语言都有且非空',
+  typeof zhAgents.idReservedError === 'string' &&
+    zhAgents.idReservedError.length > 0 &&
+    typeof enAgents.idReservedError === 'string' &&
+    enAgents.idReservedError.length > 0 &&
+    zhAgents.idReservedError.includes('{id}') &&
+    enAgents.idReservedError.includes('{id}')
+)
+check(
+  'idReservedError 在 AiAgentsPage 的 validateAgents 里被真实返回（不是只加了 key）',
+  /return t\('settingsV2\.ai\.agents\.idReservedError', \{ id \}\)/.test(pageSrc)
 )
 
 /* --------------------------------- 结果 ----------------------------------------- */

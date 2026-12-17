@@ -425,22 +425,31 @@ Mirai 页内嵌的 `<AcpChatTab :tab="remoteStore.remoteTab" hide-header-actions
 
 ## 9. 内置默认 Agent 列表
 
-当前内置三个 Agent：MIR 自己的 `mir-harness`（详见 [`docs/mir-harness.md`](./mir-harness.md)）与两个外部 Agent；
-本地 mock agent 只保留给离线自测，不再出现在默认列表里。
+内置引擎只有**一个**：MIR 自己的 `mir-harness`（详见 [`docs/mir-harness.md`](./mir-harness.md)），
+它**不落盘在 `agents[]` 里**，而是由 `getBuiltinHarnessAgent()`（`src/shared/acp.ts`）合成描述符；
+`agents[]` 只存用户可增删的外部 ACP Agent（默认播种 `pi` 与 `deepseek-harness` 两个）。
+内置引擎**不可删除、不可禁用**（`setAcpConfig` 与 v4 读取路径都会剔除任何混入的 `mir-harness` 条目，
+旧版本里曾被禁用的会自动恢复并打一条警告日志）；主会话固定跑在内置引擎上，`/agent <id>` 只作用于支线会话。
+本地 mock agent 只保留给离线自测，不在默认列表里。
 
 | id | 名称 | 命令 | 实测能力 |
 | --- | --- | --- | --- |
-| `mir-harness` | MIR Harness | `{{EXEC_PATH}} {{APP_PATH}}/out/main/agent/index.js`（env `ELECTRON_RUN_AS_NODE=1`） | MIR 内置 Agent，OpenAI 兼容接口 + 5 个工具；`loadSession` + `sessionCapabilities.{list,resume,close}`，配置项 `model` / `thought_level`，模式 `ask` / `code` |
-| `pi` | Pi Coding Agent | `npx -y pi-acp@latest` | `initialize` → `agentInfo.name=pi-acp`，`loadSession: true`，`sessionCapabilities.{list,delete}`，auth method `pi_terminal_login`（terminal 类型，登录走 `pi` 自身配置） |
-| `deepseek-harness` | DeepSeek Harness | `dsh --profile acp` | `initialize` → `agentInfo.name=deepseek-harness-acp`，`sessionCapabilities.{close,list,resume}`，`authMethods: []` |
+| `mir-harness` | MIR Harness（内置引擎，合成描述符，不在 `agents[]`） | `{{EXEC_PATH}} {{APP_PATH}}/out/main/agent/index.js`（env `ELECTRON_RUN_AS_NODE=1`） | MIR 内置 Agent，OpenAI 兼容接口 + 5 个工具；`loadSession` + `sessionCapabilities.{list,resume,close}`，配置项 `model` / `thought_level`，模式 `ask` / `code` |
+| `pi` | Pi Coding Agent（外部 Agent，默认播种） | `npx -y pi-acp@latest` | `initialize` → `agentInfo.name=pi-acp`，`loadSession: true`，`sessionCapabilities.{list,delete}`，auth method `pi_terminal_login`（terminal 类型，登录走 `pi` 自身配置） |
+| `deepseek-harness` | DeepSeek Harness（外部 Agent，默认播种） | `dsh --profile acp` | `initialize` → `agentInfo.name=deepseek-harness-acp`，`sessionCapabilities.{close,list,resume}`，`authMethods: []` |
 | `mock` | Mock Agent (调试) | `node scripts/acp-mock-agent.mjs` | 本地假 Agent，覆盖全部 `SessionUpdate` 形状，供 `npm run acp:selftest` 与 UI 自测（不在默认列表） |
 
 其它 Agent（Claude Code / Gemini / Codex / Copilot / Qwen / OpenCode / Auggie / Qoder / OpenClaw / Kiro / Hermes）
 不再默认内置，可在设置里「添加智能体」或从注册表浏览添加，命令与 VSIX 默认值一致。
 
-> **升级迁移（`ACP_CONFIG_VERSION=3`）**：老版本落盘的历史内置项（含旧默认的 mock），首次读取配置时按
-> `command|args` 签名识别并替换为新的默认项；用户自建过、或改过命令的条目原样保留。
-> 迁移只做一次（版本号写在 `acpSchemaVersion` 键）。
+> **升级迁移（`ACP_CONFIG_VERSION=4`）**：
+> - v1→v2：历史默认项按 `command|args` 签名识别并替换；
+> - v2→v3：旧默认的 `mock` 签名替换为新的默认项；
+> - **v3→v4**：把 `mir-harness` 从 `agents[]` 里彻底剔除（内置引擎改为合成描述符，不落盘），
+>   外部 agent 的 command / args / env / enabled 一项不丢；旧数据里 `mir-harness` 被禁用过会打一条恢复日志。
+>
+> 用户自建过、或改过命令的条目一律原样保留；迁移只做一次（版本号写在 `acpSchemaVersion` 键），
+> 且 v4 及以后的读取路径还有一层幂等兜底（混入的 `mir-harness` 会被清掉）。
 
 ---
 

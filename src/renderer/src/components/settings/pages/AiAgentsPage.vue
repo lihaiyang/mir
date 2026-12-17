@@ -747,6 +747,11 @@ function validateAgents(agents: AgentDraft[]): string | null {
     if (!id || !VALID_ID_RE.test(id)) {
       return t('settingsV2.ai.agents.idInvalidError', { name: label })
     }
+    // 内置引擎 ID 是保留 ID：它不会落盘进 agents[]（setAcpConfig 会静默剔除），
+    // 所以这里必须明确报错并阻止保存，否则该行会“凭空消失”。
+    if (id === BUILTIN_HARNESS_AGENT_ID) {
+      return t('settingsV2.ai.agents.idReservedError', { id })
+    }
     if (seen.has(id)) {
       return t('settingsV2.ai.agents.idDuplicateError', { id })
     }
