@@ -302,7 +302,7 @@
         setting-id="appearance.appIcon"
         :label="t('settings.appIcon')"
         :description="t('settingsV2.appearance.appIconDesc')"
-        :modified="(settings.appIcon || 'classic') !== (defaults.appIcon || 'classic')"
+        :modified="(settings.appIcon || APP_ICON_DEFAULT) !== (defaults.appIcon || APP_ICON_DEFAULT)"
         resettable
         @reset="settingsStore.update({ appIcon: defaults.appIcon })"
       >
@@ -312,16 +312,16 @@
             :key="opt.id"
             type="button"
             class="ap-swatch ap-icon-swatch"
-            :class="{ active: (settings.appIcon || 'classic') === opt.id, 'ap-icon-swatch-classic': !opt.src }"
+            :class="{ active: (settings.appIcon || APP_ICON_DEFAULT) === opt.id, 'ap-icon-swatch-fallback': !opt.src }"
             role="radio"
-            :aria-checked="(settings.appIcon || 'classic') === opt.id"
+            :aria-checked="(settings.appIcon || APP_ICON_DEFAULT) === opt.id"
             :title="opt.label"
             :aria-label="opt.label"
             @click="settingsStore.update({ appIcon: opt.id })"
           >
-            <!-- 原版与 11 色一样出缩略图（原版 = 纯黑 logo）；仅缩略图资产缺失时降级成 M 字标 -->
+            <!-- 每个可选图标都有真实缩略图（build/icons/64/logo-<c>.png）；资产缺失时降级成 M 字标 -->
             <img v-if="opt.src" class="ap-icon-thumb" :src="opt.src" alt="" draggable="false" />
-            <span v-else class="ap-icon-classic">M</span>
+            <span v-else class="ap-icon-fallback">M</span>
           </button>
         </div>
       </SettingRow>
@@ -390,14 +390,13 @@ function appIconThumb(color: AppIconColor): string | undefined {
   return appIconThumbs[`../../../assets/app-icons/logo-${color}.png`]
 }
 
-/** 原版（classic）+ 11 个色彩变体；顺序与 settings/registry.ts 一致 */
+/** 11 个色彩变体；顺序与 settings/registry.ts 一致（默认 'black' 排首位） */
 const appIconOptions = computed<Array<{ id: AppIconSetting; label: string; src?: string }>>(() =>
   APP_ICON_SETTINGS.map((id) => ({
     id,
     label: t(appIconLabelKey(id)),
-    // 「原版」用的就是纯黑 logo（build/icon.png 的字形原色），跟其余 11 格一样出缩略图；
-    // 万一缩略图资产缺失，appIconThumb 返回 undefined → 模板回退成主题色 M 方块。
-    src: id === APP_ICON_DEFAULT ? appIconThumb('black') : appIconThumb(id as AppIconColor)
+    // 缩略图资产缺失时 appIconThumb 返回 undefined → 模板降级成 M 字标
+    src: appIconThumb(id)
   }))
 )
 
@@ -930,7 +929,7 @@ onBeforeUnmount(() => {
   box-shadow: 0 0 0 2px var(--bg-secondary), 0 0 0 4px var(--swatch-color);
 }
 
-/* 12 格缩略图（原版 + 11 色）：限宽换行，窄面板下不挤压左侧文案 */
+/* 16 格缩略图（黑 + 石墨灰 + 14 彩）：限宽换行，窄面板下不挤压左侧文案 */
 .ap-icon-swatches {
   display: inline-flex;
   flex-wrap: wrap;
@@ -960,8 +959,8 @@ onBeforeUnmount(() => {
 }
 
 /* 无缩略图时的降级态（目前只在 app-icons 资产缺失时命中）：去掉主题色底，回退成 M 字标 */
-.ap-icon-swatch-classic,
-.ap-icon-swatch-classic:hover {
+.ap-icon-swatch-fallback,
+.ap-icon-swatch-fallback:hover {
   background: none;
 }
 
@@ -972,7 +971,7 @@ onBeforeUnmount(() => {
   object-fit: contain;
 }
 
-.ap-icon-classic {
+.ap-icon-fallback {
   display: inline-flex;
   align-items: center;
   justify-content: center;

@@ -4,11 +4,15 @@
  *
  * 覆盖内容：
  *   1. 色表不漂移：src/shared/appIcon.ts 的 APP_ICON_COLORS 与 scripts/gen-logo-colors.mjs
- *      的 PALETTE 名序列逐项相等且长度为 11；
- *   2. 资产齐全：build/icons/{1024,64,128,256}/logo-<c>.png 对 11 色均存在（缺就硬失败）；
- *   3. 纯函数行为（用 esbuild 把真实 TS 打成 CJS 后真跑）：默认值 classic、
- *      normalizeAppIcon 各种脏输入归一、appIconFile / appIconLabelKey；
- *   4. 设置存储：defaults.appIcon === 'classic'，load()/update() 都过 normalizeAppIcon；
+ *      的 PALETTE 名序列逐项相等且长度为 16；默认值 'black' 仍排首位；
+ *   1b. 配色质量门禁：每档顶部 stop 对底板 #FEFEFE 的 WCAG 对比度 ≥ 2.8（防浅底浅字）、
+ *      相邻两档 CIELab ΔE ≥ 12（设置页并排可区分）、色相铺开（红橙黄绿青蓝紫粉棕灰黑白齐全）；
+ *   2. 资产齐全：build/icons/{1024,64,128,256}/logo-<c>.png 对 16 色均存在（缺就硬失败）；
+ *   3. 纯函数行为（用 esbuild 把真实 TS 打成 CJS 后真跑）：默认值 black、
+ *      normalizeAppIcon 各种脏输入归一（含已下线的旧值 'classic' → 默认值）、
+ *      appIconFile / appIconLabelKey；
+ *   4. 设置存储：defaults.appIcon === APP_ICON_DEFAULT（'black'），load()/update() 都过 normalizeAppIcon；
+ *   10. 「原版（classic）」已彻底下线：可选列表 / 常量 / i18n key / 代码分支全无残留；
  *   5. 接线：ipc.ts 的 store:set 回调体同时出现 refreshAppMenu / applyGlobalProxy /
  *      applyAppIconSetting；index.ts 启动块调 applyAppIconSetting，且旧 ICON_PATH 常量已下线；
  *   6. 不污染发布通道图标：src/main/appIcon.ts 与 scripts/sync-app-icons.mjs 都不写
@@ -33,6 +37,9 @@ const work = mkdtempSync(join(tmpdir(), 'mir-app-icon-selftest-'))
 const require = createRequire(import.meta.url)
 const rel = (p) => join(root, p)
 const read = (p) => readFileSync(rel(p), 'utf8')
+/** 去掉 // 与 /* *\/ 注释后的源码（用于「不再有某某代码/取值」的负向断言，避免被说明性注释误伤）。 */
+const stripComments = (src) =>
+  src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/[^\n]*/g, '$1')
 
 let passed = 0
 let failed = 0
@@ -71,13 +78,104 @@ try {
   const paletteNames = [
     ...genSrc.slice(palStart, palEnd).matchAll(/\bname:\s*'([a-z0-9-]+)'/g)
   ].map((m) => m[1])
-  check('PALETTE 解析出 11 个色名', paletteNames.length === 11, `实际 ${paletteNames.length}: ${paletteNames}`)
+  check('PALETTE 解析出 16 个色名', paletteNames.length === 16, `实际 ${paletteNames.length}: ${paletteNames}`)
   check(
     'APP_ICON_COLORS 与 PALETTE 名序列逐项相等',
     JSON.stringify([...APP_ICON_COLORS]) === JSON.stringify(paletteNames),
     `shared=${JSON.stringify([...APP_ICON_COLORS])} gen=${JSON.stringify(paletteNames)}`
   )
-  check('APP_ICON_SETTINGS = classic + 11 色', APP_ICON_SETTINGS.length === 12 && APP_ICON_SETTINGS[0] === 'classic')
+  check(
+    'APP_ICON_SETTINGS = 16 色（与 APP_ICON_COLORS 逐项相等，默认 black 排首位）',
+    APP_ICON_SETTINGS.length === 16 &&
+      JSON.stringify([...APP_ICON_SETTINGS]) === JSON.stringify([...APP_ICON_COLORS]) &&
+      APP_ICON_SETTINGS[0] === 'black'
+  )
+  check(
+    '新增 5 档（magenta / brown / gold / lime / cyan）都在色表里',
+    ['magenta', 'brown', 'gold', 'lime', 'cyan'].every((c) => APP_ICON_SETTINGS.includes(c))
+  )
+  check(
+    '色相铺开：红/橙/黄(金)/绿/青/蓝/紫/粉(品红)/棕/灰/黑 都有对应档位',
+    [
+      'red', // 红
+      'orange', // 橙
+      'amber', 'gold', // 黄（琥珀 / 金黄）
+      'green', 'lime', // 绿（绿 / 黄绿）
+      'teal', 'cyan', // 青（青绿 / 湖蓝）
+      'blue', 'indigo', // 蓝（蓝 / 靛蓝）
+      'violet', 'magenta', 'rose', // 紫 / 品红 / 玫瑰
+      'brown', // 棕
+      'graphite', // 灰
+      'black' // 黑
+    ].every((c) => APP_ICON_SETTINGS.includes(c))
+  )
+
+  /* ── 1b. 配色质量门禁（对比度 / 相邻可区分） ───────────────────────── */
+  section('1b. 配色质量门禁（WCAG 对比度 vs 底板 #FEFEFE / 相邻 CIELab ΔE）')
+  const palBlock = genSrc.slice(palStart, palEnd)
+  const palette = [...palBlock.matchAll(/\{\s*name:\s*'([a-z0-9-]+)',\s*top:\s*'(#[0-9A-Fa-f]{6})',\s*bottom:\s*'(#[0-9A-Fa-f]{6})'/g)].map(
+    (m) => ({ name: m[1], top: m[2], bottom: m[3] })
+  )
+  check('PALETTE 的 top/bottom 色值可解析（16 条）', palette.length === 16, `实际 ${palette.length}`)
+  const hexToRgb = (hex) => [0, 2, 4].map((i) => parseInt(hex.replace('#', '').slice(i, i + 2), 16))
+  const srgbLin = (v) => {
+    const c = v / 255
+    return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4)
+  }
+  const relLum = (hex) => {
+    const [r, g, b] = hexToRgb(hex).map(srgbLin)
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+  }
+  const PLATE = '#FEFEFE'
+  const contrastVsPlate = (hex) => {
+    const a = relLum(hex)
+    const b = relLum(PLATE)
+    const [hi, lo] = a > b ? [a, b] : [b, a]
+    return (hi + 0.05) / (lo + 0.05)
+  }
+  const toLab = (hex) => {
+    const [r, g, b] = hexToRgb(hex).map(srgbLin)
+    const X = (r * 0.4124 + g * 0.3576 + b * 0.1805) / 0.95047
+    const Y = r * 0.2126 + g * 0.7152 + b * 0.0722
+    const Z = (r * 0.0193 + g * 0.1192 + b * 0.9505) / 1.08883
+    const f = (t) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116)
+    const fx = f(X)
+    const fy = f(Y)
+    const fz = f(Z)
+    return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)]
+  }
+  const deltaE = (a, b) => {
+    const A = toLab(a)
+    const B = toLab(b)
+    return Math.hypot(A[0] - B[0], A[1] - B[1], A[2] - B[2])
+  }
+  const mixHex = (a, b) => {
+    const [ra, ga, ba] = hexToRgb(a)
+    const [rb, gb, bb] = hexToRgb(b)
+    const to2 = (v) => ('0' + Math.round(v).toString(16)).slice(-2)
+    return '#' + to2((ra + rb) / 2) + to2((ga + gb) / 2) + to2((ba + bb) / 2)
+  }
+  const CONTRAST_MIN = 2.8
+  for (const p of palette) {
+    const cTop = contrastVsPlate(p.top)
+    const cBot = contrastVsPlate(p.bottom)
+    const cMid = contrastVsPlate(mixHex(p.top, p.bottom))
+    check(
+      `${p.name}: 对比度达标（top ${cTop.toFixed(2)} / mid ${cMid.toFixed(2)} / bottom ${cBot.toFixed(2)}，门禁 top ≥ ${CONTRAST_MIN} / mid ≥ 3.5 / bottom ≥ 4.0）`,
+      cTop >= CONTRAST_MIN && cMid >= 3.5 && cBot >= 4.0
+    )
+  }
+  for (let i = 0; i + 1 < palette.length; i++) {
+    const d = deltaE(mixHex(palette[i].top, palette[i].bottom), mixHex(palette[i + 1].top, palette[i + 1].bottom))
+    check(
+      `相邻可区分：${palette[i].name} → ${palette[i + 1].name} ΔE=${d.toFixed(1)} ≥ 12`,
+      d >= 12
+    )
+  }
+  check(
+    "可选列表里已没有「原版」：不含 'classic' / 'original' / 'default'",
+    !APP_ICON_SETTINGS.some((v) => ['classic', 'original', 'default', 'builtin'].includes(String(v)))
+  )
 
   /* ── 2. 资产齐全（缺就硬失败，不静默跳过） ───────────────────────────── */
   section('2. 资产齐全（build/icons 下的 1024 / 64 / 128 / 256）')
@@ -90,32 +188,62 @@ try {
     }
   }
 
+  check(
+    '16 个色档全部有 build/icons/{1024,64,128,256} 资产（防加色漏资产）',
+    APP_ICON_COLORS.every((c) =>
+      sizeDirs.every((dir) => existsSync(rel(`build/icons/${dir}logo-${c}.png`)))
+    )
+  )
+
   /* ── 3. 纯函数行为 ───────────────────────────────────────────────── */
   section('3. 纯函数行为')
-  check("APP_ICON_DEFAULT === 'classic'", APP_ICON_DEFAULT === 'classic')
+  check("APP_ICON_DEFAULT === 'black'", APP_ICON_DEFAULT === 'black')
+  check('默认值是一个真实可选图标（在 APP_ICON_SETTINGS 内，且有图标资产）', (() => {
+    if (!APP_ICON_SETTINGS.includes(APP_ICON_DEFAULT)) return false
+    const f = appIconFile(APP_ICON_DEFAULT)
+    return typeof f === 'string' && f.length > 0 && existsSync(rel(`build/icons/64/${f}`))
+  })())
   check("normalizeAppIcon('red') === 'red'", normalizeAppIcon('red') === 'red')
-  check("normalizeAppIcon('classic') === 'classic'", normalizeAppIcon('classic') === 'classic')
-  check("normalizeAppIcon('nope') === 'classic'", normalizeAppIcon('nope') === 'classic')
-  check("normalizeAppIcon(undefined) === 'classic'", normalizeAppIcon(undefined) === 'classic')
-  check('normalizeAppIcon(null) === classic', normalizeAppIcon(null) === 'classic')
-  check("normalizeAppIcon(123) === 'classic'", normalizeAppIcon(123) === 'classic')
-  check("normalizeAppIcon('Blue') === 'classic'（大小写敏感，不做模糊匹配）", normalizeAppIcon('Blue') === 'classic')
-  check('normalizeAppIcon 对 11 色全部原样返回', APP_ICON_COLORS.every((c) => normalizeAppIcon(c) === c))
-  check("appIconFile('classic') === null", appIconFile('classic') === null)
+  check("normalizeAppIcon('black') === 'black'", normalizeAppIcon('black') === 'black')
+  // 老用户存档里可能还存着已下线的「原版」值 'classic'：必须安全映射到默认值，不崩不空白
+  check(
+    "迁移：normalizeAppIcon('classic') === 'black'（旧「原版」值 → 新默认值）",
+    normalizeAppIcon('classic') === APP_ICON_DEFAULT
+  )
+  check("迁移：normalizeAppIcon('original') === 'black'", normalizeAppIcon('original') === APP_ICON_DEFAULT)
+  check("normalizeAppIcon('nope') === 'black'", normalizeAppIcon('nope') === APP_ICON_DEFAULT)
+  check("normalizeAppIcon(undefined) === 'black'", normalizeAppIcon(undefined) === APP_ICON_DEFAULT)
+  check('normalizeAppIcon(null) === black', normalizeAppIcon(null) === APP_ICON_DEFAULT)
+  check("normalizeAppIcon(123) === 'black'", normalizeAppIcon(123) === APP_ICON_DEFAULT)
+  check("normalizeAppIcon('Blue') === 'black'（大小写敏感，不做模糊匹配）", normalizeAppIcon('Blue') === APP_ICON_DEFAULT)
+  check('normalizeAppIcon 对 16 色全部原样返回', APP_ICON_COLORS.every((c) => normalizeAppIcon(c) === c))
+  check("appIconFile('black') === 'logo-black.png'", appIconFile('black') === 'logo-black.png')
   check("appIconFile('teal') === 'logo-teal.png'", appIconFile('teal') === 'logo-teal.png')
   check(
-    "appIconLabelKey('classic') === 'settingsV2.appearance.appIconClassic'",
-    appIconLabelKey('classic') === 'settingsV2.appearance.appIconClassic'
+    'appIconFile 对全部 16 个取值都返回非空文件名（不再有「没有独立文件」的取值）',
+    APP_ICON_SETTINGS.every((s) => typeof appIconFile(s) === 'string' && appIconFile(s).length > 0)
   )
   check(
-    'appIconLabelKey 覆盖全部 12 个取值且互不相同',
-    new Set(APP_ICON_SETTINGS.map((s) => appIconLabelKey(s))).size === 12
+    "appIconLabelKey('black') === 'settingsV2.appearance.appIconBlack'",
+    appIconLabelKey('black') === 'settingsV2.appearance.appIconBlack'
+  )
+  check(
+    'appIconLabelKey 覆盖全部 16 个取值且互不相同',
+    new Set(APP_ICON_SETTINGS.map((s) => appIconLabelKey(s))).size === 16
+  )
+  check(
+    "已下线的「原版」没有 i18n key：labelKey 不再产出 appIconClassic",
+    APP_ICON_SETTINGS.every((s) => appIconLabelKey(s) !== 'settingsV2.appearance.appIconClassic')
   )
 
   /* ── 4. 设置存储 ─────────────────────────────────────────────────── */
   section('4. 设置存储（stores/settings.ts）')
   const storeSrc = read('src/renderer/src/stores/settings.ts')
-  check('defaults 里 appIcon: classic', /statusStyle: 'dotText',\s*\n\s*appIcon: 'classic',/.test(storeSrc))
+  check(
+    "defaults 里 appIcon === APP_ICON_DEFAULT（'black'）",
+    /statusStyle: 'dotText',[\s\S]{0,200}?appIcon: APP_ICON_DEFAULT,/.test(storeSrc) &&
+      /import \{[^}]*\bAPP_ICON_DEFAULT\b[^}]*\} from '\.\.\/\.\.\/\.\.\/shared\/appIcon'/.test(storeSrc)
+  )
   check("load() 归一 appIcon", /\(cleaned as any\)\.appIcon = normalizeAppIcon\(\(cleaned as any\)\.appIcon\)/.test(storeSrc))
   check(
     "update() 归一 appIcon",
@@ -154,12 +282,20 @@ try {
     /import \{ applyAppIconSetting, getCurrentAppIconImage \} from '\.\/appIcon'/.test(indexSrc))
 
   const mainIconSrc = read('src/main/appIcon.ts')
+  const mainIconCode = stripComments(mainIconSrc)
   check('main/appIcon.ts 走 getActiveOutRoot()/icons（热更可达）', /getActiveOutRoot\(\), 'icons', file\)/.test(mainIconSrc))
   check('main/appIcon.ts 回退 build/icons/256', /build\/icons\/256/.test(mainIconSrc))
   check('main/appIcon.ts 有幂等短路 lastAppliedId', /setting === lastAppliedId\) return setting/.test(mainIconSrc))
   check('main/appIcon.ts 用 app.dock.setIcon（macOS 一等公民）', /app\.dock\?\.setIcon\(img\)/.test(mainIconSrc))
   check('main/appIcon.ts 有 win.setIcon（Win/Linux best-effort）', /win\.setIcon\(img\)/.test(mainIconSrc))
   check('main/appIcon.ts 三重保险：existsSync + nativeImage + isEmpty', /existsSync\(path\)/.test(mainIconSrc) && /nativeImage\.createFromPath\(path\)/.test(mainIconSrc) && /img\.isEmpty\(\)/.test(mainIconSrc))
+  // 「原版」下线后不应再有通道图标候选 / 回退默认图标 / 还原窗口默认图标这类分支
+  check('main/appIcon.ts 已无 classicIconCandidates（通道图标候选）', !/classicIconCandidates/.test(mainIconCode))
+  check('main/appIcon.ts 代码里不再出现 build/icon.png|icon-dev.png|icon.icns 路径',
+    !/icon-dev\.png|icon\.icns|build\/icon\.png/.test(mainIconCode))
+  check('main/appIcon.ts 不再预取/还原默认窗口图标（getFileIcon / windowsOverridden / dockOverridden）',
+    !/getFileIcon|windowsOverridden|dockOverridden|prefetchDefaultWindowIcon/.test(mainIconCode))
+  check("main/appIcon.ts 当前值默认取 APP_ICON_DEFAULT", /let currentSetting: AppIconSetting = APP_ICON_DEFAULT/.test(mainIconSrc))
 
   /* ── 6. 不污染发布通道图标 ────────────────────────────────────────── */
   section('6. 不污染通道图标（build/icon*.png|icns 只读不写）')
@@ -231,7 +367,7 @@ try {
   check("registry 条目 settingKey: 'appIcon'", /settingKey: 'appIcon'/.test(appIconEntry))
   check("registry 条目 route: 'appearance'", /route: 'appearance'/.test(appIconEntry))
   check("registry 条目 control: 'select'", /control: 'select'/.test(appIconEntry))
-  check('registry 条目 options 由 APP_ICON_SETTINGS 派生（含 classic + 11 色）',
+  check('registry 条目 options 由 APP_ICON_SETTINGS 派生（16 色，无原版）',
     /APP_ICON_SETTINGS\.map\([\s\S]{0,120}appIconLabelKey/.test(appIconEntry))
   check("registry keywords 含 icon / dock / logo / 图标 / 应用图标 / 配色",
     ['icon', 'dock', 'logo', '图标', '应用图标', '配色'].every((k) => appIconEntry.includes(`'${k}'`)))
@@ -270,6 +406,7 @@ try {
   }
   for (const [locale, data] of Object.entries(locales)) {
     check(`${locale}.settings.appIcon 存在`, typeof data?.settings?.appIcon === 'string')
+    check(`${locale} 已删除 appIconClassic（原版）key`, !('appIconClassic' in (data?.settingsV2?.appearance ?? {})))
     const appearance = data?.settingsV2?.appearance ?? {}
     check(`${locale} 有 appIconDesc`, typeof appearance.appIconDesc === 'string' && appearance.appIconDesc.length > 0)
     for (const setting of APP_ICON_SETTINGS) {
@@ -277,6 +414,17 @@ try {
       check(`${locale}.settingsV2.appearance.${key} 存在`, typeof appearance[key] === 'string' && appearance[key].length > 0)
     }
   }
+
+  check(
+    '16 个色档在 zh-CN / en 都有名称 key（防加色漏文案）',
+    Object.values(locales).every((data) => {
+      const appearance = data?.settingsV2?.appearance ?? {}
+      return APP_ICON_SETTINGS.every((setting) => {
+        const key = appIconLabelKey(setting).replace('settingsV2.appearance.', '')
+        return typeof appearance[key] === 'string' && appearance[key].length > 0
+      })
+    })
+  )
 
   /* ── 9. 行为级断言：打桩 electron / hotRuntime，真跑 src/main/appIcon.ts ── */
   section('9. 行为级断言（真跑 main/appIcon.ts：win32 还原 / macOS 零回归 / dev 通道）')
@@ -315,14 +463,15 @@ try {
   const outRoot = join(work, 'outroot')
   mkdirSync(join(outRoot, 'icons'), { recursive: true })
   // 只要 existsSync 命中即可：nativeImage 是桩，不解析 PNG
+  writeFileSync(join(outRoot, 'icons', 'logo-black.png'), 'stub-black')
   writeFileSync(join(outRoot, 'icons', 'logo-red.png'), 'stub-red')
+  const BLACK_SRC = join(outRoot, 'icons', 'logo-black.png')
   const RED_SRC = join(outRoot, 'icons', 'logo-red.png')
-  const DEFAULT_ICON = { __src: 'exe-default-icon', isEmpty: () => false }
   const realPlatform = process.platform
   const flush = () => new Promise((r) => setImmediate(r))
 
   /** 重置模块缓存 + 播放新场景（模块级状态跟随重置），返回调用记录。 */
-  const loadScenario = ({ platform, packaged }) => {
+  const loadScenario = ({ platform, packaged, root = outRoot }) => {
     const calls = { setIcon: [], dock: [], getFileIcon: 0 }
     const wins = [0, 1].map((i) => ({
       i,
@@ -330,7 +479,7 @@ try {
       setIcon: (img) => calls.setIcon.push({ win: i, src: img?.__src })
     }))
     globalThis.__APP_ICON_HARNESS__ = {
-      outRoot,
+      outRoot: root,
       nativeImage: { createFromPath: (p) => ({ __src: p, isEmpty: () => false }) },
       BrowserWindow: { getAllWindows: () => wins },
       app: {
@@ -339,7 +488,7 @@ try {
         dock: { setIcon: (img) => calls.dock.push(img?.__src) },
         getFileIcon: () => {
           calls.getFileIcon++
-          return Promise.resolve(DEFAULT_ICON)
+          return Promise.resolve({ __src: 'exe-default-icon', isEmpty: () => false })
         }
       }
     }
@@ -348,65 +497,132 @@ try {
     return { mod: require(bundleOut), calls }
   }
 
-  // 场景 A：win32 打包版（classic 解析不到图像）—— red → classic 必须还原窗口图标
+  // 场景 A：win32 打包版 —— 默认 black 走 out/icons/logo-black.png；选 red 走 logo-red.png；
+  //         老存档里的 'classic' 必须被归一成 black（不落回 exe 默认图标、不空白）
   {
     const { mod, calls } = loadScenario({ platform: 'win32', packaged: true })
-    mod.applyAppIconSetting('classic')
-    await flush()
-    check('M1: win32 打包版启动 classic 不动窗口（0 次 setIcon）', calls.setIcon.length === 0, JSON.stringify(calls.setIcon))
-    check('M1: 启动 classic 已在后台预取默认图标（getFileIcon 1 次）', calls.getFileIcon === 1, String(calls.getFileIcon))
+    mod.applyAppIconSetting(undefined)
+    check(
+      'A: win32 打包版启动（未设置 → 默认 black）→ 两个窗口设成 out/icons/logo-black.png',
+      calls.setIcon.length === 2 && calls.setIcon.every((c) => c.src === BLACK_SRC),
+      JSON.stringify(calls.setIcon)
+    )
+    check('A: 不再预取 exe 默认图标（getFileIcon 0 次）', calls.getFileIcon === 0, String(calls.getFileIcon))
     mod.applyAppIconSetting('red')
     check(
-      'win32 打包版 apply("red") → 两个窗口都设成 out/icons/logo-red.png',
-      calls.setIcon.length === 2 && calls.setIcon.every((c) => c.src === RED_SRC),
+      'A: win32 打包版 apply("red") → 两个窗口都设成 out/icons/logo-red.png',
+      calls.setIcon.length === 4 && calls.setIcon.slice(2).every((c) => c.src === RED_SRC),
       JSON.stringify(calls.setIcon)
     )
     const afterRed = calls.setIcon.length
     mod.applyAppIconSetting('red')
-    check('win32 打包版重复 apply("red") 幂等短路（不重复 setIcon）', calls.setIcon.length === afterRed)
-    mod.applyAppIconSetting('classic')
+    check('A: win32 打包版重复 apply("red") 幂等短路（不重复 setIcon）', calls.setIcon.length === afterRed)
+    const migrated = mod.applyAppIconSetting('classic')
     const restored = calls.setIcon.slice(afterRed)
     check(
-      'M1: win32 打包版 apply("classic") 不提前 return → 两个窗口还原为默认图标',
-      restored.length === 2 && restored.every((c) => c.src === DEFAULT_ICON.__src),
+      'A: 迁移：apply("classic") 返回归一后的 black',
+      migrated === 'black',
+      String(migrated)
+    )
+    check(
+      'A: 迁移：apply("classic") → 两个窗口设成 logo-black.png（不是 exe 默认图标、不空白）',
+      restored.length === 2 && restored.every((c) => c.src === BLACK_SRC),
       JSON.stringify(calls.setIcon)
     )
     mod.applyAppIconSetting('classic')
-    check('win32 打包版重复 apply("classic") 幂等短路', calls.setIcon.length === afterRed + 2)
+    check('A: 迁移后再 apply("classic") 幂等短路', calls.setIcon.length === afterRed + 2)
+    check('A: 全程未调用 getFileIcon（还原默认图标分支已删除）', calls.getFileIcon === 0, String(calls.getFileIcon))
   }
 
-  // 场景 B：macOS 打包版 —— classic 完全不动 Dock（零回归），red 走 dock.setIcon
+  // 场景 B：macOS 打包版 —— 一律走 dock.setIcon（默认 black / red / 旧值 classic 归一到 black）
   {
     const { mod, calls } = loadScenario({ platform: 'darwin', packaged: true })
-    mod.applyAppIconSetting('classic')
-    check('macOS 打包版启动 classic 不碰 Dock（0 次 dock.setIcon，零回归）', calls.dock.length === 0, JSON.stringify(calls.dock))
-    check('macOS 分支不调 win.setIcon / getFileIcon', calls.setIcon.length === 0 && calls.getFileIcon === 0)
+    mod.applyAppIconSetting(undefined)
+    check(
+      'B: macOS 打包版启动（默认 black）→ dock.setIcon 1 次，图像来自 out/icons/logo-black.png',
+      calls.dock.length === 1 && calls.dock[0] === BLACK_SRC,
+      JSON.stringify(calls.dock)
+    )
+    check('B: macOS 分支不调 win.setIcon', calls.setIcon.length === 0, JSON.stringify(calls.setIcon))
     mod.applyAppIconSetting('red')
     check(
-      'macOS 打包版 apply("red") → dock.setIcon 1 次，图像来自 out/icons/logo-red.png',
-      calls.dock.length === 1 && calls.dock[0] === RED_SRC,
+      'B: macOS 打包版 apply("red") → dock.setIcon 第 2 次，图像来自 out/icons/logo-red.png',
+      calls.dock.length === 2 && calls.dock[1] === RED_SRC,
+      JSON.stringify(calls.dock)
+    )
+    mod.applyAppIconSetting('classic')
+    check(
+      'B: macOS 迁移：apply("classic") → dock.setIcon 第 3 次，图像回到 logo-black.png',
+      calls.dock.length === 3 && calls.dock[2] === BLACK_SRC,
       JSON.stringify(calls.dock)
     )
   }
 
-  // 场景 C：未打包 dev —— classic 仍读 build/icon-dev.png（既有行为不变）
+  // 场景 C：未打包 dev —— 同样走 out/icons（不再有 build/icon-dev.png 通道图标分支）
   {
     mkdirSync(join(work, 'build'), { recursive: true })
     writeFileSync(join(work, 'build', 'icon-dev.png'), 'stub-dev')
     writeFileSync(join(work, 'build', 'icon.png'), 'stub-stable')
     const { mod, calls } = loadScenario({ platform: 'linux', packaged: false })
-    mod.applyAppIconSetting('classic')
-    const devIcon = join(work, 'build', 'icon-dev.png')
-    // tmpdir 在 macOS 上会经 /private 符号链解析，这里按末尾路径比较
+    mod.applyAppIconSetting(undefined)
     check(
-      'dev（未打包）classic 仍读 build/icon-dev.png',
-      calls.setIcon.length === 2 && calls.setIcon.every((c) => c.src === devIcon || c.src.endsWith('/build/icon-dev.png')),
+      'C: dev（未打包）默认 black → 两个窗口读 out/icons/logo-black.png（不读 build/icon-dev.png）',
+      calls.setIcon.length === 2 &&
+        calls.setIcon.every((c) => c.src === BLACK_SRC || c.src.endsWith('/outroot/icons/logo-black.png')),
       JSON.stringify(calls.setIcon)
     )
   }
 
+  // 场景 D：资产缺失（旧安装包 / 热更包未带 out/icons）—— 静默跳过，不崩、不空白、不回退原版
+  {
+    const emptyRoot = join(work, 'outroot-empty')
+    mkdirSync(emptyRoot, { recursive: true })
+    const { mod, calls } = loadScenario({ platform: 'linux', packaged: true, root: emptyRoot })
+    let ret
+    try {
+      ret = mod.applyAppIconSetting('red')
+    } catch (error) {
+      ret = null
+      check('D: 资产缺失时 applyAppIconSetting 不抛异常', false, String(error))
+    }
+    check('D: 资产缺失时仍返回归一后的取值 red', ret === 'red', String(ret))
+    check('D: 资产缺失时不动任何窗口（0 次 setIcon）', calls.setIcon.length === 0, JSON.stringify(calls.setIcon))
+    check('D: 资产缺失时不调用 getFileIcon（无回退原版逻辑）', calls.getFileIcon === 0, String(calls.getFileIcon))
+    const { mod: macMod, calls: macCalls } = loadScenario({
+      platform: 'darwin',
+      packaged: true,
+      root: emptyRoot
+    })
+    macMod.applyAppIconSetting('black')
+    check('D: macOS 资产缺失时不调用 dock.setIcon', macCalls.dock.length === 0, JSON.stringify(macCalls.dock))
+  }
+
   Object.defineProperty(process, 'platform', { value: realPlatform, configurable: true })
   delete globalThis.__APP_ICON_HARNESS__
+
+  /* ── 10. 「原版（classic）」已彻底下线：代码 / 文案 / 文档均无残留 ───────── */
+  section('10. 「原版（classic）」无残留门禁')
+  for (const file of [
+    'src/shared/appIcon.ts',
+    'src/main/appIcon.ts',
+    'src/main/index.ts',
+    'src/main/ipc.ts',
+    'src/renderer/src/stores/settings.ts',
+    'src/renderer/src/settings/registry.ts',
+    'src/renderer/src/components/settings/pages/AppearancePage.vue'
+  ]) {
+    const code = stripComments(read(file))
+    const hits = [...code.matchAll(/['"`](?:classic|original)['"`]|\bclassic[A-Z]\w*|\bappIconClassic\b/g)].map((m) => m[0])
+    check(`${file} 代码里已无 classic / original 取值与分支`, hits.length === 0, hits.join(', '))
+  }
+  for (const file of ['src/renderer/src/i18n/locales/zh-CN.json', 'src/renderer/src/i18n/locales/en.json']) {
+    const raw = read(file)
+    check(`${file} 已无 appIconClassic key`, !raw.includes('appIconClassic'))
+    check(`${file} 已无「原版 / Classic」图标标签文案`, !/appIcon[A-Za-z]*":\s*"(原版|Classic)"/.test(raw))
+  }
+  for (const file of ['scripts/gen-logo-colors.mjs', 'scripts/sync-app-icons.mjs', 'scripts/app-icon-selftest.mjs']) {
+    check(`${file} 说明文字里不再把「原版」当成一个可选图标`, !/原版\s*→/.test(read(file)))
+  }
 } catch (error) {
   failed++
   console.error('\n[app-icon-selftest] 未捕获异常：', error?.stack || error)

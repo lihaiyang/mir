@@ -26,7 +26,7 @@
  *   node scripts/gen-logo-colors.mjs --check    # 只跑断言（不写文件）
  *
  * 输出：
- *   build/icons/logo-<color>.png          1024×1024 RGBA（11 个）
+ *   build/icons/logo-<color>.png          1024×1024 RGBA（16 个）
  *   build/icons/{64,128,256}/logo-<color>.png   多尺寸（需 macOS sips，缺失则跳过）
  *   .gitignore 已用 !build/icons/ + !build/icons/** 放行（只写 !build/icon* 不行）。
  *
@@ -51,20 +51,30 @@ const CHECK_ONLY = process.argv.includes('--check')
  *
  * 首位 `black` 是常数渐变（top === bottom === #2C2C2C），即 build/icon.png 的纯黑字形：
  * 它同样是走 compose() 正常生成路径产出的，不是拷贝 build/icon.png。
- * 色表顺序 = 设置页顺序：原版 → 黑 → 彩（APP_ICON_COLORS 必须逐项一致）。
+ * 色表顺序 = 设置页顺序（APP_ICON_COLORS 必须逐项一致）；`black` 既是首项也是默认值。
+ * 色值按 HSL 手工调过：见 PALETTE 里的 hsl 注释与对比度/ΔE 门禁说明。
  */
 const PALETTE = [
-  { name: 'black', top: '#2C2C2C', bottom: '#2C2C2C' }, // 纯黑：母版字形原色（常数渐变）
-  { name: 'blue', top: '#76B0F9', bottom: '#7E7DFA' }, // 基准：与 build/icon-dev.png 一致
-  { name: 'indigo', top: '#9E7BF0', bottom: '#7A4CE0' },
-  { name: 'violet', top: '#B87FCE', bottom: '#9B56AC' },
-  { name: 'rose', top: '#E07AA8', bottom: '#B34E81' },
-  { name: 'red', top: '#F08A7A', bottom: '#D0483F' },
-  { name: 'orange', top: '#F0A473', bottom: '#AC5B39' },
-  { name: 'amber', top: '#F2C66B', bottom: '#D19A2A' },
-  { name: 'green', top: '#8FD08A', bottom: '#4B7D43' },
-  { name: 'teal', top: '#7ED4CB', bottom: '#387B82' },
-  { name: 'graphite', top: '#8C93A8', bottom: '#5A6070' }
+  // 色相顺序 = 设置页缩略图顺序：无彩（黑 / 石墨灰）→ 蓝紫粉红橙棕黄绿青
+  // 全部走 HSL 手工调：饱和度 42–86%、顶部亮度 34–56%，深色底端再压 14% 亮度做渐变。
+  // 取值门禁（scripts/app-icon-selftest.mjs 守住）：每个色档顶部 stop 对底板 #FEFEFE
+  // 的 WCAG 对比度 ≥ 2.8（避免「浅底浅字」），相邻两档 CIELab ΔE ≥ 12（并排可区分）。
+  { name: 'black', top: '#2C2C2C', bottom: '#2C2C2C' }, // 纯黑：母版字形原色（常数渐变），默认值
+  { name: 'graphite', top: '#67738E', bottom: '#474F66' }, // hsl(222,16%,48%) → hsl(224,18%,34%)
+  { name: 'blue', top: '#2A79DF', bottom: '#1B45A7' }, // hsl(214,74%,52%) → hsl(222,72%,38%)
+  { name: 'indigo', top: '#5C49D4', bottom: '#432BA1' }, // hsl(248,62%,56%) → hsl(252,58%,40%)
+  { name: 'violet', top: '#A051C8', bottom: '#793091' }, // hsl(280,52%,55%) → hsl(285,50%,38%)
+  { name: 'magenta', top: '#C133A5', bottom: '#89246E' }, // hsl(312,58%,48%) → hsl(316,58%,34%)
+  { name: 'rose', top: '#D8316E', bottom: '#981F48' }, // hsl(338,68%,52%) → hsl(340,66%,36%)
+  { name: 'red', top: '#DB2A24', bottom: '#9E1A1E' }, // hsl(2,72%,50%) → hsl(358,72%,36%)
+  { name: 'orange', top: '#DF6016', bottom: '#9A3C13' }, // hsl(22,82%,48%) → hsl(18,78%,34%)
+  { name: 'brown', top: '#98623E', bottom: '#6E442B' }, // hsl(24,42%,42%) → hsl(22,44%,30%)
+  { name: 'amber', top: '#CE870D', bottom: '#8E550B' }, // hsl(38,88%,43%) → hsl(34,86%,30%)
+  { name: 'gold', top: '#AE930F', bottom: '#7D630C' }, // hsl(50,84%,37%) → hsl(46,82%,27%)
+  { name: 'lime', top: '#6D9B27', bottom: '#476B1E' }, // hsl(84,60%,38%) → hsl(88,56%,27%)
+  { name: 'green', top: '#2D9F57', bottom: '#216E45' }, // hsl(142,56%,40%) → hsl(148,54%,28%)
+  { name: 'teal', top: '#239589', bottom: '#1B6A67' }, // hsl(174,62%,36%) → hsl(178,60%,26%)
+  { name: 'cyan', top: '#1898BF', bottom: '#126087' } // hsl(194,78%,42%) → hsl(200,76%,30%)
 ]
 
 /* ──────────────────────────── PNG 编解码 ──────────────────────────── */
