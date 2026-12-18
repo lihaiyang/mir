@@ -7,7 +7,7 @@
     "postinstall": "node scripts/fix-node-pty-helper.js",
     "predev": "install-electron && node scripts/fix-node-pty-helper.js",
     "dev": "env -u ELECTRON_RUN_AS_NODE electron-vite dev",
-    "build": "electron-vite build && node scripts/write-build-meta.mjs && node scripts/sync-app-icons.mjs",
+    "build": "node scripts/sync-app-icons.mjs && electron-vite build && node scripts/write-build-meta.mjs",
     "hotupdate:bundle": "node scripts/build-hot-bundle.mjs",
     "hotupdate:selftest": "node scripts/hot-update-selftest.mjs",
     "prepreview": "install-electron && node scripts/fix-node-pty-helper.js",

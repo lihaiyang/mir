@@ -9,7 +9,9 @@
  * 3. 任何一环失败（文件缺失 / nativeImage 为空）都静默回落 classic，绝不让图标问题影响启动。
  *
  * 平台：macOS 一等公民（`app.dock.setIcon`）；Windows / Linux 尽力而为（`win.setIcon`，
- * 新窗口通过 createWindow 的 `icon` 选项），失败静默忽略。
+ * 新窗口通过 createWindow 的 `icon` 选项），失败静默忽略。打包版 Windows / Linux 的
+ * classic 解析不到任何图像（asar 内没有 `build/icon.png`，也没有 macOS 的 `icon.icns`），
+ * 这时「还原原版」靠窗口默认图标（= 可执行文件自带图标，见 `prefetchDefaultWindowIcon`）。
  */
 import { app, BrowserWindow, nativeImage, type NativeImage } from 'electron'
 import { existsSync } from 'fs'
@@ -65,6 +67,14 @@ let lastAppliedId: string | null = null
  * 只有「先选过色彩、又切回 classic」时才需要把 bundle 图标 setIcon 回去。
  */
 let dockOverridden = false
+/**
+ * Windows / Linux：窗口图标是否已被本模块改成色彩变体。打包版 classic 解析不到图像时，
+ * 只有染过色（= true）的窗口才需要还原成默认图标；启动即 classic 不动任何窗口。
+ */
+let windowsOverridden = false
+/** 非 macOS 的「默认窗口图标」（可执行文件自带图标）缓存；best-effort，取不到就放弃还原。 */
+let defaultWindowIcon: NativeImage | null = null
+let defaultIconPrefetched = false
 
 /**
  * 把设置值解析成一张真实可用的图标：色彩变体 → out/icons（再回退 build/icons/256），
@@ -92,6 +102,44 @@ export function getCurrentAppIconImage(): NativeImage | null {
   return resolveAppIconImage(currentSetting)
 }
 
+/** 把图像刷到所有现存窗口（Windows / Linux 专用；macOS 走 app.dock.setIcon）。 */
+function applyIconToWindows(img: NativeImage): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    try {
+      if (!win.isDestroyed()) win.setIcon(img)
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+/**
+ * 预取可执行文件自带图标当「默认窗口图标」。`app.getFileIcon` 是异步的：启动即 classic
+ * 时就开始取（用户选色、再切回原版时通常已缓存，可同步还原）；若用户先切回原版而图标
+ * 还没落地，则等它落地后补一次还原。任何失败都静默放弃，不影响启动与着色。
+ */
+function prefetchDefaultWindowIcon(): void {
+  if (defaultIconPrefetched) return
+  defaultIconPrefetched = true
+  try {
+    void Promise.resolve(app.getFileIcon(process.execPath))
+      .then((img) => {
+        if (!img || (typeof img.isEmpty === 'function' && img.isEmpty())) return
+        defaultWindowIcon = img
+        // 预取期间用户已切回原版：补上这次还原
+        if (windowsOverridden && currentSetting === 'classic') {
+          windowsOverridden = false
+          applyIconToWindows(img)
+        }
+      })
+      .catch(() => {
+        /* ignore */
+      })
+  } catch {
+    /* ignore */
+  }
+}
+
 /**
  * 应用（并记住）应用图标设置。幂等：同值重复调用不会重复 setIcon。
  * 返回归一化后的取值（= 实际生效的设置键）。
@@ -116,14 +164,27 @@ export function applyAppIconSetting(raw: unknown): AppIconSetting {
     }
     return setting
   }
-  const img = resolveAppIconImage(setting)
-  if (!img) return setting
   // Windows / Linux：尽力而为，失败静默忽略（不做强保证）
-  for (const win of BrowserWindow.getAllWindows()) {
-    try {
-      if (!win.isDestroyed()) win.setIcon(img)
-    } catch {
-      /* ignore */
+  const img = resolveAppIconImage(setting)
+  if (img) {
+    applyIconToWindows(img)
+    windowsOverridden = isColor
+    return setting
+  }
+  // classic 解析不到图像（打包版 Windows / Linux）：不能提前 return，否则「选色 → 点回
+  // 原版」会把彩色窗口图标留在屏幕上。染过色的窗口要还原成默认图标。
+  if (!isColor) {
+    if (windowsOverridden) {
+      if (defaultWindowIcon) {
+        windowsOverridden = false
+        applyIconToWindows(defaultWindowIcon)
+      } else {
+        // 还没缓存到：「启动即 classic」时已发起预取，落地后由回调补还原
+        prefetchDefaultWindowIcon()
+      }
+    } else {
+      // 启动即原版：只预热默认图标，不动任何窗口
+      prefetchDefaultWindowIcon()
     }
   }
   return setting

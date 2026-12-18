@@ -22,7 +22,7 @@
  * 运行：npm run app-icon:selftest
  */
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
@@ -200,8 +200,11 @@ try {
   }
   const pkgSrc = read('package.json')
   const buildLine = /"build": "([^"]+)"/.exec(pkgSrc)?.[1] ?? ''
-  check('package.json build 脚本末尾追加 sync-app-icons', /&& node scripts\/sync-app-icons\.mjs$/.test(buildLine), buildLine)
-  check('package.json build 仍保留 electron-vite build && write-build-meta', /^electron-vite build && node scripts\/write-build-meta\.mjs/.test(buildLine))
+  check(
+    'package.json build 先同步图标再 electron-vite build + write-build-meta',
+    /^node scripts\/sync-app-icons\.mjs && electron-vite build && node scripts\/write-build-meta\.mjs$/.test(buildLine),
+    buildLine
+  )
   check('package.json 注册 icons:sync 脚本', /"icons:sync": "node scripts\/sync-app-icons\.mjs"/.test(pkgSrc))
   check('package.json 注册 app-icon:selftest 脚本', /"app-icon:selftest": "node scripts\/app-icon-selftest\.mjs"/.test(pkgSrc))
   const selftestLine = /"selftest": "([^"]+)"/.exec(pkgSrc)?.[1] ?? ''
@@ -274,6 +277,136 @@ try {
       check(`${locale}.settingsV2.appearance.${key} 存在`, typeof appearance[key] === 'string' && appearance[key].length > 0)
     }
   }
+
+  /* ── 9. 行为级断言：打桩 electron / hotRuntime，真跑 src/main/appIcon.ts ── */
+  section('9. 行为级断言（真跑 main/appIcon.ts：win32 还原 / macOS 零回归 / dev 通道）')
+  const esbuild = require('esbuild')
+  const stubDir = join(work, 'stubs')
+  mkdirSync(stubDir, { recursive: true })
+  writeFileSync(
+    join(stubDir, 'electron.cjs'),
+    'const h = globalThis.__APP_ICON_HARNESS__\n' +
+      'module.exports = { app: h.app, BrowserWindow: h.BrowserWindow, nativeImage: h.nativeImage }\n'
+  )
+  writeFileSync(
+    join(stubDir, 'hotRuntime.cjs'),
+    'module.exports = { getActiveOutRoot: () => globalThis.__APP_ICON_HARNESS__.outRoot }\n'
+  )
+  // 放在 bundle/main/ 下：__dirname/../../build = work/build（不和仓库 build/ 混）
+  const bundleOut = join(work, 'bundle', 'main', 'appIcon.cjs')
+  await esbuild.build({
+    entryPoints: [rel('src/main/appIcon.ts')],
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    outfile: bundleOut,
+    plugins: [
+      {
+        name: 'stub-electron-hotruntime',
+        setup(build) {
+          build.onResolve({ filter: /^electron$/ }, () => ({ path: join(stubDir, 'electron.cjs') }))
+          build.onResolve({ filter: /^\.\/hotRuntime$/ }, () => ({ path: join(stubDir, 'hotRuntime.cjs') }))
+        }
+      }
+    ]
+  })
+  check('行为级：esbuild 打包 main/appIcon.ts（打桩 electron/hotRuntime）成功', existsSync(bundleOut))
+
+  const outRoot = join(work, 'outroot')
+  mkdirSync(join(outRoot, 'icons'), { recursive: true })
+  // 只要 existsSync 命中即可：nativeImage 是桩，不解析 PNG
+  writeFileSync(join(outRoot, 'icons', 'logo-red.png'), 'stub-red')
+  const RED_SRC = join(outRoot, 'icons', 'logo-red.png')
+  const DEFAULT_ICON = { __src: 'exe-default-icon', isEmpty: () => false }
+  const realPlatform = process.platform
+  const flush = () => new Promise((r) => setImmediate(r))
+
+  /** 重置模块缓存 + 播放新场景（模块级状态跟随重置），返回调用记录。 */
+  const loadScenario = ({ platform, packaged }) => {
+    const calls = { setIcon: [], dock: [], getFileIcon: 0 }
+    const wins = [0, 1].map((i) => ({
+      i,
+      isDestroyed: () => false,
+      setIcon: (img) => calls.setIcon.push({ win: i, src: img?.__src })
+    }))
+    globalThis.__APP_ICON_HARNESS__ = {
+      outRoot,
+      nativeImage: { createFromPath: (p) => ({ __src: p, isEmpty: () => false }) },
+      BrowserWindow: { getAllWindows: () => wins },
+      app: {
+        isPackaged: packaged,
+        getAppPath: () => join(work, 'app-root'),
+        dock: { setIcon: (img) => calls.dock.push(img?.__src) },
+        getFileIcon: () => {
+          calls.getFileIcon++
+          return Promise.resolve(DEFAULT_ICON)
+        }
+      }
+    }
+    Object.defineProperty(process, 'platform', { value: platform, configurable: true })
+    delete require.cache[require.resolve(bundleOut)]
+    return { mod: require(bundleOut), calls }
+  }
+
+  // 场景 A：win32 打包版（classic 解析不到图像）—— red → classic 必须还原窗口图标
+  {
+    const { mod, calls } = loadScenario({ platform: 'win32', packaged: true })
+    mod.applyAppIconSetting('classic')
+    await flush()
+    check('M1: win32 打包版启动 classic 不动窗口（0 次 setIcon）', calls.setIcon.length === 0, JSON.stringify(calls.setIcon))
+    check('M1: 启动 classic 已在后台预取默认图标（getFileIcon 1 次）', calls.getFileIcon === 1, String(calls.getFileIcon))
+    mod.applyAppIconSetting('red')
+    check(
+      'win32 打包版 apply("red") → 两个窗口都设成 out/icons/logo-red.png',
+      calls.setIcon.length === 2 && calls.setIcon.every((c) => c.src === RED_SRC),
+      JSON.stringify(calls.setIcon)
+    )
+    const afterRed = calls.setIcon.length
+    mod.applyAppIconSetting('red')
+    check('win32 打包版重复 apply("red") 幂等短路（不重复 setIcon）', calls.setIcon.length === afterRed)
+    mod.applyAppIconSetting('classic')
+    const restored = calls.setIcon.slice(afterRed)
+    check(
+      'M1: win32 打包版 apply("classic") 不提前 return → 两个窗口还原为默认图标',
+      restored.length === 2 && restored.every((c) => c.src === DEFAULT_ICON.__src),
+      JSON.stringify(calls.setIcon)
+    )
+    mod.applyAppIconSetting('classic')
+    check('win32 打包版重复 apply("classic") 幂等短路', calls.setIcon.length === afterRed + 2)
+  }
+
+  // 场景 B：macOS 打包版 —— classic 完全不动 Dock（零回归），red 走 dock.setIcon
+  {
+    const { mod, calls } = loadScenario({ platform: 'darwin', packaged: true })
+    mod.applyAppIconSetting('classic')
+    check('macOS 打包版启动 classic 不碰 Dock（0 次 dock.setIcon，零回归）', calls.dock.length === 0, JSON.stringify(calls.dock))
+    check('macOS 分支不调 win.setIcon / getFileIcon', calls.setIcon.length === 0 && calls.getFileIcon === 0)
+    mod.applyAppIconSetting('red')
+    check(
+      'macOS 打包版 apply("red") → dock.setIcon 1 次，图像来自 out/icons/logo-red.png',
+      calls.dock.length === 1 && calls.dock[0] === RED_SRC,
+      JSON.stringify(calls.dock)
+    )
+  }
+
+  // 场景 C：未打包 dev —— classic 仍读 build/icon-dev.png（既有行为不变）
+  {
+    mkdirSync(join(work, 'build'), { recursive: true })
+    writeFileSync(join(work, 'build', 'icon-dev.png'), 'stub-dev')
+    writeFileSync(join(work, 'build', 'icon.png'), 'stub-stable')
+    const { mod, calls } = loadScenario({ platform: 'linux', packaged: false })
+    mod.applyAppIconSetting('classic')
+    const devIcon = join(work, 'build', 'icon-dev.png')
+    // tmpdir 在 macOS 上会经 /private 符号链解析，这里按末尾路径比较
+    check(
+      'dev（未打包）classic 仍读 build/icon-dev.png',
+      calls.setIcon.length === 2 && calls.setIcon.every((c) => c.src === devIcon || c.src.endsWith('/build/icon-dev.png')),
+      JSON.stringify(calls.setIcon)
+    )
+  }
+
+  Object.defineProperty(process, 'platform', { value: realPlatform, configurable: true })
+  delete globalThis.__APP_ICON_HARNESS__
 } catch (error) {
   failed++
   console.error('\n[app-icon-selftest] 未捕获异常：', error?.stack || error)
