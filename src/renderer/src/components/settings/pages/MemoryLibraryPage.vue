@@ -26,6 +26,105 @@
       <span>{{ noticeMsg }}</span>
     </div>
 
+    <!-- 额度设置：轻量纯文字一栏（0 = 不限；保存仍走 ~/.mir-harness/config.json 既有通道） -->
+    <div class="ml-quota" data-setting-id="ai.memory.quota">
+      <span class="ml-quota-title">{{ t('settingsV2.memory.quota.title') }}</span>
+
+      <span class="ml-quota-group">
+        <span class="ml-quota-name">{{ t('settingsV2.memory.quota.global') }}</span>
+        <input
+          v-model="quotaDraft.globalChars"
+          type="number"
+          min="0"
+          class="ml-input ml-input-quota"
+          spellcheck="false"
+          :aria-label="t('settingsV2.memory.quota.globalChars')"
+        />
+        <span class="ml-quota-unit">{{ t('settingsV2.memory.quota.charsUnit') }}</span>
+        <input
+          v-model="quotaDraft.globalEntries"
+          type="number"
+          min="0"
+          class="ml-input ml-input-quota"
+          spellcheck="false"
+          :aria-label="t('settingsV2.memory.quota.globalEntries')"
+        />
+        <span class="ml-quota-unit">{{ t('settingsV2.memory.quota.entriesUnit') }}</span>
+        <span class="ml-quota-unit">{{ t('settingsV2.memory.quota.single') }}</span>
+        <input
+          v-model="quotaDraft.globalEntryChars"
+          type="number"
+          min="0"
+          class="ml-input ml-input-quota"
+          spellcheck="false"
+          :aria-label="t('settingsV2.memory.quota.globalEntryChars')"
+        />
+        <span class="ml-quota-unit">{{ t('settingsV2.memory.quota.charsUnit') }}</span>
+      </span>
+
+      <span class="ml-quota-group">
+        <span class="ml-quota-name">{{ t('settingsV2.memory.quota.project') }}</span>
+        <input
+          v-model="quotaDraft.projectChars"
+          type="number"
+          min="0"
+          class="ml-input ml-input-quota"
+          spellcheck="false"
+          :aria-label="t('settingsV2.memory.quota.projectChars')"
+        />
+        <span class="ml-quota-unit">{{ t('settingsV2.memory.quota.charsUnit') }}</span>
+        <input
+          v-model="quotaDraft.projectEntries"
+          type="number"
+          min="0"
+          class="ml-input ml-input-quota"
+          spellcheck="false"
+          :aria-label="t('settingsV2.memory.quota.projectEntries')"
+        />
+        <span class="ml-quota-unit">{{ t('settingsV2.memory.quota.entriesUnit') }}</span>
+        <span class="ml-quota-unit">{{ t('settingsV2.memory.quota.single') }}</span>
+        <input
+          v-model="quotaDraft.projectEntryChars"
+          type="number"
+          min="0"
+          class="ml-input ml-input-quota"
+          spellcheck="false"
+          :aria-label="t('settingsV2.memory.quota.projectEntryChars')"
+        />
+        <span class="ml-quota-unit">{{ t('settingsV2.memory.quota.charsUnit') }}</span>
+      </span>
+
+      <span class="ml-quota-group">
+        <span class="ml-quota-name">{{ t('settingsV2.memory.quota.archiveIndex') }}</span>
+        <input
+          v-model="quotaDraft.archiveChars"
+          type="number"
+          min="0"
+          class="ml-input ml-input-quota"
+          spellcheck="false"
+          :aria-label="t('settingsV2.memory.quota.archiveChars')"
+        />
+        <span class="ml-quota-unit">{{ t('settingsV2.memory.quota.charsUnit') }}</span>
+        <input
+          v-model="quotaDraft.archiveEntries"
+          type="number"
+          min="0"
+          class="ml-input ml-input-quota"
+          spellcheck="false"
+          :aria-label="t('settingsV2.memory.quota.archiveEntries')"
+        />
+        <span class="ml-quota-unit">{{ t('settingsV2.memory.quota.entriesUnit') }}</span>
+      </span>
+
+      <button type="button" class="ml-link-btn" :disabled="busy || !quotaDirty" @click="resetQuota">
+        {{ t('settingsV2.memory.quota.reset') }}
+      </button>
+      <button type="button" class="ml-link-btn" :disabled="busy || !quotaDirty" @click="saveQuota">
+        {{ t('settingsV2.memory.quota.save') }}
+      </button>
+      <span class="ml-hint">{{ t('settingsV2.memory.quota.hint') }}</span>
+    </div>
+
     <!-- 侧栏 Tab：全局记忆 / 归档主题 / 项目记忆（用户偏好：侧栏 Tab + 中间详情） -->
     <SettingSegmented
       v-model="scope"
@@ -324,6 +423,7 @@ import * as monaco from 'monaco-editor'
 import {
   flattenMemoryEntries,
   hasLiteralNewlineEscape,
+  memoryLimitText,
   parseMemoryDoc,
   searchMemory,
   splitHighlightSegments,
@@ -333,6 +433,12 @@ import {
   type MemoryLibraryScope,
   type MemoryDocSection
 } from '@shared/memoryDoc'
+import {
+  DEFAULT_HARNESS_MEMORY_CONFIG,
+  normalizeHarnessMemoryConfig,
+  type HarnessConfigSnapshot,
+  type HarnessMemoryConfig
+} from '@shared/harness'
 import { useUIStore } from '../../../stores/ui'
 import { useSettingsStore } from '../../../stores/settings'
 import { acquireModel, releaseModel } from '../../../utils/monacoModels'
@@ -429,13 +535,14 @@ const activeDocTitle = computed(() =>
 const entryDocTitle = computed(() => activeDocTitle.value || t('settingsV2.memory.list.global'))
 
 function budgetText(stats: MemoryDocStats): string {
+  // 额度填 0 表示不限 → 文案显示「不限」而不是 0（否则会读成「上限 0 字」）
   return t('settingsV2.memory.budget.text', {
     chars: stats.chars,
-    maxChars: stats.maxChars,
+    maxChars: memoryLimitText(stats.maxChars),
     entries: stats.entries,
-    maxEntries: stats.maxEntries,
+    maxEntries: memoryLimitText(stats.maxEntries),
     longest: stats.longestEntryChars,
-    maxEntryChars: stats.maxEntryChars
+    maxEntryChars: memoryLimitText(stats.maxEntryChars)
   })
 }
 
@@ -527,6 +634,123 @@ function formatTime(ts: number): string {
 }
 
 /* ── 数据加载 ─────────────────────────────────────────────────────────── */
+
+/* ── 额度设置（热读自 ~/.mir-harness/config.json，保存走既有 acp 通道） ── */
+
+/** 输入框一律用 string 存：空值不能被当成 0（0 在这里是「不限」，是一个合法值） */
+interface QuotaDraft {
+  globalChars: string
+  globalEntries: string
+  globalEntryChars: string
+  projectChars: string
+  projectEntries: string
+  projectEntryChars: string
+  archiveChars: string
+  archiveEntries: string
+}
+
+function quotaDraftFrom(memory: HarnessMemoryConfig): QuotaDraft {
+  return {
+    globalChars: String(memory.global.maxChars),
+    globalEntries: String(memory.global.maxEntries),
+    globalEntryChars: String(memory.global.maxEntryChars),
+    projectChars: String(memory.project.maxChars),
+    projectEntries: String(memory.project.maxEntries),
+    projectEntryChars: String(memory.project.maxEntryChars),
+    archiveChars: String(memory.archiveIndex.maxChars),
+    archiveEntries: String(memory.archiveIndex.maxEntries)
+  }
+}
+
+const quotaSnapshot = ref<HarnessConfigSnapshot | null>(null)
+const quotaDraft = ref<QuotaDraft>(quotaDraftFrom(DEFAULT_HARNESS_MEMORY_CONFIG))
+const quotaClean = ref<QuotaDraft>(quotaDraftFrom(DEFAULT_HARNESS_MEMORY_CONFIG))
+const quotaDirty = computed(
+  () => JSON.stringify(quotaDraft.value) !== JSON.stringify(quotaClean.value)
+)
+
+/**
+ * 空 / 非法输入 → undefined（交给主进程归一化回默认值）；0 保留为「不限」。
+ * 正小数不得四舍五入成 0（0 是「不限」）：`0.4 → 1`，与 `normalizeMemoryLimit()` 同口径。
+ */
+function quotaNumber(raw: string): number | undefined {
+  const text = raw.trim()
+  if (!text) return undefined
+  const value = Number(text)
+  if (!Number.isFinite(value) || value < 0) return undefined
+  if (value === 0) return 0
+  return Math.max(1, Math.round(value))
+}
+
+function memoryConfigFromDraft(draft: QuotaDraft, fallback: HarnessMemoryConfig): HarnessMemoryConfig {
+  const pick = (raw: string, current: number): number => quotaNumber(raw) ?? current
+  return {
+    global: {
+      maxChars: pick(draft.globalChars, fallback.global.maxChars),
+      maxEntries: pick(draft.globalEntries, fallback.global.maxEntries),
+      maxEntryChars: pick(draft.globalEntryChars, fallback.global.maxEntryChars)
+    },
+    project: {
+      maxChars: pick(draft.projectChars, fallback.project.maxChars),
+      maxEntries: pick(draft.projectEntries, fallback.project.maxEntries),
+      maxEntryChars: pick(draft.projectEntryChars, fallback.project.maxEntryChars)
+    },
+    archiveIndex: {
+      maxChars: pick(draft.archiveChars, fallback.archiveIndex.maxChars),
+      maxEntries: pick(draft.archiveEntries, fallback.archiveIndex.maxEntries)
+    }
+  }
+}
+
+async function loadQuota(): Promise<void> {
+  const api = window.electronAPI
+  if (!api?.acpGetHarnessConfig) return
+  try {
+    const snapshot = await api.acpGetHarnessConfig()
+    quotaSnapshot.value = snapshot
+    const memory = normalizeHarnessMemoryConfig(snapshot?.config?.memory, DEFAULT_HARNESS_MEMORY_CONFIG)
+    quotaDraft.value = quotaDraftFrom(memory)
+    quotaClean.value = quotaDraftFrom(memory)
+  } catch {
+    // 读不到额度配置不影响知识库主体：保持默认值展示
+  }
+}
+
+async function persistQuota(memory: HarnessMemoryConfig): Promise<void> {
+  const api = window.electronAPI
+  const snapshot = quotaSnapshot.value
+  if (!api?.acpSetHarnessConfig || !snapshot) {
+    errorMsg.value = t('settingsV2.memory.quota.unavailable')
+    return
+  }
+  busy.value = true
+  errorMsg.value = ''
+  try {
+    // 沿用既有 ~/.mir-harness/config.json 保存通道（只改 memory 字段，其余原样带回）
+    const saved = await api.acpSetHarnessConfig({ ...snapshot.config, memory })
+    quotaSnapshot.value = saved
+    const next = normalizeHarnessMemoryConfig(saved?.config?.memory, DEFAULT_HARNESS_MEMORY_CONFIG)
+    quotaDraft.value = quotaDraftFrom(next)
+    quotaClean.value = quotaDraftFrom(next)
+    noticeMsg.value = t('settingsV2.memory.quota.saved')
+    await reloadIndex()
+  } catch (e) {
+    errorMsg.value = t('settingsV2.memory.error.action', {
+      message: e instanceof Error ? e.message : String(e)
+    })
+  } finally {
+    busy.value = false
+  }
+}
+
+async function saveQuota(): Promise<void> {
+  const base = quotaSnapshot.value?.config?.memory ?? DEFAULT_HARNESS_MEMORY_CONFIG
+  await persistQuota(memoryConfigFromDraft(quotaDraft.value, base))
+}
+
+async function resetQuota(): Promise<void> {
+  await persistQuota(normalizeHarnessMemoryConfig(DEFAULT_HARNESS_MEMORY_CONFIG))
+}
 
 async function reloadIndex(): Promise<void> {
   loading.value = true
@@ -891,6 +1115,7 @@ watch(
 /* ── 生命周期 ─────────────────────────────────────────────────────────── */
 
 onMounted(() => {
+  void loadQuota()
   if (props.initialIndex) return
   void reloadIndex()
 })
@@ -1305,6 +1530,56 @@ onBeforeUnmount(() => {
   border: 1px solid var(--border-color);
   border-radius: var(--radius-md);
   overflow: hidden;
+}
+
+/* 额度设置：纯文字一栏（无容器边框 / 无胶囊 / 无重按钮，输入框只用下划线） */
+.ml-quota {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 14px;
+  padding: 2px 0 4px;
+  font-size: var(--text-2xs);
+  line-height: var(--leading-xs);
+  color: var(--text-secondary);
+}
+
+.ml-quota-title {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.ml-quota-group {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+}
+
+.ml-quota-name {
+  color: var(--text-secondary);
+}
+
+.ml-quota-unit {
+  color: var(--text-faint);
+}
+
+.ml-input-quota {
+  width: 54px;
+  min-width: 0;
+  padding: 0 2px;
+  border: none;
+  border-bottom: 1px solid var(--border-hairline);
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--text-2xs);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.ml-input-quota:focus {
+  outline: none;
+  border-bottom-color: var(--accent);
 }
 
 @media (max-width: 900px) {

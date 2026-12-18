@@ -22,14 +22,17 @@
  * （存储位置 `~/.mir-harness/config.json` 不变，零数据迁移）。
  */
 import {
+  DEFAULT_HARNESS_MEMORY_CONFIG,
   DEFAULT_HARNESS_REASONING_EFFORT,
   DEFAULT_MODEL_CONTEXT_WINDOW,
   DEFAULT_MODEL_MAX_TOKENS,
-  DEFAULT_MODEL_SUPPORTS_IMAGES
+  DEFAULT_MODEL_SUPPORTS_IMAGES,
+  normalizeHarnessMemoryConfig
 } from '@shared/harness'
 import type {
   HarnessApprovalMode,
   HarnessConfig,
+  HarnessMemoryConfig,
   HarnessModelConfig,
   HarnessReasoningEffort
 } from '@shared/harness'
@@ -66,6 +69,13 @@ export interface HarnessDraft {
   maxTurns: number | null
   systemPrompt: string
   approvalMode: HarnessApprovalMode
+  /**
+   * 记忆分层额度（`~/.mir-harness/config.json` 的 `memory` 字段）。
+   *
+   * 本页没有对应输入框，但**必须原样带着它往返**：不带上就会被保存成默认值，
+   * 用户在前者在「设置 → 记忆」里调过的额度会被「保存模型与接口」静默抹平。
+   */
+  memory: HarnessMemoryConfig
 }
 
 /* -------------------------------------------------------------------------- */
@@ -157,7 +167,8 @@ export function toHarnessDraft(config: HarnessConfig): HarnessDraft {
     })),
     maxTurns: config.maxTurns,
     systemPrompt: config.systemPrompt,
-    approvalMode: config.approvalMode
+    approvalMode: config.approvalMode,
+    memory: normalizeHarnessMemoryConfig(config.memory, DEFAULT_HARNESS_MEMORY_CONFIG)
   }
 }
 
@@ -210,7 +221,8 @@ export function toHarnessConfig(source: HarnessDraft, defaults: HarnessConfig): 
     models,
     maxTurns: clampMaxTurns(source.maxTurns, defaults.maxTurns),
     systemPrompt: source.systemPrompt,
-    approvalMode: source.approvalMode
+    approvalMode: source.approvalMode,
+    memory: normalizeHarnessMemoryConfig(source.memory, defaults.memory)
   }
 }
 

@@ -2156,6 +2156,28 @@
       "memory": {
         "title": "长期知识库",
         "subtitle": "跨会话记忆的可视化视图：全局长期记忆、按主题归档、以及各项目的项目记忆。文件格式与预算规则与 mir_remember / mir_recall 完全一致。",
+        "quota": {
+          "title": "额度",
+          "global": "核心记忆",
+          "project": "项目记忆",
+          "archiveIndex": "归档目录注入",
+          "charsUnit": "字",
+          "entriesUnit": "条",
+          "single": "单条",
+          "globalChars": "核心记忆总字数上限",
+          "globalEntries": "核心记忆条数上限",
+          "globalEntryChars": "核心记忆单条字数上限",
+          "projectChars": "项目记忆总字数上限",
+          "projectEntries": "项目记忆条数上限",
+          "projectEntryChars": "项目记忆单条字数上限",
+          "archiveChars": "归档目录整段字数上限",
+          "archiveEntries": "归档目录条数上限",
+          "reset": "恢复默认",
+          "save": "保存额度",
+          "hint": "填 0 表示该项不限；非法值自动回退默认值",
+          "saved": "额度已保存，下一次调用 mir_remember / mir_recall 即生效。",
+          "unavailable": "当前环境无法读写 ~/.mir-harness/config.json，额度未保存。"
+        },
         "scope": {
           "global": "全局记忆",
           "archives": "归档主题",

@@ -5,7 +5,9 @@
  * - **绝不写进项目仓库**（隐私扫描硬规则：仓库内不得出现个人记忆/本机路径），
  *   一律落在用户主目录 `~/.mir/project-memory/` 下，文件名由「项目目录名 slug + 绝对路径 sha1 前 8 位」组成，
  *   既人类可读又不会因为同名目录（如两个 `app/`）互相覆盖；
- * - 预算独立且比全局核心记忆更紧（2000 字 / 15 条 / 单条 300 字），因为项目记忆会随每个该目录下的会话注入；
+ * - 预算独立且比全局核心记忆更紧（默认 3000 字 / 25 条 / 单条 350 字，取自
+ *   `~/.mir-harness/config.json` 的 `memory.project`，逐次使用热读），
+ *   因为项目记忆会随每个该目录下的会话注入；
  * - 复用 memory.ts 的 `createMemoryStore`，预算校验、读写、遗忘逻辑与全局记忆完全一致；
  * - 入参 cwd 必须是**绝对路径**且不含 `..` 段（防止相对路径 / 目录穿越把记忆写到意外位置）。
  */
@@ -14,21 +16,22 @@ import { homedir } from 'node:os'
 import { basename, isAbsolute, join, normalize } from 'node:path'
 import {
   createMemoryStore,
+  compactMemoryStore,
   type AssistantMemorySnapshot,
   type MemoryBudget,
+  type MemoryCompactOptions,
+  type MemoryCompactResult,
   type MemoryStore
 } from './memory'
+import { DEFAULT_HARNESS_MEMORY_CONFIG } from '../../shared/harness'
+import { currentProjectMemoryBudget } from './memoryConfig'
 // 标题常量与渲染进程（记忆编辑弹窗快速追加）共用同一份，防止两边字面量漂移
 import { PROJECT_MEMORY_HEADER } from '../../shared/projectMemory'
 
 export const PROJECT_MEMORY_DIR = join(homedir(), '.mir', 'project-memory')
 
-/** 项目记忆独立预算（比全局核心记忆更紧） */
-export const PROJECT_MEMORY_BUDGET: MemoryBudget = {
-  maxChars: 2000,
-  maxEntries: 15,
-  maxEntryChars: 300
-}
+/** 项目记忆默认额度（比全局核心记忆更紧；实际生效值从 `~/.mir-harness/config.json` 热读） */
+export const PROJECT_MEMORY_BUDGET: MemoryBudget = { ...DEFAULT_HARNESS_MEMORY_CONFIG.project }
 
 const SLUG_SAFE_RE = /[^A-Za-z0-9._-]/g
 const HASH_LEN = 8
@@ -72,7 +75,8 @@ export function projectMemoryPath(cwd: string): string {
 function storeFor(cwd: string): MemoryStore {
   return createMemoryStore({
     file: projectMemoryPath(cwd),
-    budget: PROJECT_MEMORY_BUDGET,
+    // 热读：改额度不需要重启，下一次读写 / 注入就生效
+    budget: () => currentProjectMemoryBudget(),
     header: PROJECT_MEMORY_HEADER,
     label: '项目记忆',
     noticeLabel: '项目记忆已超出预算',
@@ -110,4 +114,15 @@ export function projectMemoryPromptSlice(cwd: string): { text: string; notice: s
   const store = storeFor(cwd)
   const { text, notice } = store.promptSlice(store.read().content)
   return { text, notice, path: store.file }
+}
+
+/**
+ * 项目记忆的「再次抽象」压缩：与全局核心记忆同一套顺序（先备份到归档 → 再原子写回）。
+ * 备份归档默认用 `project-memory-superseded`，不污染核心记忆的 `memory-superseded`。
+ */
+export function compactProjectMemory(cwd: string, opts: MemoryCompactOptions): MemoryCompactResult {
+  return compactMemoryStore(storeFor(cwd), {
+    ...opts,
+    slug: opts.slug ?? 'project-memory-superseded'
+  })
 }

@@ -776,7 +776,7 @@ composable 增加 `animateFirst` 选项，挂载时若「已开启 + 文本 ≥ 
 | --- | --- |
 | 位置 | `~/.mir/project-memory/<basename>-<sha1(absPath).slice(0,8)>.md`，**绝不写进项目仓库**（隐私硬规则） |
 | 路径校验 | `normalizeProjectPath()`：必须绝对路径、不得含 `..` 段（拒绝相对路径 / 目录穿越） |
-| 独立预算 | 2000 字 / 15 条 / 单条 300 字（`PROJECT_MEMORY_BUDGET`，比全局核心记忆更紧） |
+| 独立预算 | 2000 字 / 15 条 / 单条 300 字（`PROJECT_MEMORY_BUDGET`，比全局核心记忆更紧）——**默认值见 15.18：已改为 3000 字 / 25 条 / 单条 350 字且可配置（`~/.mir-harness/config.json` 的 `memory.project`，0 = 不限，逐次使用热读）** |
 | 存储实现 | 复用 `memory.ts` 的 `createMemoryStore()`（`src/main/assistant/projectMemory.ts`） |
 | IPC | `assistant:project-memory-get` / `-save` / `-open-file`（入参统一 `{ path: 项目目录 }`），preload + `env.d.ts` 已暴露 |
 | 工具 | `mir_remember` / `mir_recall` / `mir_forget` 增加 `scope: 'global' \\| 'project'` + `projectPath`（**不新增工具**）；缺省 `global`，`scope='project'` 缺 `projectPath` 时取渲染进程当前激活项目 |
@@ -1462,7 +1462,7 @@ preload 对应 `assistantMemoryLibraryIndex` / `assistantMemoryArchiveRead|Write
 
 **预算与冲突语义**
 
-- **条目级写入走预算守卫**：`global` 3600 字 / 25 条 / 单条 350 字；`project` 2000 / 15 / 300。超限默认**拒绝**
+- **条目级写入走预算守卫**：`global` 3600 字 / 25 条 / 单条 350 字；`project` 2000 / 15 / 300（**默认值已在 15.18 改为可配置：6000/40/400 与 3000/25/350，本节数字为当时口径**）。超限默认**拒绝**
   （`reason: 'over-budget'`），只有显式 `force: true` 才写入 —— 与 `remember()`（`memory.ts:304-309`）同语义。
   **UI 入口**：`MemoryLibraryPage.vue` 的 `applyOp` 收到 `reason === 'over-budget'` 时弹 `window.confirm`
   （文案 `settingsV2.memory.budget.forceConfirm`，提示「超预算的条目在注入时会被截断」），用户确认后以 `force: true` 重试 ——
@@ -1528,3 +1528,81 @@ M12 Vite SSR 渲染页面（含同名重复章节）/ M13 变异自证 **5 组**
 4. 不做记忆版本历史 / 回收站（删除即删，归档删除有二次确认）；
 5. 条目级编辑不支持多行条目（与 `memory.ts` 单行口径一致，属设计约束而非缺陷）；
 6. `hasLiteralNewlineEscape` 是启发式（结构位判定），极端写作（如正文里直接写 `\n` 加空格）可能漏报；它只控制**提示横幅**，不影响读写语义。
+
+### 15.18 记忆分层改造：温层归档目录 + 额度可配置 + 溢出改为「再次抽象」（feat/memory-layering）
+
+**三个问题**
+
+1. **冷记忆等于不存在**：`~/.mir/assistant-memory-archive/` 里有 20+ 篇归档，但系统提示词里一行都没注入，
+   模型根本不知道该查哪一篇；
+2. **额度写死**：全局记忆存储 `createMemoryStore()` 在模块加载时就把 3600 字 / 25 条 / 单条 350 字固化，
+   存储层本身支持传参（项目记忆就是这么复用的），但全局侧没有出口；
+3. **溢出只报错**：`mir_remember` 写超只能返回一句「超出预算，未写入」，模型的自然反应是 `mir_forget` 删旧条目腾位置，
+   等于**用丢失信息换空间**。
+
+**① 温层：归档目录常驻注入**
+
+- 渲染函数 `renderMemoryArchiveIndex(items, opts)`（`src/shared/memoryDoc.ts`，纯函数）：
+  每行 `- <slug> · <标题> · <mm-dd>`（时间取归档 mtime，标题复用既有 `memoryArchiveTitle()`），按最近更新降序；
+- **必须封顶**：默认 25 条 / 整段 1200 字符（含段首标题与汇总句），超出不列，改为段尾一行
+  `… 还有 N 篇归档未列出，可用 mir_memory_archive list 查看`；字符上限小到连段首+汇总句都放不下时返回空串（不注入超限文本）；
+- 注入位置：`src/agent/agent.ts` 的 `buildMirMemoryPrompt()` 里紧跟核心记忆段落（`memoryNotice` 之后）。
+  归档目录对主会话、分支会话与 Worker 一视同仁（凡是拿到记忆段的会话都受益），正文仍不注入，需要时 `mir_memory_archive read`。
+
+**② 额度可配置（热读，主进程 + agent 进程两端生效）**
+
+- 配置落 `~/.mir-harness/config.json` 的 `memory` 字段（`src/shared/harness.ts` 的 `HarnessMemoryConfig`，
+  沿用既有文件与 `normalizeHarnessConfig()` 校验/默认值/迁移惯例，**不引入新配置文件**）：
+
+| 项 | 默认值 |
+| --- | --- |
+| `memory.global` | 6000 字 / 40 条 / 单条 400 字 |
+| `memory.project` | 3000 字 / 25 条 / 单条 350 字 |
+| `memory.archiveIndex` | 1200 字 / 25 条 |
+
+- **语义：任意一项填 0 = 该项不限**（`memoryBudgetExceeds(value, limit)` / `memoryBudgetNearLimit()` 统一口径，
+  `limit <= 0` 恒不超限、恒不告警）；负数 / 非数字 / null / NaN 一律回退默认值；上限另设硬钳制 1e6 防手写天文数字；
+- **热读**：新增 `src/main/assistant/memoryConfig.ts`（按 `(path, mtimeMs, size)` 缓存，文件一变立刻失效），
+  `createMemoryStore({ budget })` 支持传 `() => MemoryBudget` —— 全局记忆与项目记忆都传函数，
+  **改完额度下一次 `remember` / `inspect` / 注入即生效，不需要重启进程**；`memoryLibrary` 的 stats / budgets 同样热读；
+- 工具描述（`mir_remember` / `mir_recall` / `mir_memory_compact`）与系统提示词里所有硬编码的
+  3600 / 25 条 / 350 字 / 2000 / 15 条 / 300 字全部改为**渲染时读当前额度**：`TOOLS` 由 `buildTools()`
+  按 `memoryConfigSignature()` 惰性重建（额度一变缓存失效）；
+- 界面：`MemoryLibraryPage.vue` 顶部一栏**轻量纯文字**额度设置（下划线输入框 + 「恢复默认」/「保存额度」，
+  无胶囊、无边框容器、无重按钮），保存复用既有 `acpGetHarnessConfig` / `acpSetHarnessConfig` 通道，只改 `memory` 字段；
+  i18n 中英双语齐平（`settingsV2.memory.quota.*`）；
+- **两处配置往返必须带 `memory` 字段**：`harnessDraft.ts` 的 `HarnessDraft` 与旧 `HarnessSettingsSection.vue` 的
+  草稿都加了 `memory`（本页无输入框但原样往返），否则用户点一次「保存模型与接口」就会把额度抹回默认值。
+
+**③ 溢出不再是死路：结构化报告 + 「再次抽象」**
+
+- `mir_remember` 超限抛 `MemoryOverflowError`（`message` 供人读，`.report` 供程序读），文案结构：
+  1. 一句话结论（当前字数/条数、上限、最长单条）；
+  2. **各章节占用**（按占用字数降序：`小节名：N 条 / M 字`）—— 定位哪一章最臃肿；
+  3. **建议下沉 / 合并的候选条目**（最长 + 最早，带 1-based 序号、字数、截断到 80 字的可引用片段）；
+     说明：条目没有独立时间戳，用**条目顺序**代理「最久未更新」并在 reason 里写明，不假装精确；
+  4. 末尾一行机器可读 JSON（`结构化明细：{"code":"memory-over-budget", ...}`）。
+- 新增工具 **`mir_memory_compact`**（已进 `MAIN_ALLOWED_TOOLS`，Worker 也可用）：
+  `content`（合并后的全文）+ `superseded`（被合并掉的原文片段）+ `note` / `slug` / `force` / `scope` + `projectPath`。
+  **严格顺序**：① 先把将被合并/删除的原文**追加**备份进归档（默认 slug `memory-superseded`，带时间戳分隔块，
+  项目记忆用 `project-memory-superseded`）→ ② 再**原子**写回新的核心记忆（tmp + rename）。
+  - 校验（空内容 / 与现状完全一致 / 新内容仍超限 / 无可备份项）**全部发生在写盘之前**，不产生副作用；
+  - 不传 `superseded` 时**自动**备份「当前有、新内容里没有」的条目行（去重按去 bullet 文本归一），保证不丢原文；
+  - ① 失败 ⇒ 不写核心记忆；② 失败 ⇒ 归档回滚到备份前字节，核心记忆仍是旧内容（自测用 spy store 证明
+    「写回那一刻归档里已有备份」，并用「父路径被普通文件占住」构造 ② 失败验证回滚，与 uid 无关）。
+- `mir_forget` 保留不变（显式遗忘仍需），只是不再用它腾位置；
+- **不做自动调模型做摘要**：记忆含内网域名与本机绝对路径，不能外发。
+
+**自测**：`npm run memory-library:selftest` 扩到 **239 条断言**（新增 M14 归档目录渲染/封顶与「还有 N 篇」、
+M15 额度热读 + 0=不限 + 非法值回退 + 项目/归档目录热读、M16 溢出结构化报告 + compact 先后顺序 + 失败回滚 +
+M11-34..39 源码守卫）；`npm run project-memory:selftest` 117 条、`npm run assistant:bridge-tools-selftest` 317 条
+（新增第 12 节：`mir_memory_compact` 可见性 / 描述随额度热读 / 通过 `/call` 走真实溢出与压缩链路）。
+所有写死 3600 / 25 / 350 / 2000 / 15 / 300 的断言改为**读默认常量 + 显式断言默认值**（默认值变更必须是显式改动）。
+桥自测新增**隔离 HOME**（`process.env.HOME` = 临时目录），不再读写用户真实记忆与配置。
+
+**已知限制**
+
+1. `mir_memory_compact` 只有「整篇覆盖 + 备份」两段式，不做行级 diff 合并；合并质量取决于模型自己写的 `content`；
+2. 归档目录只注入目录（slug·标题·日期），不含摘要 —— 想进一步降 token 只能再引入摘要层，但那次就得调模型（隐私不允许）；
+3. 额度上限硬钳制 1e6，`0` = 不限会被 `memoryLimitText()` 渲染成「不限」而不是数字 0；
+4. 将来新增的记忆相关工具描述必须同样走 `buildTools()` 动态渲染（写死额度会与守卫口径不一致）。

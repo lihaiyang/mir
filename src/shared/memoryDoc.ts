@@ -19,6 +19,7 @@
  * 本文件同时承载「知识库 IPC 契约」类型（索引 / 归档文档 / 条目操作结果），
  * 供主进程、preload、渲染进程与自测共用同一份类型定义。
  */
+import { DEFAULT_HARNESS_MEMORY_CONFIG } from './harness'
 
 /* -------------------------------------------------------------------------- */
 /* 基础工具                                                                    */
@@ -28,6 +29,30 @@ export interface MemoryBudget {
   maxChars: number
   maxEntries: number
   maxEntryChars: number
+}
+
+/**
+ * 额度语义的单一真相：**`0` 表示该项不限**。
+ *
+ * 为什么不能直接写 `chars > budget.maxChars`：配置里填 `0`（不限）时，
+ * `chars > 0` 会把**每一条**都判成超限，直接变成「什么都写不进」的反直觉行为。
+ * 两边（`src/shared/memoryDoc.ts` 与 `src/main/assistant/memory.ts`）必须用同一口径。
+ */
+export const MEMORY_BUDGET_UNLIMITED = 0
+
+/** 是否超出上限（`limit <= 0` 视为不限，恒不超限） */
+export function memoryBudgetExceeds(value: number, limit: number): boolean {
+  return limit > 0 && value > limit
+}
+
+/** 是否到达 90% 软告警阈值（`limit <= 0` 视为不限，恒不告警） */
+export function memoryBudgetNearLimit(value: number, limit: number): boolean {
+  return limit > 0 && value >= Math.ceil(limit * 0.9)
+}
+
+/** 把额度数值渲染成文案：`0` → 「不限」，其余原样 */
+export function memoryLimitText(limit: number): string {
+  return limit > 0 ? String(limit) : '不限'
 }
 
 export const MEMORY_DOC_DEFAULT_HEADER = '# Mirai Memory\n'
@@ -100,20 +125,20 @@ export function inspectMemoryDoc(
 
   const archiveAdvice = opts?.archiveAdvice ?? MEMORY_DOC_ARCHIVE_ADVICE
   const warnings: string[] = []
-  if (chars >= Math.ceil(budget.maxChars * 0.9)) {
+  if (memoryBudgetNearLimit(chars, budget.maxChars)) {
     warnings.push(`记忆总长度 ${chars}/${budget.maxChars} 字符，${archiveAdvice}`)
   }
-  if (entries >= Math.ceil(budget.maxEntries * 0.9)) {
+  if (memoryBudgetNearLimit(entries, budget.maxEntries)) {
     warnings.push(`记忆条目数 ${entries}/${budget.maxEntries}，建议合并或归档`)
   }
-  if (longestEntryChars >= Math.ceil(budget.maxEntryChars * 0.9)) {
+  if (memoryBudgetNearLimit(longestEntryChars, budget.maxEntryChars)) {
     warnings.push(`最长单条记忆 ${longestEntryChars}/${budget.maxEntryChars} 字符`)
   }
 
   const overBudget =
-    chars > budget.maxChars ||
-    entries > budget.maxEntries ||
-    longestEntryChars > budget.maxEntryChars
+    memoryBudgetExceeds(chars, budget.maxChars) ||
+    memoryBudgetExceeds(entries, budget.maxEntries) ||
+    memoryBudgetExceeds(longestEntryChars, budget.maxEntryChars)
 
   return {
     chars,
@@ -424,6 +449,240 @@ const LITERAL_NEWLINE_STRUCTURAL_RE = /\\n(?=\\n|#|-|\*|\s|$)/
  */
 export function hasLiteralNewlineEscape(content: string): boolean {
   return LITERAL_NEWLINE_STRUCTURAL_RE.test(content)
+}
+
+/* -------------------------------------------------------------------------- */
+/* 归档目录（温层）渲染                                                        */
+/* -------------------------------------------------------------------------- */
+
+export interface MemoryArchiveIndexItem {
+  slug: string
+  /** 归档标题（用 memoryArchiveTitle() 解析，缺省时回退 slug） */
+  title?: string
+  /** 归档文件 mtime（毫秒） */
+  updatedAt: number
+}
+
+export interface MemoryArchiveIndexOptions {
+  /** 最多列多少条；`0` = 不限（缺省取 DEFAULT_HARNESS_MEMORY_CONFIG.archiveIndex） */
+  maxEntries?: number
+  /** 整段渲染后的最大字符数（按 Unicode code point 算）；`0` = 不限 */
+  maxChars?: number
+  /** 段首标题（缺省 MEMORY_ARCHIVE_INDEX_HEADER） */
+  header?: string
+  /** 段尾汇总句（缺省 MEMORY_ARCHIVE_INDEX_OVERFLOW） */
+  overflowHint?: string
+}
+
+export const MEMORY_ARCHIVE_INDEX_HEADER =
+  '【可查的归档主题（温层目录，按最近更新排序）】下面是已归档的长内容，需要时用 mir_memory_archive read 按 slug 读取：'
+
+export const MEMORY_ARCHIVE_INDEX_OVERFLOW =
+  '… 还有 {count} 篇归档未列出，可用 mir_memory_archive list 查看'
+
+function pad2(value: number): string {
+  return value < 10 ? `0${value}` : String(value)
+}
+
+/** 归档目录行尾的 `mm-dd`（本地时间；非法 mtime 回退 `--`） */
+export function formatArchiveIndexDate(updatedAt: number): string {
+  if (!Number.isFinite(updatedAt) || updatedAt <= 0) return '--'
+  const date = new Date(updatedAt)
+  return `${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`
+}
+
+/**
+ * 渲染「归档目录」注入段（温层：只列目录，正文不进来）。
+ *
+ * 口径：
+ * - 按 `updatedAt` 降序（最近更新的先列），同时间按 slug 升序保证确定性；
+ * - 每行 `- <slug> · <标题> · <mm-dd>`；
+ * - **必须封顶**：条数上限（缺省 25）与整段字符上限（缺省 1200，含段首标题与汇总句），
+ *   超出部分不列，改为段尾一行汇总「… 还有 N 篇归档未列出」；
+ * - 没任何归档时返回空串（不注入空段）。
+ */
+export function renderMemoryArchiveIndex(
+  items: readonly MemoryArchiveIndexItem[],
+  opts: MemoryArchiveIndexOptions = {}
+): string {
+  const list = (items ?? []).filter((item) => item && typeof item.slug === 'string' && item.slug.trim())
+  if (list.length === 0) return ''
+
+  const maxEntries = opts.maxEntries ?? DEFAULT_HARNESS_MEMORY_CONFIG.archiveIndex.maxEntries
+  const maxChars = opts.maxChars ?? DEFAULT_HARNESS_MEMORY_CONFIG.archiveIndex.maxChars
+  const header = opts.header ?? MEMORY_ARCHIVE_INDEX_HEADER
+  const overflowHint = opts.overflowHint ?? MEMORY_ARCHIVE_INDEX_OVERFLOW
+
+  const sorted = [...list].sort(
+    (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0) || a.slug.localeCompare(b.slug)
+  )
+  const lineOf = (item: MemoryArchiveIndexItem): string => {
+    const title = (item.title ?? '').trim() || item.slug
+    return `- ${item.slug} · ${title} · ${formatArchiveIndexDate(item.updatedAt)}`
+  }
+  const renderBlock = (lines: string[], remaining: number): string => {
+    const parts = [header, ...lines]
+    if (remaining > 0) parts.push(overflowHint.replace('{count}', String(remaining)))
+    return parts.join('\n')
+  }
+
+  // 条数上限：0 = 不限
+  const entryCap = maxEntries > 0 ? Math.min(maxEntries, sorted.length) : sorted.length
+  const shown: string[] = []
+  for (const item of sorted) {
+    if (shown.length >= entryCap) break
+    const next = [...shown, lineOf(item)]
+    const remaining = sorted.length - next.length
+    // 字符上限按「渲染后整段」算（包含段首标题与可能要加的汇总句），0 = 不限
+    if (maxChars > 0 && countMemoryCodePoints(renderBlock(next, remaining)) > maxChars) break
+    shown.push(lineOf(item))
+  }
+
+  const remaining = sorted.length - shown.length
+  const block = renderBlock(shown, remaining)
+  if (maxChars > 0 && countMemoryCodePoints(block) > maxChars) {
+    // 极端配置（字符上限小到连段首 + 汇总句都放不下）→ 不注入，而不是注入一段超限文本
+    return ''
+  }
+  return block
+}
+
+/* -------------------------------------------------------------------------- */
+/* 溢出报告（mir_remember 超限时返回的结构化可操作信息）                          */
+/* -------------------------------------------------------------------------- */
+
+export interface MemoryOverflowSectionStat {
+  /** 章节名（未分章节的条目归到「未分章节」） */
+  heading: string
+  entries: number
+  /** 该章节所有条目行（含 bullet）的 code point 字数之和 */
+  chars: number
+}
+
+export interface MemoryOverflowCandidate {
+  /** 1-based 条目序号（按文件顺序，模型可以直接引用） */
+  index: number
+  lineIndex: number
+  chars: number
+  /** 截断后的条目文本（不含 bullet） */
+  text: string
+  /** 为何被选为候选：最长 / 最早（按条目顺序代理「最久未更新」） */
+  reason: string
+}
+
+export interface MemoryOverflowReport {
+  chars: number
+  maxChars: number
+  entries: number
+  maxEntries: number
+  longestEntryChars: number
+  maxEntryChars: number
+  sections: MemoryOverflowSectionStat[]
+  candidates: MemoryOverflowCandidate[]
+}
+
+export interface MemoryOverflowReportOptions {
+  /** 候选条目上限，默认 5 */
+  maxCandidates?: number
+  /** 候选文本截断长度（code point），默认 80 */
+  textLimit?: number
+}
+
+function clipCodePoints(text: string, limit: number): string {
+  const cps = [...text]
+  return cps.length > limit ? `${cps.slice(0, limit).join('')}…` : text
+}
+
+/**
+ * 构建「写超限」的结构化报告：当前字数 / 条数、上限、**各章节占用**、
+ * 以及建议下沉 / 合并的候选条目（最长 + 最早，按条目顺序代理「最久未更新」）。
+ *
+ * 纯函数（不读盘不写盘），目标只是让模型据此把同类条目合并成一条更高层结论。
+ */
+export function buildMemoryOverflowReport(
+  content: string,
+  budget: MemoryBudget,
+  opts: MemoryOverflowReportOptions = {}
+): MemoryOverflowReport {
+  const stats = inspectMemoryDoc(content, budget)
+  const doc = parseMemoryDoc(content)
+  const maxCandidates = Math.max(1, opts.maxCandidates ?? 5)
+  const textLimit = Math.max(8, opts.textLimit ?? 80)
+
+  const sectionStats: MemoryOverflowSectionStat[] = []
+  const pushSection = (heading: string, entries: MemoryDocEntry[]): void => {
+    if (entries.length === 0) return
+    sectionStats.push({
+      heading,
+      entries: entries.length,
+      chars: entries.reduce((sum, entry) => sum + countMemoryCodePoints(entry.raw), 0)
+    })
+  }
+  pushSection('未分章节', doc.loose)
+  for (const section of doc.sections) pushSection(section.heading, section.entries)
+  sectionStats.sort((a, b) => b.chars - a.chars || b.entries - a.entries)
+
+  const all = flattenMemoryEntries(doc).map((entry, i) => ({
+    index: i + 1,
+    lineIndex: entry.lineIndex,
+    chars: countMemoryCodePoints(entry.raw),
+    text: entry.text,
+    reason: ''
+  }))
+
+  const picked = new Map<number, MemoryOverflowCandidate>()
+  const addCandidate = (item: MemoryOverflowCandidate, reason: string): void => {
+    if (picked.size >= maxCandidates || picked.has(item.lineIndex)) return
+    picked.set(item.lineIndex, { ...item, text: clipCodePoints(item.text, textLimit), reason })
+  }
+  const byLength = [...all].sort((a, b) => b.chars - a.chars || a.index - b.index)
+  for (const item of byLength) addCandidate(item, '最长')
+  for (const item of all) addCandidate(item, '最早（按条目顺序代理最久未更新）')
+
+  return {
+    chars: stats.chars,
+    maxChars: stats.maxChars,
+    entries: stats.entries,
+    maxEntries: stats.maxEntries,
+    longestEntryChars: stats.longestEntryChars,
+    maxEntryChars: stats.maxEntryChars,
+    sections: sectionStats,
+    candidates: [...picked.values()]
+  }
+}
+
+/**
+ * 把溢出报告渲染成给模型看的文本：前半段人读（一句话结论 + 章节占用 + 候选条目），
+ * 末尾一行是机器可读的 JSON（`code: 'memory-over-budget'`）。
+ */
+export function formatMemoryOverflowReport(
+  report: MemoryOverflowReport,
+  opts: { label?: string; advice?: string } = {}
+): string {
+  const label = opts.label ?? '核心记忆'
+  const lines: string[] = []
+  lines.push(
+    `${label}超出预算（当前 ${report.chars}/${memoryLimitText(report.maxChars)} 字，` +
+      `${report.entries}/${memoryLimitText(report.maxEntries)} 条，` +
+      `最长单条 ${report.longestEntryChars}/${memoryLimitText(report.maxEntryChars)} 字），未写入。`
+  )
+  if (report.sections.length > 0) {
+    lines.push('各章节占用（按占用字数降序）：')
+    for (const section of report.sections) {
+      lines.push(`- ${section.heading}：${section.entries} 条 / ${section.chars} 字`)
+    }
+  }
+  if (report.candidates.length > 0) {
+    lines.push('建议下沉 / 合并的候选条目（可用序号引用）：')
+    for (const candidate of report.candidates) {
+      lines.push(`- [第 ${candidate.index} 条 · ${candidate.chars} 字 · ${candidate.reason}] ${candidate.text}`)
+    }
+  }
+  if (opts.advice) lines.push(opts.advice)
+  lines.push(
+    `结构化明细：${JSON.stringify({ code: 'memory-over-budget', ...report })}`
+  )
+  return lines.join('\n')
 }
 
 /* -------------------------------------------------------------------------- */

@@ -21,7 +21,7 @@
  * 退出码：全部通过 0，否则 1。
  */
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -30,6 +30,18 @@ import { fileURLToPath } from 'node:url'
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const work = mkdtempSync(join(tmpdir(), 'mir-bridge-tools-selftest-'))
 const require = createRequire(import.meta.url)
+
+/*
+ * 隔离 HOME：记忆分层额度配置（~/.mir-harness/config.json）与记忆文件都按 homedir() 落地，
+ * 必须在 require bundle **之前**改，否则自测会读写用户真实记忆。
+ */
+const fakeHome = join(work, 'home')
+mkdirSync(fakeHome, { recursive: true })
+process.env.HOME = fakeHome
+process.env.USERPROFILE = fakeHome
+const memoryConfigPath = join(fakeHome, '.mir-harness', 'config.json')
+const archiveDir = join(fakeHome, '.mir', 'assistant-memory-archive')
+const coreMemoryFile = join(fakeHome, '.mir', 'assistant-memory.md')
 
 /* ------------------------------ 最小 electron stub ------------------------------ */
 const stubPath = join(work, 'stub-electron.cjs')
@@ -770,6 +782,90 @@ rt.tabs.pop()
     rt.closeTabCalls.length === 0 && rt.lastResult?.data?.reason === 'missing-task-id',
     JSON.stringify({ close: rt.closeTabCalls, res: rt.lastResult })
   )
+}
+
+console.log('\n================ 12. 记忆分层：mir_memory_compact / 额度热读 / 结构化溢出 ================')
+{
+  const writeMemoryCfg = (memory) => {
+    mkdirSync(dirname(memoryConfigPath), { recursive: true })
+    writeFileSync(memoryConfigPath, `${JSON.stringify({ memory })}\n`, 'utf8')
+  }
+  const clearMemoryCfg = () => rmSync(memoryConfigPath, { force: true })
+
+  // 12.1 新工具已注册 + 主会话可见（白名单分类由 audit 兜底，这里锁死显式分类）
+  check('/tools 主会话可见 mir_memory_compact', mainNames.includes('mir_memory_compact'))
+  check('Worker 也可见 mir_memory_compact（记忆压缩不属于编排专用）', workerNames.includes('mir_memory_compact'))
+  const compactDesc = mainByName.get('mir_memory_compact')?.description ?? ''
+  check('mir_memory_compact 描述写明「先备份 → 再原子写回」的顺序与 memory-superseded 归档',
+    compactDesc.includes('先把将被合并') && compactDesc.includes('memory-superseded') && compactDesc.includes('回滚'),
+    compactDesc.slice(0, 200))
+
+  // 12.2 默认额度下的动态描述（6000/40/400 与 3000/25/350，不再写死 3600/25/350）
+  clearMemoryCfg()
+  const toolsDefault = await getTools('assistant-main')
+  const rememberDefault = toolsDefault.find((t) => t.name === 'mir_remember')?.description ?? ''
+  check('mir_remember 描述含当前核心记忆默认额度 6000 / 40 / 单条 ≤400',
+    rememberDefault.includes('6000 字 / 40 条 / 单条 ≤400 字'), rememberDefault)
+  check('mir_remember 描述含当前项目记忆默认额度 3000 / 25 / 单条 ≤350',
+    rememberDefault.includes('3000 字 / 25 条 / 单条 ≤350 字'), rememberDefault)
+  check('mir_remember 描述不再出现写死的 3600 / 2000',
+    !rememberDefault.includes('3600') && !rememberDefault.includes('2000'), rememberDefault)
+  check('mir_remember 描述指引超限时用 mir_memory_compact',
+    rememberDefault.includes('mir_memory_compact'), rememberDefault)
+
+  // 12.3 额度热读：改配置后 /tools 描述立刻跟着变（不需要重启进程）
+  writeMemoryCfg({ global: { maxChars: 7777, maxEntries: 77, maxEntryChars: 777 } })
+  const toolsHot = await getTools('assistant-main')
+  const rememberHot = toolsHot.find((t) => t.name === 'mir_remember')?.description ?? ''
+  check('改配置后 mir_remember 描述立刻反映新额度（热读，7777 / 77 / 777）',
+    rememberHot.includes('7777 字 / 77 条 / 单条 ≤777 字'), rememberHot.slice(0, 260))
+  check('额度为非默认值时项目记忆描述仍取默认（未被全局额度串味）',
+    rememberHot.includes('3000 字 / 25 条 / 单条 ≤350 字'), rememberHot.slice(0, 400))
+  writeMemoryCfg({ global: { maxChars: 0, maxEntries: 0, maxEntryChars: 0 } })
+  const toolsUnlimited = await getTools('assistant-main')
+  const rememberUnlimited = toolsUnlimited.find((t) => t.name === 'mir_remember')?.description ?? ''
+  check('三项填 0 → 描述里渲染成「不限」（不是 0 字 / 0 条）',
+    rememberUnlimited.includes('不限 / 不限 / 单条 ≤不限'), rememberUnlimited.slice(0, 260))
+  clearMemoryCfg()
+
+  // 12.4 通过 /call 走真实链路：mir_remember 溢出返回结构化信息（不写盘）
+  writeMemoryCfg({ global: { maxChars: 120, maxEntries: 40, maxEntryChars: 400 } })
+  mkdirSync(dirname(coreMemoryFile), { recursive: true })
+  writeFileSync(coreMemoryFile, '# Mirai Memory\n\n## 用户偏好\n\n- 偏好甲\n\n## 项目约定\n\n- 约定甲\n', 'utf8')
+  const beforeCore = readFileSync(coreMemoryFile, 'utf8')
+  const overRes = await callTool('assistant-main', 'mir_remember', { note: `- 新增一条很长的记忆 ${'x'.repeat(140)}` })
+  check('mir_remember 超限返回 isError', overRes.isError === true, String(overRes.text).slice(0, 200))
+  check('溢出文案含当前字数/上限、各章节占用、候选条目与结构化明细',
+    /超出预算/.test(overRes.text) && /各章节占用/.test(overRes.text) && /候选条目/.test(overRes.text) &&
+      /结构化明细：\{"code":"memory-over-budget"/.test(overRes.text) && /用户偏好：1 条/.test(overRes.text),
+    String(overRes.text).slice(0, 400))
+  check('溢出后核心记忆文件未被改动', readFileSync(coreMemoryFile, 'utf8') === beforeCore)
+
+  // 12.5 通过 /call 走真实链路：mir_memory_compact 先备份进归档再写回
+  clearMemoryCfg()
+  const compactRes = await callTool('assistant-main', 'mir_memory_compact', {
+    content: '# Mirai Memory\n\n## 用户偏好\n\n- 偏好甲与约定甲合并成的一条更高层结论\n',
+    superseded: ['偏好甲', '约定甲'],
+    note: '桥自测：合并两条'
+  })
+  check('mir_memory_compact 调用成功', compactRes.isError !== true, String(compactRes.text).slice(0, 200))
+  const compactPayload = JSON.parse(compactRes.text)
+  check('返回备份去向（slug=memory-superseded + path）与新旧字数/条数',
+    compactPayload.backupSlug === 'memory-superseded' && compactPayload.backupPath === join(archiveDir, 'memory-superseded.md') &&
+      typeof compactPayload.before?.chars === 'number' && typeof compactPayload.after?.chars === 'number',
+    JSON.stringify(compactPayload).slice(0, 300))
+  const backupText = existsSync(compactPayload.backupPath) ? readFileSync(compactPayload.backupPath, 'utf8') : ''
+  check('归档里确实有被合并掉的原文（带时间戳分隔块）',
+    backupText.includes('- 偏好甲') && backupText.includes('- 约定甲') && /· 被合并 \/ 下沉的原文/.test(backupText),
+    backupText.slice(0, 240))
+  const coreAfterCompact = readFileSync(coreMemoryFile, 'utf8')
+  check('核心记忆已写回合并后的内容（旧条目作为独立行已消失）',
+    coreAfterCompact.includes('合并成的一条更高层结论') &&
+      !coreAfterCompact.split('\n').includes('- 偏好甲') &&
+      !coreAfterCompact.split('\n').includes('- 约定甲'),
+    coreAfterCompact)
+  check('compact 错误路径：缺 content 被拒',
+    (await callTool('assistant-main', 'mir_memory_compact', {})).isError === true)
 }
 
 rendererMod.disposeAssistantBridge()

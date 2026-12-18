@@ -49,6 +49,83 @@ export interface HarnessModelConfig {
 
 export type HarnessApprovalMode = 'ask' | 'auto'
 
+/**
+ * 单个记忆存储的额度配置（`0` = 该项不限，负数 / 非数字 / null 回退默认值）。
+ *
+ * 与 `src/main/assistant/memory.ts` 的 `MemoryBudget` 同形，放在 shared 里是为了
+ * 让主进程、agent 进程与渲染进程的设置界面共用同一套默认值与校验规则。
+ */
+export interface HarnessMemoryBudgetConfig {
+  maxChars: number
+  maxEntries: number
+  maxEntryChars: number
+}
+
+/** 归档目录注入段（温层）的额度：`maxChars` 按渲染后整段算 */
+export interface HarnessArchiveIndexConfig {
+  maxChars: number
+  maxEntries: number
+}
+
+/** 记忆分层额度总配置（存 `~/.mir-harness/config.json` 的 `memory` 字段） */
+export interface HarnessMemoryConfig {
+  global: HarnessMemoryBudgetConfig
+  project: HarnessMemoryBudgetConfig
+  archiveIndex: HarnessArchiveIndexConfig
+}
+
+/** 额度数值硬上限（安全钳制：防止手写 1e12 把告警 / 注入段撑爆），不是默认值 */
+export const MEMORY_LIMIT_MAX = 1_000_000
+
+export const DEFAULT_HARNESS_MEMORY_CONFIG: HarnessMemoryConfig = {
+  global: { maxChars: 6_000, maxEntries: 40, maxEntryChars: 400 },
+  project: { maxChars: 3_000, maxEntries: 25, maxEntryChars: 350 },
+  archiveIndex: { maxChars: 1_200, maxEntries: 25 }
+}
+
+/**
+ * 归一化单个额度数值：
+ * - `0` **保留**（语义：该项不限，绝不能变成「什么都写不进」）；
+ * - 负数 / 非数字 / null / NaN / Infinity 一律回退默认值；
+ * - **正小数不得被抹成 0**（0 在这里是「不限」，`0.4 → 0` 会把用户写的「很紧的额度」变成无上限）：
+ *   `value > 0` 时至少为 1（`0.4 → 1`）；
+ * - 超过 `MEMORY_LIMIT_MAX` 的按硬上限截断。
+ */
+export function normalizeMemoryLimit(value: unknown, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return fallback
+  if (value === 0) return 0
+  return Math.min(MEMORY_LIMIT_MAX, Math.max(1, Math.round(value)))
+}
+
+function normalizeMemoryBudgetConfig(
+  raw: unknown,
+  fallback: HarnessMemoryBudgetConfig
+): HarnessMemoryBudgetConfig {
+  const source = isRecord(raw) ? raw : {}
+  return {
+    maxChars: normalizeMemoryLimit(source.maxChars, fallback.maxChars),
+    maxEntries: normalizeMemoryLimit(source.maxEntries, fallback.maxEntries),
+    maxEntryChars: normalizeMemoryLimit(source.maxEntryChars, fallback.maxEntryChars)
+  }
+}
+
+/** 归一化记忆额度配置：非法字段回退默认值，`0` 保留为「不限」。 */
+export function normalizeHarnessMemoryConfig(
+  raw: unknown,
+  fallback: HarnessMemoryConfig = DEFAULT_HARNESS_MEMORY_CONFIG
+): HarnessMemoryConfig {
+  const source = isRecord(raw) ? raw : {}
+  const archive = isRecord(source.archiveIndex) ? source.archiveIndex : {}
+  return {
+    global: normalizeMemoryBudgetConfig(source.global, fallback.global),
+    project: normalizeMemoryBudgetConfig(source.project, fallback.project),
+    archiveIndex: {
+      maxChars: normalizeMemoryLimit(archive.maxChars, fallback.archiveIndex.maxChars),
+      maxEntries: normalizeMemoryLimit(archive.maxEntries, fallback.archiveIndex.maxEntries)
+    }
+  }
+}
+
 export interface HarnessConfig {
   /** OpenAI 兼容接口根地址，例如 https://api.deepseek.com/v1 */
   apiBase: string
@@ -61,6 +138,8 @@ export interface HarnessConfig {
   systemPrompt: string
   /** ask：写文件/执行命令前询问；auto：工作区内自动批准 */
   approvalMode: HarnessApprovalMode
+  /** 记忆分层额度（核心记忆 / 项目记忆 / 归档目录注入），逐次使用时热读 */
+  memory: HarnessMemoryConfig
 }
 
 /** 设置界面 / 主进程之间传递的配置快照 */
@@ -130,7 +209,8 @@ export const DEFAULT_HARNESS_CONFIG: HarnessConfig = {
   ],
   maxTurns: 24,
   systemPrompt: DEFAULT_HARNESS_SYSTEM_PROMPT,
-  approvalMode: 'ask'
+  approvalMode: 'ask',
+  memory: DEFAULT_HARNESS_MEMORY_CONFIG
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -215,7 +295,8 @@ export function normalizeHarnessConfig(
       typeof source.systemPrompt === 'string' && source.systemPrompt.trim()
         ? source.systemPrompt
         : fallback.systemPrompt,
-    approvalMode: source.approvalMode === 'auto' ? 'auto' : source.approvalMode === 'ask' ? 'ask' : fallback.approvalMode
+    approvalMode: source.approvalMode === 'auto' ? 'auto' : source.approvalMode === 'ask' ? 'ask' : fallback.approvalMode,
+    memory: normalizeHarnessMemoryConfig(source.memory, fallback.memory)
   }
 
   // 选中的模型必须在列表里，否则补进去，避免界面显示一个不存在的选项

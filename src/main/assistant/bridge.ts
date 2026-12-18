@@ -97,9 +97,11 @@ import {
   setUserScriptEnabled
 } from '../userscripts'
 import {
+  compactAssistantMemory,
   ensureAssistantMemoryFile,
   forgetAssistantMemory,
   listMemoryArchives,
+  MemoryOverflowError,
   readAssistantMemory,
   readMemoryArchive,
   rememberAssistantMemory,
@@ -107,12 +109,14 @@ import {
   writeMemoryArchive
 } from './memory'
 import {
+  compactProjectMemory,
   ensureProjectMemoryFile,
   forgetProjectMemory,
   readProjectMemory,
   rememberProjectMemory,
   writeProjectMemory
 } from './projectMemory'
+import { currentGlobalMemoryBudget, currentProjectMemoryBudget, memoryConfigSignature } from './memoryConfig'
 import {
   applyMemoryEntryOp,
   deleteMemoryArchive,
@@ -196,6 +200,8 @@ const MAIN_ALLOWED_TOOLS = new Set([
   'mir_recall',
   'mir_forget',
   'mir_memory_archive',
+  // 记忆压缩（再次抽象）：先备份被合并的原文到归档，再原子写回核心记忆
+  'mir_memory_compact',
   // 低风险告知（无持久化、无外部暴露）
   'mir_notify',
   // 浏览器只读观察（不执行 JS、不抓凭据）
@@ -403,12 +409,12 @@ function narrowDescriptorForMain(tool: ToolDescriptor): ToolDescriptor {
 
 function toolsForRole(role: string): ToolDescriptor[] {
   if (role === 'assistant-main') {
-    return TOOLS.filter((t) => isMainVisibleTool(t.name)).map((t) => narrowDescriptorForMain(t))
+    return allTools().filter((t) => isMainVisibleTool(t.name)).map((t) => narrowDescriptorForMain(t))
   }
   if (role === 'assistant-branch' || role === 'worker') {
-    return TOOLS.filter((t) => !WORKER_DISALLOWED_TOOLS.has(t.name))
+    return allTools().filter((t) => !WORKER_DISALLOWED_TOOLS.has(t.name))
   }
-  return TOOLS
+  return allTools()
 }
 
 /**
@@ -422,15 +428,15 @@ export function auditMainToolClassification(): {
   staleTools: string[]
   unknownActions: string[]
 } {
-  const registered = new Set(TOOLS.map((t) => t.name))
+  const registered = new Set(allTools().map((t) => t.name))
   const classified = new Set<string>([...MAIN_ALLOWED_TOOLS, ...MAIN_ALLOWED_TOOL_ACTIONS.keys()])
-  const unclassified = TOOLS.map((t) => t.name).filter(
+  const unclassified = allTools().map((t) => t.name).filter(
     (name) => !classified.has(name) && !MAIN_REVIEWED_DENIED_TOOLS.has(name)
   )
   const staleTools = [...classified, ...MAIN_REVIEWED_DENIED_TOOLS].filter((name) => !registered.has(name))
   const unknownActions: string[] = []
   for (const [toolName, actions] of MAIN_ALLOWED_TOOL_ACTIONS) {
-    const tool = TOOLS.find((t) => t.name === toolName)
+    const tool = allTools().find((t) => t.name === toolName)
     if (!tool) continue
     const properties = (tool.inputSchema.properties ?? {}) as Record<string, unknown>
     const actionProp = properties[ACTION_ARG_KEY]
@@ -666,7 +672,43 @@ export const TAB_TARGET_SCHEMA = {
 /* 工具定义                                                                    */
 /* -------------------------------------------------------------------------- */
 
-const TOOLS: ToolDescriptor[] = [
+/** 单个额度项的文案：`0` → 「不限」（与 `memoryLimitText` 同口径） */
+function memoryQuotaText(value: number, unit: string): string {
+  return value > 0 ? `${value} ${unit}` : '不限'
+}
+
+function memoryBudgetSummary(budget: {
+  maxChars: number
+  maxEntries: number
+  maxEntryChars: number
+}): string {
+  return `${memoryQuotaText(budget.maxChars, '字')} / ${memoryQuotaText(budget.maxEntries, '条')} / 单条 ≤${memoryQuotaText(budget.maxEntryChars, '字')}`
+}
+
+/**
+ * `mir_remember` 的工具描述：额度数值**逐次热读**当前配置（`~/.mir-harness/config.json`），
+ * 不再写死 3600/25/350 / 2000/15/300。
+ */
+function rememberToolDescription(): string {
+  const globalBudget = memoryBudgetSummary(currentGlobalMemoryBudget())
+  const projectBudget = memoryBudgetSummary(currentProjectMemoryBudget())
+  return (
+    '将用户明确要求记住的信息，或对话中主动捕获的用户偏好、交互习惯、纠错反馈、反复强调的要求、项目约定、环境信息与复盘沉淀的关键结论，立即静默写入 Mir 跨会话长期记忆（~/.mir/assistant-memory.md）。无需等用户说“记住”。' +
+    `核心记忆受严格预算保护（当前额度：${globalBudget}；0 表示该项不限，额度可在「设置 → 记忆」里调整），仅写入确实有长期价值的精炼条目；` +
+    '超出预算时不算只报错：会返回结构化溢出报告（各章节字数 / 条数 + 建议下沉的候选条目），此时**用 mir_memory_compact 把同类条目合并成一条更高层结论**（它会先把被合并的原文备份进归档），长流程用 mir_memory_archive 归档。' +
+    '传 scope="project"（可配 projectPath，缺省为当前激活项目）则写入该项目的独立项目记忆（~/.mir/project-memory/，' +
+    `当前额度：${projectBudget}），适合“只对这个项目成立”的约定/避坑经验。`
+  )
+}
+
+/**
+ * 动态重建桥工具清单。
+ *
+ * 为什么不在模块加载时算一次：`mir_remember` / `mir_memory_compact` 等工具描述里带了
+ * **当前记忆额度**（用户在「设置 → 记忆」里可改），写死会让工具描述与实际守卫不一致。
+ */
+function buildTools(): ToolDescriptor[] {
+  return [
   // 1. 应用信息、设置、剪贴板、系统调用
   {
     name: 'mir_app_info',
@@ -1283,8 +1325,7 @@ const TOOLS: ToolDescriptor[] = [
   // 5. 长期记忆
   {
     name: 'mir_remember',
-    description:
-      '将用户明确要求记住的信息，或对话中主动捕获的用户偏好、交互习惯、纠错反馈、反复强调的要求、项目约定、环境信息与复盘沉淀的关键结论，立即静默写入 Mir 跨会话长期记忆（~/.mir/assistant-memory.md）。无需等用户说“记住”。核心记忆受严格预算保护（3600字/25条，单条≤350字），仅写入确实有长期价值的精炼条目，超限或长流程请使用 mir_memory_archive 归档。传 scope="project"（可配 projectPath，缺省为当前激活项目）则写入该项目的独立项目记忆（~/.mir/project-memory/，预算 2000字/15条，单条≤300字），适合“只对这个项目成立”的约定/避坑经验。',
+    description: rememberToolDescription(),
     inputSchema: {
       type: 'object',
       properties: {
@@ -1307,7 +1348,7 @@ const TOOLS: ToolDescriptor[] = [
   {
     name: 'mir_recall',
     description:
-      '读取 Mirai 的跨会话长期记忆（~/.mir/assistant-memory.md）及预算统计。传 scope="project"（可配 projectPath，缺省为当前激活项目）则读取该项目的项目记忆（~/.mir/project-memory/）。',
+      '读取 Mirai 的跨会话长期记忆（~/.mir/assistant-memory.md）及预算统计（按**当前生效额度**计算，额度可在「设置 → 记忆」里调整，0 表示该项不限）。传 scope="project"（可配 projectPath，缺省为当前激活项目）则读取该项目的项目记忆（~/.mir/project-memory/）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1347,7 +1388,7 @@ const TOOLS: ToolDescriptor[] = [
   {
     name: 'mir_memory_archive',
     description:
-      '读写不注入系统提示词的按主题归档记忆（~/.mir/assistant-memory-archive/<slug>.md），适合长流程、任务复盘详录、项目规范与避坑案例集：list/read/write。配合 mir_remember 在核心记忆中保留一行指针。',
+      '读写按主题归档的长期记忆（~/.mir/assistant-memory-archive/<slug>.md），适合长流程、任务复盘详录、项目规范与避坑案例集：list/read/write。归档**目录**（slug · 标题 · 更新日期，已封顶）会自动注入核心记忆之后的温层提示词，正文不进上下文，需要时用 read 按 slug 读取。配合 mir_remember 在核心记忆中保留一行指针。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1358,6 +1399,38 @@ const TOOLS: ToolDescriptor[] = [
         offset: { type: 'number', description: 'action=read 时的分页字符偏移' }
       },
       required: ['action']
+    }
+  },
+  {
+    name: 'mir_memory_compact',
+    description:
+      '把长期记忆中同类 / 重复条目「再次抽象」合并成一条更高层结论：传入合并后的记忆全文 content 与被合并掉的原文片段 superseded。**严格顺序**：① 先把将被合并 / 删除的原文追加备份进归档（~/.mir/assistant-memory-archive/<slug>.md，默认 slug=memory-superseded，带时间戳分隔）→ ② 再原子写回新的核心记忆；任一步失败都会回滚且不丢原文。mir_remember 写超限时**不要**用 mir_forget 腾位置，应先用本工具压缩（超限报错里会给出各章节占用与建议下沉的候选条目）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        content: {
+          type: 'string',
+          description: '合并后的记忆全文（完整 Markdown，必须包含你要保留的全部条目）'
+        },
+        superseded: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '被合并 / 删除的原文片段（先备份进归档）；不传时也会自动备份「当前有、新内容里没」的条目'
+        },
+        note: { type: 'string', description: '备份归档里的说明，如「把 3 条同类偏好合并为一条」' },
+        slug: { type: 'string', description: '备份归档 slug，默认 memory-superseded' },
+        force: { type: 'boolean', description: '新内容仍超预算时是否强行写入（默认 false，直接拒写）' },
+        scope: {
+          type: 'string',
+          enum: ['global', 'project'],
+          description: '压缩范围：global=全局核心记忆（默认），project=当前项目的项目记忆'
+        },
+        projectPath: {
+          type: 'string',
+          description: 'scope="project" 时可选：目标项目目录绝对路径（缺省取当前激活项目）'
+        }
+      },
+      required: ['content']
     }
   },
 
@@ -1699,7 +1772,19 @@ const TOOLS: ToolDescriptor[] = [
       required: ['action']
     }
   }
-]
+  ]
+}
+
+/** 工具清单缓存：额度签名不变就复用，额度一变立刻重建（热读生效） */
+let toolsCache: { signature: string; list: ToolDescriptor[] } | null = null
+
+function allTools(): ToolDescriptor[] {
+  const signature = memoryConfigSignature()
+  if (!toolsCache || toolsCache.signature !== signature) {
+    toolsCache = { signature, list: buildTools() }
+  }
+  return toolsCache.list
+}
 
 /* -------------------------------------------------------------------------- */
 /* 工具执行                                                                    */
@@ -1962,7 +2047,7 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
         return okText(
           getMirArchitecture(
             topic,
-            TOOLS.map((t) => `${t.name}: ${t.description}`)
+            allTools().map((t) => `${t.name}: ${t.description}`)
           )
         )
       }
@@ -2568,19 +2653,59 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
           if (!target.projectPath) {
             return errText('scope="project" 需要 projectPath，或先在 IDE 里激活一个项目')
           }
-          const res = rememberProjectMemory(target.projectPath, note, opts)
+          try {
+            const res = rememberProjectMemory(target.projectPath, note, opts)
+            const warn = res.warning ? `\n⚠️ ${res.warning}` : ''
+            return okText(
+              (res.added
+                ? `已记住（项目记忆 · ${res.path}，共 ${res.count} 条）：${note}`
+                : `该记忆已存在（项目记忆 · ${res.path}，共 ${res.count} 条）：${note}`) + warn
+            )
+          } catch (err) {
+            // 超预算：返回结构化溢出报告（章节占用 + 候选条目），而不是只报一句“未写入”
+            if (err instanceof MemoryOverflowError) return errText(err.message)
+            throw err
+          }
+        }
+        try {
+          const res = rememberAssistantMemory(note, opts)
           const warn = res.warning ? `\n⚠️ ${res.warning}` : ''
           return okText(
-            (res.added
-              ? `已记住（项目记忆 · ${res.path}，共 ${res.count} 条）：${note}`
-              : `该记忆已存在（项目记忆 · ${res.path}，共 ${res.count} 条）：${note}`) + warn
+            (res.added ? `已记住（共 ${res.count} 条）：${note}` : `该记忆已存在（共 ${res.count} 条）：${note}`) + warn
           )
+        } catch (err) {
+          if (err instanceof MemoryOverflowError) return errText(err.message)
+          throw err
         }
-        const res = rememberAssistantMemory(note, opts)
-        const warn = res.warning ? `\n⚠️ ${res.warning}` : ''
-        return okText(
-          (res.added ? `已记住（共 ${res.count} 条）：${note}` : `该记忆已存在（共 ${res.count} 条）：${note}`) + warn
-        )
+      }
+      case 'mir_memory_compact': {
+        // 整篇 Markdown 原样取用（不用 strArg，它会把缩进 / 首尾换行 trim 掉）
+        const rawContent = typeof args.content === 'string' ? args.content : ''
+        if (!rawContent.trim()) return errText('缺少合并后的记忆全文 content')
+        const superseded = Array.isArray(args.superseded)
+          ? args.superseded.map((item) => (typeof item === 'string' ? item : String(item ?? '')))
+          : undefined
+        const target = await resolveMemoryScope(args)
+        if (target.error) return errText(target.error)
+        const compactOpts = {
+          content: rawContent,
+          ...(superseded ? { superseded } : {}),
+          note: strArg(args, 'note') || undefined,
+          slug: strArg(args, 'slug') || undefined,
+          force: boolArg(args, 'force') ?? false
+        }
+        try {
+          if (target.scope === 'project') {
+            if (!target.projectPath) {
+              return errText('scope="project" 需要 projectPath，或先在 IDE 里激活一个项目')
+            }
+            return okText(compactProjectMemory(target.projectPath, compactOpts))
+          }
+          return okText(compactAssistantMemory(compactOpts))
+        } catch (err) {
+          if (err instanceof MemoryOverflowError) return errText(err.message)
+          throw err
+        }
       }
       case 'mir_recall': {
         const target = await resolveMemoryScope(args)

@@ -33,8 +33,9 @@ import {
   type MemoryLibraryProjectEntry,
   type MemoryArchiveDoc
 } from '../../shared/memoryDoc'
-import { assertArchiveSlug, ASSISTANT_MEMORY_ARCHIVE_DIR, ASSISTANT_MEMORY_FILE, MEMORY_BUDGET_DEFAULTS, readAssistantMemory } from './memory'
-import { PROJECT_MEMORY_BUDGET, PROJECT_MEMORY_DIR, projectMemoryKey } from './projectMemory'
+import { assertArchiveSlug, ASSISTANT_MEMORY_ARCHIVE_DIR, ASSISTANT_MEMORY_FILE, readAssistantMemory } from './memory'
+import { PROJECT_MEMORY_DIR, projectMemoryKey } from './projectMemory'
+import { currentGlobalMemoryBudget, currentProjectMemoryBudget } from './memoryConfig'
 import { getStore } from '../store'
 
 const PROJECT_MEMORY_FILE_RE = /^([A-Za-z0-9][A-Za-z0-9._-]{0,79})\.md$/
@@ -159,13 +160,14 @@ function projectOwnerByKey(): Map<string, { projectPath: string; projectName: st
 /* -------------------------------------------------------------------------- */
 
 function projectMemoryStats(content: string): MemoryDocStats {
-  return inspectMemoryDoc(content, PROJECT_MEMORY_BUDGET, {
+  // 热读当前额度：用户在设置里改完额度后，列表里的预算数字立即跟着变
+  return inspectMemoryDoc(content, currentProjectMemoryBudget(), {
     archiveAdvice: '建议精简条目（项目记忆预算更紧）'
   })
 }
 
 function globalMemoryStats(content: string): MemoryDocStats {
-  return inspectMemoryDoc(content, MEMORY_BUDGET_DEFAULTS)
+  return inspectMemoryDoc(content, currentGlobalMemoryBudget())
 }
 
 export function listProjectMemoryFiles(): MemoryLibraryProjectEntry[] {
@@ -250,7 +252,7 @@ export function getMemoryLibraryIndex(): MemoryLibraryIndex {
     },
     archives: listArchiveEntries(),
     projects: listProjectMemoryFiles(),
-    budgets: { global: { ...MEMORY_BUDGET_DEFAULTS }, project: { ...PROJECT_MEMORY_BUDGET } }
+    budgets: { global: { ...currentGlobalMemoryBudget() }, project: { ...currentProjectMemoryBudget() } }
   }
 }
 
@@ -360,7 +362,7 @@ function resolveTarget(req: MemoryEntryApplyRequest): TargetDoc {
     return {
       path: file,
       content,
-      budget: PROJECT_MEMORY_BUDGET,
+      budget: currentProjectMemoryBudget(),
       header: '# Mirai Project Memory\n',
       archiveAdvice: '建议精简条目（项目记忆预算更紧）'
     }
@@ -369,7 +371,7 @@ function resolveTarget(req: MemoryEntryApplyRequest): TargetDoc {
   return {
     path: ASSISTANT_MEMORY_FILE,
     content,
-    budget: MEMORY_BUDGET_DEFAULTS,
+    budget: currentGlobalMemoryBudget(),
     header: '# Mirai Memory\n'
   }
 }
@@ -429,7 +431,7 @@ export function applyMemoryEntryOp(req: MemoryEntryApplyRequest): MemoryDocWrite
         `最长单条 ${stats.longestEntryChars}/${stats.maxEntryChars} 字），未写入。` +
         (req.scope === 'project'
           ? '请精简项目记忆条目（或把长内容写进项目 .mir/rules.md / 归档）。'
-          : '请精简条目，或用 mir_memory_archive 存入归档主题（核心记忆仅留一行指针）。'),
+          : '请用 mir_memory_compact 合并同类条目（会先把被合并的原文备份进归档），或用 mir_memory_archive 存入归档主题。'),
       content: target.content,
       revision: currentRevision
     }

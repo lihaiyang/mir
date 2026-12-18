@@ -2156,6 +2156,28 @@
       "memory": {
         "title": "Knowledge base",
         "subtitle": "A visual view of cross-session memory: global long-term memory, topic archives and per-project memory. File format and budget rules stay identical to mir_remember / mir_recall.",
+        "quota": {
+          "title": "Quotas",
+          "global": "Core memory",
+          "project": "Project memory",
+          "archiveIndex": "Archive index injection",
+          "charsUnit": "chars",
+          "entriesUnit": "entries",
+          "single": "per entry",
+          "globalChars": "Core memory total chars limit",
+          "globalEntries": "Core memory entries limit",
+          "globalEntryChars": "Core memory per-entry chars limit",
+          "projectChars": "Project memory total chars limit",
+          "projectEntries": "Project memory entries limit",
+          "projectEntryChars": "Project memory per-entry chars limit",
+          "archiveChars": "Archive index total chars limit",
+          "archiveEntries": "Archive index entries limit",
+          "reset": "Restore defaults",
+          "save": "Save quotas",
+          "hint": "0 means unlimited; invalid values fall back to the defaults",
+          "saved": "Quotas saved — the next mir_remember / mir_recall call uses them.",
+          "unavailable": "This environment cannot read/write ~/.mir-harness/config.json; quotas were not saved."
+        },
         "scope": {
           "global": "Global memory",
           "archives": "Archive topics",
