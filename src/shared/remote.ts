@@ -1,5 +1,5 @@
 /**
- * 手机远程控制（QQ 机器人 / 飞书机器人 / 微信 Claw / Web 隧道）主进程 ↔ 渲染进程共享契约。
+ * 手机远程控制（QQ 机器人 / 飞书机器人 / 微信 Claw / Web 控制台）主进程 ↔ 渲染进程共享契约。
  */
 
 export type RemoteLoginPhase =
@@ -201,15 +201,10 @@ export interface WebTunnelStatusView {
   phase: WebTunnelPhase
   port: number
   localUrl: string
-  publicUrl: string
-  /** 扫码直达链接（优先 publicUrl，无隧道时回退 localUrl） */
+  /** 扫码直达链接（局域网地址 + Token） */
   qr: string
   token: string
   error: string
-  cloudflaredInstalled: boolean
-  cloudflaredSource: 'system' | 'mir' | 'none'
-  installingCloudflared: boolean
-  installProgress: string
   connectedClients: number
 }
 

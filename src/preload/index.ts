@@ -595,7 +595,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('userscripts:backup-detail', backupId),
 
   // -------------------------------------------------------------------------
-  // Remote Control（手机远程控制 / QQ / 飞书 / 微信 Claw / Web 隧道）— see src/shared/remote.ts
+  // Remote Control（手机远程控制 / QQ / 飞书 / 微信 Claw / Web 控制台）— see src/shared/remote.ts
   // -------------------------------------------------------------------------
   remoteGetState: (): Promise<RemoteStateSnapshot> => ipcRenderer.invoke('remote:get-state'),
   remoteSetConfig: (patch: Partial<RemoteConfig>): Promise<RemoteStateSnapshot> =>
@@ -636,8 +636,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   remoteWebStart: (): Promise<WebTunnelStatusView> => ipcRenderer.invoke('remote:web-start'),
   remoteWebStop: (): Promise<WebTunnelStatusView> => ipcRenderer.invoke('remote:web-stop'),
   remoteWebRotateToken: (): Promise<WebTunnelStatusView> => ipcRenderer.invoke('remote:web-rotate-token'),
-  remoteInstallCloudflared: (): Promise<WebTunnelStatusView> =>
-    ipcRenderer.invoke('remote:install-cloudflared'),
   onRemoteEvent: (cb: (event: RemoteEvent) => void) => {
     const listener = (_e: Electron.IpcRendererEvent, event: RemoteEvent) => cb(event)
     ipcRenderer.on('remote:event', listener)

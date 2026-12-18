@@ -114,14 +114,9 @@ export const useRemoteStore = defineStore('remote', () => {
     phase: 'idle',
     port: 0,
     localUrl: '',
-    publicUrl: '',
     qr: '',
     token: '',
     error: '',
-    cloudflaredInstalled: false,
-    cloudflaredSource: 'none',
-    installingCloudflared: false,
-    installProgress: '',
     connectedClients: 0
   })
 
@@ -562,22 +557,6 @@ export const useRemoteStore = defineStore('remote', () => {
     qqStatus.value = await window.electronAPI.remoteQqLogin()
   }
 
-  async function startWebTunnel(): Promise<void> {
-    init()
-    webStatus.value = await window.electronAPI.remoteWebStart()
-    if (webStatus.value.running && !sessionId.value) {
-      void ensureSession()
-    }
-  }
-
-  async function stopWebTunnel(): Promise<void> {
-    webStatus.value = await window.electronAPI.remoteWebStop()
-  }
-
-  async function rotateWebToken(): Promise<void> {
-    webStatus.value = await window.electronAPI.remoteWebRotateToken()
-  }
-
   const remoteTab = computed<Tab>(() => ({
     id: 'remote-qq-chat',
     projectId: REMOTE_PROJECT_ID,
@@ -638,9 +617,6 @@ export const useRemoteStore = defineStore('remote', () => {
     setSessionStartPolicy,
     activate,
     deactivate,
-    startLogin,
-    startWebTunnel,
-    stopWebTunnel,
-    rotateWebToken
+    startLogin
   }
 })
