@@ -12,6 +12,10 @@ build/*
 !build/icon.png
 !build/icon-dev.icns
 !build/icon-dev.png
+# logo 色彩变体（scripts/gen-logo-colors.mjs 生成）——先放行目录再放行其内容，
+# 只写 !build/icon* 匹配不到 build/icons/ 目录本身，必须显式两行。
+!build/icons/
+!build/icons/**
 data/
 doc/
 .opencode/
