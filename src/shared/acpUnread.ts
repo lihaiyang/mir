@@ -34,6 +34,14 @@ export interface AcpUnreadTurnInput {
   error?: string
   /** 本轮是否混入过远程/入站用户输入（最高优先级：这类轮次一定要计） */
   hasRemoteInput?: boolean
+  /**
+   * 本轮是否混入过桌面端用户输入。
+   *
+   * 主会话被后台唤醒后，用户可能在本轮进行中从桌面输入框插话（steer / queued），
+   * 此时 `prompt-end` 仍然带着 `source: 'assistant-wake'`，但这一轮里确实有用户在等的答复
+   * —— 必须与 `hasRemoteInput` 一样强制计入未读，否则用户自己的提问会被后台唤醒规则吞掉。
+   */
+  hasDesktopInput?: boolean
   /** 本轮停止原因；`'cancelled'` = 用户点了停止 / 会话被关闭时的取消，不算新消息 */
   stopReason?: string
 }
@@ -54,18 +62,24 @@ export interface AcpUnreadSessionMeta {
 export type AcpUnreadState = Record<string, AcpUnreadEntry>
 
 /**
- * `source === 'assistant-wake'` 且 `wakeKind` 落在这些值里的轮次，是 Mirai 主会话被
- * 「纯后台管道」唤醒的自动轮次（重启恢复 / UI 恢复 / 队列补水），
- * 不代表任何用户在等的新内容 —— 计入未读只会产生噪声（R8）。
+ * `source === 'assistant-wake'` 的轮次里，**只有**这些「面向用户」的唤醒类型才计入未读，
+ * 其余一律视为后台调度噪声（用户口径：「后台调度消息不计入未读」）。
  *
- * 注意两点：
- * 1. 用**黑名单**而不是白名单：新增的用户可见唤醒类型（如 worker_idle /
- *    permission_request / schedule_trigger / ingress_event）默认仍然计数，不会漏通知；
- * 2. **`watchdog_alert` 不在黑名单里** —— 它在 `assistant/outboxBatch.ts` 的
- *    `URGENT_WAKE_KINDS` 中，`remote/turnFilter.ts` 也不会静音它（会正常推 QQ/飞书/微信），
- *    未读口径必须与推送口径一致，否则用户在这边看不到任何提示。
+ * 为什么改成**白名单**（默认不计）：
+ * 1. 后台调度的 wakeKind 有一大票（worker_idle / worker_cancelled / worker_closed /
+ *    dispatch_failed / dispatch_unconfirmed / worker_error / auto_retry /
+ *    permission_request / watchdog_alert / queue_blocked / batched_wake /
+ *    startup_recovery / ui_resume / queue_wake），逐个列黑名单意味着以后新增一个
+ *    后台 kind 就会再冒出一次「幽灵未读」——白名单才是「默认不计」这条口径的正面表达；
+ * 2. 用户在等的真实内容走的是别的来源：桌面输入 `source: 'user'`、远程通道
+ *    `source: 'remote'`（`hasRemoteInput`），以及下面这三类面向用户的唤醒：
+ *    - `schedule_trigger` / `schedule_webhook`：用户自己配置的定时任务 / Webhook 触发；
+ *    - `ingress_event`：外部入站事件（QQ/飞书/Webhook 等显式投给 Mirai 的事件）；
+ * 3. `error` 的优先级高于本规则（见 `shouldCountUnreadTurn`），所以后台轮次真的跑挂了
+ *    仍然会让用户看到角标；纯后台轮次的远程推送口径由 `remote/turnFilter.ts` 独立决定，
+ *    与未读角标互不影响。
  */
-const INTERNAL_AUTO_WAKE_KINDS = new Set(['startup_recovery', 'ui_resume', 'queue_wake'])
+const USER_FACING_WAKE_KINDS = new Set(['schedule_trigger', 'schedule_webhook', 'ingress_event'])
 
 /**
  * 会话工作目录归一：统一正斜杠、压缩重复斜杠、去掉尾部斜杠。
@@ -98,6 +112,10 @@ export function unreadTurnFromEvent(event: AcpEvent | null | undefined): AcpUnre
   if (typeof event.error === 'string') turn.error = event.error
   if (typeof event.stopReason === 'string') turn.stopReason = event.stopReason
   if (event.hasRemoteInput === true) turn.hasRemoteInput = true
+  // 桌面输入预览非空 = 本轮混入过桌面用户输入（主进程 sessionManager 的 activeTurnDesktopPrompts）
+  if (typeof event.desktopPromptPreview === 'string' && event.desktopPromptPreview.trim() !== '') {
+    turn.hasDesktopInput = true
+  }
   return turn
 }
 
@@ -106,22 +124,27 @@ export function unreadTurnFromEvent(event: AcpEvent | null | undefined): AcpUnre
  *
  * 1. `hasRemoteInput === true` → **计**。本轮混入过远程/入站用户输入，必须让用户看见
  *    （与 `remote/turnFilter.ts` 把它当最高优先级放行保持一致），哪怕这轮同时是 silent；
- * 2. `silent === true` → 不计（入站事件的静默处理等）；
- * 3. `error` 存在 → **计**（失败必须暴露，且优先级要高于「被取消」——取消动作本身也会
+ * 2. `hasDesktopInput === true` → **计**。本轮混入过桌面用户输入（唤醒轮次里用户插话），
+ *    用户自己在等的答复不能被「后台唤醒不计」吞掉；
+ * 3. `silent === true` → 不计（入站事件的静默处理等）；
+ * 4. `error` 存在 → **计**（失败必须暴露，且优先级要高于「被取消」——取消动作本身也会
  *    以 error 收尾的路径不该被静音）；
- * 4. `stopReason === 'cancelled'` → 不计（用户自己点了停止 / 会话被关闭时的取消，
+ * 5. `stopReason === 'cancelled'` → 不计（用户自己点了停止 / 会话被关闭时的取消，
  *    没有新内容可看）；
- * 5. `source === 'assistant-wake'` 且 `wakeKind` 属于纯后台管道唤醒 → 不计（R8 噪声）；
- * 6. 其余（用户提问 / 远程控制 / worker 派发 / 定时任务 / 入站事件…）→ 计。
+ * 6. `source === 'assistant-wake'` → **走白名单**：只有
+ *    `schedule_trigger` / `schedule_webhook` / `ingress_event` 计入，其余后台调度唤醒
+ *    （含 `wakeKind` 缺失的）一律不计（用户口径：后台调度消息不计入未读）；
+ * 7. 其余（用户提问 / 远程控制 / worker 派发…）→ 计。
  */
 export function shouldCountUnreadTurn(turn: AcpUnreadTurnInput | null | undefined): boolean {
   if (!turn || !turn.sessionId) return false
   if (turn.hasRemoteInput === true) return true
+  if (turn.hasDesktopInput === true) return true
   if (turn.silent === true) return false
   if (turn.error) return true
   if (turn.stopReason === 'cancelled') return false
   if (turn.source === 'assistant-wake') {
-    if (turn.wakeKind && INTERNAL_AUTO_WAKE_KINDS.has(turn.wakeKind)) return false
+    return USER_FACING_WAKE_KINDS.has(turn.wakeKind ?? '')
   }
   return true
 }

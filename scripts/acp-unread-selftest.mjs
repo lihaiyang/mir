@@ -6,8 +6,10 @@
  *   1. 纯函数层（esbuild 打包 src/shared/acpUnread.ts）：
  *      - unreadTurnFromEvent：只认 `prompt-end`；`session-update`（agent_message_chunk
  *        就是它的载荷）必须返回 null —— 「按 chunk 计未读」会让这条变红；
- *      - shouldCountUnreadTurn 的判定优先级：hasRemoteInput 强制计 → silent 不计 →
- *        error 计 → stopReason='cancelled' 不计 → assistant-wake 后台噪声不计；
+ *      - shouldCountUnreadTurn 的判定优先级：hasRemoteInput 强制计 → hasDesktopInput 强制计 →
+ *        silent 不计 → error 计 → stopReason='cancelled' 不计 → assistant-wake 走「面向用户
+ *        唤醒白名单」（schedule_trigger / schedule_webhook / ingress_event 计，其余后台调度
+ *        唤醒一律不计，wakeKind 缺失也不计）；
  *      - applyUnreadBump：一轮记 1、封顶、**新 cwd 为空时回退上一条记录的 cwd（N1）**；
  *      - pruneUnreadState / normalizeCwdKey / totalUnreadForCwd / unreadBadgeLabel；
  *      - **统一口径** isUnreadCountable：origin=assistant 不计 / origin 缺失默认放行 /
@@ -207,6 +209,26 @@ try {
     assert.equal(unreadTurnFromEvent(undefined), null)
     // hasRemoteInput 只有显式 true 才带上（不能把 undefined / false 写成字段）
     assert.equal('hasRemoteInput' in unreadTurnFromEvent({ type: 'prompt-end', sessionId: 's1' }), false)
+
+    // hasDesktopInput：由 prompt-end 的 desktopPromptPreview 非空推出（空白串不算）
+    assert.equal(
+      unreadTurnFromEvent({
+        type: 'prompt-end',
+        sessionId: 's1',
+        source: 'assistant-wake',
+        wakeKind: 'worker_idle',
+        desktopPromptPreview: '帮我把 verify 阶段的改动也合了'
+      }).hasDesktopInput,
+      true
+    )
+    assert.equal(
+      'hasDesktopInput' in unreadTurnFromEvent({ type: 'prompt-end', sessionId: 's1', desktopPromptPreview: '   ' }),
+      false
+    )
+    assert.equal(
+      'hasDesktopInput' in unreadTurnFromEvent({ type: 'prompt-end', sessionId: 's1' }),
+      false
+    )
   })
 
   check('shouldCountUnreadTurn: silent 轮次不计（防「silent 也计」）', () => {
@@ -234,24 +256,71 @@ try {
     assert.equal(shouldCountUnreadTurn({ sessionId: 's1', error: 'boom' }), true)
   })
 
-  check('shouldCountUnreadTurn: R8 自动唤醒噪声不计，但 watchdog_alert / 用户可见唤醒仍计', () => {
-    // 纯后台管道唤醒：不计
-    for (const wakeKind of ['startup_recovery', 'ui_resume', 'queue_wake']) {
+  check('shouldCountUnreadTurn: hasDesktopInput 强制计（唤醒轮次里用户插话不能被吞）', () => {
+    assert.equal(
+      shouldCountUnreadTurn({ sessionId: 's1', source: 'assistant-wake', wakeKind: 'worker_idle', hasDesktopInput: true }),
+      true
+    )
+    assert.equal(
+      shouldCountUnreadTurn({ sessionId: 's1', source: 'assistant-wake', hasDesktopInput: true, silent: true }),
+      true
+    )
+    assert.equal(
+      shouldCountUnreadTurn({ sessionId: 's1', source: 'assistant-wake', wakeKind: 'worker_idle', hasDesktopInput: false }),
+      false
+    )
+  })
+
+  check('shouldCountUnreadTurn: 后台调度唤醒一律不计（白名单外全 false，含 wakeKind 缺失）', () => {
+    // ① 14 个后台调度 kind：全部不计（用户口径：「后台调度消息不计入未读」）
+    const backgroundWakeKinds = [
+      'worker_idle',
+      'worker_cancelled',
+      'worker_closed',
+      'dispatch_failed',
+      'dispatch_unconfirmed',
+      'worker_error',
+      'auto_retry',
+      'permission_request',
+      'watchdog_alert',
+      'queue_blocked',
+      'batched_wake',
+      'startup_recovery',
+      'ui_resume',
+      'queue_wake'
+    ]
+    for (const wakeKind of backgroundWakeKinds) {
       assert.equal(
         shouldCountUnreadTurn({ sessionId: 's1', source: 'assistant-wake', wakeKind }),
         false,
-        `${wakeKind} 应视为后台噪声`
+        `${wakeKind} 属后台调度，不该计入未读`
       )
     }
-    // watchdog_alert 是 outboxBatch 的 URGENT_WAKE_KINDS，turnFilter 也不会静音它 → 必须计（N2）
-    for (const wakeKind of ['watchdog_alert', 'worker_idle', 'permission_request', 'worker_error', 'schedule_trigger', 'ingress_event']) {
+    // ② wakeKind 缺失的 assistant-wake（如 getWakeKind 回退值之外的脏数据）同样不计
+    assert.equal(shouldCountUnreadTurn({ sessionId: 's1', source: 'assistant-wake' }), false)
+    assert.equal(shouldCountUnreadTurn({ sessionId: 's1', source: 'assistant-wake', wakeKind: '' }), false)
+    // 未知的新 kind 默认不计（白名单语义：以后新增后台 kind 不会再冒出幽灵未读）
+    assert.equal(shouldCountUnreadTurn({ sessionId: 's1', source: 'assistant-wake', wakeKind: 'some_future_kind' }), false)
+
+    // ③ 面向用户的唤醒仍要计：用户自建定时任务 / Webhook / 外部入站事件
+    for (const wakeKind of ['schedule_trigger', 'schedule_webhook', 'ingress_event']) {
       assert.equal(
         shouldCountUnreadTurn({ sessionId: 's1', source: 'assistant-wake', wakeKind }),
         true,
-        `${wakeKind} 应计入未读`
+        `${wakeKind} 属面向用户唤醒，应计入未读`
       )
     }
-    // 自动唤醒失败必须让用户看见
+
+    // ⑤ error 优先于抑制：后台唤醒轮次跑挂了仍必须让用户看见
+    assert.equal(
+      shouldCountUnreadTurn({
+        sessionId: 's1',
+        source: 'assistant-wake',
+        wakeKind: 'worker_idle',
+        error: 'boom'
+      }),
+      true
+    )
     assert.equal(
       shouldCountUnreadTurn({
         sessionId: 's1',
@@ -261,7 +330,7 @@ try {
       }),
       true
     )
-    // 非 assistant-wake 来源不受噪声规则影响
+    // 非 assistant-wake 来源不受白名单约束
     assert.equal(shouldCountUnreadTurn({ sessionId: 's1', source: 'user', wakeKind: 'ui_resume' }), true)
     assert.equal(shouldCountUnreadTurn({ sessionId: 's1', source: 'worker-dispatch' }), true)
   })
@@ -297,10 +366,24 @@ try {
     assert.equal(applyUnreadBump(state, { sessionId: 'a', silent: true }, {}, 4000), null)
     // 用户手动取消：返回 null
     assert.equal(applyUnreadBump(state, { sessionId: 'a', stopReason: 'cancelled' }, {}, 4000), null)
-    // 自动唤醒噪声同理
+    // 自动唤醒噪声同理（保底：startup_recovery 仍返回 null）
     assert.equal(
       applyUnreadBump(state, { sessionId: 'a', source: 'assistant-wake', wakeKind: 'startup_recovery' }, {}, 4000),
       null
+    )
+    // 后台调度唤醒（worker_idle / 批量唤醒）同样返回 null
+    assert.equal(
+      applyUnreadBump(state, { sessionId: 'a', source: 'assistant-wake', wakeKind: 'worker_idle' }, {}, 4000),
+      null
+    )
+    assert.equal(
+      applyUnreadBump(state, { sessionId: 'a', source: 'assistant-wake', wakeKind: 'batched_wake' }, {}, 4000),
+      null
+    )
+    // 面向用户的唤醒（定时任务）仍然要记一笔
+    assert.equal(
+      applyUnreadBump(state, { sessionId: 'a', source: 'assistant-wake', wakeKind: 'schedule_trigger' }, {}, 4000).a.count,
+      3
     )
 
     // 封顶
