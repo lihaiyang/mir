@@ -37,6 +37,7 @@ import type {
   AssistantWaitingOn
 } from '../../shared/assistantTasks'
 
+import { sortTaskSteps } from '../../shared/assistantTasks'
 export const TASK_STATUSES: readonly AssistantTaskStatus[] = [
   'open',
   'working',
@@ -877,7 +878,7 @@ export class TaskStore {
       stageBuckets.set(st, { stage: st, total: 0, working: 0, blocked: 0, done: 0 })
     }
 
-    const activeSessions: AssistantTaskRollupSession[] = []
+    const activeSessionChildren: AssistantTask[] = []
     for (const child of children) {
       switch (child.status) {
         case 'open':
@@ -911,21 +912,25 @@ export class TaskStore {
       else if (child.status === 'done') bucket.done += 1
 
       if (child.executorSessionId || child.kind === 'step' || Boolean(child.parentTaskId)) {
-        activeSessions.push({
-          taskId: child.taskId,
-          goal: child.goal,
-          stage,
-          status: child.status,
-          sessionId: child.executorSessionId ?? null,
-          cwd: child.executorCwd ?? null,
-          worktreePath: extractWorktreePath(child.executorCwd),
-          updatedAt: child.updatedAt,
-          blockedReason: child.blockedReason || ''
-        })
+        activeSessionChildren.push(child)
       }
     }
 
-    activeSessions.sort((a, b) => b.updatedAt - a.updatedAt)
+    // 排序口径唯一实现见 shared/assistantTasks.ts 的 compareTaskSteps：
+    // 阶段固定序（research → design → implement → verify → release，未知沉底）
+    // → 同阶段内状态权重（working > blocked > open > paused > done > failed > cancelled）
+    // → 同状态内 createdAt 正序。已取消的步骤因此永远沉底，不会因为 updatedAt 最新而冒到顶部。
+    const activeSessions: AssistantTaskRollupSession[] = sortTaskSteps(activeSessionChildren).map((child) => ({
+      taskId: child.taskId,
+      goal: child.goal,
+      stage: normalizeStage(child.stage),
+      status: child.status,
+      sessionId: child.executorSessionId ?? null,
+      cwd: child.executorCwd ?? null,
+      worktreePath: extractWorktreePath(child.executorCwd),
+      updatedAt: child.updatedAt,
+      blockedReason: child.blockedReason || ''
+    }))
 
     return {
       totalSteps: children.length,

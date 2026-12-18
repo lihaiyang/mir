@@ -17,7 +17,7 @@
           <span class="td-status-dot" />
           {{ statusLabel(task.status) }}
         </span>
-        <span v-if="task.stage && task.kind !== 'requirement'" class="td-tag">{{ stageLabel(task.stage) }}</span>
+        <span v-if="stageTag(task)" class="td-tag">{{ stageLabel(stageTag(task) ?? undefined) }}</span>
         <span class="td-id-wrap">
           <span class="td-id" :title="task.taskId">{{ task.taskId }}</span>
           <button
@@ -636,6 +636,11 @@ import type {
   AssistantTaskView,
   AssistantWaitingOn
 } from '@shared/assistantTasks'
+import {
+  ASSISTANT_TASK_STAGE_ORDER,
+  sortTaskSteps,
+  taskStageTagOf
+} from '@shared/assistantTasks'
 import Icon from '../ui/Icon.vue'
 import StatusBadge from '../ui/StatusBadge.vue'
 import { queueStateColorVars, taskStatusColorVars } from '@shared/statusColors'
@@ -658,7 +663,8 @@ const { t } = useI18n()
 const remoteStore = useRemoteStore()
 const acpStore = useAcpStore()
 
-const STAGE_ORDER: AssistantTaskStage[] = ['research', 'design', 'implement', 'verify', 'release']
+// 阶段固定序的唯一实现：shared/assistantTasks.ts 的 ASSISTANT_TASK_STAGE_ORDER
+const STAGE_ORDER: readonly AssistantTaskStage[] = ASSISTANT_TASK_STAGE_ORDER
 
 const attentionReply = ref('')
 const pendingConfirmAction = ref<'done' | 'cancel' | 'stop_worker' | null>(null)
@@ -833,7 +839,8 @@ const showRelatedSection = computed(
 const groupedChildStages = computed(() => {
   const buckets = new Map<AssistantTaskStage, AssistantTaskView[]>()
   for (const st of STAGE_ORDER) buckets.set(st, [])
-  for (const child of childTasks.value) {
+  // 同一阶段内的步骤按共享口径排序：状态权重（working 在最上）→ createdAt 正序
+  for (const child of sortTaskSteps(childTasks.value)) {
     const st: AssistantTaskStage = child.stage ?? 'implement'
     const arr = buckets.get(st)
     if (arr) arr.push(child)
@@ -1044,6 +1051,11 @@ function shortStageLabel(stage: AssistantTaskStage): string {
 
 function stageLabel(stage: AssistantTaskStage | undefined): string {
   return stage ? t(`remote.taskStageTitles.${stage}`) : ''
+}
+
+/** 只有 step 才展示阶段标签；需求单（stage 无业务语义）不展示 */
+function stageTag(task: AssistantTaskView): AssistantTaskStage | null {
+  return taskStageTagOf(task)
 }
 
 function statusLabel(status: AssistantTaskStatus): string {
