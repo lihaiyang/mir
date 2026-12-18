@@ -51,6 +51,7 @@ import { getStore } from './store'
 import { registerAcpIpc } from './acp'
 import { refreshAppMenu } from './appMenu'
 import { applyGlobalProxy, testNetworkProxy } from './proxy'
+import { applyAppIconSetting } from './appIcon'
 import type { ScheduleCreateInput, ScheduleUpdateInput } from '../shared/schedules'
 import {
   createSchedule,
@@ -150,6 +151,8 @@ export function setupIpcHandlers(): void {
     if (key === 'settings') {
       refreshAppMenu()
       void applyGlobalProxy()
+      // 外观里的应用图标配色：幂等短路，值没变时不重复 setIcon
+      applyAppIconSetting((value as { appIcon?: unknown } | undefined)?.appIcon)
     }
   })
   ipcMain.handle('proxy:test', (_e, config: unknown) => testNetworkProxy(config))

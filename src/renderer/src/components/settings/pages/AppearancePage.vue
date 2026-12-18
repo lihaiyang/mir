@@ -297,6 +297,33 @@
           @update:model-value="(val) => settingsStore.update({ statusStyle: val })"
         />
       </SettingRow>
+
+      <SettingRow
+        setting-id="appearance.appIcon"
+        :label="t('settings.appIcon')"
+        :description="t('settingsV2.appearance.appIconDesc')"
+        :modified="(settings.appIcon || 'classic') !== (defaults.appIcon || 'classic')"
+        resettable
+        @reset="settingsStore.update({ appIcon: defaults.appIcon })"
+      >
+        <div class="ap-icon-swatches" role="radiogroup" :aria-label="t('settings.appIcon')">
+          <button
+            v-for="opt in appIconOptions"
+            :key="opt.id"
+            type="button"
+            class="ap-swatch ap-icon-swatch"
+            :class="{ active: (settings.appIcon || 'classic') === opt.id, 'ap-icon-swatch-classic': !opt.src }"
+            role="radio"
+            :aria-checked="(settings.appIcon || 'classic') === opt.id"
+            :title="opt.label"
+            :aria-label="opt.label"
+            @click="settingsStore.update({ appIcon: opt.id })"
+          >
+            <img v-if="opt.src" class="ap-icon-thumb" :src="opt.src" alt="" draggable="false" />
+            <span v-else class="ap-icon-classic">M</span>
+          </button>
+        </div>
+      </SettingRow>
     </SettingSection>
   </SettingPage>
 </template>
@@ -310,6 +337,13 @@ import {
   type Settings,
   type StatusStyle
 } from '../../../stores/settings'
+import {
+  APP_ICON_DEFAULT,
+  APP_ICON_SETTINGS,
+  appIconLabelKey,
+  type AppIconColor,
+  type AppIconSetting
+} from '@shared/appIcon'
 import { useUIStore } from '../../../stores/ui'
 import {
   resolveThemePreset,
@@ -340,6 +374,29 @@ const statusStyleOptions = computed<Array<{ value: StatusStyle; label: string }>
   { value: 'dotText', label: t('settingsV2.appearance.statusStyleDotText') },
   { value: 'bar', label: t('settingsV2.appearance.statusStyleBar') }
 ])
+
+/**
+ * 应用图标缩略图：scripts/sync-app-icons.mjs 把 build/icons/64/logo-<c>.png 复制到
+ * src/renderer/src/assets/app-icons/，这里静态 import 成 url（Vite 不允许引用 renderer root 之外的路径）。
+ */
+const appIconThumbs = import.meta.glob('../../../assets/app-icons/logo-*.png', {
+  eager: true,
+  query: '?url',
+  import: 'default'
+}) as Record<string, string>
+
+function appIconThumb(color: AppIconColor): string | undefined {
+  return appIconThumbs[`../../../assets/app-icons/logo-${color}.png`]
+}
+
+/** 原版（classic） + 10 个色彩变体；顺序与 settings/registry.ts 一致 */
+const appIconOptions = computed<Array<{ id: AppIconSetting; label: string; src?: string }>>(() =>
+  APP_ICON_SETTINGS.map((id) => ({
+    id,
+    label: t(appIconLabelKey(id)),
+    src: id === APP_ICON_DEFAULT ? undefined : appIconThumb(id as AppIconColor)
+  }))
+)
 
 const HOVER_PREVIEW_DELAY_MS = 1300
 
@@ -868,6 +925,62 @@ onBeforeUnmount(() => {
 
 .ap-swatch.active {
   box-shadow: 0 0 0 2px var(--bg-secondary), 0 0 0 4px var(--swatch-color);
+}
+
+/* 11 格缩略图（原版 + 10 色）：限宽换行，窄面板下不挤压左侧文案 */
+.ap-icon-swatches {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px 10px;
+  max-width: 200px;
+}
+
+/* 应用图标缩略图：同尺寸圆角方块，复用 .ap-swatch 的选中 ring（颜色改用主题强调色） */
+.ap-icon-swatch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 7px;
+  background: none;
+}
+
+.ap-icon-swatch:hover {
+  border-radius: 7px;
+  background: none;
+}
+
+.ap-icon-swatch.active {
+  box-shadow: 0 0 0 2px var(--bg-secondary), 0 0 0 4px var(--accent);
+}
+
+/* 第 1 格「原版」：主题色小方块 + M 字标（与彩色变体的视觉重量对齐） */
+.ap-icon-swatch-classic,
+.ap-icon-swatch-classic:hover {
+  background: none;
+}
+
+.ap-icon-thumb {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: contain;
+}
+
+.ap-icon-classic {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 4px;
+  background: var(--accent);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--text-on-accent);
 }
 
 .ap-font-ctrl {

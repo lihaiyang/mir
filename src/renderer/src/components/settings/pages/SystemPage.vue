@@ -447,7 +447,7 @@ const resetDomains = computed<ResetDomain[]>(() => [
     id: 'appearance',
     labelKey: 'settingsV2.system.resetAppearance',
     descKey: 'settingsV2.system.resetAppearanceDesc',
-    keys: ['theme', 'themePreset', 'accentColor', 'fontSize', 'showPanelIcons', 'showMessageTimestamps', 'statusStyle']
+    keys: ['theme', 'themePreset', 'accentColor', 'fontSize', 'showPanelIcons', 'showMessageTimestamps', 'statusStyle', 'appIcon']
   },
   {
     id: 'workspace',

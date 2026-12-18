@@ -255,7 +255,7 @@ function walkFiles(dir, baseDir = dir, acc = []) {
   return acc
 }
 
-function classifyOutFile(relPath) {
+export function classifyOutFile(relPath) {
   // bootstrap.js 属于外壳，不在热更新包内覆盖（外壳负责启动它）
   if (relPath === 'main/bootstrap.js') return 'skip'
   // 排除 sourcemap 减小体积

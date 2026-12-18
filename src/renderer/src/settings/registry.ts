@@ -1,6 +1,7 @@
 import { ACCENT_SWATCHES } from '../stores/settings'
 import type { Settings } from '../stores/settings'
 import type { SettingsRoute } from '../stores/ui'
+import { APP_ICON_SETTINGS, appIconLabelKey } from '@shared/appIcon'
 
 export type SettingControlKind = 'switch' | 'select' | 'number' | 'text' | 'link'
 
@@ -347,6 +348,38 @@ export const SETTINGS_REGISTRY: SettingRegistryItem[] = [
       '胶囊',
       '色条',
       '列表'
+    ]
+  },
+  {
+    id: 'appearance.appIcon',
+    route: 'appearance',
+    groupKey: 'settingsV2.groups.generalAppearance',
+    routeTitleKey: 'settingsV2.nav.appearance',
+    titleKey: 'settings.appIcon',
+    descKey: 'settingsV2.appearance.appIconDesc',
+    settingKey: 'appIcon',
+    control: 'select',
+    // 原版 + 10 个色彩变体；选项顺序与 AppearancePage 缩略图一致
+    options: APP_ICON_SETTINGS.map((id) => ({ value: id, labelKey: appIconLabelKey(id) })),
+    keywords: [
+      'icon',
+      'app icon',
+      'dock',
+      'logo',
+      'color',
+      'colour',
+      'tubiao',
+      'tb',
+      'gitubiao',
+      'yingyongtubiao',
+      'yanse',
+      'peise',
+      '图标',
+      '应用图标',
+      '配色',
+      '颜色',
+      'logo 颜色',
+      'logo color'
     ]
   },
 
