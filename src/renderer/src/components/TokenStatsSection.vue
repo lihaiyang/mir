@@ -4,7 +4,7 @@
 
 <script setup lang="ts">
 /**
- * 设置页 `ai.usage`（用量统计）的挂载壳。
+ * 设置页 `ai.usage`（成本与用量）的挂载壳。
  *
  * v0.3.140 起，这一页的内容整体升级为「成本与用量看板」（`UsageDashboard.vue`）：
  * - 采集改在主进程（`src/main/acp/usageLedger.ts`），覆盖渲染进程没打开过的后台会话；

@@ -105,7 +105,7 @@ const LEGACY_MODULES: SettingsModuleEntry[] = [
     route: 'ai.usage',
     component: LegacyAiUsageModule,
     layout: 'page',
-    groupKey: 'settingsV2.groups.aiEngine',
+    groupKey: 'settingsV2.groups.system',
     routeTitleKey: 'settingsV2.nav.aiUsage',
     settingId: 'ai.usage'
   },

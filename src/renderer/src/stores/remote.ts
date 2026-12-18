@@ -37,11 +37,6 @@ export const useRemoteStore = defineStore('remote', () => {
   const coldTasksHasMore = ref(false)
   const coldTasksLoading = ref(false)
   const selectedTaskId = ref<string | null>(null)
-  /**
-   * 任务编排 DAG 视图是否打开。放 store 而非组件局部 state，是为了
-   * 「DAG 点节点 → 详情 → 返回」往返时不丢状态（详情与图在主区是互斥分支）。
-   */
-  const taskDagOpen = ref(false)
   const returnToTaskId = ref<string | null>(null)
   const qqStatus = ref<QqBotStatusView>({
     loggedIn: false,
@@ -193,10 +188,6 @@ export const useRemoteStore = defineStore('remote', () => {
 
   function selectTask(taskId: string | null): void {
     selectedTaskId.value = taskId
-  }
-
-  function setTaskDagOpen(open: boolean): void {
-    taskDagOpen.value = open
   }
 
   function setReturnToTaskId(taskId: string | null): void {
@@ -601,7 +592,6 @@ export const useRemoteStore = defineStore('remote', () => {
     allMergedTasks,
     selectedTaskId,
     selectedTask,
-    taskDagOpen,
     returnToTaskId,
     taskSessionIds,
     latestTaskBySessionId,
@@ -622,7 +612,6 @@ export const useRemoteStore = defineStore('remote', () => {
     init,
     dispose,
     selectTask,
-    setTaskDagOpen,
     setReturnToTaskId,
     clearReturnToTaskId,
     applyTasksSnapshot,
