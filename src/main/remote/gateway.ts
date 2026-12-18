@@ -1122,10 +1122,6 @@ export function rotateWebTunnelToken(): Promise<WebTunnelStatusView> {
   return webConsole.rotateToken()
 }
 
-export function installCloudflaredBin(): Promise<WebTunnelStatusView> {
-  return webConsole.installCloudflaredBin()
-}
-
 export async function archiveRemoteSession(sessionId: string, archived: boolean): Promise<string> {
   const historyEntry = getAcpHistory().find((h) => h.sessionId === sessionId)
   const agentId = historyEntry?.agentId || activeBinding.agentId || BUILTIN_HARNESS_AGENT_ID

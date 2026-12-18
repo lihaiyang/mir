@@ -8,7 +8,7 @@
 -->
 <template>
   <div class="remote-section">
-    <!-- 公网 Web 控制台（Cloudflare Quick Tunnel） -->
+    <!-- 本地 Web 控制台（局域网直连） -->
     <div class="remote-card">
       <div class="remote-header">
         <div class="remote-title-wrap">
@@ -26,10 +26,6 @@
 
         <div class="remote-info-grid">
           <div class="remote-info-item">
-            <span class="info-label">公网隧道地址</span>
-            <code class="info-value">{{ web.publicUrl || '等待 cloudflared 分配…' }}</code>
-          </div>
-          <div class="remote-info-item">
             <span class="info-label">局域网直连地址</span>
             <code class="info-value">{{ web.localUrl }}</code>
           </div>
@@ -37,30 +33,13 @@
             <span class="info-label">已连接手机端</span>
             <code class="info-value">{{ web.connectedClients }} 台</code>
           </div>
-          <div class="remote-info-item">
-            <span class="info-label">cloudflared 状态</span>
-            <code class="info-value">{{ cloudflaredStatusText }}</code>
-          </div>
         </div>
-
-        <p v-if="web.installingCloudflared && web.installProgress" class="qr-status-msg" style="text-align: left; margin-bottom: 10px">
-          {{ web.installProgress }}
-        </p>
 
         <p v-if="web.error" class="qr-status-msg is-error" style="text-align: left; margin-bottom: 10px">
           {{ web.error }}
         </p>
 
         <div class="remote-actions">
-          <button
-            v-if="!web.cloudflaredInstalled"
-            type="button"
-            class="btn-primary"
-            :disabled="busy || web.installingCloudflared"
-            @click="installCloudflared"
-          >
-            {{ web.installingCloudflared ? '正在安装 cloudflared…' : '一键安装 cloudflared' }}
-          </button>
           <button type="button" class="btn-primary" @click="copyWebUrl">
             {{ copiedWeb ? '已复制链接' : '复制带 Token 链接' }}
           </button>
@@ -68,43 +47,26 @@
             重置访问令牌
           </button>
           <button type="button" class="btn-danger" :disabled="busy" @click="stopWeb">
-            停止隧道
+            停止控制台
           </button>
         </div>
       </div>
 
       <div v-else class="remote-bind-box">
         <p class="qr-status-msg">
-          <template v-if="web.installingCloudflared">
-            {{ web.installProgress || '正在安装 cloudflared…' }}
-          </template>
-          <template v-else-if="web.cloudflaredInstalled">
-            {{ web.cloudflaredSource === 'mir' ? '已内置托管 cloudflared，可一键开启外网临时隧道。' : '已检测到系统 cloudflared，可一键开启外网临时隧道。' }}
-          </template>
-          <template v-else>
-            未检测到 cloudflared。点击“一键安装 cloudflared”或直接开启控制台（将自动下载到 ~/.mir/bin）。
-          </template>
+          点击下方按钮即可在本机启动 Web 控制台并生成局域网二维码，同一 Wi-Fi 下的手机可直接扫码访问。
         </p>
         <p v-if="web.error" class="qr-status-msg is-error" style="margin-bottom: 8px">
           {{ web.error }}
         </p>
         <div class="remote-actions">
           <button
-            v-if="!web.cloudflaredInstalled"
-            type="button"
-            class="btn-secondary"
-            :disabled="busy || web.installingCloudflared"
-            @click="installCloudflared"
-          >
-            {{ web.installingCloudflared ? '正在安装…' : '一键安装 cloudflared' }}
-          </button>
-          <button
             type="button"
             class="btn-primary"
-            :disabled="busy || web.phase === 'starting' || web.installingCloudflared"
+            :disabled="busy || web.phase === 'starting'"
             @click="startWeb"
           >
-            {{ web.installingCloudflared ? '正在安装依赖…' : web.phase === 'starting' ? '正在启动…' : '开启 Web 控制台并生成二维码' }}
+            {{ web.phase === 'starting' ? '正在启动…' : '开启 Web 控制台并生成二维码' }}
           </button>
         </div>
       </div>
@@ -604,14 +566,9 @@ const web = ref<WebTunnelStatusView>({
   phase: 'idle',
   port: 0,
   localUrl: '',
-  publicUrl: '',
   qr: '',
   token: '',
   error: '',
-  cloudflaredInstalled: false,
-  cloudflaredSource: 'none',
-  installingCloudflared: false,
-  installProgress: '',
   connectedClients: 0
 })
 
@@ -764,7 +721,6 @@ const wechatBadgeClass = computed(() => {
 })
 
 const webBadgeText = computed(() => {
-  if (web.value.running && web.value.publicUrl) return '公网在线'
   if (web.value.running) return '局域网在线'
   if (web.value.phase === 'starting') return '启动中'
   if (web.value.phase === 'error') return '异常'
@@ -773,19 +729,9 @@ const webBadgeText = computed(() => {
 
 const webBadgeClass = computed(() => {
   if (web.value.running) return 'is-online'
-  if (web.value.phase === 'starting' || web.value.installingCloudflared) return 'is-pending'
+  if (web.value.phase === 'starting') return 'is-pending'
   if (web.value.phase === 'error') return 'is-error'
   return 'is-idle'
-})
-
-const cloudflaredStatusText = computed(() => {
-  if (web.value.installingCloudflared) {
-    return web.value.installProgress || '正在安装 cloudflared…'
-  }
-  if (web.value.cloudflaredInstalled) {
-    return web.value.cloudflaredSource === 'mir' ? '已安装（Mir 托管）' : '已安装（系统）'
-  }
-  return '未安装（支持一键自动安装）'
 })
 
 async function loadState(): Promise<void> {
@@ -826,17 +772,8 @@ async function rotateToken(): Promise<void> {
   }
 }
 
-async function installCloudflared(): Promise<void> {
-  busy.value = true
-  try {
-    web.value = await window.electronAPI.remoteInstallCloudflared()
-  } finally {
-    busy.value = false
-  }
-}
-
 async function copyWebUrl(): Promise<void> {
-  const base = web.value.publicUrl || web.value.localUrl
+  const base = web.value.localUrl
   if (!base) return
   await navigator.clipboard.writeText(`${base}/?token=${encodeURIComponent(web.value.token)}`)
   copiedWeb.value = true

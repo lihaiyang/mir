@@ -26,7 +26,6 @@ import {
   ensureRemoteSession,
   getRemoteState,
   initRemoteGateway,
-  installCloudflaredBin,
   logoutQqBot,
   logoutTelegramBot,
   logoutWechatClaw,
@@ -123,7 +122,6 @@ export function registerRemoteIpc(): void {
   ipcMain.handle('remote:web-start', (): Promise<WebTunnelStatusView> => startWebTunnel())
   ipcMain.handle('remote:web-stop', (): WebTunnelStatusView => stopWebTunnel())
   ipcMain.handle('remote:web-rotate-token', (): Promise<WebTunnelStatusView> => rotateWebTunnelToken())
-  ipcMain.handle('remote:install-cloudflared', (): Promise<WebTunnelStatusView> => installCloudflaredBin())
 }
 
 export function shutdownRemote(): void {
