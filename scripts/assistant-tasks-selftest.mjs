@@ -756,6 +756,8 @@ async function run() {
     pathToFileURL(
       bundle('src/main/assistant/taskCoordinator.ts', 'taskCoordinator.mjs', [
         `--alias:electron=${electronStubPath}`,
+        // taskCoordinator → browserInspector → main/webviewThrottle → @shared/webviewThrottle
+        `--alias:@shared=${join(root, 'src/shared')}`,
         '--banner:js=import { createRequire as __mirCreateRequire } from "node:module"; const require = __mirCreateRequire(import.meta.url);'
       ])
     ).href

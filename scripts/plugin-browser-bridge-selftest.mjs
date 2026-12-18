@@ -140,6 +140,8 @@ execFileSync(
     '--platform=node',
     '--target=node20',
     `--alias:electron=${stubPath}`,
+    // 打包图里会走到 @shared/*（如 main/webviewThrottle），补别名
+    `--alias:@shared=${join(root, 'src/shared')}`,
     `--outfile=${combinedBundle}`,
     '--log-level=warning'
   ],

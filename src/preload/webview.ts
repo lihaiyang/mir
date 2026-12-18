@@ -22,6 +22,7 @@ import {
   type UserScriptMenuCommand,
   type UserScriptsForUrlPayload
 } from '../shared/userscripts'
+import { WEBVIEW_SLEEP_CHANNEL, WEBVIEW_SLEEP_STATE_CHANNEL } from '../shared/webviewThrottle'
 
 /* --------------------------------------------------- service worker 竞态修补 */
 
@@ -69,6 +70,161 @@ const patchCode = `(function () {
 })()`
 
 webFrame.executeJavaScript(patchCode).catch(() => {})
+
+/* ------------------------------------------------------------ 计时器休眠垫片 */
+
+/**
+ * 隐藏标签页的降耗垫片（详见 src/shared/webviewThrottle.ts 顶部实测结论）。
+ *
+ * 为什么必须挂在页面主世界、而且必须最早执行：Electron 会接管 webview guest 的
+ * Page Visibility（`document.hidden` 恒为 false，CSS `visibility:hidden` 不会让 guest 变 hidden），
+ * `setBackgroundThrottling(true)` 与 CDP 冻结对内部可见的页面都**无效**；
+ * 所以只能从页面内部把定时器挂起：休眠时**取消原生定时器**（CPU 0%、wakeups 0），
+ * 唤醒时**按原周期重新挂上**（不补跑休眠期间错过的 tick，避免唤醒瞬间的 CPU 尖峰）。
+ *
+ * 不重载、不销毁 guest，DOM/滚动/表单/登录态全部保留。垫片是主世界的一个内部函数，
+ * 页面即使自己改写 window.setTimeout 也只是让自己失去休眠能力，不影响主进程。
+ *
+ * 两个硬要求（都是踩过的坑）：
+ *   1. token 必须与 Blink 原生 timer id 命名空间隔离（TOKEN_BASE = 2^30），
+ *      且 timeout/interval 共用一张表 + 两个 clear 可互换（DOM 语义）：否则
+ *      `clearTimeout(已触发过的 token)` 会落回原生 clear，碰掉同页另一个 timer 的 nativeId。
+ *   2. 休眠期间挂起的 timer 数量封顶（MAX_SUSPENDED），超出后放弃挂起、直接原生创建：
+ *      保证内存有界且不丢回调（代价：极端页面里溢出的那部分 timer 会真的跑）。
+ */
+const timerSleepCode = `(function () {
+  if (window.__mirWebviewSleepCtl) return
+  var nativeSetTimeout = window.setTimeout
+  var nativeClearTimeout = window.clearTimeout
+  var nativeSetInterval = window.setInterval
+  var nativeClearInterval = window.clearInterval
+  // token 命名空间与 Blink 原生 timer id 隔离：原生 id 从 1 递增，永远碰不到 2^30。
+  // 没有这层隔离，token 会和别的 timer 的 nativeId 撞号，clear 时就会误杀同页其它定时器。
+  var TOKEN_BASE = 1073741824
+  // 休眠期间最多挂起多少个未触发 timer（详见 __mirWebviewSleepCtl 注释）
+  var MAX_SUSPENDED = 5000
+  var st = { asleep: false, timers: new Map(), seq: TOKEN_BASE }
+
+  function runGuarded(fn, args) {
+    try { fn.apply(window, args) } catch (e) { nativeSetTimeout(function () { throw e }, 0) }
+  }
+  function now() { return Date.now() }
+
+  function armTimeout(token, rec) {
+    rec.dueAt = now() + rec.remaining
+    rec.nativeId = nativeSetTimeout(function () {
+      if (!rec.alive) return
+      rec.alive = false
+      st.timers.delete(token)
+      runGuarded(rec.fn, rec.args)
+    }, rec.remaining)
+  }
+  function armInterval(token, rec) {
+    rec.nativeId = nativeSetInterval(function () {
+      if (!rec.alive) return
+      runGuarded(rec.fn, rec.args)
+    }, rec.delay)
+  }
+  function disarm(rec) {
+    if (rec.interval) nativeClearInterval(rec.nativeId)
+    else nativeClearTimeout(rec.nativeId)
+  }
+
+  window.setTimeout = function (fn, delay) {
+    var args = Array.prototype.slice.call(arguments, 2)
+    if (typeof fn !== 'function') return nativeSetTimeout.apply(window, arguments)
+    // 休眠中且挂起表已满 → 放弃挂起，直接原生创建（不丢回调、内存有界；返回原生 id，clear 走透传）
+    if (st.asleep && st.timers.size >= MAX_SUSPENDED) return nativeSetTimeout.apply(window, arguments)
+    var token = ++st.seq
+    var rec = { interval: false, fn: fn, args: args, delay: delay || 0, remaining: delay || 0, nativeId: 0, alive: true, paused: false, dueAt: 0 }
+    st.timers.set(token, rec)
+    if (st.asleep) { rec.paused = true; return token }
+    armTimeout(token, rec)
+    return token
+  }
+  window.setInterval = function (fn, delay) {
+    var args = Array.prototype.slice.call(arguments, 2)
+    if (typeof fn !== 'function') return nativeSetInterval.apply(window, arguments)
+    if (st.asleep && st.timers.size >= MAX_SUSPENDED) return nativeSetInterval.apply(window, arguments)
+    var token = ++st.seq
+    var rec = { interval: true, fn: fn, args: args, delay: delay || 0, remaining: delay || 0, nativeId: 0, alive: true, paused: false, dueAt: 0 }
+    st.timers.set(token, rec)
+    if (st.asleep) { rec.paused = true; return token }
+    armInterval(token, rec)
+    return token
+  }
+
+  // DOM 语义：timeout 与 interval 共用同一个 id 空间，clearTimeout / clearInterval 可互换
+  function clearAny(id) {
+    var rec = st.timers.get(id)
+    if (rec) {
+      rec.alive = false
+      if (!rec.paused) disarm(rec)
+      st.timers.delete(id)
+      return
+    }
+    // 自己命名空间的 token（已触发 / 已清过 / 从未存在）→ 直接返回，
+    // 绝不落原生 clear：那会命中同页别的 timer 的 nativeId，把活的定时器静默杀掉。
+    if (typeof id === 'number' && id >= TOKEN_BASE) return
+    // 明显不属于自己命名空间的 id（原生 id / 非法值）→ 透传原生语义
+    nativeClearTimeout(id)
+    nativeClearInterval(id)
+  }
+  window.clearTimeout = clearAny
+  window.clearInterval = clearAny
+
+  window.__mirWebviewSleepCtl = function (asleep) {
+    asleep = !!asleep
+    if (asleep === st.asleep) return { asleep: st.asleep, changed: false }
+    st.asleep = asleep
+    st.timers.forEach(function (rec, token) {
+      if (!rec.alive) return
+      if (asleep) {
+        if (rec.paused) return
+        // timeout 记剩余时间（唤醒后只等剩下的），interval 只停掉、唤醒后按原周期重挂
+        if (!rec.interval) rec.remaining = Math.max(0, rec.dueAt - now())
+        disarm(rec)
+        rec.paused = true
+      } else {
+        if (!rec.paused) return
+        rec.paused = false
+        // token 全程不变（Map key），页面拿着休眠前的老 token 去 clear 依然能命中
+        if (rec.interval) armInterval(token, rec)
+        else armTimeout(token, rec)
+      }
+    })
+    return { asleep: st.asleep, changed: true }
+  }
+})()`
+
+function applySleepState(asleep: boolean): void {
+  try {
+    webFrame
+      .executeJavaScript(`window.__mirWebviewSleepCtl && window.__mirWebviewSleepCtl(${asleep ? 'true' : 'false'})`)
+      .catch(() => {})
+  } catch {
+    /* 页面正在卸载 / 主世界不可用：忽略，下一次导航会重新下发 */
+  }
+}
+
+function installTimerSleep(): void {
+  try {
+    webFrame.executeJavaScript(timerSleepCode).catch(() => {})
+  } catch {
+    return
+  }
+  // 页面脚本跑起来之前就同步问主进程「我这个 guest 该不该休眠」
+  let initial = false
+  try {
+    initial = ipcRenderer.sendSync(WEBVIEW_SLEEP_STATE_CHANNEL) === true
+  } catch {
+    initial = false
+  }
+  applySleepState(initial)
+  ipcRenderer.on(WEBVIEW_SLEEP_CHANNEL, (_e, asleep: unknown) => applySleepState(asleep === true))
+}
+
+installTimerSleep()
 
 /* ------------------------------------------------------------ 用户脚本引擎 */
 

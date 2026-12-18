@@ -7,6 +7,11 @@ export interface MenuItemDef {
   danger?: boolean
   disabled?: boolean
   separator?: boolean
+  /**
+   * 勾选型菜单项（开关类）：`true` 显示 ✓、`false` 不显示图标；
+   * 不传则按普通菜单项渲染（用 `icon`）。
+   */
+  checked?: boolean
 }
 
 const menu = reactive({

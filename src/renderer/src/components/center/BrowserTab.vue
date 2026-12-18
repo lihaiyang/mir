@@ -56,7 +56,7 @@
       class="browser-webview"
       :src="initialSrc"
       allowpopups
-      webpreferences="contextIsolation=yes,backgroundThrottling=no"
+      webpreferences="contextIsolation=yes"
       partition="persist:browser"
       @will-navigate="onWillNavigate"
       @did-redirect-navigation="onRedirectNavigation"
@@ -94,7 +94,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, watchEffect, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useTabStore } from '../../stores/tabs'
 import { useProjectStore } from '../../stores/projects'
@@ -112,6 +112,13 @@ import { openPluginManager } from '../../composables/useGlobalActions'
 import { getActiveGlobalViewId } from '../../plugins/registries'
 import Icon from '../ui/Icon.vue'
 import { injectSlimScrollbar } from '../../utils/webviewScrollbar'
+import {
+  createWebviewThrottleScope,
+  isWebviewElementVisible,
+  useWebviewVisibilityEpoch,
+  webviewGuestWebContentsId
+} from '../../utils/webviewThrottle'
+import { hostOfUrl } from '@shared/webviewThrottle'
 import { clearTabNoRegistered, markTabNoRegistered } from '../../utils/tabNoRegistry'
 import { consumeFirstLoadAttachGate } from '../../utils/firstLoadAttachGate'
 import type { Tab } from '../../stores/tabs'
@@ -208,6 +215,43 @@ const userScriptCommands = ref<UserScriptMenuCommand[]>([])
 
 const isBookmarked = computed(() => bookmarkStore.isBookmarked(urlBar.value))
 
+// ── webview 休眠上报（可见性 × 标签「不休眠」）────────────────────────────────
+// 只上报事实，绝不卸载 webview；休眠/唤醒由主进程下发给 guest 的计时器垫片。
+const throttleScope = createWebviewThrottleScope()
+const visibilityEpoch = useWebviewVisibilityEpoch()
+/** 独立网页的「不休眠」存在 webPageStore（唯一真相）；项目内 browser 标签存在标签对象上 */
+const keepAwake = computed(() => {
+  if (isStandalone.value) {
+    const id = standaloneWebPageId.value
+    return id ? webPageStore.webPages.find(w => w.id === id)?.keepAwake === true : false
+  }
+  return props.tab.keepAwake === true
+})
+
+function syncWebviewThrottle(): void {
+  throttleScope.sync([
+    {
+      webContentsId: webviewGuestWebContentsId(wv.value),
+      source: isStandalone.value ? 'standalone' : 'panel',
+      tabId: props.tab.id,
+      host: hostOfUrl(props.tab.browserUrl),
+      visible: isWebviewElementVisible(wv.value),
+      keepAwake: keepAwake.value
+    }
+  ])
+}
+
+// flush: 'post' —— 等 Vue 把 standalone-hidden / browser-pane-hidden 等 class 落到 DOM 之后再量
+watchEffect(() => {
+  void props.tab.id
+  void props.tab.browserUrl
+  void wv.value
+  void domReadyOnce.value
+  void keepAwake.value
+  void visibilityEpoch.value
+  syncWebviewThrottle()
+}, { flush: 'post' })
+
 onMounted(async () => {
   // 首屏抓包闸的兜底超时：dom-ready / 登记 IPC 长时间不回也要放行（绝不把页面永久卡在空白页）
   if (firstLoadGatePending.value) {
@@ -233,6 +277,7 @@ onUnmounted(() => {
   }
   // 标签消失 → 回收主进程的 `#N → webContents` 映射（编号本身不回收）
   unregisterTabNo()
+  throttleScope.dispose()
   if (isStandalone.value && isActiveBrowserTab()) {
     standaloneNavBus.url = ''
     standaloneNavBus.canGoBack = false

@@ -550,6 +550,7 @@
     "horizontalTabs": "横向标签页",
     "switchToVerticalTabs": "开启垂直标签页",
     "switchToHorizontalTabs": "关闭垂直标签页",
+    "keepAwake": "不休眠",
     "copyUrl": "复制链接",
     "downloads": "下载管理",
     "downloadsActiveCount": "{count} 个进行中",

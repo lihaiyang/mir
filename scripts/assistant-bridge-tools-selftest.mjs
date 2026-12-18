@@ -85,6 +85,7 @@ execFileSync(
     '--platform=node',
     '--target=node20',
     `--alias:electron=${stubPath}`,
+    `--alias:@shared=${join(root, 'src/shared')}`,
     `--outfile=${bundlePath}`,
     '--log-level=warning'
   ],

@@ -467,6 +467,7 @@ module.exports = {
       '--platform=node',
       '--target=node20',
       `--alias:electron=${stubPath}`,
+      `--alias:@shared=${join(root, 'src/shared')}`,
       `--outfile=${libPath}`,
       '--log-level=warning'
     ],
@@ -728,6 +729,7 @@ module.exports = {
       '--platform=node',
       '--target=node20',
       `--alias:electron=${stubPath}`,
+      `--alias:@shared=${join(root, 'src/shared')}`,
       `--outfile=${bridgePath}`,
       '--log-level=warning'
     ],
@@ -1126,6 +1128,7 @@ console.log('\n[M13] 变异自证（改坏关键点 → 对应断言必须变红
           `--outfile=${out}`,
           '--log-level=error',
           `--alias:electron=${join(work, 'stub-electron.cjs')}`,
+          `--alias:@shared=${join(root, 'src/shared')}`,
           `--resolve-extensions=.ts,.js,.mjs`
         ],
         { cwd: root, stdio: 'pipe' }

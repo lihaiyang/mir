@@ -39,6 +39,7 @@ import { initUpdater, setUpdaterStateListener, performPendingUpdate, hasPendingU
 import { registerPluginProtocol, initMainPlugins, PLUGIN_SCHEME } from './plugins'
 import { registerDocPreviewProtocol, clearDocRootTokens, DOC_PREVIEW_SCHEME } from './docPreview'
 import { initBrowserDownloads, type PopupTracker } from './browserDownloads'
+import { forgetWebviewThrottle, initWebviewThrottle, markWebviewCdpAttached, reapplyWebviewThrottle } from './webviewThrottle'
 import { applyGlobalProxy } from './proxy'
 import { applyAppIconSetting, getCurrentAppIconImage } from './appIcon'
 import {
@@ -68,12 +69,19 @@ if (process.platform === 'linux') {
   app.commandLine.appendSwitch('no-sandbox')
 }
 
-// Prevent Chromium from throttling or suspending backgrounded/occluded/hidden
-// renderers and embedded <webview> guests (e.g. IM, mail, dashboards) when the
-// main window is minimized/occluded or a tab slot is hidden via CSS visibility.
+// Prevent Chromium from backgrounding occluded windows / renderers. These two are
+// about renderer *process priority* (not timer throttling) and are kept as-is.
+//
+// 已删除 `disable-background-timer-throttling`（重要）：它是 Chromium **渲染进程级**开关，
+// Blink 调度器在进程初始化时读取它并**整进程关闭 timer 节流**，没有任何 per-WebContents API
+// 能覆盖它。删掉后的影响评估：
+//   - 主窗口 renderer：自己的 webPreferences 里已显式 `backgroundThrottling: false`（不受影响）；
+//   - OAuth / about:blank 弹窗：overrideBrowserWindowOptions 同样显式关掉（不受影响）；
+//   - 终端：主进程里的 node-pty，根本不是渲染进程；
+//   - ACP 会话：child_process.spawn 的子进程，流式输出走主进程 → IPC → 主窗口 renderer（不靠节流）；
+//   - `<webview>` guest：本来就要恢复后台降耗，见 src/main/webviewThrottle.ts。
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows')
 app.commandLine.appendSwitch('disable-renderer-backgrounding')
-app.commandLine.appendSwitch('disable-background-timer-throttling')
 
 // Register all custom schemes in a single registerSchemesAsPrivileged() call
 // before app ready (Electron replaces rather than merges across multiple calls).
@@ -342,20 +350,15 @@ function createWindow(): void {
   })
 
   // Inject the webview-specific preload so navigator.serviceWorker.register
-  // is patched before any page script in the embedded browser runs, and disable
-  // backgroundThrottling so hidden/background webview tabs (e.g. IM/mail/music)
-  // keep running timers, WebSockets, and title updates without sleeping.
+  // is patched before any page script in the embedded browser runs（同时注入
+  // 「计时器休眠垫片」，见 src/preload/webview.ts）。
+  //
+  // backgroundThrottling 不再在这里写死：实测把 webview 钉在 backgroundThrottling=false
+  // 会让隐藏标签页的 rAF 永久跑在 120Hz（CPU 2.0% → 7.5%），而且**不可逆**。
+  // 现在一次都不调 setBackgroundThrottling，隐藏标签页的降耗靠
+  // src/main/webviewThrottle.ts 下发的页面内计时器休眠。
   win.webContents.on('will-attach-webview', (_event, webPreferences) => {
     webPreferences.preload = join(getActiveOutRoot(), 'preload/webview.js')
-    webPreferences.backgroundThrottling = false
-  })
-
-  // Belt-and-suspenders: also ensure backgroundThrottling is disabled right
-  // after the guest WebContents is attached to the embedder.
-  win.webContents.on('did-attach-webview', (_event, wc) => {
-    if (!wc.isDestroyed()) {
-      wc.setBackgroundThrottling(false)
-    }
   })
 
   if (process.env.ELECTRON_RENDERER_URL) {
@@ -537,7 +540,8 @@ function configurePopupWindow(childWindow: BrowserWindow, hostWebContents: Elect
 // Configure webview sessions when they are created
 app.on('web-contents-created', (_event, webContents) => {
   if (webContents.getType() === 'webview') {
-    webContents.setBackgroundThrottling(false)
+    // 节流/休眠由 webviewThrottle.ts 按每个 guest 的「可见性 × 不休眠」决定，
+    // 这里不写死 backgroundThrottling。
     configureWebviewSession(webContents)
     // Intercept browser shortcuts inside embedded webview pages and forward to
     // the host renderer so Cmd/Ctrl+W, Cmd/Ctrl+T, Cmd/Ctrl+L, Cmd/Ctrl+F, etc.
@@ -586,11 +590,24 @@ app.on('web-contents-created', (_event, webContents) => {
     webContents.on('did-create-window', (childWindow) => {
       configurePopupWindow(childWindow, webContents.hostWebContents)
     })
-    // Re-assert backgroundThrottling=false after navigations/crashes in case a
-    // renderer swap resets WebContents throttling state.
+    // 重新下发当前休眠模式：页面每次导航/重建都会换成新的主世界，
+    // 预加载里的计时器垫片也会重新安装，这里保证它一上来就是该有的休眠状态。
+    const guestId = webContents.id
     webContents.on('did-finish-load', () => {
-      if (!webContents.isDestroyed()) webContents.setBackgroundThrottling(false)
+      if (!webContents.isDestroyed()) reapplyWebviewThrottle(guestId)
     })
+    // CDP 附着/脱离 → 立刻重算休眠模式：已休眠的 guest 被附着后必须马上转 run，
+    // 否则等定时器的表达式会让 mir_browser_eval 挂死。只记状态 + 重算，不在这里 attach/detach。
+    //
+    // 注意：Electron 的 `webContents.debugger` **没有 'attach' 事件**（只有 'detach' / 'message'，
+    // 探针实测 attach() 后不发事件），所以「被附着」这一侧只能分两路覆盖：
+    //   - DevTools：devtools-opened / devtools-closed；
+    //   - assistant 的 JS-API 附着：browserInspector.ensureAttached() 里直接调 markWebviewCdpAttached。
+    webContents.debugger.on('detach', () => markWebviewCdpAttached(guestId, false))
+    webContents.on('devtools-opened', () => markWebviewCdpAttached(guestId, true))
+    webContents.on('devtools-closed', () => markWebviewCdpAttached(guestId, false))
+    // guest 真的被销毁了（关标签/崩溃后回收）→ 清掉映射，避免 webContentsId 复用串状态
+    webContents.on('destroyed', () => forgetWebviewThrottle(guestId))
   }
 })
 
@@ -634,6 +651,8 @@ app.whenReady().then(async () => {
   }
   await initMainPlugins()
   createWindow()
+  // webview 节流动态裁决（默认可节流 + 每标签「不休眠」开关）
+  initWebviewThrottle(() => mainWindow)
   // 存量 acp-chats 旧格式（.json → .jsonl）后台迁移：延迟 20s 启动 + 单飞 + 节流，
   // 避开首屏恢复（重迁移在后台把旧格式文件换成 JSONL，不阻塞窗口就绪）
   startChatStoreMigration()

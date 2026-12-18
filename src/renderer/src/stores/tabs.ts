@@ -11,6 +11,7 @@ import {
   hydrateTabNumbers
 } from './tabNumbers'
 import { MIR_WORKSPACE_PROJECT_ID, selectMirWorkspaceTabsToEvict } from './tabEviction'
+import { normalizeKeepAwake } from '@shared/webviewThrottle'
 
 export type BuiltinTabType =
   | 'terminal'
@@ -72,6 +73,12 @@ export interface Tab {
   webTouchedByUser?: boolean
   /** 托管回收归属任务（`keep: true` 且提供了 ownerTaskId 时记录）。 */
   webOwnerTaskId?: string
+  /**
+   * 「不休眠」开关（仅对 `type === 'browser'` 标签生效，持久化在标签对象上）。
+   * true = 该标签的 webview 永远全速；缺省/false = 隐藏/失焦时挂起页面定时器（休眠）。
+   * 真值表见 src/shared/webviewThrottle.ts。
+   */
+  keepAwake?: boolean
 }
 
 // --- Split pane tree types ---
@@ -311,6 +318,11 @@ export const useTabStore = defineStore('tabs', () => {
           if (typeof tab.lastAccessedAt !== 'number' || !Number.isFinite(tab.lastAccessedAt)) {
             tab.lastAccessedAt = baseTs + offset
             offset++
+          }
+          // 「不休眠」字段归一（N2）：只有严格 true 才算勾选，脏值（'true' / 1 / '1'）直接清掉，
+          // 不把脏数据继续留在存档 JSON 里。
+          if (tab.keepAwake !== undefined && !normalizeKeepAwake(tab.keepAwake)) {
+            delete tab.keepAwake
           }
         }
       }

@@ -12,6 +12,7 @@ import type {
   PluginVersionEntry
 } from '@shared/plugins'
 import type { DocumentPreviewResult } from '@shared/docPreview'
+import type { WebviewThrottleReport } from '@shared/webviewThrottle'
 import type {
   SearchCompleteInfo,
   SearchFilesOptions,
@@ -122,6 +123,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   storeGet: (key: string) => ipcRenderer.invoke('store:get', key),
   storeSet: (key: string, value: unknown) => ipcRenderer.invoke('store:set', key, value),
   storeDelete: (key: string) => ipcRenderer.invoke('store:delete', key),
+
+  // webview 节流（可见性 × 「不休眠」开关，主进程裁决，fire-and-forget）
+  reportWebviewThrottle: (report: WebviewThrottleReport) => ipcRenderer.send('webview:throttle', report),
 
   // Network proxy
   testNetworkProxy: (config: NetworkProxyConfig): Promise<ProxyTestResult> =>

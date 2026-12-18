@@ -23,6 +23,8 @@ interface ElectronAPI {
   storeGet: (key: string) => Promise<unknown>
   storeSet: (key: string, value: unknown) => Promise<void>
   storeDelete: (key: string) => Promise<void>
+  /** webview 节流状态上报（可见性 × 「不休眠」开关） */
+  reportWebviewThrottle: (report: import('@shared/webviewThrottle').WebviewThrottleReport) => void
   testNetworkProxy: (config: import('@shared/proxy').NetworkProxyConfig) => Promise<{
     ok: boolean
     tcpOk: boolean

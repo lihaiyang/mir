@@ -14,7 +14,10 @@
           :class="{ danger: item.danger, disabled: item.disabled }"
           @click="!item.disabled && execute(item)"
         >
-          <span class="context-menu-icon"><Icon v-if="item.icon" :name="item.icon" :size="13" /></span>
+          <span class="context-menu-icon">
+            <Icon v-if="item.checked === true" name="check" :size="13" />
+            <Icon v-else-if="item.checked !== false && item.icon" :name="item.icon" :size="13" />
+          </span>
           {{ item.label }}
         </div>
       </template>

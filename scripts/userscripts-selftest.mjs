@@ -240,7 +240,12 @@ globalThis.atob = s => Buffer.from(s, 'base64').toString('binary')
 
 require(preloadBundle)
 
-check('serviceWorker patch + 脚本各注入一次', () => assert.equal(globalThis.__injected.length, 2))
+// 注入次数不再用「总数 = 2」硬断言：preload 现在还会注入计时器休眠垫片（webviewThrottle），
+// 这里改成按标记逐个断言「各注入一次」。
+check('serviceWorker patch + 脚本各注入一次', () => {
+  assert.equal(globalThis.__injected.filter(c => c.includes('__mirSwPatched')).length, 1)
+  assert.equal(globalThis.__injected.filter(c => c.includes('__mirRunScript')).length, 1)
+})
 const wrapper = globalThis.__injected.find(c => c.includes('__mirRunScript'))
 check('包装代码语法合法', () => {
   assert.ok(wrapper, 'wrapper not found')
