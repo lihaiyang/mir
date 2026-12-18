@@ -143,7 +143,8 @@
         :class="{
           active: isItemActive(row.item),
           pinned: row.group === 'pinned',
-          'section-start': row.group === 'normal' && row.idx === 0 && pinnedItems.length > 0
+          'section-start': row.group === 'normal' && row.idx === 0 && pinnedItems.length > 0,
+          'needs-auth': rowNeedsAuth(row.item)
         }"
         draggable="true"
         @click="onItemClick(row.item)"
@@ -178,7 +179,7 @@
           class="item-remote-tag"
           :title="t('leftPane.remoteProject')"
         >{{ t('leftPane.remoteTag') }}</span>
-        <span class="item-subtitle" :title="itemSubtitle(row.item)">{{ itemSubtitle(row.item) }}</span>
+        <span class="item-subtitle" :title="itemSubtitleTitle(row.item)">{{ itemSubtitle(row.item) }}</span>
         <!-- 「N 个标签」灰 pill：与未读红角标是两回事，排在动作组左侧 -->
         <span
           v-if="tabCountOf(row.item) > 0"
@@ -272,6 +273,56 @@
           <label class="modal-label">{{ $t('leftPane.remoteKeyPath') }}</label>
           <input v-model="remoteForm.keyPath" class="modal-input" placeholder="~/.ssh/id_ed25519" />
         </div>
+        <!-- 跳板机链：默认收起（纯文字折叠标题，不用胶囊/边框卡片） -->
+        <div class="modal-field">
+          <button class="remote-hop-toggle" type="button" @click="remoteHopsOpen = !remoteHopsOpen">
+            {{ remoteHopsOpen ? '▾' : '▸' }} {{ $t('leftPane.remoteViaJumper') }}
+          </button>
+          <template v-if="remoteHopsOpen">
+            <div v-for="(hop, i) in remoteHops" :key="i" class="remote-hop-row">
+              <div class="path-row">
+                <input
+                  v-model="hop.host"
+                  class="modal-input"
+                  :placeholder="$t('leftPane.remoteHopHost')"
+                />
+                <input
+                  v-model="hop.user"
+                  class="modal-input remote-hop-user"
+                  :placeholder="$t('leftPane.remoteHopUser')"
+                />
+                <input
+                  v-model="hop.port"
+                  class="modal-input remote-hop-port"
+                  :placeholder="$t('leftPane.remoteHopPort')"
+                />
+              </div>
+              <div class="path-row remote-hop-row2">
+                <input
+                  v-model="hop.keyPath"
+                  class="modal-input"
+                  :placeholder="$t('leftPane.remoteHopKeyPath')"
+                />
+                <button class="remote-hop-remove" type="button" @click="removeRemoteHop(i)">
+                  {{ $t('leftPane.remoteHopRemove') }}
+                </button>
+              </div>
+            </div>
+            <div class="remote-hop-add-line">
+              <button
+                class="remote-hop-add"
+                type="button"
+                :disabled="remoteHops.length >= HOP_MAX"
+                @click="addRemoteHop"
+              >{{ $t('leftPane.remoteAddHop') }}</button>
+              <span v-if="remoteHops.length >= HOP_MAX" class="remote-hop-note">
+                {{ $t('leftPane.remoteHopMaxHint') }}
+              </span>
+            </div>
+            <div class="remote-hop-note">{{ $t('leftPane.remoteHopAuthHint') }}</div>
+            <div v-if="remoteHopsError" class="remote-form-error">{{ remoteHopsError }}</div>
+          </template>
+        </div>
         <div v-if="remoteFormError" class="remote-form-error">{{ remoteFormError }}</div>
         <div class="modal-actions">
           <button class="btn-secondary" @click="showAddRemote = false">{{ $t('common.cancel') }}</button>
@@ -336,18 +387,22 @@
         </div>
       </div>
     </div>
+
+    <!-- 交互式认证面板（跳板机 / 目标机指纹确认、键盘交互、等手机确认） -->
+    <RemoteAuthPanel />
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, nextTick, onMounted, onUnmounted } from 'vue'
+import { ref, computed, nextTick, onMounted, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useProjectStore, type Project, MIR_WORKSPACE_PROJECT_ID } from '../../stores/projects'
 import { useWebPageStore, type WebPage } from '../../stores/webPages'
 import { useBrowserStore, type BrowserProject, PINNED_BROWSER_PROJECT_ID } from '../../stores/browser'
 import { useRemoteStore } from '../../stores/remote'
 import { useRemoteProjectStore } from '../../stores/remoteProject'
-import { remoteAliasFor, remotePoolKey } from '@shared/remoteProject'
+import { remoteAliasFor, remotePoolKey, HOP_MAX, type RemoteJumpHop } from '@shared/remoteProject'
+import RemoteAuthPanel from '../remote/RemoteAuthPanel.vue'
 import { useTabStore } from '../../stores/tabs'
 import { useAcpStore } from '../../stores/acp'
 import { useAcpUnreadStore } from '../../stores/acpUnread'
@@ -751,8 +806,14 @@ function itemSubtitle(item: OrderedItem): string {
       const count = tabStore.getProjectTabs(p.id).length
       return t('leftPane.openTabsCount', { count })
     }
-    // 远程项目：副标题显示远程目标（host:remotePath），本地锚点路径对用户毫无意义
-    if (p.remote) return p.remote.host + ':' + p.remote.remotePath
+    // 远程项目：交互式认证的纯文字状态优先（自动路径只写这一行，绝不弹窗）
+    if (p.remote) {
+      const status = remoteRowStatus(p.remote.poolKey)
+      if (status) return status
+      const chain = remoteChainShort(p)
+      if (chain) return chain
+      return p.remote.host + ':' + p.remote.remotePath
+    }
     const parts = p.path.split('/')
     if (parts.length <= 3) return p.path
     return '…/' + parts.slice(-2).join('/')
@@ -763,6 +824,100 @@ function itemSubtitle(item: OrderedItem): string {
   }
   return (item.data as WebPage).url
 }
+
+/**
+ * 远程项目行的悬浮提示：完整链路 `user@A:22 → user@B:22 → /abs/path`。
+ * 无跳板机时就是原来的 `host:remotePath`。
+ */
+function itemSubtitleTitle(item: OrderedItem): string {
+  if (item.type === 'project') {
+    const p = item.data as Project
+    if (p.remote) return remoteChainFull(p)
+  }
+  return itemSubtitle(item)
+}
+
+/** 完整链路（跳板机外层 → 内层 → 目标机 → 远程路径），供 title 悬浮。 */
+function remoteChainFull(p: Project): string {
+  const binding = p.remote
+  if (!binding) return ''
+  const hops = binding.hops ?? []
+  if (hops.length === 0) return binding.host + ':' + binding.remotePath
+  const parts: string[] = []
+  for (const hop of hops) {
+    const port = hop.port ?? 22
+    parts.push(`${hop.user ? hop.user + '@' : ''}${hop.host}:${port}`)
+  }
+  parts.push(`${binding.user ? binding.user + '@' : ''}${binding.host}:${binding.port}`)
+  parts.push(binding.remotePath)
+  return parts.join(' → ')
+}
+
+/** 副标题的短链路：`经 A → B`（>3 跳 `经 A → … → C`）；无跳板机返回空串。 */
+function remoteChainShort(p: Project): string {
+  const hops = p.remote?.hops ?? []
+  // 绑定里没写 hops（老数据尚未归一化）时，用主进程 status.via 兑底。
+  const names = hops.length
+    ? hops.map((hop) => hop.label || hop.host)
+    : remoteProjectStore.viaOf(p.remote?.poolKey ?? '')
+  if (names.length === 0) return ''
+  const chain = names.length > 3 ? `${names[0]} → … → ${names[names.length - 1]}` : names.join(' → ')
+  return t('leftPane.remoteViaChain', { chain })
+}
+
+/**
+ * 远程项目行的纯文字状态（空串 = 无状态，按常规副标题展示）。
+ *
+ * 优先级：正在挂起的交互认证（等待手机确认 / 需要输入）> 需要认证（点击连接）> 已取消 / 超时。
+ * **自动路径绝不弹窗**：需要人工时只在这里写一行。
+ */
+function remoteRowStatus(poolKey: string): string {
+  const session = remoteProjectStore.authSessionOfPool(poolKey)
+  const pending = session?.pending
+  if (pending) {
+    return pending.kind === 'waiting'
+      ? t('leftPane.remoteWaitingPhone')
+      : t('leftPane.remoteWaitingInput')
+  }
+  if (remoteProjectStore.needsAuth(poolKey)) return t('leftPane.remoteNeedsAuth')
+  const code = remoteProjectStore.failureCodeOf(poolKey)
+  if (code === 'auth-cancelled') return t('leftPane.remoteAuthCancelled')
+  if (code === 'auth-timeout') return t('leftPane.remoteAuthTimeout')
+  // 主进程侧的挂起态（面板关掉 / 刷新后本地会话已丢，但主进程还在等人工）
+  const authPending = remoteProjectStore.authPendingOf(poolKey)
+  if (authPending === 'waiting') return t('leftPane.remoteWaitingPhone')
+  if (authPending) return t('leftPane.remoteWaitingInput')
+  return ''
+}
+
+/** 这一行是否处于「需要认证 · 点击连接」态（点行时手动重连，interactive）。 */
+function rowNeedsAuth(item: OrderedItem): boolean {
+  if (item.type !== 'project') return false
+  const p = item.data as Project
+  return Boolean(p.remote && remoteProjectStore.needsAuth(p.remote.poolKey))
+}
+
+/**
+ * 面板重开 / 刷新后恢复主进程侧的挂起认证态（`remoteAuthSnapshot`）。
+ *
+ * 为什么用 watch 而不是 onMounted：子组件的 onMounted 早于 App 里的 `projectStore.load()`，
+ * 那时项目列表还是空的；监听远程 poolKey 集合的变化才能真的拿到项目。
+ * 快照只读，**不弹任何框**，仅用于步骤列表与倒计时。
+ */
+watch(
+  () =>
+    projectStore.projects
+      .filter((p) => p.remote?.poolKey)
+      .map((p) => p.remote!.poolKey)
+      .join('\u0001'),
+  (keys) => {
+    if (!keys) return
+    for (const poolKey of keys.split('\u0001')) {
+      if (poolKey) void remoteProjectStore.restoreAuth(poolKey)
+    }
+  },
+  { immediate: true }
+)
 
 /**
  * 左栏行的未读数字。
@@ -808,6 +963,15 @@ function unreadTitle(item: OrderedItem): string {
 function onItemClick(item: OrderedItem) {
   if (item.type === 'project') {
     activateView({ kind: 'project', id: (item.data as Project).id }, { userInitiated: true })
+    const p = item.data as Project
+    if (p.remote) {
+      // 面板重开 / 刷新后恢复主进程侧的挂起认证态（不弹窗，只用于步骤列表与倒计时）。
+      void remoteProjectStore.restoreAuth(p.remote.poolKey)
+      // 「需要认证 · 点击连接」：点行即手动重连（interactive），自动路径不弹任何框。
+      if (remoteProjectStore.needsAuth(p.remote.poolKey)) {
+        void remoteProjectStore.connect(p, { reason: 'manual' })
+      }
+    }
   } else if (item.type === 'browser') {
     activateView({ kind: 'browser', id: (item.data as BrowserProject).id }, { userInitiated: true })
   } else {
@@ -1001,14 +1165,101 @@ const remoteForm = ref({
   port: '22',
   keyPath: ''
 })
+
+/* ------------------------- 跳板机链（可选，默认收起） ------------------------- */
+
+interface RemoteHopDraft {
+  host: string
+  user: string
+  port: string
+  keyPath: string
+}
+
+const remoteHopsOpen = ref(false)
+const remoteHops = ref<RemoteHopDraft[]>([])
+
+function addRemoteHop() {
+  if (remoteHops.value.length >= HOP_MAX) return
+  remoteHops.value = [...remoteHops.value, { host: '', user: '', port: '22', keyPath: '' }]
+}
+
+function removeRemoteHop(index: number) {
+  remoteHops.value = remoteHops.value.filter((_, i) => i !== index)
+}
+
+/** 一整行都空 = 忽略（不报错、不进 IPC）。 */
+function isBlankHop(hop: RemoteHopDraft): boolean {
+  return !hop.host.trim() && !hop.user.trim() && !hop.keyPath.trim() && (!hop.port.trim() || hop.port.trim() === '22')
+}
+
+/**
+ * 轻量校验（与 shared 的 `normalizeHops` 同一套规则，只做即时提示）：
+ * host 白名单且不以 `-` 开头、端口 1–65535 的整数、跳板机之间去重、不得与目标机环路。
+ * 最终仍以主进程校验为准。
+ */
+const remoteHopsResult = computed<{ hops: RemoteJumpHop[] | undefined; error: string }>(() => {
+  const drafts = remoteHops.value.filter((hop) => !isBlankHop(hop))
+  if (drafts.length === 0) return { hops: undefined, error: '' }
+  if (drafts.length > HOP_MAX) {
+    return { hops: undefined, error: t('leftPane.remoteHopMaxHint') }
+  }
+  const targetHost = remoteForm.value.host.trim()
+  const targetPort = Number(remoteForm.value.port.trim() || 22) || 22
+  const targetEndpoint = targetHost ? `${targetHost}:${targetPort}` : ''
+  const seen = new Set<string>()
+  const hops: RemoteJumpHop[] = []
+  for (let i = 0; i < drafts.length; i++) {
+    const draft = drafts[i]
+    const host = draft.host.trim()
+    const reason = (key: string): { hops: undefined; error: string } => ({
+      hops: undefined,
+      error: t('leftPane.remoteHopInvalid', { index: i + 1, reason: t(key) })
+    })
+    if (!host) return reason('leftPane.remoteHopHostRequired')
+    if (!/^[a-zA-Z0-9_.:-]+$/.test(host) || host.startsWith('-')) {
+      return reason('leftPane.remoteHopHostInvalid')
+    }
+    const portRaw = draft.port.trim() === '' ? 22 : Number(draft.port.trim())
+    if (!Number.isInteger(portRaw) || portRaw < 1 || portRaw > 65535) {
+      return reason('leftPane.remoteHopPortInvalid')
+    }
+    const user = draft.user.trim()
+    if (user && (!/^[a-zA-Z0-9_.-]+$/.test(user) || user.startsWith('-'))) {
+      return reason('leftPane.remoteHopUserInvalid')
+    }
+    const keyPath = draft.keyPath.trim()
+    const endpoint = `${host}:${portRaw}`
+    if (targetEndpoint && endpoint === targetEndpoint) {
+      return reason('leftPane.remoteHopSameAsTarget')
+    }
+    if (seen.has(endpoint)) return reason('leftPane.remoteHopDuplicate')
+    seen.add(endpoint)
+    hops.push({
+      host,
+      port: portRaw,
+      ...(user ? { user } : {}),
+      ...(keyPath ? { keyPath } : {})
+    })
+  }
+  return { hops: hops.length ? hops : undefined, error: '' }
+})
+
+const remoteHopsError = computed(() => remoteHopsResult.value.error)
+
 const remoteFormValid = computed(() => {
   const f = remoteForm.value
-  return f.remotePath.trim().startsWith('/') && Boolean(f.host.trim())
+  return (
+    f.remotePath.trim().startsWith('/') &&
+    Boolean(f.host.trim()) &&
+    !remoteHopsResult.value.error
+  )
 })
 
 function startAddRemoteProject() {
   showAddMenu.value = false
   remoteFormError.value = ''
+  remoteHopsOpen.value = false
+  remoteHops.value = []
   showAddRemote.value = true
 }
 
@@ -1023,7 +1274,16 @@ async function confirmAddRemote() {
     const user = f.user.trim() || 'root'
     const remotePath = f.remotePath.trim()
     const keyPath = f.keyPath.trim()
+    const hops = remoteHopsResult.value.hops
     const keyInput = { host, port, user, remotePath }
+    // 锚点目录由主进程建（渲染层不直接碰 fs），跳板机链一并带过去写进目录自描述文件。
+    const anchor = await window.electronAPI.remoteProjectAdd({
+      host,
+      port,
+      user,
+      remotePath,
+      ...(hops ? { hops } : {})
+    })
     const proj = await projectStore.addRemoteProject({
       host,
       port,
@@ -1031,6 +1291,8 @@ async function confirmAddRemote() {
       alias: remoteAliasFor(keyInput),
       ...(keyPath ? { keyPath } : {}),
       remotePath,
+      anchorPath: anchor.anchorPath,
+      ...(hops ? { hops } : {}),
       poolKey: remotePoolKey(keyInput)
     })
     showAddRemote.value = false
@@ -1731,6 +1993,69 @@ function cancelEdit() { editing.value = false }
   color: var(--danger, var(--text-primary));
   margin-bottom: 8px;
   word-break: break-word;
+}
+/* 跳板机链：纯文字折叠标题 + 紧凑多跳行（复用 modal-input / path-row，不引入新视觉） */
+.remote-hop-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  margin-bottom: 6px;
+  background: none;
+  border: none;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+.remote-hop-toggle:hover {
+  color: var(--text-primary);
+}
+.remote-hop-row {
+  margin-bottom: 6px;
+}
+.remote-hop-row .remote-hop-user {
+  max-width: 110px;
+}
+.remote-hop-row .remote-hop-port {
+  max-width: 70px;
+}
+.remote-hop-row2 {
+  margin-top: 6px;
+  align-items: center;
+}
+.remote-hop-remove,
+.remote-hop-add {
+  padding: 0;
+  background: none;
+  border: none;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.remote-hop-remove:hover:not(:disabled),
+.remote-hop-add:hover:not(:disabled) {
+  color: var(--text-primary);
+}
+.remote-hop-add:disabled {
+  color: var(--text-faint);
+  cursor: default;
+}
+.remote-hop-add-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.remote-hop-note {
+  font-size: var(--text-3xs, var(--text-xs));
+  line-height: 1.5;
+  color: var(--text-faint);
+  margin-bottom: 4px;
+}
+/* 「需要认证 · 点击连接」：只改副标题颜色（纯文字，不加胶囊/边框） */
+.left-item.needs-auth .item-subtitle {
+  color: var(--accent);
 }
 .item-remote-tag {
   flex-shrink: 0;

@@ -21,13 +21,95 @@
  * 浅展开 `{ ...obj }` 不够 —— 嵌套对象（如 `binding.source`）读出来仍然是代理。
  */
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { unwrapReactiveDeep } from '../utils/reactivePlain'
-import type { RemoteConnectionStatus, RemoteProjectBinding } from '@shared/remoteProject'
+import type {
+  RemoteAuthEvent,
+  RemoteAuthHop,
+  RemoteConnectionStatus,
+  RemoteProjectBinding
+} from '@shared/remoteProject'
 import type { Project } from './projects'
 
 /** 连接意图：`manual` 是用户点的（可弹指纹确认），`auto` 是按需自动（绝不弹框）。 */
 export type RemoteConnectReason = 'auto' | 'manual'
+
+/** 交互式认证里链上的一个节点（面板步骤列表用）。 */
+export interface RemoteAuthChainStep {
+  index: number
+  role: 'jump' | 'target'
+  label: string
+  status: 'done' | 'active' | 'pending'
+  /** 该跳当前处于键盘交互的第几轮（仅 `status === 'active'` 且有 prompts 时有值） */
+  round?: number
+}
+
+/** 一次交互式认证会话（同一 sessionId）的界面态。 */
+export interface RemoteAuthSessionState {
+  poolKey: string
+  sessionId: string
+  /** 已处理的最大 seq（丢弃乱序/过期事件） */
+  lastSeq: number
+  /** hopIndex → 链上节点信息 */
+  hops: Record<number, RemoteAuthHop>
+  /** 链上节点总数（跳板机数 + 1；未知为 0） */
+  total: number
+  /** 已 `hop-up` 的 hopIndex */
+  up: number[]
+  /** 当前正在认证的 hopIndex */
+  active?: number
+  /** 当前需要用户应答的事件（`host-key` / `prompts` / `waiting`） */
+  pending?: RemoteAuthEvent
+  /** 当前挂起事件的本地到期时刻（毫秒；由事件的 `deadlineMs` 时长派生） */
+  pendingDeadlineAt?: number
+  /**
+   * 当前跳的 keyboard-interactive 轮次（事件里不带 round，只能按同一跳的 prompts
+   * 出现次数本地计数；跳变了就重新从 1 数）。
+   */
+  promptRound: number
+  /** `promptRound` 属于哪一跳（-1 = 尚未收到过 prompts） */
+  roundHop: number
+  /** 纯文字提示（banner / 失败原因） */
+  hint: string
+  /** 会话是否已终止（失败 / 取消 / 全部连上） */
+  terminal?: 'failed' | 'cancelled' | 'completed'
+}
+
+/** 由会话态派生链上步骤（纯函数，面板与左栏共用同一份口径）。 */
+export function chainStepsOf(state: RemoteAuthSessionState | undefined | null): RemoteAuthChainStep[] {
+  if (!state) return []
+  const known = Object.keys(state.hops)
+    .map((k) => Number(k))
+    .filter((n) => Number.isInteger(n) && n >= 0)
+    .sort((a, b) => a - b)
+  if (known.length === 0) return []
+  // 已知总跳数就按 0..total-1 排（后续尚未到达的跳显示为未连接，label 留空由界面兑底）；
+  // 只知部分跳（`remoteAuthSnapshot` 恢复挂起态）也按 total 补齐，不编造 label。
+  const indexes = state.total > 0 ? Array.from({ length: state.total }, (_, i) => i) : known
+  const steps: RemoteAuthChainStep[] = []
+  for (const i of indexes) {
+    const hop = state.hops[i]
+    const role = hop?.role ?? (state.total > 0 && i === state.total - 1 ? 'target' : 'jump')
+    let status: RemoteAuthChainStep['status'] = 'pending'
+    if (state.up.includes(i)) status = 'done'
+    else if (state.active === i) status = 'active'
+    steps.push({
+      index: i,
+      role,
+      label: hop?.label || hop?.host || '',
+      status,
+      ...(status === 'active' && state.pending?.kind === 'prompts' && state.promptRound > 0
+        ? { round: state.promptRound }
+        : {})
+    })
+  }
+  return steps
+}
+
+/** 交互式认证的失败码（左栏据此翻译成纯文字文案；store 本身不依赖 i18n）。 */
+export type RemoteAuthFailureCode = 'auth-required' | 'auth-cancelled' | 'auth-timeout'
+
+const AUTH_FAILURE_CODES: readonly string[] = ['auth-required', 'auth-cancelled', 'auth-timeout']
 
 export interface RemoteConnectUiResult {
   ok: boolean
@@ -40,7 +122,13 @@ export interface RemoteConnectUiResult {
   needsConfirm?: boolean
   /** `needsConfirm` 时的主机指纹信息 */
   hostKey?: { host: string; fingerprint: string; previous?: string }
+  /** 连接失败分类码（`auth-required` 等，供调用方决定展示哪个纯文字入口） */
+  code?: string
 }
+
+/** 认证事件订阅只允许存在一份（模块级标记：热重载 / 组件重挂都不会重复绑定）。 */
+let authEventBound = false
+let offAuthEvent: (() => void) | null = null
 
 export const useRemoteProjectStore = defineStore('remoteProject', () => {
   const statuses = ref<Record<string, RemoteConnectionStatus>>({})
@@ -53,6 +141,17 @@ export const useRemoteProjectStore = defineStore('remoteProject', () => {
    * 填错路径时项目依旧能登记，但这里会把「目录不存在」回报给文件树/左栏。
    */
   const dirErrors = ref<Record<string, string>>({})
+  /**
+   * 最近一次失败分类码（只记交互式认证相关的那几个）：左栏据此显示
+   * `需要认证 · 点击连接` / `已取消` / `认证超时，请重试`。
+   */
+  const failureCodes = ref<Record<string, string>>({})
+  /** 交互式认证会话（sessionId → 界面态）。同一 poolKey 同时只保留一个。 */
+  const authSessions = ref<Record<string, RemoteAuthSessionState>>({})
+  /** 当前要展示的那一个会话（sessionId）；`null` = 不展示认证面板。 */
+  const activeAuthSessionId = ref<string | null>(null)
+  /** `remoteAuthSnapshot` 的在途去重（面板重开 / 激活项目会重复调用） */
+  const authRestoring = new Map<string, Promise<void>>()
   /**
    * 在途连接（同一 poolKey 共享同一个 Promise）：取代以前「正在连接中就早退返回假失败」的做法。
    * `reason` 用来判断「自动尝试在途 + 用户手动点击」这种需要重跑的叠合。
@@ -80,6 +179,256 @@ export const useRemoteProjectStore = defineStore('remoteProject', () => {
 
   function setStatus(status: RemoteConnectionStatus): void {
     statuses.value = { ...statuses.value, [status.poolKey]: status }
+  }
+
+  /** 经哪些跳板机（展示名，外层 → 内层）；直连为空数组。 */
+  function viaOf(poolKey: string): string[] {
+    return statuses.value[poolKey]?.via ?? []
+  }
+
+  /** 主进程侧当前挂起中的交互认证状态（面板关掉重开也能据此恢复提示）。 */
+  function authPendingOf(poolKey: string): RemoteConnectionStatus['authPending'] {
+    return statuses.value[poolKey]?.authPending
+  }
+
+  /** 最近一次失败分类码（仅 `auth-required` / `auth-cancelled` / `auth-timeout` 有值）。 */
+  function failureCodeOf(poolKey: string): string {
+    return failureCodes.value[poolKey] ?? ''
+  }
+
+  /** 该 poolKey 是否处于「需要认证 · 点击连接」态。 */
+  function needsAuth(poolKey: string): boolean {
+    return failureCodes.value[poolKey] === 'auth-required'
+  }
+
+  /* ------------------------------ 交互式认证 ------------------------------ */
+
+  /** 按 poolKey 找当前仍在进行的认证会话（左栏副标题读它）。 */
+  function authSessionOfPool(poolKey: string): RemoteAuthSessionState | undefined {
+    const list = Object.values(authSessions.value)
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const s = list[i]
+      if (s.poolKey === poolKey && !s.terminal) return s
+    }
+    return undefined
+  }
+
+  /** 当前展示的认证会话（`activeAuth`）。 */
+  const activeAuth = computed<RemoteAuthSessionState | null>(() => {
+    const id = activeAuthSessionId.value
+    if (!id) return null
+    const state = authSessions.value[id]
+    if (!state || state.terminal) return null
+    return state
+  })
+
+  /** 丢弃同一 poolKey 上一次的会话（新会话开始时清干净，避免两个面板并存）。 */
+  function dropSessionsOfPool(poolKey: string): void {
+    const next: Record<string, RemoteAuthSessionState> = {}
+    for (const [id, state] of Object.entries(authSessions.value)) {
+      if (state.poolKey !== poolKey) next[id] = state
+    }
+    authSessions.value = next
+  }
+
+  /**
+   * 已终止的会话只留着做 `seq` 去重（防止逆序到达的尾巴事件把面板又弹回来），
+   * 但不能无限增长：超过上限时把最旧的已终止会话删掉。
+   */
+  function pruneTerminalSessions(keep = 16): void {
+    const terminal = Object.values(authSessions.value).filter((s) => s.terminal)
+    if (terminal.length <= keep) return
+    const drop = new Set(terminal.slice(0, terminal.length - keep).map((s) => s.sessionId))
+    const next: Record<string, RemoteAuthSessionState> = {}
+    for (const [id, state] of Object.entries(authSessions.value)) {
+      if (!drop.has(id)) next[id] = state
+    }
+    authSessions.value = next
+  }
+
+  function patchSession(sessionId: string, patch: Partial<RemoteAuthSessionState>): void {
+    const current = authSessions.value[sessionId]
+    if (!current) return
+    authSessions.value = { ...authSessions.value, [sessionId]: { ...current, ...patch } }
+  }
+
+  /**
+   * 应用一条主进程认证事件。
+   *
+   * **按 `seq` 丢弃过期/乱序事件**：同一 sessionId 内 seq 单调递增，`seq <= lastSeq` 一律忽略。
+   * 事件里**永不**有答案（答案只从渲染层流向主进程）。
+   */
+  function applyAuthEvent(event: RemoteAuthEvent): void {
+    if (!event || !event.sessionId) return
+    const existing = authSessions.value[event.sessionId]
+    if (existing && event.seq <= existing.lastSeq) return
+    // 已终止的会话不再接受任何事件（防止尾巴事件把面板又弹回来）。
+    if (existing?.terminal) return
+    if (event.kind === 'chain-start') {
+      dropSessionsOfPool(event.poolKey)
+    }
+    const base: RemoteAuthSessionState =
+      authSessions.value[event.sessionId] ?? {
+        poolKey: event.poolKey,
+        sessionId: event.sessionId,
+        lastSeq: 0,
+        hops: {},
+        total: 0,
+        up: [],
+        promptRound: 0,
+        roundHop: -1,
+        hint: ''
+      }
+    const next: RemoteAuthSessionState = {
+      ...base,
+      poolKey: event.poolKey || base.poolKey,
+      lastSeq: event.seq
+    }
+    if (event.hop) {
+      next.hops = { ...next.hops, [event.hop.index]: event.hop }
+      next.total = Math.max(next.total, event.hop.total)
+    }
+    switch (event.kind) {
+      case 'chain-start':
+        next.up = []
+        next.active = undefined
+        next.pending = undefined
+        next.pendingDeadlineAt = undefined
+        next.promptRound = 0
+        next.roundHop = -1
+        next.hint = ''
+        next.terminal = undefined
+        break
+      case 'hop-start':
+        next.active = event.hop?.index
+        next.pending = undefined
+        next.pendingDeadlineAt = undefined
+        next.promptRound = 0
+        next.roundHop = -1
+        next.terminal = undefined
+        break
+      case 'hop-up':
+        if (event.hop && !next.up.includes(event.hop.index)) next.up = [...next.up, event.hop.index]
+        if (next.active === event.hop?.index) next.active = undefined
+        next.pending = undefined
+        next.pendingDeadlineAt = undefined
+        if (next.total > 0 && next.up.length >= next.total) next.terminal = 'completed'
+        break
+      case 'host-key':
+      case 'prompts':
+      case 'waiting':
+        next.active = event.hop?.index ?? next.active
+        next.pending = event
+        next.pendingDeadlineAt =
+          typeof event.deadlineMs === 'number' && event.deadlineMs > 0
+            ? Date.now() + event.deadlineMs
+            : undefined
+        if (event.kind === 'prompts') {
+          const hopIndex = event.hop?.index ?? next.active ?? -1
+          // 同一跳的多轮逐次递增；换跳就从第 1 轮重新数（主进程的 round 也不跨跳）。
+          next.promptRound = base.roundHop === hopIndex ? base.promptRound + 1 : 1
+          next.roundHop = hopIndex
+        }
+        if (event.hint) next.hint = event.hint
+        break
+      case 'chain-failed':
+        next.terminal = 'failed'
+        next.pending = undefined
+        next.pendingDeadlineAt = undefined
+        next.hint = event.hint || next.hint
+        break
+      case 'chain-cancelled':
+        next.terminal = 'cancelled'
+        next.pending = undefined
+        next.pendingDeadlineAt = undefined
+        next.hint = event.hint || next.hint
+        break
+    }
+    authSessions.value = { ...authSessions.value, [event.sessionId]: next }
+    // 需要用户应答 / 链还在进行时把面板切到这个会话（全局只显示一个）：
+    // 但**不抢**一个正挂着待应答提示的会话（否则同时两个项目认证时输入框会凭空消失）。
+    if (!next.terminal) {
+      const current = activeAuthSessionId.value
+        ? authSessions.value[activeAuthSessionId.value]
+        : undefined
+      if (
+        !current ||
+        current.terminal ||
+        current.sessionId === event.sessionId ||
+        !current.pending
+      ) {
+        activeAuthSessionId.value = event.sessionId
+      }
+    } else {
+      if (activeAuthSessionId.value === event.sessionId) activeAuthSessionId.value = null
+      pruneTerminalSessions()
+    }
+  }
+
+  /**
+   * 提交一次应答（键盘交互答案 / 指纹确认）。
+   *
+   * 返回 `stale` 时**不报错**（另一处已应答或已过期），静默等下一个事件即可。
+   */
+  async function answerAuth(
+    sessionId: string,
+    promptId: string,
+    payload: { answers?: string[]; accept?: boolean }
+  ): Promise<'ok' | 'stale' | 'error'> {
+    const state = authSessions.value[sessionId]
+    // 乐观清掉挂起态：避免重复提交同一 promptId（主进程也会以 stale 拒绝）。
+    if (state?.pending?.promptId === promptId) {
+      patchSession(sessionId, { pending: undefined, pendingDeadlineAt: undefined })
+    }
+    try {
+      const result = await window.electronAPI.remoteAuthAnswer({
+        sessionId,
+        promptId,
+        ...(payload.answers !== undefined ? { answers: payload.answers } : {}),
+        ...(payload.accept !== undefined ? { accept: payload.accept } : {})
+      })
+      if (result?.ok) return 'ok'
+      return result?.reason === 'stale' ? 'stale' : 'error'
+    } catch {
+      return 'error'
+    }
+  }
+
+  /** 取消一次交互式认证（主进程 abort → 连接以 `auth-cancelled` 结束，**不自动重试**）。 */
+  async function cancelAuth(sessionId: string): Promise<void> {
+    try {
+      await window.electronAPI.remoteAuthCancel(sessionId)
+    } catch {
+      /* 会话已结束：忽略 */
+    }
+  }
+
+  /**
+   * 恢复某个 poolKey 的挂起认证态（面板重开 / 刷新 / 激活项目时调用）。
+   * 同一 poolKey 的在途请求合并成一次，避免 IPC 风暴。
+   */
+  function restoreAuth(poolKey: string): Promise<void> {
+    if (!poolKey) return Promise.resolve()
+    const existing = authRestoring.get(poolKey)
+    if (existing) return existing
+    const task = (async () => {
+      try {
+        if (typeof window.electronAPI.remoteAuthSnapshot !== 'function') return
+        const snapshot = await window.electronAPI.remoteAuthSnapshot(poolKey)
+        for (const event of snapshot?.pending ?? []) applyAuthEvent(event)
+      } catch {
+        /* 主进程不可用 / 无挂起态：忽略 */
+      } finally {
+        authRestoring.delete(poolKey)
+      }
+    })()
+    authRestoring.set(poolKey, task)
+    return task
+  }
+
+  /** 关掉某个会话的面板（用户手动关闭 / 连接已结束）。 */
+  function dismissAuth(sessionId: string): void {
+    if (activeAuthSessionId.value === sessionId) activeAuthSessionId.value = null
   }
 
   async function refresh(poolKey: string, binding?: RemoteProjectBinding): Promise<RemoteConnectionStatus> {
@@ -141,9 +490,13 @@ export const useRemoteProjectStore = defineStore('remoteProject', () => {
     const poolKey = binding.poolKey
     const reason: RemoteConnectReason = options.reason ?? 'manual'
     // 只透传真正有值的选项：自动路径不带任何指纹相关字段（TOFU 红线在渲染层这一侧）。
+    // `interactive`：**只有用户手动连接**才允许交互式认证（指纹确认 / 键盘交互 / 等手机确认）；
+    // 自动路径（文件树 / 终端按需连接）一律 false → 主进程用 DenyAuthBridge，
+    // 任一跳需要人工立刻返回 `auth-required`，**绝不弹框**。
     const connectOptions = {
       ...(options.acceptFingerprint ? { acceptFingerprint: options.acceptFingerprint } : {}),
-      ...(options.autoRotateHostKey === true ? { autoRotateHostKey: true } : {})
+      ...(options.autoRotateHostKey === true ? { autoRotateHostKey: true } : {}),
+      ...(reason === 'manual' ? { interactive: true } : {})
     }
     connecting.value = { ...connecting.value, [poolKey]: true }
     try {
@@ -183,6 +536,9 @@ export const useRemoteProjectStore = defineStore('remoteProject', () => {
         const nextErrors = { ...errors.value }
         delete nextErrors[poolKey]
         errors.value = nextErrors
+        const nextCodes = { ...failureCodes.value }
+        delete nextCodes[poolKey]
+        failureCodes.value = nextCodes
         // 目录校验（主进程在 connect 成功后 stat 一次）：路径填错要让用户看得见。
         const nextDirErrors = { ...dirErrors.value }
         if (result.dirExists === false && result.dirError) nextDirErrors[poolKey] = result.dirError
@@ -190,8 +546,17 @@ export const useRemoteProjectStore = defineStore('remoteProject', () => {
         dirErrors.value = nextDirErrors
         return { ok: true }
       }
-      errors.value = { ...errors.value, [poolKey]: result.error ?? '连接失败' }
-      return { ok: false, error: result.error }
+      const code = result.code ?? ''
+      if (AUTH_FAILURE_CODES.includes(code)) {
+        failureCodes.value = { ...failureCodes.value, [poolKey]: code }
+      } else if (code) {
+        const nextCodes = { ...failureCodes.value }
+        delete nextCodes[poolKey]
+        failureCodes.value = nextCodes
+      }
+      const message = result.error ?? '连接失败'
+      errors.value = { ...errors.value, [poolKey]: message }
+      return { ok: false, error: message, ...(code ? { code } : {}) }
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e)
       errors.value = { ...errors.value, [poolKey]: message }
@@ -210,6 +575,9 @@ export const useRemoteProjectStore = defineStore('remoteProject', () => {
     const nextDirErrors = { ...dirErrors.value }
     delete nextDirErrors[poolKey]
     dirErrors.value = nextDirErrors
+    const nextCodes = { ...failureCodes.value }
+    delete nextCodes[poolKey]
+    failureCodes.value = nextCodes
   }
 
   /** 从主进程同步一次全量状态（app 启动 / 面板打开时调用）。 */
@@ -220,9 +588,14 @@ export const useRemoteProjectStore = defineStore('remoteProject', () => {
     statuses.value = next
   }
 
-  /** 订阅意外断开事件（主进程的 close 监听 → 这里更新状态）。 */
+  /**
+   * 订阅主进程事件：意外断开 + 交互式认证。
+   *
+   * **只订阅一次**：`authEventBound` 是模块级标记，热重载 / 组件重新挂载时不会重复绑定
+   * （重复绑定会让同一条认证事件被处理两次，倒计时与步骤列表会错乱）。
+   */
   function bindEvents(): () => void {
-    return window.electronAPI.remoteConnectionClosed((event) => {
+    const offClosed = window.electronAPI.remoteConnectionClosed((event) => {
       const current = statuses.value[event.poolKey]
       if (!current) return
       setStatus({
@@ -235,10 +608,25 @@ export const useRemoteProjectStore = defineStore('remoteProject', () => {
         errors.value = { ...errors.value, [event.poolKey]: event.reason }
       }
     })
+    if (!authEventBound && typeof window.electronAPI.remoteAuthEvent === 'function') {
+      authEventBound = true
+      offAuthEvent = window.electronAPI.remoteAuthEvent((event) => applyAuthEvent(event))
+    }
+    return () => {
+      offClosed()
+      if (authEventBound) {
+        authEventBound = false
+        offAuthEvent?.()
+        offAuthEvent = null
+      }
+    }
   }
 
   return {
-    statuses, connecting, errors, dirErrors,
-    statusOf, isConnected, errorOf, dirErrorOf, setStatus, refresh, connect, disconnect, load, bindEvents
+    statuses, connecting, errors, dirErrors, failureCodes,
+    authSessions, activeAuthSessionId, activeAuth,
+    statusOf, isConnected, errorOf, dirErrorOf, setStatus, refresh, connect, disconnect, load, bindEvents,
+    viaOf, authPendingOf, failureCodeOf, needsAuth,
+    authSessionOfPool, applyAuthEvent, answerAuth, cancelAuth, restoreAuth, dismissAuth
   }
 })
