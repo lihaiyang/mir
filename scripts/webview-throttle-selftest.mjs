@@ -379,6 +379,19 @@ export const webContents = { fromId: (id) => g.guests.get(id) ?? null }
     check('CDP 已附着时同步查询返回「清醒」', askAsleep(guestE) === false)
     send({ kind: 'unmount', webContentsId: 105, source: 'panel', tabId: 'e', host: '' })
 
+    // B2′：已休眠的 guest 被 CDP 附着 → 立刻 run；脱离 → 回到正常裁决（sleep）
+    const guestF = makeGuest(106, { url: 'https://f.example/' })
+    send({ kind: 'mount', webContentsId: 106, source: 'panel', tabId: 'f', host: '', visible: false, keepAwake: false })
+    check('B2′ 前置：隐藏 guest 已休眠', JSON.stringify(sleeps(guestF)) === '[true]', JSON.stringify(sleeps(guestF)))
+    guestF.sends.length = 0
+    ctl.markWebviewCdpAttached(106, true)
+    check('B2′：CDP attach → 立刻下发 run（不等下一次上报）', JSON.stringify(sleeps(guestF)) === '[false]', JSON.stringify(sleeps(guestF)))
+    check('B2′：attach 后同步查询返回清醒', askAsleep(guestF) === false)
+    guestF.sends.length = 0
+    ctl.markWebviewCdpAttached(106, false)
+    check('B2′：CDP detach → 按可见性/不休眠回到 sleep', JSON.stringify(sleeps(guestF)) === '[true]', JSON.stringify(sleeps(guestF)))
+    send({ kind: 'unmount', webContentsId: 106, source: 'panel', tabId: 'f', host: '' })
+
     // unmount → 清理 + 收尾成 run
     guestB.sends.length = 0
     send({ kind: 'unmount', webContentsId: 102, source: 'standalone', tabId: 'b', host: '' })
@@ -609,14 +622,140 @@ async function testTimerShim() {
   armed.find((t) => t.repeat).fn()
   check('唤醒后 interval 原回调继续跑', ticks === before2 + 1, `${before2} → ${ticks}`)
 
-  // clearTimeout / clearInterval 语义保留
-  const tId = fakeWindow.setTimeout(() => {}, 10)
-  fakeWindow.clearTimeout(tId)
-  check('clearTimeout 能取消挂钩后的 timeout', timers[timers.length - 1].cleared === true)
-  fakeWindow.clearInterval(intervalId)
-  check('clearInterval 能取消挂钩后的 interval', timers.find((t) => t.id === intervalId) === undefined || true)
   void timeoutId
   void timeoutFired
+  void intervalId
+
+  /* ── B1′ 回归：clear 语义（token 命名空间隔离 + timeout/interval 共享 id 空间）── */
+  const mkSandbox = () => {
+    const nativeTimers = []
+    const w = {
+      setTimeout: (fn, delay) => {
+        const id = nativeTimers.length + 1
+        nativeTimers.push({ id, fn, delay, cleared: false, repeat: false })
+        return id
+      },
+      clearTimeout: (id) => {
+        const t = nativeTimers.find((x) => x.id === id)
+        if (t) t.cleared = true
+      },
+      setInterval: (fn, delay) => {
+        const id = nativeTimers.length + 1
+        nativeTimers.push({ id, fn, delay, cleared: false, repeat: true })
+        return id
+      },
+      clearInterval: (id) => {
+        const t = nativeTimers.find((x) => x.id === id)
+        if (t) t.cleared = true
+      }
+    }
+    new Function('window', shimCode)(w)
+    return { w, timers: nativeTimers }
+  }
+  const TOKEN_BASE = 1073741824
+
+  // 用例 A（验收原样）：5 个 interval → sleep/wake → 再 20 个 interval → 双清同一个 timeout
+  {
+    const { w, timers } = mkSandbox()
+    const first = []
+    for (let i = 0; i < 5; i++) first.push(w.setInterval(() => {}, 16))
+    check('B1′/A：返回值是 number（token）', first.every((id) => typeof id === 'number'), JSON.stringify(first))
+    check('B1′/A：token 落在自己的命名空间（≥2^30，与原生 id 不相交）', first.every((id) => id >= TOKEN_BASE), JSON.stringify(first))
+    w.__mirWebviewSleepCtl(true)
+    w.__mirWebviewSleepCtl(false)
+    const second = []
+    for (let i = 0; i < 20; i++) second.push(w.setInterval(() => {}, 16))
+    const liveBefore = timers.filter((t) => !t.cleared).length
+    const tId = w.setTimeout(() => {}, 60000)
+    w.clearTimeout(tId)
+    w.clearTimeout(tId) // 第二次：token 已不在表里，绝不能落回原生 clear
+    const liveAfter = timers.filter((t) => !t.cleared).length
+    check(
+      'B1′/A：重复 clearTimeout 只清掉目标自己，不误杀同页其它 timer',
+      liveAfter === liveBefore,
+      `${liveBefore} → ${liveAfter}`
+    )
+    check(
+      'B1′/A：25 个 interval 的原生定时器全部存活',
+      timers.filter((t) => t.repeat && !t.cleared).length === 25,
+      String(timers.filter((t) => t.repeat && !t.cleared).length)
+    )
+    check('B1′/A：被清掉的那个 timeout 确实停了', timers.filter((t) => !t.repeat && t.cleared).length === 1)
+  }
+
+  // 用例 B（验收原样）：clearTimeout 清 interval / clearInterval 清 timeout（DOM 共享 id 空间）
+  {
+    const { w, timers } = mkSandbox()
+    const ivToken = w.setInterval(() => {}, 16)
+    const toToken = w.setTimeout(() => {}, 1000)
+    w.clearTimeout(ivToken)
+    check(
+      'B1′/B：clearTimeout(intervalToken) 能交叉取消 interval',
+      timers.filter((t) => t.repeat)[0].cleared === true
+    )
+    w.clearInterval(toToken)
+    check(
+      'B1′/B：clearInterval(timeoutToken) 能交叉取消 timeout',
+      timers.filter((t) => !t.repeat)[0].cleared === true
+    )
+    // 交叉 clear 不能误伤别的 timer
+    const iv2 = w.setInterval(() => {}, 16)
+    w.clearTimeout(iv2)
+    check('B1′/B：交叉 clear 只作用于目标（其它 timer 不受影响）', timers.filter((t) => t.repeat && !t.cleared).length === 0)
+  }
+
+  // 已触发的 timeout 再被 clear 两次（前端最常见的 unmount 写法）不能杀别人
+  {
+    const { w, timers } = mkSandbox()
+    const ivToken = w.setInterval(() => {}, 16)
+    const firedToken = w.setTimeout(() => {}, 0)
+    timers[1].fn() // 触发：记录应从表里移除
+    w.clearTimeout(firedToken)
+    w.clearTimeout(firedToken)
+    check('B1′：已触发的 timeout 再 clear 两次，不影响同页别的 interval', timers[0].cleared === false)
+    void ivToken
+  }
+
+  // 休眠中新建 timer → 唤醒后 native id 变了但 token 不变，老 token 仍能 clear
+  {
+    const { w, timers } = mkSandbox()
+    w.__mirWebviewSleepCtl(true)
+    const lateToken = w.setTimeout(() => {}, 5000)
+    w.__mirWebviewSleepCtl(false)
+    const rearmed = timers.filter((t) => !t.repeat)
+    check('B1′：休眠中建的 timer 唤醒后被重新挂上', rearmed.length === 1 && !rearmed[0].cleared)
+    w.clearTimeout(lateToken)
+    check('B1′：唤醒后拿老 token 仍能 clear（token 全程不变）', rearmed[0].cleared === true)
+  }
+
+  // 原生 id 透传：字符串形式 setTimeout / 非自己命名空间的 id 走原生语义
+  {
+    const { w, timers } = mkSandbox()
+    const nativeId = w.setTimeout('void 0', 100) // 字符串回调：透传原生，返回原生 id
+    check('B1′：字符串回调透传原生（返回原生 id < 2^30）', typeof nativeId === 'number' && nativeId < TOKEN_BASE, String(nativeId))
+    w.clearTimeout(nativeId)
+    check('B1′：原生 id 的 clear 透传生效', timers[0].cleared === true)
+    w.clearTimeout(999999) // 未知的原生 id：透传，不得抛
+    check('B1′：未知原生 id 的 clear 不抛异常', true)
+  }
+
+  /* ── 休眠期 timer 上限（第 3 个小项）── */
+  {
+    const { w, timers } = mkSandbox()
+    w.__mirWebviewSleepCtl(true)
+    const beforeNative = timers.length
+    let lastId = 0
+    for (let i = 0; i < 5010; i++) lastId = w.setTimeout(() => {}, 1000)
+    const overflowNative = timers.length - beforeNative
+    check('休眠期 timer 上限：前 5000 个挂起（不排原生定时器）', overflowNative === 10, String(overflowNative))
+    check('休眠期 timer 上限：溢出的 10 个直接原生创建并返回原生 id', lastId < TOKEN_BASE, String(lastId))
+    w.clearTimeout(lastId)
+    check('休眠期 timer 上限：溢出的原生 timer 能被 clear 掉（透传）', timers[timers.length - 1].cleared === true)
+    const beforeWake = timers.length
+    w.__mirWebviewSleepCtl(false)
+    const rearmedAll = timers.slice(beforeWake).filter((t) => !t.cleared && !t.repeat).length
+    check('休眠期 timer 上限：唤醒后 5000 个挂起的被重新挂上', rearmedAll === 5000, String(rearmedAll))
+  }
 }
 
 /* ── 源码级接线门禁 ───────────────────────────────────────────────────── */
@@ -701,6 +840,27 @@ function testSourceGates() {
   check('计时器垫片挂在 webFrame.executeJavaScript（页面主世界，先于页面脚本）', preloadSrc.includes('webFrame.executeJavaScript(timerSleepCode)'))
   check('N1：applyEntry / onReport 都校验 getType() === webview',
     (mainThrottleSrc.match(/getType\(\) !== 'webview'/g) ?? []).length >= 2)
+  const inspectorSrc = read('src/main/assistant/browserInspector.ts')
+  check('B2′：index.ts 在 webview 分支挂了 debugger detach + devtools-opened/closed 重算',
+    wcCreated.includes("debugger.on('detach'") &&
+      wcCreated.includes("on('devtools-opened'") &&
+      wcCreated.includes("on('devtools-closed'") &&
+      (wcCreated.match(/markWebviewCdpAttached\(guestId, (true|false)\)/g) ?? []).length === 3)
+  // 探针实测：Electron 的 Debugger 没有 'attach' 事件（attach() 后不发事件），不能靠它
+  check('B2′：index.ts 不依赖不存在的 debugger attach 事件',
+    !wcCreated.includes("debugger.on('attach'") && wcCreated.includes("没有 'attach' 事件"))
+  check('B2′：attach/detach 回调里只记状态 + 重算，不 attach/detach 会话',
+    !/debugger\.(attach|detach)\(/.test(stripComments(wcCreated)))
+  check('B2′：browserInspector 在 debugger.attach() 后立刻 markWebviewCdpAttached(wc.id, true)',
+    /wc\.debugger\.attach\('1\.3'\)[\s\S]{0,600}markWebviewCdpAttached\(wc\.id, true\)/.test(inspectorSrc) &&
+      inspectorSrc.includes("from '../webviewThrottle'"))
+  check('B1′：垫片 token 命名空间隔离 + 单表交叉 clear',
+    preloadSrc.includes('var TOKEN_BASE = 1073741824') &&
+      preloadSrc.includes('st.timers.get(id)') &&
+      preloadSrc.includes('id >= TOKEN_BASE) return') &&
+      preloadSrc.includes('window.clearTimeout = clearAny') &&
+      preloadSrc.includes('window.clearInterval = clearAny'))
+  check('休眠期 timer 上限常量存在', preloadSrc.includes('var MAX_SUSPENDED = 5000'))
   check('N4：日志 host 统一从 guest 自己的 URL 取（entryHost）',
     mainThrottleSrc.includes("hostOfUrl(wc.getURL())") && mainThrottleSrc.includes('function entryHost'))
 

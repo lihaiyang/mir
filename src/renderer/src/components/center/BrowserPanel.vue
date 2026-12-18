@@ -866,7 +866,7 @@ function state(id: string): TabRuntimeState {
   return tabState[id]
 }
 
-// ── webview 节流上报（可见性 × 标签「不休眠」）────────────────────────────────
+// ── webview 休眠上报（可见性 × 标签「不休眠」）────────────────────────────────
 // 绝对不在这里卸载 / 关闭 webview：只上报事实，休眠/唤醒由主进程下发给 guest 的计时器垫片。
 // NOTE: 这两块必须放在 `tabState` / `state()` 声明之后（flush:'post' 的 watchEffect
 // 在 setup() 里也会立即跑一次，引用还没初始化的 const 会直接 TDZ 报错）。
@@ -1662,8 +1662,8 @@ function onTabClick(tabId: string) {
 function showTabMenu(e: MouseEvent, tab: BrowserTabState) {
   showMenu(e, [
     { label: tab.pinned ? t('browser.unpinTab') : t('browser.pinTab'), action: () => browserStore.togglePinTab(tab.id, props.projectId) },
-    // 「不休眠」：勾选 = 该标签的 webview 后台也不节流（全速）；未勾选（默认）= 隐藏/失焦时
-    // 恢复正常后台节流。勾选态用菜单项的 ✓ 体现（轻量纯文字，不加角标）。
+    // 「不休眠」：勾选 = 该标签的 webview 后台也不休眠（全速）；未勾选（默认）= 隐藏/失焦时
+    // 挂起页面定时器。勾选态用菜单项的 ✓ 体现（轻量纯文字，不加角标）。
     {
       label: t('browser.keepAwake'),
       checked: tab.keepAwake === true,

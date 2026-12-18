@@ -75,7 +75,7 @@ export interface Tab {
   webOwnerTaskId?: string
   /**
    * 「不休眠」开关（仅对 `type === 'browser'` 标签生效，持久化在标签对象上）。
-   * true = 该标签的 webview 永远全速；缺省/false = 隐藏/失焦时恢复正常后台节流。
+   * true = 该标签的 webview 永远全速；缺省/false = 隐藏/失焦时挂起页面定时器（休眠）。
    * 真值表见 src/shared/webviewThrottle.ts。
    */
   keepAwake?: boolean

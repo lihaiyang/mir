@@ -50,6 +50,8 @@ interface GuestEntry {
 }
 
 const guests = new Map<number, GuestEntry>()
+/** 被 CDP 附着过的 guest（attach/detach 事件里维护，见 markWebviewCdpAttached） */
+const cdpAttachedIds = new Set<number>()
 
 let getWindowRef: () => BrowserWindow | null = () => null
 let windowActive = true
@@ -97,14 +99,34 @@ function sendMode(wc: WebContents, mode: WebviewActivityMode): void {
 /**
  * 有 CDP 附着（assistant 的 browserInspector / DevTools）的 guest 不休眠：
  * 虽然休眠垫片不影响 `Runtime.evaluate` 本身（它只挂定时器，不冻结渲染进程），
- * 但被调试的页面代码很可能在等定时器，且它们本来就少而短命——保险起见让它保持清醒。
+ * 但被调试的页面代码很可能在等定时器（`awaitPromise:true` 会挂死），且它们本来就少而短命
+ * ——保险起见让它保持清醒。
+ *
+ * 两个信号都要看：
+ *   - `cdpAttachedIds`：attach/detach 事件里显式记的（事件回调里 `isAttached()` 的时机不保证）；
+ *   - `wc.debugger.isAttached()`：只读查询（绝不 attach/detach，不抢会话）。
  */
 function isCdpAttached(wc: WebContents | null | undefined): boolean {
   try {
-    return Boolean(wc && !wc.isDestroyed() && wc.debugger?.isAttached?.())
+    if (!wc || wc.isDestroyed()) return false
+    if (cdpAttachedIds.has(wc.id)) return true
+    return wc.debugger?.isAttached?.() === true
   } catch {
     return false
   }
+}
+
+/**
+ * 标记某个 guest 被 CDP 附着 / 脱离，并**立刻重算**它的运行模式。
+ * 由 index.ts 的 webview 分支挂在 `webContents.debugger` 的 attach / detach 事件上，
+ * 保证任何附着方（browserInspector、DevTools）都能让已休眠的 guest 立即醒来
+ * （否则 `mir_browser_eval` 遇到依赖定时器的表达式会挂死）。
+ * 注意：这里只记状态 + 重算，**不**做 attach/detach。
+ */
+export function markWebviewCdpAttached(webContentsId: number, attached: boolean): void {
+  if (attached) cdpAttachedIds.add(webContentsId)
+  else cdpAttachedIds.delete(webContentsId)
+  reapplyWebviewThrottle(webContentsId)
 }
 
 /** 单个 guest 的模式裁决（可见性 × 不休眠，再叠上 CDP 附着保护） */
@@ -141,6 +163,7 @@ export function reapplyWebviewThrottle(webContentsId: number): void {
 
 /** guest 已销毁 → 清掉映射（避免 webContentsId 复用后串状态 / 映射无界增长） */
 export function forgetWebviewThrottle(webContentsId: number): void {
+  cdpAttachedIds.delete(webContentsId)
   const entry = guests.get(webContentsId)
   if (!entry) return
   guests.delete(webContentsId)

@@ -39,7 +39,7 @@ import { initUpdater, setUpdaterStateListener, performPendingUpdate, hasPendingU
 import { registerPluginProtocol, initMainPlugins, PLUGIN_SCHEME } from './plugins'
 import { registerDocPreviewProtocol, clearDocRootTokens, DOC_PREVIEW_SCHEME } from './docPreview'
 import { initBrowserDownloads, type PopupTracker } from './browserDownloads'
-import { forgetWebviewThrottle, initWebviewThrottle, reapplyWebviewThrottle } from './webviewThrottle'
+import { forgetWebviewThrottle, initWebviewThrottle, markWebviewCdpAttached, reapplyWebviewThrottle } from './webviewThrottle'
 import { applyGlobalProxy } from './proxy'
 import { applyAppIconSetting, getCurrentAppIconImage } from './appIcon'
 import {
@@ -596,6 +596,16 @@ app.on('web-contents-created', (_event, webContents) => {
     webContents.on('did-finish-load', () => {
       if (!webContents.isDestroyed()) reapplyWebviewThrottle(guestId)
     })
+    // CDP 附着/脱离 → 立刻重算休眠模式：已休眠的 guest 被附着后必须马上转 run，
+    // 否则等定时器的表达式会让 mir_browser_eval 挂死。只记状态 + 重算，不在这里 attach/detach。
+    //
+    // 注意：Electron 的 `webContents.debugger` **没有 'attach' 事件**（只有 'detach' / 'message'，
+    // 探针实测 attach() 后不发事件），所以「被附着」这一侧只能分两路覆盖：
+    //   - DevTools：devtools-opened / devtools-closed；
+    //   - assistant 的 JS-API 附着：browserInspector.ensureAttached() 里直接调 markWebviewCdpAttached。
+    webContents.debugger.on('detach', () => markWebviewCdpAttached(guestId, false))
+    webContents.on('devtools-opened', () => markWebviewCdpAttached(guestId, true))
+    webContents.on('devtools-closed', () => markWebviewCdpAttached(guestId, false))
     // guest 真的被销毁了（关标签/崩溃后回收）→ 清掉映射，避免 webContentsId 复用串状态
     webContents.on('destroyed', () => forgetWebviewThrottle(guestId))
   }

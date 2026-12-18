@@ -20,8 +20,8 @@ export interface WebPage {
   // re-counting the same title on every title-updated event.
   lastObservedTitle: string
   /**
-   * 「不休眠」开关（持久化）。true = 该独立网页的 webview 永远全速（后台/失焦也不节流）；
-   * 缺省/false = 隐藏时恢复正常后台节流。真值表见 src/shared/webviewThrottle.ts。
+   * 「不休眠」开关（持久化）。true = 该独立网页的 webview 永远全速（后台/失焦也不休眠）；
+   * 缺省/false = 隐藏时挂起页面定时器（休眠）。真值表见 src/shared/webviewThrottle.ts。
    */
   keepAwake?: boolean
 }

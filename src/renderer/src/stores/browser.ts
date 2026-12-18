@@ -15,8 +15,8 @@ export interface BrowserTabState {
   pinned?: boolean
   /**
    * 「不休眠」开关（按标签粒度，持久化）。
-   * - `true`：该标签的 webview 永远全速，后台/隐藏/失焦也不节流；
-   * - 缺省 / `false`：隐藏或窗口失焦时恢复正常后台节流（Chromium 默认，定时器/rAF ≈1Hz），
+   * - `true`：该标签的 webview 永远全速，后台/隐藏/失焦也不休眠；
+   * - 缺省 / `false`：隐藏或窗口失焦时**挂起页面定时器**（休眠，rAF 本来就不跑），
    *   可见时仍然全速。
    * 决策真值表见 src/shared/webviewThrottle.ts。
    */
@@ -399,7 +399,7 @@ export const useBrowserStore = defineStore('browser', () => {
     setTabPinned(id, !tab.pinned, pid)
   }
 
-  /** 「不休眠」开关（按标签粒度，持久化；切换即时生效——由 webview 节流上报重新裁决） */
+  /** 「不休眠」开关（按标签粒度，持久化；切换即时生效——由 webview 休眠上报重新裁决） */
   function setTabKeepAwake(id: string, keepAwake: boolean, projectId?: string) {
     const pid = projectId ?? activeProjectId.value ?? PINNED_BROWSER_PROJECT_ID
     const p = getProject(pid)

@@ -14,6 +14,7 @@
  *   支持按条件过滤查询、按需拉取 `Network.getResponseBody` 与 JS 调用栈（initiator）。
  */
 import { webContents, type WebContents } from 'electron'
+import { markWebviewCdpAttached } from '../webviewThrottle'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -136,6 +137,10 @@ function ensureAttached(wc: WebContents, state: TargetState): Promise<void> {
   if (!wc.debugger.isAttached()) {
     wc.debugger.attach('1.3')
   }
+  // 立刻通知 webview 休眠控制器「这个 guest 被 CDP 附着了」→ 让它马上转 run。
+  // Electron 的 Debugger 没有 'attach' 事件（只有 'detach'/'message'），所以只能在这里补一刀：
+  // 否则已休眠的 guest 上 `Runtime.evaluate({awaitPromise:true})` 遇到依赖定时器的表达式会挂死。
+  markWebviewCdpAttached(wc.id, true)
   state.attached = true
 
   wc.debugger.on('message', (_event, method, params: Record<string, unknown>) => {

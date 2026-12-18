@@ -1530,8 +1530,8 @@ function showItemMenu(e: MouseEvent, row: DisplayItem) {
       { label: t('common.rename'), icon: 'file-text', action: () => startEdit(item) },
       { label: pinLabel(item), icon: 'pin', action: () => projectStore.togglePin(item.orderKey) },
       { label: t('contextMenu.markAsRead'), icon: 'check', disabled: !wp.hasNotification, action: () => markAsRead(wp) },
-      // 「不休眠」：勾选 = 该独立网页的 webview 后台/失焦也不节流（全速）；
-      // 未勾选（默认）= 隐藏/失焦时恢复正常后台节流。开关存在 webPageStore（持久化）。
+      // 「不休眠」：勾选 = 该独立网页的 webview 后台/失焦也不休眠（全速）；
+      // 未勾选（默认）= 隐藏/失焦时挂起页面定时器。开关存在 webPageStore（持久化）。
       { label: t('browser.keepAwake'), checked: wp.keepAwake === true, action: () => { void webPageStore.toggleKeepAwake(wp.id) } },
       { label: t('common.moveUp'), icon: 'arrow-up', disabled: row.idx === 0, action: () => moveWithinGroup(row, -1) },
       { label: t('common.moveDown'), icon: 'arrow-down', disabled: row.idx === groupSize - 1, action: () => moveWithinGroup(row, 1) },
