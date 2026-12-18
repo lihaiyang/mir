@@ -53,7 +53,8 @@ async function bundleAndImport(entrySource, fileName) {
   const entryFile = join(dir, 'entry.ts')
   writeFileSync(entryFile, entrySource)
   const out = join(dir, fileName)
-  execFileSync(ESBUILD, [entryFile, '--bundle', '--format=esm', '--platform=node', '--outfile=' + out], {
+  // stores/* 会走到 @shared/*（如 webviewThrottle 的 normalizeKeepAwake），补别名
+  execFileSync(ESBUILD, [entryFile, '--bundle', '--format=esm', '--platform=node', `--alias:@shared=${join(ROOT, 'src/shared')}`, '--outfile=' + out], {
     cwd: ROOT,
     stdio: ['ignore', 'ignore', 'pipe']
   })

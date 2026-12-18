@@ -1,9 +1,10 @@
 /**
- * 渲染层 webview 节流上报（配合 src/main/webviewThrottle.ts）。
+ * 渲染层 webview 休眠上报（配合 src/main/webviewThrottle.ts）。
  *
  * 渲染层只负责上报「事实」：某个 guest 的 DOM 是否可见、标签是否勾了「不休眠」；
- * 「要不要全速」由主进程用 @shared/webviewThrottle 的纯函数裁决（那里还能叠加
+ * 「run 还是 sleep」由主进程用 @shared/webviewThrottle 的纯函数裁决（那里还能叠加
  * 主窗口失焦 / 最小化的判定，渲染层拿不到那个状态）。
+ * 主进程裁决完通过 guest IPC 把休眠指令交给 src/preload/webview.ts 的计时器垫片。
  *
  * 两条纪律：
  *   1. **幂等**：状态没变绝不重复发 IPC（否则每次 layout 变化都会刷一遍通道）；

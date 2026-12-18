@@ -69,17 +69,19 @@ if (process.platform === 'linux') {
   app.commandLine.appendSwitch('no-sandbox')
 }
 
-// Prevent Chromium from throttling or suspending backgrounded/occluded/hidden
-// renderers when the main window is minimized/occluded or a tab slot is hidden
-// via CSS visibility.
+// Prevent Chromium from backgrounding occluded windows / renderers. These two are
+// about renderer *process priority* (not timer throttling) and are kept as-is.
 //
-// NOTE (webview-throttle): 这三个开关是全进程级的，**只管非 webview 的 webContents**
-// （主窗口 renderer、终端 pty、ACP 流式输出等不能被降频）。`<webview>` guest 的节流已经
-// 改成逐标签动态裁决：默认可节流，只对「可见」或勾了「不休眠」的标签关掉节流，
-// 见 src/main/webviewThrottle.ts 与 src/shared/webviewThrottle.ts。
+// 已删除 `disable-background-timer-throttling`（重要）：它是 Chromium **渲染进程级**开关，
+// Blink 调度器在进程初始化时读取它并**整进程关闭 timer 节流**，没有任何 per-WebContents API
+// 能覆盖它。删掉后的影响评估：
+//   - 主窗口 renderer：自己的 webPreferences 里已显式 `backgroundThrottling: false`（不受影响）；
+//   - OAuth / about:blank 弹窗：overrideBrowserWindowOptions 同样显式关掉（不受影响）；
+//   - 终端：主进程里的 node-pty，根本不是渲染进程；
+//   - ACP 会话：child_process.spawn 的子进程，流式输出走主进程 → IPC → 主窗口 renderer（不靠节流）；
+//   - `<webview>` guest：本来就要恢复后台降耗，见 src/main/webviewThrottle.ts。
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows')
 app.commandLine.appendSwitch('disable-renderer-backgrounding')
-app.commandLine.appendSwitch('disable-background-timer-throttling')
 
 // Register all custom schemes in a single registerSchemesAsPrivileged() call
 // before app ready (Electron replaces rather than merges across multiple calls).
@@ -348,11 +350,13 @@ function createWindow(): void {
   })
 
   // Inject the webview-specific preload so navigator.serviceWorker.register
-  // is patched before any page script in the embedded browser runs.
+  // is patched before any page script in the embedded browser runs（同时注入
+  // 「计时器休眠垫片」，见 src/preload/webview.ts）。
   //
-  // backgroundThrottling 不再在这里写死：默认交给 Chromium（隐藏即节流），
-  // 由 src/main/webviewThrottle.ts 按「DOM 可见性 × 标签不休眠开关」动态调
-  // webContents.setBackgroundThrottling()（见 index.ts 下方 did-finish-load 的重算）。
+  // backgroundThrottling 不再在这里写死：实测把 webview 钉在 backgroundThrottling=false
+  // 会让隐藏标签页的 rAF 永久跑在 120Hz（CPU 2.0% → 7.5%），而且**不可逆**。
+  // 现在一次都不调 setBackgroundThrottling，隐藏标签页的降耗靠
+  // src/main/webviewThrottle.ts 下发的页面内计时器休眠。
   win.webContents.on('will-attach-webview', (_event, webPreferences) => {
     webPreferences.preload = join(getActiveOutRoot(), 'preload/webview.js')
   })
@@ -536,8 +540,8 @@ function configurePopupWindow(childWindow: BrowserWindow, hostWebContents: Elect
 // Configure webview sessions when they are created
 app.on('web-contents-created', (_event, webContents) => {
   if (webContents.getType() === 'webview') {
-    // 节流状态由 webviewThrottle.ts 按每个 guest 的「可见性 × 不休眠」动态决定，
-    // 这里不再无条件下调 setBackgroundThrottling(false)。
+    // 节流/休眠由 webviewThrottle.ts 按每个 guest 的「可见性 × 不休眠」决定，
+    // 这里不写死 backgroundThrottling。
     configureWebviewSession(webContents)
     // Intercept browser shortcuts inside embedded webview pages and forward to
     // the host renderer so Cmd/Ctrl+W, Cmd/Ctrl+T, Cmd/Ctrl+L, Cmd/Ctrl+F, etc.
@@ -586,8 +590,8 @@ app.on('web-contents-created', (_event, webContents) => {
     webContents.on('did-create-window', (childWindow) => {
       configurePopupWindow(childWindow, webContents.hostWebContents)
     })
-    // Re-apply the tracked throttling decision after navigations/crashes, in case a
-    // renderer swap resets the WebContents throttling state back to the default.
+    // 重新下发当前休眠模式：页面每次导航/重建都会换成新的主世界，
+    // 预加载里的计时器垫片也会重新安装，这里保证它一上来就是该有的休眠状态。
     const guestId = webContents.id
     webContents.on('did-finish-load', () => {
       if (!webContents.isDestroyed()) reapplyWebviewThrottle(guestId)

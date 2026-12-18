@@ -153,7 +153,8 @@ try {
       'utf8'
     )
     const storesOut = join(work, 'stores.cjs')
-    bundle(storeEntry, storesOut, [`--alias:pinia=${piniaPath}`])
+    // stores/tabs.ts 会走到 @shared/*（如 webviewThrottle 的 normalizeKeepAwake），补别名
+    bundle(storeEntry, storesOut, [`--alias:pinia=${piniaPath}`, `--alias:@shared=${join(root, 'src/shared')}`])
     const mod = require(storesOut)
     globalThis.document = {
       documentElement: {

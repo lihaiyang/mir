@@ -867,7 +867,7 @@ function state(id: string): TabRuntimeState {
 }
 
 // ── webview 节流上报（可见性 × 标签「不休眠」）────────────────────────────────
-// 绝对不在这里卸载 / 关闭 webview：只上报事实，由主进程调 setBackgroundThrottling。
+// 绝对不在这里卸载 / 关闭 webview：只上报事实，休眠/唤醒由主进程下发给 guest 的计时器垫片。
 // NOTE: 这两块必须放在 `tabState` / `state()` 声明之后（flush:'post' 的 watchEffect
 // 在 setup() 里也会立即跑一次，引用还没初始化的 const 会直接 TDZ 报错）。
 const throttleScope = createWebviewThrottleScope()

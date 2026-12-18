@@ -216,7 +216,7 @@ const userScriptCommands = ref<UserScriptMenuCommand[]>([])
 const isBookmarked = computed(() => bookmarkStore.isBookmarked(urlBar.value))
 
 // ── webview 节流上报（可见性 × 标签「不休眠」）────────────────────────────────
-// 只上报事实，绝不卸载 webview；主进程据此调 setBackgroundThrottling。
+// 只上报事实，绝不卸载 webview；休眠/唤醒由主进程下发给 guest 的计时器垫片。
 const throttleScope = createWebviewThrottleScope()
 const visibilityEpoch = useWebviewVisibilityEpoch()
 /** 独立网页的「不休眠」存在 webPageStore（唯一真相）；项目内 browser 标签存在标签对象上 */

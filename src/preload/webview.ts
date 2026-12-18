@@ -22,6 +22,7 @@ import {
   type UserScriptMenuCommand,
   type UserScriptsForUrlPayload
 } from '../shared/userscripts'
+import { WEBVIEW_SLEEP_CHANNEL, WEBVIEW_SLEEP_STATE_CHANNEL } from '../shared/webviewThrottle'
 
 /* --------------------------------------------------- service worker 竞态修补 */
 
@@ -69,6 +70,143 @@ const patchCode = `(function () {
 })()`
 
 webFrame.executeJavaScript(patchCode).catch(() => {})
+
+/* ------------------------------------------------------------ 计时器休眠垫片 */
+
+/**
+ * 隐藏标签页的降耗垫片（详见 src/shared/webviewThrottle.ts 顶部实测结论）。
+ *
+ * 为什么必须挂在页面主世界、而且必须最早执行：Electron 会接管 webview guest 的
+ * Page Visibility（`document.hidden` 恒为 false，CSS `visibility:hidden` 不会让 guest 变 hidden），
+ * `setBackgroundThrottling(true)` 与 CDP 冻结对内部可见的页面都**无效**；
+ * 所以只能从页面内部把定时器挂起：休眠时**取消原生定时器**（CPU 0%、wakeups 0），
+ * 唤醒时**按原周期重新挂上**（不补跑休眠期间错过的 tick，避免唤醒瞬间的 CPU 尖峰）。
+ *
+ * 不重载、不销毁 guest，DOM/滚动/表单/登录态全部保留。垫片是主世界的一个内部函数，
+ * 页面即使自己改写 window.setTimeout 也只是让自己失去休眠能力，不影响主进程。
+ */
+const timerSleepCode = `(function () {
+  if (window.__mirWebviewSleepCtl) return
+  var nativeSetTimeout = window.setTimeout
+  var nativeClearTimeout = window.clearTimeout
+  var nativeSetInterval = window.setInterval
+  var nativeClearInterval = window.clearInterval
+  var st = { asleep: false, timeouts: new Map(), intervals: new Map(), seq: 0 }
+
+  function runGuarded(fn, args) {
+    try { fn.apply(window, args) } catch (e) { nativeSetTimeout(function () { throw e }, 0) }
+  }
+  function now() { return Date.now() }
+
+  window.setTimeout = function (fn, delay) {
+    var args = Array.prototype.slice.call(arguments, 2)
+    if (typeof fn !== 'function') return nativeSetTimeout.apply(window, arguments)
+    var token = ++st.seq
+    var rec = { fn: fn, args: args, delay: delay || 0, nativeId: 0, alive: true, paused: false, remaining: delay || 0 }
+    st.timeouts.set(token, rec)
+    if (st.asleep) { rec.paused = true; rec.remaining = rec.delay; return token }
+    rec.dueAt = now() + rec.delay
+    rec.nativeId = nativeSetTimeout(function () {
+      if (!rec.alive) return
+      rec.alive = false
+      st.timeouts.delete(token)
+      runGuarded(fn, args)
+    }, rec.delay)
+    return token
+  }
+  window.clearTimeout = function (id) {
+    var rec = st.timeouts.get(id)
+    if (rec) { rec.alive = false; if (!rec.paused) nativeClearTimeout(rec.nativeId); st.timeouts.delete(id); return }
+    nativeClearTimeout(id)
+  }
+  window.setInterval = function (fn, delay) {
+    var args = Array.prototype.slice.call(arguments, 2)
+    if (typeof fn !== 'function') return nativeSetInterval.apply(window, arguments)
+    var token = ++st.seq
+    var rec = { fn: fn, args: args, delay: delay || 0, nativeId: 0, alive: true, paused: false }
+    st.intervals.set(token, rec)
+    if (st.asleep) { rec.paused = true; return token }
+    rec.nativeId = nativeSetInterval(function () {
+      if (!rec.alive) return
+      runGuarded(fn, args)
+    }, rec.delay)
+    return token
+  }
+  window.clearInterval = function (id) {
+    var rec = st.intervals.get(id)
+    if (rec) { rec.alive = false; if (!rec.paused) nativeClearInterval(rec.nativeId); st.intervals.delete(id); return }
+    nativeClearInterval(id)
+  }
+
+  window.__mirWebviewSleepCtl = function (asleep) {
+    asleep = !!asleep
+    if (asleep === st.asleep) return { asleep: st.asleep, changed: false }
+    st.asleep = asleep
+    if (asleep) {
+      st.timeouts.forEach(function (rec) {
+        if (rec.paused) return
+        rec.remaining = Math.max(0, rec.dueAt - now())
+        nativeClearTimeout(rec.nativeId)
+        rec.paused = true
+      })
+      st.intervals.forEach(function (rec) {
+        if (rec.paused) return
+        nativeClearInterval(rec.nativeId)
+        rec.paused = true
+      })
+    } else {
+      st.timeouts.forEach(function (rec, token) {
+        if (!rec.paused || !rec.alive) return
+        rec.paused = false
+        rec.dueAt = now() + rec.remaining
+        rec.nativeId = nativeSetTimeout(function () {
+          if (!rec.alive) return
+          rec.alive = false
+          st.timeouts.delete(token)
+          runGuarded(rec.fn, rec.args)
+        }, rec.remaining)
+      })
+      st.intervals.forEach(function (rec) {
+        if (!rec.paused || !rec.alive) return
+        rec.paused = false
+        rec.nativeId = nativeSetInterval(function () {
+          if (!rec.alive) return
+          runGuarded(rec.fn, rec.args)
+        }, rec.delay)
+      })
+    }
+    return { asleep: st.asleep, changed: true }
+  }
+})()`
+
+function applySleepState(asleep: boolean): void {
+  try {
+    webFrame
+      .executeJavaScript(`window.__mirWebviewSleepCtl && window.__mirWebviewSleepCtl(${asleep ? 'true' : 'false'})`)
+      .catch(() => {})
+  } catch {
+    /* 页面正在卸载 / 主世界不可用：忽略，下一次导航会重新下发 */
+  }
+}
+
+function installTimerSleep(): void {
+  try {
+    webFrame.executeJavaScript(timerSleepCode).catch(() => {})
+  } catch {
+    return
+  }
+  // 页面脚本跑起来之前就同步问主进程「我这个 guest 该不该休眠」
+  let initial = false
+  try {
+    initial = ipcRenderer.sendSync(WEBVIEW_SLEEP_STATE_CHANNEL) === true
+  } catch {
+    initial = false
+  }
+  applySleepState(initial)
+  ipcRenderer.on(WEBVIEW_SLEEP_CHANNEL, (_e, asleep: unknown) => applySleepState(asleep === true))
+}
+
+installTimerSleep()
 
 /* ------------------------------------------------------------ 用户脚本引擎 */
 

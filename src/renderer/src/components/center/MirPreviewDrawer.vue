@@ -479,7 +479,7 @@ const webError = ref('')
 const item = computed(() => previewStore.currentItem)
 
 // ── webview 节流上报（预览抽屉里这一只 guest，无「不休眠」开关）──────────────
-// 抽屉关闭即卸载 <webview>（v-if），所以这里只靠可见性 + unmount 上报。
+// 抽屉关闭即卸载 <webview>（v-if），所以这里只靠可见性 + unmount 上报（预览页没有「不休眠」开关）。
 const throttleScope = createWebviewThrottleScope()
 const visibilityEpoch = useWebviewVisibilityEpoch()
 watchEffect(() => {

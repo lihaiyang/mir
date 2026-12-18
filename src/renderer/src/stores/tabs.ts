@@ -11,6 +11,7 @@ import {
   hydrateTabNumbers
 } from './tabNumbers'
 import { MIR_WORKSPACE_PROJECT_ID, selectMirWorkspaceTabsToEvict } from './tabEviction'
+import { normalizeKeepAwake } from '@shared/webviewThrottle'
 
 export type BuiltinTabType =
   | 'terminal'
@@ -317,6 +318,11 @@ export const useTabStore = defineStore('tabs', () => {
           if (typeof tab.lastAccessedAt !== 'number' || !Number.isFinite(tab.lastAccessedAt)) {
             tab.lastAccessedAt = baseTs + offset
             offset++
+          }
+          // 「不休眠」字段归一（N2）：只有严格 true 才算勾选，脏值（'true' / 1 / '1'）直接清掉，
+          // 不把脏数据继续留在存档 JSON 里。
+          if (tab.keepAwake !== undefined && !normalizeKeepAwake(tab.keepAwake)) {
+            delete tab.keepAwake
           }
         }
       }
