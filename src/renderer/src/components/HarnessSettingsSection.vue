@@ -238,15 +238,18 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   DEFAULT_HARNESS_CONFIG,
+  DEFAULT_HARNESS_MEMORY_CONFIG,
   DEFAULT_HARNESS_REASONING_EFFORT,
   DEFAULT_MODEL_CONTEXT_WINDOW,
   DEFAULT_MODEL_MAX_TOKENS,
-  DEFAULT_MODEL_SUPPORTS_IMAGES
+  DEFAULT_MODEL_SUPPORTS_IMAGES,
+  normalizeHarnessMemoryConfig
 } from '@shared/harness'
 import type {
   HarnessApprovalMode,
   HarnessConfig,
   HarnessConfigSnapshot,
+  HarnessMemoryConfig,
   HarnessModelConfig,
   HarnessReasoningEffort
 } from '@shared/harness'
@@ -281,6 +284,8 @@ interface HarnessDraft {
   maxTurns: number | null
   systemPrompt: string
   approvalMode: HarnessApprovalMode
+  /** 记忆额度：本页没有输入框，但必须原样往返（否则保存模型会被抹成默认值） */
+  memory: HarnessMemoryConfig
 }
 
 const NUMERIC_KEYS: NumericKey[] = ['maxTurns']
@@ -369,7 +374,8 @@ function toDraft(config: HarnessConfig): HarnessDraft {
     })),
     maxTurns: config.maxTurns,
     systemPrompt: config.systemPrompt,
-    approvalMode: config.approvalMode
+    approvalMode: config.approvalMode,
+    memory: normalizeHarnessMemoryConfig(config.memory, DEFAULT_HARNESS_MEMORY_CONFIG)
   }
 }
 
@@ -414,7 +420,8 @@ function toConfig(source: HarnessDraft): HarnessConfig {
     models,
     maxTurns: clampNumeric('maxTurns', source.maxTurns),
     systemPrompt: source.systemPrompt,
-    approvalMode: source.approvalMode
+    approvalMode: source.approvalMode,
+    memory: normalizeHarnessMemoryConfig(source.memory, DEFAULT_HARNESS_MEMORY_CONFIG)
   }
 }
 

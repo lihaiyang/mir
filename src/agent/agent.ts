@@ -71,7 +71,12 @@ import { allowanceKeyForTool } from './toolAllowance'
 import { REMOTE_PUSH, readMirSessionMeta } from '../shared/remoteAgent'
 import { remoteSessionPromptSection } from './hostTools'
 import { buildProjectContext } from './projectContext'
-import { memoryPromptSlice, ASSISTANT_MEMORY_FILE } from '../main/assistant/memory'
+import {
+  memoryArchiveIndexSection,
+  memoryPromptSlice,
+  ASSISTANT_MEMORY_FILE
+} from '../main/assistant/memory'
+import { currentGlobalMemoryBudget, currentProjectMemoryBudget } from '../main/assistant/memoryConfig'
 import {
   REPLAY_MESSAGE_LIMIT,
   describeError,
@@ -1955,6 +1960,12 @@ export class HarnessAgent implements Agent {
       rawContent = ''
     }
     const { text: slicedMemory, notice: memoryNotice } = memoryPromptSlice(rawContent)
+    // 温层：归档目录（slug · 标题 · mm-dd，已封顶；正文仍不注入，需要时 mir_memory_archive read）
+    const archiveIndex = memoryArchiveIndexSection()
+    // 额度文案逐次热读（用户在「设置 → 记忆」里改完额度后，新会话 / 下一轮即生效）
+    const globalBudget = currentGlobalMemoryBudget()
+    const projectBudget = currentProjectMemoryBudget()
+    const quota = (value: number, unit: string): string => (value > 0 ? `${value} ${unit}` : '不限')
 
     const isMainAssistant = session.sessionRole === 'assistant-main'
     const taskGuidance = hasDispatch || isMainAssistant
@@ -2015,15 +2026,18 @@ export class HarnessAgent implements Agent {
 
     return [
       '【Mirai 长期记忆与主动记忆规范】',
-      '你拥有跨会话长期记忆能力（工具：mir_remember / mir_recall / mir_forget / mir_memory_archive，核心存储于 ~/.mir/assistant-memory.md）：',
+      '你拥有跨会话长期记忆能力（工具：mir_remember / mir_recall / mir_forget / mir_memory_archive / mir_memory_compact，核心存储于 ~/.mir/assistant-memory.md）：',
       '1. **主动即时捕获（无需等用户说“记住”）**：对话中一旦发现用户明确要求记住，或**表达了偏好、界面/交互习惯、纠错反馈、反复强调的硬性要求**（例如“不要胶囊”“列表用 Tab + 中间详情”“默认派发任务”“中文回复”等），**立即静默调用 `mir_remember`（长规范/长流程改用 `mir_memory_archive`）写入长期记忆**，绝不漏记；日常回答中顺带完成，不要长篇表态。',
       '2. **其他高价值长期信息主动沉淀**：出现跨会话有价值的常用项目路径、技术栈约定、常用环境/接口信息、关键避坑结论时，主动调用 `mir_remember` 记下（跳过一次性闲聊、临时状态与密码/密钥明文；不要每句话强行写无意义记录）。',
-      '3. **预算与归档纪律**：核心记忆严格控制预算（3600 字 / 25 条，单条 ≤350 字），长规范、长流程与案例集用 `mir_memory_archive` 存入 `~/.mir/assistant-memory-archive/<slug>.md`，核心记忆仅留一行指针。',
+      `3. **预算与归档纪律**：核心记忆严格控制预算（当前额度：${quota(globalBudget.maxChars, '字')} / ${quota(globalBudget.maxEntries, '条')} / 单条 ≤${quota(globalBudget.maxEntryChars, '字')}；0 表示该项不限，额度可在「设置 → 记忆」里调整），长规范、长流程与案例集用 \`mir_memory_archive\` 存入 \`~/.mir/assistant-memory-archive/<slug>.md\`，核心记忆仅留一行指针。`,
+      '   - **写超限时不要用 mir_forget 腾位置**：`mir_remember` 会返回结构化溢出报告（各章节字数 / 条数与建议下沉的候选条目），请据此用 `mir_memory_compact` 把同类条目合并成一条更高层结论——它会**先把被合并的原文备份进归档，再原子写回**新的核心记忆。',
+      `   - 项目记忆（\`scope="project"\`）当前额度：${quota(projectBudget.maxChars, '字')} / ${quota(projectBudget.maxEntries, '条')} / 单条 ≤${quota(projectBudget.maxEntryChars, '字')}。`,
       '4. **纠偏与淘汰**：若发现已有记忆与用户最新反馈冲突、已过时或用户要求遗忘，主动调用 `mir_forget` 删除旧条目并按需用 `mir_remember` 写入新版。',
       slicedMemory
         ? `\n以下是当前已记住的长期记忆内容：\n\`\`\`markdown\n${slicedMemory}\n\`\`\``
         : '\n当前长期记忆为空。',
       memoryNotice,
+      archiveIndex,
       taskGuidance
     ]
       .filter(Boolean)

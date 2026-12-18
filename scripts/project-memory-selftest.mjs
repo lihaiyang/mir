@@ -6,7 +6,7 @@
  *   P1 key 计算：`<slug>-<sha1(absPath).slice(0,8)>`；同目录名不同路径互不覆盖；
  *      尾斜杠归一；非法字符过滤（过滤后为空 → `project`）；**拒绝相对路径与 `..`**。
  *   P2 存储位置：永远落在 `~/.mir/project-memory/` 下（**绝不写进项目目录**，隐私硬规则）。
- *   P3 独立预算（2000 字 / 15 条 / 单条 300 字）：超条数 / 超单条报错不写入；
+ *   P3 独立预算（默认 3000 字 / 25 条 / 单条 350 字，数字由默认常量推导）：超条数 / 超单条报错不写入；
  *      promptSlice 超总长时截断并带提示；write / read / remember 去重 / forget 正常。
  *   P4 注入：`buildProjectContext(cwd)` 末尾带「项目记忆 (Mirai project memory)」段，
  *      且只在非主会话路径（agent.ts systemMessage else 分支）被调用。
@@ -145,28 +145,29 @@ console.log('\n[P2] 存储位置：绝不写进项目目录')
 }
 
 /* ============================== P3 预算 / 读写 / 遗忘 ============================== */
-console.log('\n[P3] 独立预算（2000 字 / 15 条 / 单条 300 字）与读写遗忘')
+const P_BUDGET = pm.PROJECT_MEMORY_BUDGET
+console.log(`\n[P3] 独立预算（默认 ${P_BUDGET.maxChars} 字 / ${P_BUDGET.maxEntries} 条 / 单条 ${P_BUDGET.maxEntryChars} 字，读默认常量）与读写遗忘`)
 {
+  // 默认值的显式断言（刻意保留：改默认值必须是有意识的改动）
   check(
-    'P3-1 预算是 2000/15/300',
-    pm.PROJECT_MEMORY_BUDGET.maxChars === 2000 &&
-      pm.PROJECT_MEMORY_BUDGET.maxEntries === 15 &&
-      pm.PROJECT_MEMORY_BUDGET.maxEntryChars === 300
+    'P3-1 项目记忆默认额度 = 3000 字 / 25 条 / 单条 350 字',
+    P_BUDGET.maxChars === 3000 && P_BUDGET.maxEntries === 25 && P_BUDGET.maxEntryChars === 350,
+    JSON.stringify(P_BUDGET)
   )
 
-  // 单条超长（>300 字）→ 拒绝
+  // 单条超长（> maxEntryChars）→ 拒绝
   const projA = join(work, 'budget-a')
   mkdirSync(projA, { recursive: true })
-  const tooLong = '长'.repeat(320)
+  const tooLong = '长'.repeat(P_BUDGET.maxEntryChars + 20)
   const errLong = throws(() => pm.rememberProjectMemory(projA, tooLong))
-  check('P3-2 单条超 300 字被拒绝', Boolean(errLong) && /超出预算/.test(errLong), String(errLong))
+  check(`P3-2 单条超 ${P_BUDGET.maxEntryChars} 字被拒绝`, Boolean(errLong) && /超出预算/.test(errLong), String(errLong))
   check('P3-3 被拒绝时不写盘', !existsSync(pm.projectMemoryPath(projA)))
 
-  // 超条数（>15 条）→ 拒绝
+  // 超条数（> maxEntries）→ 拒绝（入口边界由默认常量推导）
   const projB = join(work, 'budget-b')
   mkdirSync(projB, { recursive: true })
   let rejectedAt = -1
-  for (let i = 0; i < 17; i += 1) {
+  for (let i = 0; i < P_BUDGET.maxEntries + 2; i += 1) {
     try {
       pm.rememberProjectMemory(projB, `第 ${i} 条项目约定`)
     } catch {
@@ -174,29 +175,29 @@ console.log('\n[P3] 独立预算（2000 字 / 15 条 / 单条 300 字）与读�
       break
     }
   }
-  check('P3-4 第 16 条起被预算拒绝', rejectedAt === 15, `rejectedAt=${rejectedAt}`)
+  check(`P3-4 第 ${P_BUDGET.maxEntries + 1} 条起被预算拒绝`, rejectedAt === P_BUDGET.maxEntries, `rejectedAt=${rejectedAt}`)
   const snapB = pm.readProjectMemory(projB)
-  check('P3-5 被拒后仍是 15 条', snapB.count === 15, String(snapB.count))
+  check(`P3-5 被拒后仍是 ${P_BUDGET.maxEntries} 条`, snapB.count === P_BUDGET.maxEntries, String(snapB.count))
 
   // 去重
   const dup = pm.rememberProjectMemory(projB, '第 0 条项目约定')
-  check('P3-6 重复条目 added=false', dup.added === false && dup.count === 15)
+  check('P3-6 重复条目 added=false', dup.added === false && dup.count === P_BUDGET.maxEntries)
 
-  // 总长超 2000 字（15 条 × 每条 200 字 = 3000 字 > 2000）→ promptSlice 截断 + notice
+  // 总长超 maxChars → promptSlice 截断 + notice
+  // 条目数取「不超过 maxEntries」且每条取「不超过 maxEntryChars」的组合，保证只触发总长超限
   const projC = join(work, 'budget-c')
   mkdirSync(projC, { recursive: true })
-  const longish = '字'.repeat(180)
-  for (let i = 0; i < 12; i += 1) {
-    pm.writeProjectMemory(
-      projC,
-      ['# Mirai Project Memory', ...Array.from({ length: 12 }, (_, k) => `- 条目${k}${longish}`)].join('\n')
-    )
-    break
-  }
+  const entryCount = Math.max(2, Math.min(P_BUDGET.maxEntries, 12))
+  const entryLen = Math.min(P_BUDGET.maxEntryChars - 10, Math.ceil((P_BUDGET.maxChars * 1.4) / entryCount))
+  const longish = '字'.repeat(entryLen)
+  pm.writeProjectMemory(
+    projC,
+    ['# Mirai Project Memory', ...Array.from({ length: entryCount }, (_, k) => `- 条目${k}${longish}`)].join('\n')
+  )
   const sliced = pm.projectMemoryPromptSlice(projC)
-  check('P3-7 超 2000 字时 promptSlice 截断并给出 notice', Boolean(sliced.notice) && sliced.text.length > 0, sliced.notice)
+  check(`P3-7 超 ${P_BUDGET.maxChars} 字时 promptSlice 截断并给出 notice`, Boolean(sliced.notice) && sliced.text.length > 0, sliced.notice)
   check('P3-8 notice 指向项目记忆预算', /项目记忆/.test(sliced.notice), sliced.notice)
-  check('P3-9 截断后长度不超过预算', [...sliced.text].length <= 2000, String([...sliced.text].length))
+  check('P3-9 截断后长度不超过预算', [...sliced.text].length <= P_BUDGET.maxChars, String([...sliced.text].length))
 
   // write → read → forget
   const projD = join(work, 'rw')

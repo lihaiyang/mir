@@ -44,7 +44,7 @@ MIR 以左栏顶部的 **Mir** 作为全局协同大脑，将内置执行内核�
 - **同仓库 Git Worktree 默认并行开发**：
   - 当同一个本地仓库存在多个可独立拆分的任务时，主会话默认采用 **Git Worktree 隔离 + 协调文档锁定文件边界** 的并行模式：为各 Worker 分配独立 worktree 目录与 `feat/*` 分支并行编码、各自提交验证，最终由主会话按序合流与统一发版，彻底避免 `.git/index.lock` 冲突与代码覆盖。
 - **主动长期记忆与 65% 上下文自动压缩**：
-  - 跨会话主动记忆系统：`mir_remember` / `mir_recall` / `mir_forget` 维护核心长期记忆（`~/.mir/assistant-memory.md`，受字数与条数预算保护），`mir_memory_archive` 读写按主题归档的规范与长流程知识库（`~/.mir/assistant-memory-archive/`）。
+  - 跨会话主动记忆系统（热点 / 温层 / 冷层）：`mir_remember` / `mir_recall` / `mir_forget` 维护核心长期记忆（`~/.mir/assistant-memory.md`，受字数与条数预算保护），`mir_memory_archive` 读写按主题归档的规范与长流程知识库（`~/.mir/assistant-memory-archive/`，其**目录**按最近更新封顶注入系统提示词）；额度（核心 / 项目 / 归档目录）可在「设置 → 记忆」或 `~/.mir-harness/config.json` 的 `memory` 字段调整（0 = 不限，逐次使用热读）；写超限时 `mir_remember` 返回结构化溢出报告，由 `mir_memory_compact` 做「再次抽象」（先把被合并的原文备份进归档，再原子写回核心记忆）。
   - 长期知识库界面（设置 → AI 与引擎 → 长期知识库，`ai.memory`）：可视化查看 / 全文搜索（命中高亮）/ 条目级编辑与删除 / 归档主题 Markdown 编辑与删除，覆盖全局记忆、归档主题与项目记忆（`~/.mir/project-memory/`），格式与预算规则与工具完全一致（`src/shared/memoryDoc.ts` 与 `memory.ts` 做等价性自测）。
   - 会话头部实时显示上下文真实 Token 占用率，并在达到 **65% 上下文阈值** 时自动静默触发压缩，长程协同不失焦、不爆窗。
 - **输入框 `@` 本机文件与目录感知补全**：
