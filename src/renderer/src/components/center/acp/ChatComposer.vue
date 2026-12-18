@@ -233,12 +233,18 @@
       <!-- Pending image attachments -->
       <div v-if="images.length > 0" class="composer-images">
         <div v-for="(img, idx) in images" :key="idx" class="composer-image-chip">
-          <img :src="`data:${img.mimeType};base64,${img.data}`" :alt="img.name || 'image'" class="composer-image-thumb" />
+          <img
+            :src="`data:${img.mimeType};base64,${img.data}`"
+            :alt="img.name || 'image'"
+            class="composer-image-thumb"
+            data-image-zoom="composer"
+            @click="openImage(idx)"
+          />
           <button
             type="button"
             class="composer-image-remove"
             :title="t('common.remove', 'Remove')"
-            @click="removeImage(idx)"
+            @click.stop="removeImage(idx)"
            :aria-label="t('common.remove', 'Remove')">
             <Icon name="x" :size="10" />
           </button>
@@ -335,6 +341,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '../../ui/Icon.vue'
+import { useImageLightbox } from '../../../composables/useImageLightbox'
 import type { AcpQueuedInputItem, AcpSessionRole, AvailableCommand } from '@shared/acp'
 
 const props = withDefaults(
@@ -398,6 +405,7 @@ const emit = defineEmits<{
 type InputMode = 'auto' | 'steer' | 'preempt' | 'defer'
 
 const { t } = useI18n()
+const lightbox = useImageLightbox()
 
 const MAX_TEXTAREA_HEIGHT = 160
 const MAX_QUEUE_EDIT_HEIGHT = 120
@@ -1044,6 +1052,13 @@ function removeImage(index: number): void {
   images.value.splice(index, 1)
 }
 
+/** 点缩略图放大查看（与发送共用同一 data URL 拼装）。 */
+function openImage(index: number): void {
+  const img = images.value[index]
+  if (!img) return
+  lightbox.open(`data:${img.mimeType};base64,${img.data}`, img.name || '')
+}
+
 function onPaste(event: ClipboardEvent): void {
   const items = event.clipboardData?.items
   if (!items) return
@@ -1304,6 +1319,7 @@ function onKeydown(event: KeyboardEvent): void {
   height: 100%;
   object-fit: cover;
   display: block;
+  cursor: zoom-in;
 }
 .composer-image-remove {
   position: absolute;
