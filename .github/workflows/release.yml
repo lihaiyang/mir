@@ -19,6 +19,14 @@ jobs:
   build-mac:
     runs-on: macos-latest
 
+    # 堆内存上限提到 job 级（不是只给打包步骤）：`npm run selftest` 链里的
+    # app-icon:selftest / icon-system:selftest 会真的跑一遍 electron-vite build，
+    # 而引入 lucide-vue-next 后渲染层要多 transform 1500+ 个图标模块（v0.3.155
+    # 实测峰值 RSS 2.24GB）。默认约 2GB 的 V8 堆会让 Selftest 步骤直接
+    # 「JavaScript heap out of memory」abort（status=134），v0.3.155 首次发版即因此翻车。
+    env:
+      NODE_OPTIONS: --max-old-space-size=4096
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -63,7 +71,6 @@ jobs:
         run: npm run build && npx electron-builder --mac --arm64 --publish=never
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NODE_OPTIONS: --max-old-space-size=4096
 
       # Guards failures that are invisible until runtime and have each shipped
       # once: a channel mix-up (dev build packed as MIR.app would install over
