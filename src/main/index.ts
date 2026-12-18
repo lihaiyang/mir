@@ -61,8 +61,8 @@ for (const stream of [process.stdout, process.stderr]) {
   stream.on('error', () => {})
 }
 
-// 应用图标（Dock / 窗口）见 src/main/appIcon.ts：默认 classic 走发布通道图标，
-// 用户在「设置 → 外观」选过色彩变体后覆盖为 out/icons/logo-<c>.png；通道图标文件本身永不改写。
+// 应用图标（Dock / 窗口）见 src/main/appIcon.ts：取值即 11 个色彩变体之一，默认 black，
+// 一律解析为 out/icons/logo-<c>.png；发布通道图标文件（build/icon*）本身永不改写。
 
 // Linux: Chrome sandbox requires user namespaces; disable for broader compatibility
 if (process.platform === 'linux') {
@@ -281,7 +281,7 @@ function createWindow(): void {
   // full screen). Falls back to the defaults when nothing was saved or the
   // saved rectangle is no longer on a connected display.
   const restored = getRestoredWindowBounds()
-  // 用户选过的色彩变体图标（classic 时 = 通道图标）；无可用图标则不传，交给 Electron 默认行为。
+  // 当前设置对应的色彩变体图标（out/icons/logo-<c>.png）；资产缺失时拿到 null 则不传，交给 Electron 默认行为。
   const windowIcon = getCurrentAppIconImage()
   const win = new BrowserWindow({
     width: restored.width ?? DEFAULT_WINDOW_WIDTH,
@@ -612,8 +612,8 @@ app.on('web-contents-created', (_event, webContents) => {
 })
 
 app.whenReady().then(async () => {
-  // 应用图标：默认 classic（打包版不动 Dock、dev 用 build/icon-dev.png），
-  // 用户选过色彩变体才覆盖。存档尚未落盘时读到 undefined → 归一成 classic。
+  // 应用图标：默认 black（纯黑字形，见 shared/appIcon.ts）。
+  // 存档尚未落盘 / 老存档存着已下线的 'classic' 时读到脏值 → 归一成默认值。
   let startupAppIcon: unknown
   try {
     startupAppIcon = (getStore().get('settings') as { appIcon?: unknown } | undefined)?.appIcon

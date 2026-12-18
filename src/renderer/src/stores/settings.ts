@@ -6,7 +6,7 @@ import {
   type NetworkProxyConfig
 } from '../../../shared/proxy'
 import { toPlainObject } from '../utils'
-import { normalizeAppIcon, type AppIconSetting } from '../../../shared/appIcon'
+import { APP_ICON_DEFAULT, normalizeAppIcon, type AppIconSetting } from '../../../shared/appIcon'
 import {
   normalizeIconStyle,
   normalizeIconTint,
@@ -89,7 +89,7 @@ export interface Settings {
   siteIconMode: SiteIconMode
   /** 图标配色：neutral（中性克制，默认）/ soft（柔和彩色，按语义分组） */
   iconTint: IconTint
-  /** 应用图标（Dock / 窗口）配色：classic = 维持现状，其余为 11 个色彩变体之一 */
+  /** 应用图标（Dock / 窗口）配色：16 个色彩变体之一，默认 'black'（纯黑字形，与发布通道图标一致） */
   appIcon?: AppIconSetting
   terminalShell: string
   terminalFontSize: number
@@ -143,7 +143,8 @@ const defaults: Settings = {
   accentColor: 'default',
   fontSize: 15,
   statusStyle: 'dotText',
-  appIcon: 'classic',
+  // 应用图标默认值 = 'black'（见 shared/appIcon.ts；旧的 'classic' 已下线，读取时归一到这里）
+  appIcon: APP_ICON_DEFAULT,
   // 图标体系三轴（风格 / 网页图标来源 / 配色）
   iconStyle: 'line',
   siteIconMode: 'favicon',
@@ -302,7 +303,7 @@ export const useSettingsStore = defineStore('settings', () => {
       ;(cleaned as any).iconStyle = normalizeIconStyle((cleaned as any).iconStyle)
       ;(cleaned as any).siteIconMode = normalizeSiteIconMode((cleaned as any).siteIconMode)
       ;(cleaned as any).iconTint = normalizeIconTint((cleaned as any).iconTint)
-      // 应用图标配色：非法 / 缺省（含历史存档无此字段）一律归一到 'classic'
+      // 应用图标配色：非法 / 缺省（含历史存档无此字段、以及已下线的 'classic'）一律归一到 APP_ICON_DEFAULT
       ;(cleaned as any).appIcon = normalizeAppIcon((cleaned as any).appIcon)
       const rawStartupPage = (cleaned as Record<string, unknown>).startupPage
       hasStoredStartupPage.value = rawStartupPage !== undefined && rawStartupPage !== null
@@ -414,7 +415,7 @@ export const useSettingsStore = defineStore('settings', () => {
       cleanPatch.markdownViewMode = normalizeViewMode(cleanPatch.markdownViewMode)
     }
     if ('appIcon' in cleanPatch) {
-      // 只接受 'classic' 或 11 个色彩变体；其余一律归一到 'classic'
+      // 只接受 16 个色彩变体之一；其余（含已下线的 'classic'）一律归一到 APP_ICON_DEFAULT
       cleanPatch.appIcon = normalizeAppIcon(cleanPatch.appIcon)
     }
     if ('iconStyle' in cleanPatch) {
