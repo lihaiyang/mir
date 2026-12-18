@@ -239,6 +239,7 @@
     "showPanelIcons": "Show Panel Icons",
     "showMessageTimestamps": "Show message timestamps",
     "markdownPreview": "Markdown Preview",
+    "markdownViewMode": "Markdown View Mode",
     "showNotificationToasts": "Show Notification Toasts",
     "showNotificationToastsDesc": "Silently suppress bottom-right notification toasts by default (update reminders are unaffected)",
     "browserHomeUrl": "Custom Browser Homepage",
@@ -585,7 +586,11 @@
     "unsavedCloseOthers": "{count} tab(s) have unsaved changes. Close anyway?",
     "unsavedCloseRight": "{count} tab(s) to the right have unsaved changes. Close anyway?",
     "showPreview": "Show Preview",
-    "hidePreview": "Hide Preview"
+    "hidePreview": "Hide Preview",
+    "viewModeLabel": "Markdown view mode",
+    "viewModeEdit": "Edit",
+    "viewModeSplit": "Split",
+    "viewModePreview": "Preview"
   },
   "commandPalette": {
     "placeholder": "Type a command...",
@@ -2076,6 +2081,7 @@
         "wordWrapDesc": "How long lines are wrapped.",
         "wordWrapColumnDesc": "Column used when wrapping by column.",
         "markdownDesc": "Show a preview automatically when opening Markdown files.",
+        "markdownViewModeDesc": "Default view mode for Markdown files: edit only, split editor + preview, or preview only (switchable per tab and remembered per file).",
         "gitPathDesc": "Path to the Git executable.",
         "seconds": "sec",
         "columns": "cols"

@@ -407,15 +407,35 @@ export const SETTINGS_REGISTRY: SettingRegistryItem[] = [
     keywords: ['column', 'wrap', 'liekuan', 'huanhangkuan', '列宽', '换行宽']
   },
   {
-    id: 'editor.markdownPreview',
+    id: 'editor.markdownViewMode',
     route: 'editor-git',
     groupKey: 'settingsV2.groups.workspaceTools',
     routeTitleKey: 'settingsV2.nav.editorGit',
-    titleKey: 'settings.markdownPreview',
-    descKey: 'settingsV2.editorGit.markdownDesc',
-    settingKey: 'markdownPreview',
-    control: 'switch',
-    keywords: ['markdown', 'md', 'preview', 'yulan', 'yl', '预览', '文档']
+    titleKey: 'settings.markdownViewMode',
+    descKey: 'settingsV2.editorGit.markdownViewModeDesc',
+    settingKey: 'markdownViewMode',
+    control: 'select',
+    options: [
+      { value: 'edit', labelKey: 'editor.viewModeEdit' },
+      { value: 'split', labelKey: 'editor.viewModeSplit' },
+      { value: 'preview', labelKey: 'editor.viewModePreview' }
+    ],
+    keywords: [
+      'markdown',
+      'md',
+      'preview',
+      'split',
+      'view mode',
+      'yulan',
+      'yl',
+      'fenlan',
+      'bianji',
+      '预览',
+      '分栏',
+      '编辑',
+      '视图模式',
+      '文档'
+    ]
   },
   {
     id: 'git.executable',

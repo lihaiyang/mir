@@ -458,6 +458,7 @@ const resetDomains = computed<ResetDomain[]>(() => [
       'editorWordWrap',
       'editorWordWrapColumn',
       'markdownPreview',
+      'markdownViewMode',
       'terminalShell',
       'terminalFontSize',
       'gitExecutable'

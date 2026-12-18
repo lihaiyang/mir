@@ -6,6 +6,7 @@ import {
   type NetworkProxyConfig
 } from '../../../shared/proxy'
 import { toPlainObject } from '../utils'
+import { normalizeViewMode, type MarkdownViewMode } from '../composables/useMarkdownViewMode'
 import {
   defaultPresetForBase,
   findPluginTheme,
@@ -91,7 +92,13 @@ export interface Settings {
   showPanelIcons: boolean
   /** 主会话每条消息内联显示时间戳（替代旧的 hover title 浮层） */
   showMessageTimestamps: boolean
+  /**
+   * 旧布尔开关（仅向后兼容保留）：没有 `markdownViewMode` 的老存档用它回退——
+   * `false` → 'edit'，其余 → 'split'。新代码一律读 `markdownViewMode`。
+   */
   markdownPreview: boolean
+  /** Markdown 文件默认视图模式：纯编辑 / 左右分栏 / 纯预览。 */
+  markdownViewMode: MarkdownViewMode
   showNotificationToasts: boolean
   startupPage: StartupPageConfig
   /** Mir 工作区最大标签数（0 = 不限制，1..50） */
@@ -146,6 +153,7 @@ const defaults: Settings = {
   showPanelIcons: true,
   showMessageTimestamps: true,
   markdownPreview: true,
+  markdownViewMode: 'split',
   showNotificationToasts: false,
   startupPage: { mode: 'restore' },
   mirWorkspaceMaxTabs: 10,
@@ -281,6 +289,12 @@ export const useSettingsStore = defineStore('settings', () => {
         ),
         networkProxy: normalizeProxyConfig((cleaned as Record<string, unknown>).networkProxy)
       }
+      // Markdown 视图模式：新字段缺省/脏值时由旧布尔开关 markdownPreview 回退
+      // （老存档 markdownPreview=false → 'edit'，否则 'split'），脏值一律归一化。
+      merged.markdownViewMode = normalizeViewMode(
+        (cleaned as Record<string, unknown>).markdownViewMode,
+        (cleaned as Record<string, unknown>).markdownPreview
+      )
       // Preserve stored custom/plugin themePreset string before plugins load;
       // DOM rendering falls back safely via resolveThemePreset() until
       // reconcileThemeAfterPluginsLoaded() runs once plugins are registered.
@@ -366,6 +380,10 @@ export const useSettingsStore = defineStore('settings', () => {
     }
     if ('networkProxy' in cleanPatch) {
       cleanPatch.networkProxy = normalizeProxyConfig(cleanPatch.networkProxy)
+    }
+    if ('markdownViewMode' in cleanPatch) {
+      // 只接受三态之一；其余一律归一（避免脏值写进存档）
+      cleanPatch.markdownViewMode = normalizeViewMode(cleanPatch.markdownViewMode)
     }
 
     const hasPreset = 'themePreset' in cleanPatch && cleanPatch.themePreset !== undefined

@@ -239,6 +239,7 @@
     "showPanelIcons": "显示面板图标",
     "showMessageTimestamps": "显示消息时间戳",
     "markdownPreview": "Markdown 预览",
+    "markdownViewMode": "Markdown 视图模式",
     "showNotificationToasts": "显示右下角通知气泡",
     "showNotificationToastsDesc": "默认静默屏蔽通用提示气泡（版本更新与重启提醒不受影响）",
     "browserHomeUrl": "浏览器自定义首页",
@@ -585,7 +586,11 @@
     "unsavedCloseOthers": "有 {count} 个标签存在未保存的修改，确定关闭吗？",
     "unsavedCloseRight": "右侧有 {count} 个标签存在未保存的修改，确定关闭吗？",
     "showPreview": "显示预览",
-    "hidePreview": "隐藏预览"
+    "hidePreview": "隐藏预览",
+    "viewModeLabel": "Markdown 视图模式",
+    "viewModeEdit": "编辑",
+    "viewModeSplit": "分栏",
+    "viewModePreview": "预览"
   },
   "commandPalette": {
     "placeholder": "输入命令...",
@@ -2076,6 +2081,7 @@
         "wordWrapDesc": "长行换行策略。",
         "wordWrapColumnDesc": "按列宽换行时的列数。",
         "markdownDesc": "打开 Markdown 文件时自动显示预览。",
+        "markdownViewModeDesc": "打开 Markdown 文件时的默认视图模式：纯编辑、左右分栏或纯预览（可在标签页内随时切换，并按文件记住）。",
         "gitPathDesc": "Git 可执行文件路径。",
         "seconds": "秒",
         "columns": "列"

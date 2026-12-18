@@ -68,16 +68,17 @@
       </SettingRow>
 
       <SettingRow
-        setting-id="editor.markdownPreview"
-        :label="t('settings.markdownPreview')"
-        :description="t('settingsV2.editorGit.markdownDesc')"
-        :modified="settings.markdownPreview !== defaults.markdownPreview"
+        setting-id="editor.markdownViewMode"
+        :label="t('settings.markdownViewMode')"
+        :description="t('settingsV2.editorGit.markdownViewModeDesc')"
+        :modified="settings.markdownViewMode !== defaults.markdownViewMode"
         resettable
-        @reset="settingsStore.update({ markdownPreview: defaults.markdownPreview })"
+        @reset="settingsStore.update({ markdownViewMode: defaults.markdownViewMode })"
       >
-        <SettingSwitch
-          :model-value="settings.markdownPreview"
-          @update:model-value="(val) => settingsStore.update({ markdownPreview: val })"
+        <SettingSegmented
+          :model-value="settings.markdownViewMode"
+          :options="markdownViewModeOptions"
+          @update:model-value="(val) => settingsStore.update({ markdownViewMode: val })"
         />
       </SettingRow>
     </SettingSection>
@@ -114,7 +115,6 @@ import { useSettingsStore, type Settings } from '../../../stores/settings'
 import SettingPage from '../ui/SettingPage.vue'
 import SettingSection from '../ui/SettingSection.vue'
 import SettingRow from '../ui/SettingRow.vue'
-import SettingSwitch from '../ui/SettingSwitch.vue'
 import SettingSegmented from '../ui/SettingSegmented.vue'
 
 defineProps<{ compact?: boolean }>()
@@ -130,6 +130,12 @@ const wordWrapOptions = computed(() => [
   { value: 'on' as const, label: t('settings.wordWrapOn') },
   { value: 'wordWrapColumn' as const, label: t('settings.wordWrapColumn') },
   { value: 'bounded' as const, label: t('settings.wordWrapBounded') }
+])
+
+const markdownViewModeOptions = computed(() => [
+  { value: 'edit' as const, label: t('editor.viewModeEdit') },
+  { value: 'split' as const, label: t('editor.viewModeSplit') },
+  { value: 'preview' as const, label: t('editor.viewModePreview') }
 ])
 
 function onNumber(key: 'autoSaveInterval' | 'editorWordWrapColumn', e: Event, min: number, max: number) {

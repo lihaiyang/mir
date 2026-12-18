@@ -11,10 +11,36 @@
       </button>
     </div>
     <template v-else>
-      <div class="editor-split" :class="{ 'show-preview': hasSplitPreview }">
-        <div ref="monacoEl" class="monaco-container" />
-        <div v-if="hasSplitPreview" class="split-preview-pane">
-          <MarkdownPreview v-if="isMarkdown" :content="previewContent" />
+      <!-- Markdown 三态视图切换（轻量纯文字）：放在标签头部一行，不再 absolute 浮在内容右上角
+           （避免压住 Monaco 右侧滚动条）。自定义标题栏内按钮必须 no-drag。 -->
+      <div
+        v-if="isMarkdown"
+        class="md-view-bar"
+        role="group"
+        :aria-label="t('editor.viewModeLabel')"
+      >
+        <button
+          v-for="mode in MARKDOWN_VIEW_MODES"
+          :key="mode"
+          type="button"
+          class="md-view-btn"
+          :class="{ active: viewMode === mode }"
+          :aria-pressed="viewMode === mode"
+          @click="setViewMode(mode)"
+        >{{ t(viewModeLabelKey(mode)) }}</button>
+      </div>
+      <div
+        class="editor-split"
+        :class="{ 'show-preview': hasSplitPreview, 'md-preview-only': isPreviewOnly }"
+      >
+        <div ref="monacoEl" v-show="!isPreviewOnly" class="monaco-container" />
+        <div v-if="showPreviewPane" class="split-preview-pane">
+          <MarkdownPreview
+            v-if="isMarkdown"
+            ref="mdPreviewRef"
+            :content="previewContent"
+            fill-width
+          />
           <DocumentPreview v-else :file-path="filePath" :reload-key="previewReloadKey" />
         </div>
       </div>
@@ -34,7 +60,7 @@
         >{{ t('common.close', '关闭') }}</button>
       </div>
       <button
-        v-if="isMarkdown || isSourcePreview"
+        v-if="isSourcePreview"
         class="preview-toggle-btn"
         :title="togglePreviewTitle"
         @click="togglePreview"
@@ -57,6 +83,14 @@ import type { Tab } from '../../stores/tabs'
 import { acquireModel, releaseModel } from '../../utils/monacoModels'
 import { ensureMirMonacoThemes, getMonacoThemeName } from '../../utils/monacoTheme'
 import { isSourceWithPreviewDocument, isPreviewableDocument } from '../../utils/docPreview'
+import {
+  MARKDOWN_VIEW_MODES,
+  computeScrollRatio,
+  isMarkdownFile,
+  resolveInitialViewMode,
+  viewModeLabelKey,
+  type MarkdownViewMode
+} from '../../composables/useMarkdownViewMode'
 import MarkdownPreview from './MarkdownPreview.vue'
 import DocumentPreview from './DocumentPreview.vue'
 
@@ -69,8 +103,12 @@ const projectStore = useProjectStore()
 const fileMetaStore = useFileMetaStore()
 
 const monacoEl = ref<HTMLDivElement | null>(null)
+const mdPreviewRef = ref<InstanceType<typeof MarkdownPreview> | null>(null)
 const modified = ref(false)
+/** HTML/SVG 源码 + 预览的两态开关（三态改造只针对 Markdown，这条路径保持不变）。 */
 const showPreview = ref(true)
+/** Markdown 三态：纯编辑 / 左右分栏 / 纯预览。 */
+const viewMode = ref<MarkdownViewMode>('split')
 const previewContent = ref('')
 const previewReloadKey = ref(0)
 const loadError = ref('')
@@ -83,8 +121,19 @@ const filePath = props.tab.filePath || ''
 const fileName = filePath.split('/').pop() || filePath
 const isSourcePreview = computed(() => isSourceWithPreviewDocument(filePath))
 const isDocPreview = computed(() => isPreviewableDocument(filePath) && !isSourcePreview.value)
-const isMarkdown = computed(() => filePath.endsWith('.md') || filePath.endsWith('.markdown') || filePath.endsWith('.mdx'))
-const hasSplitPreview = computed(() => (isMarkdown.value || isSourcePreview.value) && showPreview.value)
+const isMarkdown = computed(() => isMarkdownFile(filePath))
+/** 分栏（左右同时可见）：Markdown 看三态，HTML/SVG 看旧两态开关。 */
+const hasSplitPreview = computed(() =>
+  isMarkdown.value ? viewMode.value === 'split' : isSourcePreview.value && showPreview.value
+)
+/** 纯预览：Monaco 用 v-show 隐藏（不卸载，保住 undo 栈与 model refcount）。 */
+const isPreviewOnly = computed(() => isMarkdown.value && viewMode.value === 'preview')
+/** 预览 pane 是否渲染（分栏或纯预览）。 */
+const showPreviewPane = computed(() =>
+  isMarkdown.value ? viewMode.value !== 'edit' : isSourcePreview.value && showPreview.value
+)
+/** Markdown 预览是否活着（决定要不要同步内容）。 */
+const mdPreviewActive = computed(() => isMarkdown.value && viewMode.value !== 'edit')
 const togglePreviewTitle = computed(() => {
   if (isSourcePreview.value) {
     return showPreview.value ? t('docPreview.source') : t('docPreview.preview')
@@ -96,6 +145,10 @@ let editor: monaco.editor.IStandaloneCodeEditor | null = null
 let model: monaco.editor.ITextModel | null = null
 let resizeObs: ResizeObserver | null = null
 let autoSaveTimer: number | null = null
+/** 预览内容同步的 debounce（避免每键 model.getValue() 整篇拷贝）。 */
+let previewSyncTimer: number | null = null
+/** 编辑器 → 预览 单向同步滚动的节流器。 */
+let scrollSyncTimer: number | null = null
 let cleanContent = ''
 // Track the live word-wrap state per editor instance so toggle is reliable.
 // (Monaco's getOption returns the string value, but comparing against the
@@ -161,7 +214,7 @@ async function onExternalFileWritten(e: Event) {
     if (content !== model.getValue()) {
       cleanContent = content
       model.setValue(content)
-      if (isMarkdown.value && showPreview.value) {
+      if (mdPreviewActive.value) {
         previewContent.value = content
       }
     }
@@ -202,7 +255,13 @@ function initEditor(content: string) {
   cleanContent = model.getValue()
 
   showPreview.value = isSourcePreview.value ? true : settingsStore.settings.markdownPreview !== false
-  if (isMarkdown.value && showPreview.value) {
+  // 三态初始值：per-file 记忆 > 全局设置 markdownViewMode > 旧布尔回退
+  viewMode.value = resolveInitialViewMode(
+    fileMetaStore.getMarkdownViewMode(filePath),
+    settingsStore.settings.markdownViewMode,
+    settingsStore.settings.markdownPreview
+  )
+  if (mdPreviewActive.value) {
     previewContent.value = cleanContent
   }
 
@@ -234,9 +293,19 @@ function initEditor(content: string) {
       tabStore.updateTab(props.tab.projectId, props.tab.id, { modified: dirty })
     }
     if (dirty) scheduleAutoSave()
-    if (isMarkdown.value && showPreview.value) {
-      previewContent.value = model?.getValue() || ''
-    }
+    // Markdown 预览：每键整篇 getValue() 很贵，debounce 120ms 后再同步（只对预览路径生效）
+    if (mdPreviewActive.value) schedulePreviewSync()
+  })
+
+  // 单向同步滚动：编辑器 → 预览（按 scrollTop/maxScroll 比例，节流 50ms）
+  editor.onDidScrollChange(() => {
+    // 只在分栏下同步：纯编辑无预览可滚，纯预览下编辑器本身是隐藏的
+    if (!isMarkdown.value || viewMode.value !== 'split') return
+    if (scrollSyncTimer !== null) return
+    scrollSyncTimer = window.setTimeout(() => {
+      scrollSyncTimer = null
+      syncPreviewScrollFromEditor()
+    }, 50)
   })
 
   // Ctrl+Shift+P → open the global command palette instead of Monaco's built-in one
@@ -261,7 +330,13 @@ function initEditor(content: string) {
     jumpToPosition(props.tab.fileLine, props.tab.fileCol, props.tab.fileMatchLength)
   }
 
-  resizeObs = new ResizeObserver(() => editor?.layout())
+  // 纯预览下 monaco 容器是 display:none（v-show）：0 尺寸时调 layout() 只会把编辑器排成 0，
+  // 切回编辑/分栏时尺寸变化会再次触发本回调，所以这里跳过 0 尺寸。
+  resizeObs = new ResizeObserver(() => {
+    const el = monacoEl.value
+    if (!el || el.clientWidth === 0 || el.clientHeight === 0) return
+    editor?.layout()
+  })
   if (monacoEl.value) resizeObs.observe(monacoEl.value)
 
   currentWordWrap = resolveWordWrap()
@@ -299,6 +374,43 @@ function togglePreview() {
     previewContent.value = model.getValue()
   }
   nextTick(() => editor?.layout())
+}
+
+/** 切换 Markdown 三态：写 ref + per-file 记忆 + 刷新内容 + 重排 Monaco。 */
+function setViewMode(mode: MarkdownViewMode) {
+  if (viewMode.value === mode) return
+  viewMode.value = mode
+  fileMetaStore.setMarkdownViewMode(filePath, mode)
+  if (mdPreviewActive.value && model) {
+    previewContent.value = model.getValue()
+  }
+  nextTick(() => {
+    // 纯预览下 monaco 容器是 display:none，此时 layout() 会把编辑器排成 0
+    const el = monacoEl.value
+    if (el && el.clientWidth > 0 && el.clientHeight > 0) editor?.layout()
+    // 刚切到分栏时把预览对齐到编辑器当前位置
+    syncPreviewScrollFromEditor()
+  })
+}
+
+/** 预览内容同步（debounce 120ms）：只在 Markdown 预览活着时跑。 */
+function schedulePreviewSync() {
+  if (previewSyncTimer !== null) clearTimeout(previewSyncTimer)
+  previewSyncTimer = window.setTimeout(() => {
+    previewSyncTimer = null
+    if (!mdPreviewActive.value) return
+    previewContent.value = model?.getValue() || ''
+  }, 120)
+}
+
+/** 编辑器 → 预览 的单向比例同步（反向不做，避免回环抖动）。 */
+function syncPreviewScrollFromEditor() {
+  if (!editor || !isMarkdown.value || viewMode.value !== 'split') return
+  const target = mdPreviewRef.value
+  if (!target) return
+  const layoutInfo = editor.getLayoutInfo()
+  const ratio = computeScrollRatio(editor.getScrollTop(), editor.getScrollHeight(), layoutInfo.height)
+  target.scrollToRatio(ratio)
 }
 
 function toggleWordWrap() {
@@ -350,8 +462,7 @@ async function save() {
   tabStore.updateTab(props.tab.projectId, props.tab.id, { modified: false })
   if (isSourcePreview.value && showPreview.value) {
     previewReloadKey.value += 1
-  }
-  window.dispatchEvent(new CustomEvent('mir-notification', {
+  }  window.dispatchEvent(new CustomEvent('mir-notification', {
     detail: { type: 'success', text: `Saved ${filePath.split('/').pop()}` }
   }))
 }
@@ -364,7 +475,7 @@ async function reloadFromDisk() {
     const { content } = await readFileAware(filePath, projectStore.projects, encoding)
     cleanContent = content
     model.setValue(content)
-    if (isMarkdown.value && showPreview.value) previewContent.value = content
+    if (mdPreviewActive.value) previewContent.value = content
     modified.value = false
     tabStore.updateTab(props.tab.projectId, props.tab.id, { modified: false })
     saveError.value = ''
@@ -417,6 +528,8 @@ watch(
 
 onActivated(() => {
   if (isDocPreview.value) return
+  // 纯预览下 Monaco 是隐藏的（v-show），不要把焦点抢回不可见的编辑器
+  if (isPreviewOnly.value) return
   editor?.focus()
 })
 
@@ -427,6 +540,8 @@ onBeforeUnmount(() => {
   // refcount now; the model is disposed only if no other viewer holds it.
   if (filePath) releaseModel(filePath)
   if (autoSaveTimer !== null) clearTimeout(autoSaveTimer)
+  if (previewSyncTimer !== null) clearTimeout(previewSyncTimer)
+  if (scrollSyncTimer !== null) clearTimeout(scrollSyncTimer)
   window.removeEventListener('editor-save', onEditorSave)
   window.removeEventListener('editor-find', onEditorFind)
   window.removeEventListener('mir-file-written', onExternalFileWritten)
@@ -447,6 +562,35 @@ onBeforeUnmount(() => {
   min-height: 0;
   overflow: hidden;
 }
+/* 三态视图切换：轻量纯文字（无边框/无胶囊），置于标签头部一行 */
+.md-view-bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-primary);
+  -webkit-app-region: no-drag;
+}
+.md-view-btn {
+  -webkit-app-region: no-drag;
+  background: none;
+  border: none;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.md-view-btn:hover {
+  color: var(--text-primary);
+}
+.md-view-btn.active {
+  color: var(--text-accent);
+  font-weight: 600;
+}
 .monaco-container {
   flex: 1;
   min-height: 0;
@@ -457,6 +601,10 @@ onBeforeUnmount(() => {
   min-width: 0;
   border-left: 1px solid var(--border-color);
   overflow: hidden;
+}
+/* 纯预览：Monaco 已隐藏，预览 pane 不再需要左侧分隔线 */
+.editor-split.md-preview-only .split-preview-pane {
+  border-left: none;
 }
 .preview-toggle-btn {
   position: absolute;
