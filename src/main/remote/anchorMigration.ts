@@ -142,6 +142,9 @@ export function readAnchorFields(anchorPath: string): AnchorBindingFields | null
  *
  * 四步全过才算成立：结构闸 → 自描述字段 → `normalizeRemoteBinding` 派生 → `keyPath` 回填。
  * 任何一步不成立返回 `undefined`（调用方据此按本地项目处理，绝不瞎猜）。
+ *
+ * 跳板机链（`hops`）随 `...fields` 一并透传进 `normalizeRemoteBinding`：
+ * `.mir/remote.json` 里写了 hops 的锚点能直接恢复多跳绑定（写盘时 `version: 2`）。
  */
 export function resolveAnchorBinding(
   anchorPath: string,

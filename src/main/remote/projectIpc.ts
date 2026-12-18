@@ -9,6 +9,7 @@ import { ipcMain, BrowserWindow } from 'electron'
 import * as fs from 'fs'
 import * as path from 'path'
 import * as os from 'os'
+import { randomUUID } from 'node:crypto'
 import { getStore } from '../store'
 import { anchorDirPath, writeAnchorDescriptor } from './anchor'
 import { RemoteSshPool, type HostKeyStore, type RemoteEnsureResult } from './sshPool'
@@ -20,12 +21,19 @@ import {
   findAnchorBindingInProjects
 } from './anchorMigration'
 import {
+  normalizeHops,
   normalizeRemoteBinding,
+  type RemoteAuthAnswer,
+  type RemoteAuthAnswerResult,
+  type RemoteAuthEvent,
+  type RemoteAuthSnapshot,
   type RemoteConnectOptions,
+  type RemoteConnectResult,
   type RemoteConnectionStatus,
   type RemoteProjectBinding
 } from '../../shared/remoteProject'
 import type { AnchorBindingFields } from '../../shared/remoteAnchor'
+import { IpcAuthBridge } from './authBridge'
 
 const HOST_KEYS_STORE_KEY = 'remote.hostKeys'
 
@@ -49,6 +57,51 @@ export class StoreHostKeyStore implements HostKeyStore {
 let pool: RemoteSshPool | null = null
 let files: RemoteFileSystem | null = null
 let registered = false
+
+/* ----------------------------- 交互式认证会话 ----------------------------- */
+
+/** `sessionId → bridge`（`remote:auth-answer` / `remote:auth-cancel` 按它路由）。 */
+const authSessions = new Map<string, IpcAuthBridge>()
+/** `poolKey → 在途交互式连接`（同一 poolKey 的并发交互式连接共享同一个会话）。 */
+const interactiveSessions = new Map<string, { sessionId: string; promise: Promise<RemoteConnectResult> }>()
+
+function broadcastAuthEvent(event: RemoteAuthEvent): void {
+  for (const window of BrowserWindow.getAllWindows()) {
+    const contents = window.webContents
+    if (contents.isDestroyed()) continue
+    contents.send('remote:auth-event', event)
+  }
+}
+
+/**
+ * 交互式连接（用户手动点「连接」）：按 poolKey 做**在途合并**，并把一个 `IpcAuthBridge`
+ * 交给连接池。
+ *
+ * 为什么要合并：同一 poolKey 的双击/重试如果各建一个 session，界面会出现两个并行的
+ * 认证面板（两份 promptId），用户只答其中一个就会挂住另一个。
+ */
+async function connectInteractive(
+  binding: RemoteProjectBinding,
+  options: RemoteConnectOptions
+): Promise<RemoteConnectResult> {
+  const poolKey = binding.poolKey
+  const existing = interactiveSessions.get(poolKey)
+  if (existing) return existing.promise
+  const sessionId = randomUUID()
+  const bridge = new IpcAuthBridge(poolKey, sessionId, broadcastAuthEvent)
+  authSessions.set(sessionId, bridge)
+  const raw = getRemotePool().connect(binding, { ...options, interactive: true, bridge })
+  const promise = raw.finally(() => {
+    // 会话结束（无论成败）：清掉挂起请求与路由，不留悬空 Promise。
+    authSessions.delete(sessionId)
+    bridge.dispose()
+    if (interactiveSessions.get(poolKey)?.sessionId === sessionId) {
+      interactiveSessions.delete(poolKey)
+    }
+  })
+  interactiveSessions.set(poolKey, { sessionId, promise })
+  return promise
+}
 
 /**
  * `poolKey → 绑定` 的内存索引：`remote:connect` 时登记。
@@ -222,7 +275,7 @@ export function registerRemoteProjectIpc(): void {
     'remote:project-add',
     async (
       _e,
-      input: { host: string; port?: number; user?: string; remotePath: string }
+      input: { host: string; port?: number; user?: string; remotePath: string; hops?: unknown }
     ): Promise<{ anchorPath: string; created: boolean }> => {
       const host = String(input?.host ?? '').trim()
       if (!/^[a-zA-Z0-9_.:-]+$/.test(host)) throw new Error('无效的主机名')
@@ -230,18 +283,20 @@ export function registerRemoteProjectIpc(): void {
       if (!remotePath.startsWith('/') || /[\0\r\n]/.test(remotePath)) {
         throw new Error('远程路径必须是有效的绝对路径')
       }
-      const anchorPath = anchorDirPath(
-        { host, port: Number(input?.port ?? 22) || 22, user: String(input?.user ?? '').trim(), remotePath },
-        os.homedir()
-      )
+      const port = Number(input?.port ?? 22) || 22
+      const user = String(input?.user ?? '').trim()
+      // 跳板机链：与 normalizeRemoteBinding 同一套校验（不合法直接拒，不降级）。
+      const hops = normalizeHops(input?.hops, { host, port })
+      const anchorPath = anchorDirPath({ host, port, user, remotePath }, os.homedir())
       const existed = fs.existsSync(anchorPath)
       await fs.promises.mkdir(anchorPath, { recursive: true, mode: 0o700 })
       // 锚点目录自描述：把连接信息写进目录自己（写失败不阻断登记）。
       persistAnchorDescriptor(anchorPath, {
         host,
-        port: Number(input?.port ?? 22) || 22,
-        user: String(input?.user ?? '').trim(),
-        remotePath
+        port,
+        user,
+        remotePath,
+        ...(hops && hops.length ? { hops } : {})
       })
       return { anchorPath, created: !existed }
     }
@@ -256,7 +311,11 @@ export function registerRemoteProjectIpc(): void {
       poolKeyBindings.set(binding.poolKey, binding)
       // 锚点目录自描述：连上之前就把描述文件写好，目录自己就能说清「我指向哪里」。
       persistAnchorDescriptor(binding.anchorPath, binding)
-      const result = await getRemotePool().connect(binding, options ?? {})
+      const interactive = options?.interactive === true
+      const result = interactive
+        ? await connectInteractive(binding, options ?? {})
+        : // 自动路径：**绝不交互**（interactive:false → DenyAuthBridge）。
+          await getRemotePool().connect(binding, { ...(options ?? {}), interactive: false })
       if (!result.ok) return result
       // 连上了就把 `remotePath` stat 一次：路径填错时项目依旧登记成功，但必须回报
       // 「目录不存在/不是目录」，否则用户只会看到一棵莫名空白的文件树（F18 同源）。
@@ -268,6 +327,39 @@ export function registerRemoteProjectIpc(): void {
       }
     }
   )
+
+  // --- 交互式认证（事件永不包含答案；答案只在主进程局部变量里交给 ssh2） ---
+  ipcMain.handle('remote:auth-answer', (_e, input: RemoteAuthAnswer): RemoteAuthAnswerResult => {
+    const sessionId = String(input?.sessionId ?? '')
+    const bridge = authSessions.get(sessionId)
+    if (!bridge) return { ok: false, reason: 'stale' }
+    const promptId = String(input?.promptId ?? '')
+    // sessionId + promptId **双匹配**：错配/已应答/已过期一律 stale。
+    if (!promptId || !bridge.hasPrompt(promptId)) return { ok: false, reason: 'stale' }
+    const ok = bridge.answer({
+      promptId,
+      ...(input?.accept !== undefined ? { accept: input.accept === true } : {}),
+      ...(input?.answers !== undefined ? { answers: input.answers } : {})
+    })
+    return ok ? { ok: true } : { ok: false, reason: 'stale' }
+  })
+
+  ipcMain.handle('remote:auth-cancel', (_e, sessionId: string): boolean => {
+    const bridge = authSessions.get(String(sessionId ?? ''))
+    if (!bridge) return false
+    bridge.cancel()
+    return true
+  })
+
+  ipcMain.handle('remote:auth-snapshot', (_e, poolKey: string): RemoteAuthSnapshot => {
+    const target = String(poolKey ?? '')
+    const pending: RemoteAuthEvent[] = []
+    for (const bridge of authSessions.values()) {
+      if (bridge.poolKey !== target) continue
+      pending.push(...bridge.pendingEvents())
+    }
+    return { poolKey: target, pending }
+  })
 
   ipcMain.handle('remote:disconnect', (_e, poolKey: string) => {
     getRemotePool().disconnect(String(poolKey))
@@ -399,6 +491,9 @@ export function registerRemoteProjectIpc(): void {
 /** 应用退出时收尾：关掉所有远程终端并断开连接池。 */
 export function shutdownRemoteProjects(): void {
   closeAllRemoteTerminals()
+  for (const bridge of authSessions.values()) bridge.cancel()
+  authSessions.clear()
+  interactiveSessions.clear()
   pool?.disposeAll()
   pool = null
   files = null

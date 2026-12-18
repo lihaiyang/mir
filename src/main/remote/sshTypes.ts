@@ -72,6 +72,19 @@ export interface SshClientLike {
   connect(config: Record<string, unknown>): void
   destroy(): void
   end?(): void
+  /**
+   * 打开一条经本连接转发的通道（多跳链：拿 `ClientChannel` 当下游的 `config.sock`）。
+   *
+   * 可选：只有真 ssh2 Client 与单测里的假 client 实现它；缺它时多跳链直接报错
+   * （绝不静默降级成「直连目标机」）。
+   */
+  forwardOut?(
+    srcIP: string,
+    srcPort: number,
+    dstIP: string,
+    dstPort: number,
+    cb: (err: Error | undefined, channel: SshChannelLike) => void
+  ): void
   shell?(
     window: { term: string; cols: number; rows: number },
     cb: (err: Error | undefined, stream: SshChannelLike) => void

@@ -62,11 +62,26 @@ interface ElectronAPI {
     port?: number
     user?: string
     remotePath: string
+    hops?: import('@shared/remoteProject').RemoteJumpHop[]
   }) => Promise<{ anchorPath: string; created: boolean }>
   remoteConnect: (
     binding: import('@shared/remoteProject').RemoteProjectBinding,
     options?: import('@shared/remoteProject').RemoteConnectOptions
   ) => Promise<import('@shared/remoteProject').RemoteConnectResult>
+  /** 交互式认证：答案交回主进程（错配一律返回 stale） */
+  remoteAuthAnswer: (
+    answer: import('@shared/remoteProject').RemoteAuthAnswer
+  ) => Promise<import('@shared/remoteProject').RemoteAuthAnswerResult>
+  /** 取消交互式认证（不自动重试） */
+  remoteAuthCancel: (sessionId: string) => Promise<boolean>
+  /** 面板重开时恢复挂起态（按 poolKey） */
+  remoteAuthSnapshot: (
+    poolKey: string
+  ) => Promise<import('@shared/remoteProject').RemoteAuthSnapshot>
+  /** 订阅交互式认证事件（永不含答案）；返回取消订阅函数 */
+  remoteAuthEvent: (
+    cb: (event: import('@shared/remoteProject').RemoteAuthEvent) => void
+  ) => () => void
   remoteDisconnect: (poolKey: string) => Promise<boolean>
   remoteStatus: (
     poolKey: string,

@@ -102,11 +102,16 @@ import type { ListPathMentionsParams, PathMentionEntry } from '../main/pathMenti
 import type { NetworkProxyConfig } from '@shared/proxy'
 import type { ProxyTestResult } from '../main/proxy'
 import type {
+  RemoteAuthAnswer,
+  RemoteAuthAnswerResult,
+  RemoteAuthEvent,
+  RemoteAuthSnapshot,
   RemoteConnectOptions,
   RemoteConnectResult,
   RemoteConnectionStatus,
   RemoteDirEntry,
   RemoteFileContent,
+  RemoteJumpHop,
   RemoteProjectBinding,
   RemoteStat,
   RemoteWriteResult
@@ -175,10 +180,29 @@ contextBridge.exposeInMainWorld('electronAPI', {
     port?: number
     user?: string
     remotePath: string
+    hops?: RemoteJumpHop[]
   }): Promise<{ anchorPath: string; created: boolean }> =>
     ipcRenderer.invoke('remote:project-add', input),
   remoteConnect: (binding: RemoteProjectBinding, options?: RemoteConnectOptions): Promise<RemoteConnectResult> =>
     ipcRenderer.invoke('remote:connect', binding, options),
+  /**
+   * 交互式认证：把用户在认证面板里输入的内容交回主进程。
+   * 错配（sessionId / promptId 对不上、已应答、已过期）一律返回 `{ ok: false, reason: 'stale' }`。
+   */
+  remoteAuthAnswer: (answer: RemoteAuthAnswer): Promise<RemoteAuthAnswerResult> =>
+    ipcRenderer.invoke('remote:auth-answer', answer),
+  /** 取消本次交互式认证（abort → 连接以 auth-cancelled 结束，**不自动重试**）。 */
+  remoteAuthCancel: (sessionId: string): Promise<boolean> =>
+    ipcRenderer.invoke('remote:auth-cancel', sessionId),
+  /** 面板重开时恢复当前挂起态（按 poolKey 返回尚未应答的事件）。 */
+  remoteAuthSnapshot: (poolKey: string): Promise<RemoteAuthSnapshot> =>
+    ipcRenderer.invoke('remote:auth-snapshot', poolKey),
+  /** 订阅交互式认证事件（事件里**永不含答案**）。返回取消订阅函数。 */
+  remoteAuthEvent: (cb: (event: RemoteAuthEvent) => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, event: RemoteAuthEvent) => cb(event)
+    ipcRenderer.on('remote:auth-event', listener)
+    return () => ipcRenderer.removeListener('remote:auth-event', listener)
+  },
   remoteDisconnect: (poolKey: string): Promise<boolean> => ipcRenderer.invoke('remote:disconnect', poolKey),
   remoteStatus: (poolKey: string, binding?: RemoteProjectBinding): Promise<RemoteConnectionStatus> =>
     ipcRenderer.invoke('remote:status', poolKey, binding),

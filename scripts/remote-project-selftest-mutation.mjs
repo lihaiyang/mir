@@ -42,6 +42,9 @@ const SRC_FILES = [
   'src/main/remote/anchor.ts',
   'src/main/remote/sshPool.ts',
   'src/main/remote/sshTypes.ts',
+  // 多跳 + 交互式认证拆出的两个新模块（sshPool 直接 import 它们，缺一个就 bundle 失败）
+  'src/main/remote/authBridge.ts',
+  'src/main/remote/hopPool.ts',
   'src/main/remote/sshConfig.ts',
   'src/main/remote/recovery.ts',
   'src/main/remote/remoteFs.ts',

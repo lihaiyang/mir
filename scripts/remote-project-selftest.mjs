@@ -30,7 +30,7 @@
  * 用法：node scripts/remote-project-selftest.mjs
  */
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync, existsSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync, existsSync, readdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -630,8 +630,9 @@ try {
     // 连接参数（keepalive / readyTimeout / tryKeyboard）
     const cfg = created[created.length - 1].config
     check(
-      'P3-3 连接参数：readyTimeout=120000 / keepaliveInterval=15000 / keepaliveCountMax=3 / tryKeyboard',
-      cfg.readyTimeout === 120000 && cfg.keepaliveInterval === 15000 && cfg.keepaliveCountMax === 3 && cfg.tryKeyboard === true
+      'P3-3 连接参数：readyTimeout=0（关掉 ssh2 自带总超时，改两级自管 deadline）/ keepaliveInterval=15000 / keepaliveCountMax=3 / tryKeyboard',
+      cfg.readyTimeout === 0 && cfg.keepaliveInterval === 15000 && cfg.keepaliveCountMax === 3 && cfg.tryKeyboard === true,
+      JSON.stringify({ readyTimeout: cfg.readyTimeout, keepaliveInterval: cfg.keepaliveInterval, keepaliveCountMax: cfg.keepaliveCountMax, tryKeyboard: cfg.tryKeyboard })
     )
 
     // transport 未变 → 复用同一条连接（不重新拨号）
@@ -2041,6 +2042,1054 @@ try {
       globalThis.window = prevWindow
       await server.close()
     }
+  }
+
+  /* ============ P12: 交互式认证（keyboard-interactive）+ 推送等待态 + 凭据安全 ============ */
+  console.log('\n[P12] 交互式认证：逐轮应答 / 等待态 / 自动路径 auth-required / 凭据安全')
+  const authBridgeMod = require(bundle(join(root, 'src/main/remote/authBridge.ts'), join(work, 'authBridge.cjs')))
+  const { IpcAuthBridge } = authBridgeMod
+  const hopPoolMod = require(bundle(join(root, 'src/main/remote/hopPool.ts'), join(work, 'hopPool.cjs')))
+  const { hopPoolKey, resolveHopIdleTtl } = hopPoolMod
+  const {
+    fingerprintOf,
+    connectOptionsSignature: cosSig,
+    clampAuthDeadline
+  } = poolMod
+  const { normalizeHops, HOP_MAX } = remoteProjectMod
+
+  /**
+   * 认证型假 ssh2 Client（不真连网）：
+   *   - 握手完成 → `emit('handshake')` → 可选 `banner` → 按 `rounds` 逐轮 `emit('keyboard-interactive')`；
+   *   - 0-prompt 轮**不 emit**（真实 ssh2 会自己自动应答 USERAUTH_INFO_REQUEST）；
+   *   - 每轮必须调 `respond`（= ssh2 的 finish），否则永远不 ready（与真 ssh2 同语义）；
+   *   - `silence:true` → 握手后什么都不发（模拟等手机推送确认）；
+   *   - `forwardOut` 返回假通道（多跳链的 `sock`）。
+   */
+  function makeAuthFakeClient(behaviour = {}) {
+    const created = []
+    const byHost = behaviour.byHost ?? {}
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+    class FakeAuthClient {
+      constructor() {
+        this.handlers = new Map()
+        this.destroyed = false
+        this.config = null
+        this.ready = false
+        this.closeEmitted = false
+        this.receivedAnswers = []
+        this.interactiveRequested = false
+        this.forwardCalls = []
+        this.forwardChannels = []
+        created.push(this)
+      }
+      on(event, listener) {
+        const list = this.handlers.get(event) ?? []
+        list.push(listener)
+        this.handlers.set(event, list)
+        return this
+      }
+      once(event, listener) {
+        const wrapped = (...args) => {
+          this.removeListener(event, wrapped)
+          listener(...args)
+        }
+        return this.on(event, wrapped)
+      }
+      removeListener(event, listener) {
+        const list = this.handlers.get(event) ?? []
+        const idx = list.indexOf(listener)
+        if (idx !== -1) list.splice(idx, 1)
+        return this
+      }
+      emit(event, ...args) {
+        for (const listener of [...(this.handlers.get(event) ?? [])]) listener(...args)
+      }
+      connect(config) {
+        this.config = config
+        const spec = byHost[config.host] ?? behaviour
+        this.spec = spec
+        const hostKeyBytes = spec.hostKeyBytes ?? Buffer.from('host-key-' + config.host)
+        const verify = config.hostVerifier
+        setImmediate(() => {
+          verify(hostKeyBytes, (ok) => {
+            if (!ok) {
+              this.emit('error', new Error('Host denied (verification failed)'))
+              this.emit('close')
+              return
+            }
+            this.emit('handshake', {})
+            if (spec.banner) this.emit('banner', spec.banner)
+            if (spec.silence) return
+            this.runAuth(spec)
+          })
+        })
+      }
+      runAuth(spec) {
+        const rounds = spec.rounds ?? []
+        const step = (i) => {
+          if (this.destroyed) return
+          if (i >= rounds.length) {
+            this.ready = true
+            this.emit('ready')
+            return
+          }
+          const prompts = rounds[i]
+          if (!prompts || prompts.length === 0) {
+            step(i + 1)
+            return
+          }
+          this.interactiveRequested = true
+          const respond = (answers) => {
+            const list = Array.isArray(answers) ? [...answers] : []
+            this.receivedAnswers.push(list)
+            if (spec.expectAnswers && !same(list, spec.expectAnswers[i])) {
+              this.emit('error', new Error('All configured authentication methods failed'))
+              return
+            }
+            step(i + 1)
+          }
+          const listeners = this.handlers.get('keyboard-interactive') ?? []
+          // 没挂 listener 时真实 ssh2 只 emit 不消费 → 挂到超时；这里同样什么都不发生。
+          if (listeners.length === 0) return
+          for (const listener of listeners) listener('', '', '', prompts, respond)
+        }
+        step(0)
+      }
+      destroy() {
+        this.destroyed = true
+        if (!this.closeEmitted) {
+          this.closeEmitted = true
+          setImmediate(() => this.emit('close'))
+        }
+      }
+      end() {
+        this.destroy()
+      }
+      forwardOut(srcIP, srcPort, dstIP, dstPort, cb) {
+        this.forwardCalls.push({ srcIP, srcPort, dstIP, dstPort })
+        const handlers = new Map()
+        const channel = {
+          destroyed: false,
+          on: (event, listener) => {
+            handlers.set(event, listener)
+            return channel
+          },
+          destroy: () => {
+            channel.destroyed = true
+            setImmediate(() => handlers.get('close')?.())
+          },
+          close: () => channel.destroy()
+        }
+        this.forwardChannels.push(channel)
+        setImmediate(() => cb(null, channel))
+      }
+    }
+    return { FakeAuthClient, created }
+  }
+
+  /** 记录型交互桥（模拟界面）：记录问了什么、答了什么，并能造取消 / 挂起。 */
+  function makeRecordingBridge(poolKey, options = {}) {
+    const events = []
+    const asked = { hostKey: [], prompts: [], waiting: [] }
+    const controller = new AbortController()
+    const queue = [...(options.answers ?? [])]
+    return {
+      poolKey,
+      sessionId: options.sessionId ?? 'test-session',
+      interactive: true,
+      signal: controller.signal,
+      events,
+      asked,
+      controller,
+      async askHostKey(req) {
+        asked.hostKey.push(req)
+        events.push({ kind: 'host-key', hop: req.hop, promptId: req.promptId, fingerprint: req.fingerprint })
+        return options.hostKey === false ? false : true
+      },
+      async askPrompts(req) {
+        asked.prompts.push(req)
+        if (options.onAsk) options.onAsk(req)
+        events.push({
+          kind: 'prompts',
+          hop: req.hop,
+          promptId: req.promptId,
+          prompts: req.prompts,
+          deadlineMs: req.deadlineMs,
+          cancellable: true
+        })
+        if (options.cancel) return null
+        const next = queue.shift()
+        return next ?? req.prompts.map(() => 'x')
+      },
+      notifyWaiting(req) {
+        asked.waiting.push(req)
+        events.push({ kind: 'waiting', hop: req.hop, hint: req.hint, cancellable: req.cancellable !== false })
+      },
+      notifyProgress(event) {
+        events.push(event)
+      }
+    }
+  }
+
+  /** 预置指纹的 store（跳板机 / 目标机均按 `host-key-<host>` 口径）。 */
+  function seededHostKeys(hosts) {
+    const store = new MemoryHostKeyStore()
+    for (const [host, port] of hosts) {
+      store.write(`${host}:${port}`, fingerprintOf(Buffer.from('host-key-' + host)))
+    }
+    return store
+  }
+  const BASE_HOST_KEYS = [
+    ['ide.example.com', 2222],
+    ['target.example.com', 22],
+    ['jump-a.example.com', 22],
+    ['jump-b.example.com', 22],
+    ['jump-b.example.com', 2222]
+  ]
+
+  /**
+   * 连接池的所有 timer 都 `unref()`（设计红线：绝不能把 Electron 进程吊住），
+   * 所以「只等自管 timer」的用例必须自己挂一个 ref'd 定时器把事件循环撑住，
+   * 否则 Node 会以 unsettled top-level await 退出（生产里由 Electron 主进程撑住）。
+   */
+  async function withKeepAlive(promise) {
+    const timer = setInterval(() => {}, 20)
+    try {
+      return await promise
+    } finally {
+      clearInterval(timer)
+    }
+  }
+
+  // 1) 0-prompt 轮 / 单轮 / 两轮（密码 + 6 位 PIN）
+  {
+    const { FakeAuthClient, created } = makeAuthFakeClient({
+      rounds: [[], [{ prompt: 'Password: ', echo: false }]],
+      expectAnswers: [null, ['pw-1']]
+    })
+    const pool = new RemoteSshPool({
+      ClientClass: FakeAuthClient,
+      hostKeys: seededHostKeys(BASE_HOST_KEYS),
+      writeSshConfig: false
+    })
+    const bridge = makeRecordingBridge(baseBinding.poolKey, { answers: [['pw-1']] })
+    const result = await pool.connect(baseBinding, { interactive: true, bridge })
+    check(
+      'P12-1a 0-prompt 轮 + 单轮密码：逐轮应答通过（ready）',
+      result.ok === true && bridge.asked.prompts.length === 1 && created.length === 1,
+      JSON.stringify({ ok: result.ok, asked: bridge.asked.prompts.length, error: result.error })
+    )
+    check(
+      'P12-1b 答案原样交给 ssh2 的 finish()（假 client 收到且只收一轮）',
+      JSON.stringify(created[0].receivedAnswers) === JSON.stringify([['pw-1']]),
+      JSON.stringify(created[0].receivedAnswers)
+    )
+    const promptEvent = bridge.events.find((e) => e.kind === 'prompts')
+    check(
+      'P12-1c prompts 事件带 promptId / prompts[{text,echo}] / deadlineMs',
+      Boolean(promptEvent?.promptId) &&
+        promptEvent.prompts.length === 1 &&
+        promptEvent.prompts[0].echo === false &&
+        /Password/.test(promptEvent.prompts[0].text) &&
+        promptEvent.deadlineMs === 300000,
+      JSON.stringify(promptEvent)
+    )
+    check(
+      'P12-1d prompts 事件里没有任何答案字段（只有 prompt 文案与 echo）',
+      !JSON.stringify(bridge.events).includes('pw-1'),
+      JSON.stringify(bridge.events).slice(0, 300)
+    )
+    pool.disposeAll()
+  }
+  {
+    const { FakeAuthClient, created } = makeAuthFakeClient({
+      rounds: [[{ prompt: 'Password: ', echo: false }], [{ prompt: 'Verification code: ', echo: true }]],
+      expectAnswers: [['pw-2'], ['123456']]
+    })
+    const pool = new RemoteSshPool({
+      ClientClass: FakeAuthClient,
+      hostKeys: seededHostKeys(BASE_HOST_KEYS),
+      writeSshConfig: false
+    })
+    const seenPending = []
+    const bridge = makeRecordingBridge(baseBinding.poolKey, {
+      answers: [['pw-2'], ['123456']],
+      onAsk: () => seenPending.push(pool.status(baseBinding.poolKey, baseBinding).authPending)
+    })
+    const result = await pool.connect(baseBinding, { interactive: true, bridge })
+    check(
+      'P12-2d 等待输入时 status.authPending=prompts，连接结束后清空',
+      seenPending.length === 2 && seenPending.every((v) => v === 'prompts') &&
+        pool.status(baseBinding.poolKey, baseBinding).authPending === undefined,
+      JSON.stringify({ seenPending, after: pool.status(baseBinding.poolKey, baseBinding).authPending })
+    )
+    check(
+      'P12-2a 两轮（密码 + 6 位 PIN）逐轮应答通过',
+      result.ok === true && bridge.asked.prompts.length === 2 && created[0].ready === true,
+      JSON.stringify({ ok: result.ok, rounds: bridge.asked.prompts.length, error: result.error })
+    )
+    check(
+      'P12-2b 每轮有独立 promptId 且 round 递增（界面只显示「第 N 轮」）',
+      bridge.asked.prompts[0].promptId !== bridge.asked.prompts[1].promptId &&
+        bridge.asked.prompts[0].round === 1 &&
+        bridge.asked.prompts[1].round === 2,
+      JSON.stringify(bridge.asked.prompts.map((p) => ({ id: p.promptId, round: p.round })))
+    )
+    check(
+      'P12-2c 第二轮 echo=true（验证码明文）+ 两轮答案都交给了 ssh2',
+      bridge.asked.prompts[1].prompts[0].echo === true &&
+        JSON.stringify(created[0].receivedAnswers) === JSON.stringify([['pw-2'], ['123456']]),
+      JSON.stringify(created[0].receivedAnswers)
+    )
+    pool.disposeAll()
+  }
+
+  // 2) 静默 → waiting → auth-timeout
+  {
+    const { FakeAuthClient } = makeAuthFakeClient({ silence: true })
+    const pool = new RemoteSshPool({
+      ClientClass: FakeAuthClient,
+      hostKeys: seededHostKeys(BASE_HOST_KEYS),
+      writeSshConfig: false,
+      authSilenceMs: 15,
+      authDeadlineMs: 90
+    })
+    const bridge = makeRecordingBridge(baseBinding.poolKey)
+    const started = Date.now()
+    const result = await withKeepAlive(pool.connect(baseBinding, { interactive: true, bridge }))
+    const elapsed = Date.now() - started
+    check(
+      'P12-3a 静默 → waiting 推断态（hint 提示可能是手机推送确认）',
+      bridge.asked.waiting.length === 1 && /手机推送确认/.test(bridge.asked.waiting[0].hint ?? ''),
+      JSON.stringify(bridge.asked.waiting)
+    )
+    check(
+      'P12-3b waiting 不阻塞连接：最终以 auth-timeout 结束',
+      result.ok === false && result.code === 'auth-timeout',
+      JSON.stringify({ code: result.code, error: result.error })
+    )
+    check(
+      'P12-3c 人类阶段 deadline 生效（耗时 >= 静默阀值 + 人类阶段 deadline）',
+      elapsed >= 90,
+      String(elapsed)
+    )
+    pool.disposeAll()
+  }
+
+  // 3) banner 提供 hint（优先于静默推断）
+  {
+    const { FakeAuthClient } = makeAuthFakeClient({ banner: '请在大象上确认登录', silence: true })
+    const pool = new RemoteSshPool({
+      ClientClass: FakeAuthClient,
+      hostKeys: seededHostKeys(BASE_HOST_KEYS),
+      writeSshConfig: false,
+      authSilenceMs: 5000,
+      authDeadlineMs: 80
+    })
+    const bridge = makeRecordingBridge(baseBinding.poolKey)
+    const result = await withKeepAlive(pool.connect(baseBinding, { interactive: true, bridge }))
+    check(
+      'P12-4a banner 提供 hint（waiting 事件带 banner 文案）',
+      bridge.asked.waiting.length === 1 && bridge.asked.waiting[0].hint === '请在大象上确认登录',
+      JSON.stringify(bridge.asked.waiting)
+    )
+    check('P12-4b banner 之后依然以 auth-timeout 结束（不因启发式中止）', result.code === 'auth-timeout', JSON.stringify(result.code))
+    pool.disposeAll()
+  }
+
+  // 4) 自动路径返回 auth-required，且**不发起**键盘交互
+  {
+    const { FakeAuthClient, created } = makeAuthFakeClient({
+      rounds: [[{ prompt: 'Password: ', echo: false }]]
+    })
+    const pool = new RemoteSshPool({
+      ClientClass: FakeAuthClient,
+      hostKeys: seededHostKeys(BASE_HOST_KEYS),
+      writeSshConfig: false
+    })
+    // 故意传一个交互桥，但 interactive:false → 连接池必须忽略它
+    const bridge = makeRecordingBridge(baseBinding.poolKey)
+    const result = await pool.connect(baseBinding, { interactive: false, bridge })
+    check(
+      'P12-5a 自动路径返回 auth-required',
+      result.ok === false && result.code === 'auth-required',
+      JSON.stringify({ code: result.code, error: result.error })
+    )
+    check('P12-5b 文案固定以「需要交互认证」开头（recovery 的永久错误口径）', /^需要交互认证/.test(result.error ?? ''), result.error)
+    check(
+      'P12-5c 自动路径不发起键盘交互（未调用 askPrompts，假 client 只收到空应答）',
+      bridge.asked.prompts.length === 0 && JSON.stringify(created[0].receivedAnswers) === JSON.stringify([[]]),
+      JSON.stringify({ asked: bridge.asked.prompts.length, answers: created[0].receivedAnswers })
+    )
+    check('P12-5d 自动路径不进池（不把半成品当已连接）', pool.has(baseBinding.poolKey) === false)
+    const recoveryMod2 = require(bundle(join(root, 'src/main/remote/recovery.ts'), join(work, 'recovery2.cjs')))
+    check(
+      'P12-5e auth-required 文案命中 recovery 的永久错误口径（绝不自动重试）',
+      recoveryMod2.isTransientError(new Error(result.error ?? '')) === false,
+      result.error
+    )
+    pool.disposeAll()
+  }
+
+  // 5) 答案不进日志 / lastError / 事件 / 绑定
+  {
+    const SECRET = 'S3cr3t-PIN-918273'
+    const logs = []
+    const { FakeAuthClient, created } = makeAuthFakeClient({
+      rounds: [[{ prompt: 'PIN: ', echo: false }]],
+      expectAnswers: [[SECRET]]
+    })
+    const pool = new RemoteSshPool({
+      ClientClass: FakeAuthClient,
+      hostKeys: seededHostKeys(BASE_HOST_KEYS),
+      writeSshConfig: false,
+      log: (message) => logs.push(String(message))
+    })
+    const bridge = makeRecordingBridge(baseBinding.poolKey, { answers: [[SECRET]] })
+    const result = await pool.connect(baseBinding, { interactive: true, bridge })
+    check(
+      'P12-6a 前置：连接确实靠该答案认证成功（否则下面的断言恒真）',
+      result.ok === true && created[0].receivedAnswers[0][0] === SECRET,
+      JSON.stringify({ ok: result.ok, got: created[0].receivedAnswers })
+    )
+    const haystack = JSON.stringify({
+      logs,
+      error: result.error,
+      lastError: result.status.lastError,
+      events: bridge.events,
+      binding: baseBinding
+    })
+    check('P12-6b 答案不出现在日志 / 错误文案 / lastError / 事件 / 绑定里', haystack.includes(SECRET) === false, haystack.slice(0, 200))
+    pool.disposeAll()
+  }
+
+  // 6) IpcAuthBridge：promptId 错配 → stale、一次性、取消、挂起态快照
+  {
+    const sent = []
+    const hop = { index: 0, total: 1, role: 'target', label: 't', host: 't.example.com', port: 22, user: 'root' }
+    const bridge = new IpcAuthBridge('ide.example.com:2222:root:/root/projects/demo', 'sess-1', (ev) => sent.push(ev))
+    const pending = bridge.askPrompts({
+      hop,
+      promptId: 'p-1',
+      prompts: [{ text: 'Password: ', echo: false }],
+      round: 1,
+      deadlineMs: 300000
+    })
+    check(
+      'P12-7a askPrompts 发出 prompts 事件（带 promptId / poolKey / sessionId / seq）',
+      sent.length === 1 &&
+        sent[0].kind === 'prompts' &&
+        sent[0].promptId === 'p-1' &&
+        sent[0].poolKey === 'ide.example.com:2222:root:/root/projects/demo' &&
+        sent[0].sessionId === 'sess-1' &&
+        sent[0].seq === 1,
+      JSON.stringify(sent)
+    )
+    check('P12-7b 挂起态快照可恢复（面板重开）', bridge.pendingEvents().length === 1 && bridge.pendingEvents()[0].promptId === 'p-1')
+    check(
+      'P12-7c promptId 错配 → stale（不泄露、不误答）',
+      bridge.hasPrompt('p-其他') === false && bridge.answer({ promptId: 'p-其他', answers: ['x'] }) === false
+    )
+    check('P12-7d promptId 正确 → 接受一次', bridge.answer({ promptId: 'p-1', answers: ['S3cr3t-Answer'] }) === true)
+    check('P12-7e promptId 一次性（重放 → stale）', bridge.answer({ promptId: 'p-1', answers: ['S3cr3t-Answer'] }) === false)
+    const answers = await pending
+    check('P12-7f 答案原样交回连接池', JSON.stringify(answers) === JSON.stringify(['S3cr3t-Answer']), JSON.stringify(answers))
+    check('P12-7g 事件里永不含答案', JSON.stringify(sent).includes('S3cr3t-Answer') === false)
+    const cancelled = bridge.askPrompts({ hop, promptId: 'p-2', prompts: [{ text: 'PIN: ', echo: true }], round: 2, deadlineMs: 1 })
+    bridge.cancel()
+    check('P12-7h 取消后挂起请求落定为 null 且 signal.aborted', (await cancelled) === null && bridge.signal.aborted === true)
+    const hostKeyWait = bridge.askHostKey({ hop, promptId: 'hk-1', fingerprint: 'SHA256:x', deadlineMs: 1 })
+    check(
+      'P12-7i host-key 事件带 fingerprint + 归属（hop）',
+      sent[sent.length - 1].kind === 'host-key' &&
+        sent[sent.length - 1].fingerprint === 'SHA256:x' &&
+        sent[sent.length - 1].hop?.role === 'target',
+      JSON.stringify(sent[sent.length - 1])
+    )
+    bridge.answer({ promptId: 'hk-1', accept: true })
+    check('P12-7j host-key 确认答案走 accept 字段', (await hostKeyWait) === true)
+  }
+
+  /* ============ P13: 跳板机数据模型 + 锚点向后兼容 ============ */
+  console.log('\n[P13] 跳板机数据模型：normalizeHops 拒绝分支 / 锚点向后兼容 / transportKey')
+  {
+    const good = normalizeHops([{ host: 'jump-a.example.com', label: '跳板A' }], { host: 'target.example.com', port: 22 })
+    check(
+      'P13-1 合法跳板机归一化（port 缺省 22、label 保留）',
+      good?.length === 1 && good[0].port === 22 && good[0].label === '跳板A',
+      JSON.stringify(good)
+    )
+    check('P13-1b 空数组 / undefined → undefined（= 直连）', normalizeHops([]) === undefined && normalizeHops(undefined) === undefined)
+    check('P13-2 HOP_MAX 上限为 4', HOP_MAX === 4)
+    const rejects = [
+      ['>4 跳', () => normalizeHops([1, 2, 3, 4, 5].map((i) => ({ host: 'j' + i + '.example.com' })))],
+      ['非法 host（含空格）', () => normalizeHops([{ host: 'bad host' }])],
+      ['非法 host（`-` 开头）', () => normalizeHops([{ host: '-oProxyCommand=evil' }])],
+      ['非法 host（含换行）', () => normalizeHops([{ host: 'j.example.com\nProxyCommand x' }])],
+      ['环路（与目标机 host:port 相同）', () => normalizeHops([{ host: 'target.example.com', port: 22 }], { host: 'target.example.com', port: 22 })],
+      ['跳板机重复（同 host:port）', () => normalizeHops([{ host: 'j.example.com' }, { host: 'j.example.com', port: 22 }])],
+      ['端口越界', () => normalizeHops([{ host: 'j.example.com', port: 70000 }])],
+      ['端口非整数', () => normalizeHops([{ host: 'j.example.com', port: 22.5 }])],
+      ['非法 user（含空格）', () => normalizeHops([{ host: 'j.example.com', user: 'bad user' }])],
+      ['非法 user（`-` 开头）', () => normalizeHops([{ host: 'j.example.com', user: '-oProxyCommand=x' }])],
+      ['keyPath 超长', () => normalizeHops([{ host: 'j.example.com', keyPath: '/' + 'a'.repeat(2000) }])],
+      ['非数组', () => normalizeHops({ host: 'j.example.com' })]
+    ]
+    for (const [name, fn] of rejects) {
+      let message = ''
+      try {
+        fn()
+      } catch (error) {
+        message = String(error?.message ?? error)
+      }
+      check('P13-3 拒绝：' + name + '（拒绝而不降级）', message.length > 0 && /跳板机/.test(message), message)
+    }
+  }
+  {
+    const legacyText = JSON.stringify({
+      version: 1,
+      host: 'box.example.com',
+      port: 2222,
+      user: 'root',
+      remotePath: '/root/projects/demo'
+    })
+    const legacy = parseAnchorDescriptor(legacyText)
+    check(
+      'P13-4 老锚点（无 hops）仍可读',
+      legacy?.host === 'box.example.com' && legacy?.hops === undefined,
+      JSON.stringify(legacy)
+    )
+    const v2Text = anchorDescriptorText({
+      host: 'box.example.com',
+      port: 2222,
+      user: 'root',
+      remotePath: '/root/projects/demo',
+      hops: [{ host: 'jump-a.example.com', label: '跳板A' }]
+    })
+    const parsedV2 = parseAnchorDescriptor(v2Text)
+    check(
+      'P13-5 有 hops 时写 version:2 且可解析回来',
+      JSON.parse(v2Text).version === 2 && parsedV2?.hops?.length === 1 && parsedV2.hops[0].host === 'jump-a.example.com',
+      v2Text
+    )
+    const v1Text = anchorDescriptorText({
+      host: 'box.example.com',
+      port: 2222,
+      user: 'root',
+      remotePath: '/root/projects/demo'
+    })
+    check(
+      'P13-6 无 hops 时仍是 version:1 且不带 hops 字段（与旧字节形状一致）',
+      JSON.parse(v1Text).version === 1 && JSON.parse(v1Text).hops === undefined,
+      v1Text
+    )
+    check(
+      'P13-7 描述文件里 hops 非法 → 整体作废（返回 null，不降级）',
+      parseAnchorDescriptor(
+        JSON.stringify({
+          host: 'box.example.com',
+          port: 22,
+          user: 'root',
+          remotePath: '/p',
+          hops: [{ host: '-evil' }]
+        })
+      ) === null
+    )
+    const migrated = normalizeRemoteBinding({
+      host: 'ide.example.com',
+      port: 2222,
+      user: 'root',
+      remotePath: '/root/projects/demo',
+      anchorPath: '/fake/home/.mir/remote-projects/aaaa',
+      useJumper: true,
+      jumperHost: 'jump-a.example.com'
+    })
+    check(
+      'P13-8 老字段 useJumper/jumperHost 迁移成 hops（不再回写老字段）',
+      migrated.hops?.length === 1 && migrated.hops[0].host === 'jump-a.example.com' && migrated.jumperHost === undefined,
+      JSON.stringify(migrated)
+    )
+    const hopsAnchor = join(work, 'anchor-with-hops')
+    mkdirSync(join(hopsAnchor, '.mir'), { recursive: true })
+    writeFileSync(
+      join(hopsAnchor, '.mir', 'remote.json'),
+      anchorDescriptorText({
+        host: 'target.example.com',
+        port: 22,
+        user: 'root',
+        remotePath: '/root/projects/demo',
+        hops: [{ host: 'jump-a.example.com', label: '跳板A' }]
+      })
+    )
+    const resolved = resolveAnchorBinding(hopsAnchor, '/fake/home')
+    check(
+      'P13-9 锚点迁移透传 hops（按目录自描述现算也能恢复多跳绑定）',
+      resolved?.hops?.length === 1 && resolved.hops[0].host === 'jump-a.example.com',
+      JSON.stringify(resolved?.hops)
+    )
+  }
+
+  /* ============ P14: 多跳链 / hopPool 复用 / 级联拆除 / 冷却 ============ */
+  console.log('\n[P14] 多跳链（假 forwardOut）+ hopPool 复用 + 级联拆除 + 冷却')
+  const JUMP_TARGET_KEY_INPUT = {
+    host: 'target.example.com',
+    port: 22,
+    user: 'root',
+    remotePath: '/root/projects/demo'
+  }
+  const jumpBinding = {
+    host: 'target.example.com',
+    port: 22,
+    user: 'root',
+    alias: remoteAliasFor(JUMP_TARGET_KEY_INPUT),
+    remotePath: '/root/projects/demo',
+    anchorPath: '/fake/home/.mir/remote-projects/bbbb',
+    hops: [{ host: 'jump-a.example.com', port: 22, user: 'jumpuser', label: '跳板A' }],
+    poolKey: remotePoolKey(JUMP_TARGET_KEY_INPUT)
+  }
+  const HOP_A_KEY = hopPoolKey({ host: 'jump-a.example.com', port: 22, user: 'jumpuser' })
+  const fastSupervisor = {
+    timer: (cb) => setTimeout(cb, 0),
+    clear: (t) => clearTimeout(t),
+    random: () => 0.5,
+    maxAttempts: 1
+  }
+
+  // 多跳建链 + hop 复用 + 上游断级联
+  {
+    const { FakeAuthClient, created } = makeAuthFakeClient({
+      byHost: {
+        'jump-a.example.com': { rounds: [[{ prompt: 'Jump password: ', echo: false }]], expectAnswers: [['jpw']] },
+        'target.example.com': { rounds: [[{ prompt: 'OTP: ', echo: true }]], expectAnswers: [['123456']] }
+      }
+    })
+    const pool = new RemoteSshPool({
+      ClientClass: FakeAuthClient,
+      hostKeys: seededHostKeys(BASE_HOST_KEYS),
+      writeSshConfig: false,
+      supervisor: fastSupervisor
+    })
+    const bridge = makeRecordingBridge(jumpBinding.poolKey, { answers: [['jpw'], ['123456']] })
+    const first = await pool.connect(jumpBinding, { interactive: true, bridge })
+    check(
+      'P14-1 多跳建链成功（跳板机 + 目标机各一个 client）',
+      first.ok === true && created.length === 2,
+      JSON.stringify({ ok: first.ok, created: created.length, error: first.error })
+    )
+    const jumpClient = created.find((c) => c.config?.host === 'jump-a.example.com')
+    const targetClient = created.find((c) => c.config?.host === 'target.example.com')
+    check(
+      'P14-2 目标机的 sock 就是跳板机 forwardOut 的通道',
+      Boolean(jumpClient) && Boolean(targetClient) && targetClient.config.sock === jumpClient.forwardChannels[0]
+    )
+    check(
+      'P14-3 forwardOut 参数：127.0.0.1:0 → 目标机 host:port',
+      JSON.stringify(jumpClient.forwardCalls[0]) ===
+        JSON.stringify({ srcIP: '127.0.0.1', srcPort: 0, dstIP: 'target.example.com', dstPort: 22 }),
+      JSON.stringify(jumpClient.forwardCalls[0])
+    )
+    check('P14-4 跳板机 client keepalive 15s × 3（长连接保活）', jumpClient.config.keepaliveInterval === 15000 && jumpClient.config.keepaliveCountMax === 3)
+    check('P14-5 status.via 列出跳板机展示名', JSON.stringify(first.status.via) === JSON.stringify(['跳板A']), JSON.stringify(first.status.via))
+    check('P14-6 跳板机自身也需要认证（第一轮 prompt 属于 jump）', bridge.asked.prompts[0].hop.role === 'jump' && bridge.asked.prompts[0].hop.label === '跳板A')
+
+    // hop 复用：断开目标机重连，跳板机零认证
+    pool.disconnect(jumpBinding.poolKey)
+    const createdBefore = created.length
+    const bridge2 = makeRecordingBridge(jumpBinding.poolKey, { answers: [['123456']] })
+    const second = await pool.connect(jumpBinding, { interactive: true, bridge: bridge2 })
+    const jumpCount = created.filter((c) => c.config?.host === 'jump-a.example.com').length
+    check(
+      'P14-7 hop 复用：第二次连接不重新拨跳板机（零认证）',
+      second.ok === true && jumpCount === 1 && created.length === createdBefore + 1,
+      JSON.stringify({ ok: second.ok, jumpCount, created: created.length, error: second.error })
+    )
+    check(
+      'P14-8 第二次只对目标机提问（跳板机不再弹认证）',
+      bridge2.asked.prompts.length === 1 && bridge2.asked.prompts[0].hop.role === 'target',
+      JSON.stringify(bridge2.asked.prompts.map((p) => p.hop.role))
+    )
+    check('P14-9 第一次连接总共问了 2 轮（跳板机 + 目标机）', bridge.asked.prompts.length === 2, String(bridge.asked.prompts.length))
+
+    // 上游断 → 下游级联 destroy
+    const target2 = created[created.length - 1]
+    check('P14-10 上游还活着时下游也活着（前置条件）', target2.destroyed === false && jumpClient.destroyed === false)
+    jumpClient.destroy()
+    await new Promise((r) => setTimeout(r, 40))
+    check('P14-11 上游断 → 下游 client 级联 destroy（不留半开连接）', target2.destroyed === true)
+    check('P14-12 上游断后 hopPool 清掉该跳板机', pool.hopPoolRef.has(HOP_A_KEY) === false)
+    pool.disposeAll()
+  }
+
+  // 冷却窗口：跳板机认证失败后自动路径零拨号
+  {
+    const { FakeAuthClient, created } = makeAuthFakeClient({
+      byHost: {
+        'jump-a.example.com': { rounds: [[{ prompt: 'Jump password: ', echo: false }]] },
+        'target.example.com': { rounds: [] }
+      }
+    })
+    const pool = new RemoteSshPool({
+      ClientClass: FakeAuthClient,
+      hostKeys: seededHostKeys(BASE_HOST_KEYS),
+      writeSshConfig: false,
+      hopAuthCooldownMs: 60_000,
+      supervisor: fastSupervisor
+    })
+    const firstAuto = await pool.connect(jumpBinding)
+    check(
+      'P14-13 自动路径遇到跳板机要人工 → auth-required',
+      firstAuto.ok === false && firstAuto.code === 'auth-required',
+      JSON.stringify({ code: firstAuto.code, error: firstAuto.error })
+    )
+    const dialedBefore = created.length
+    const otherKeyInput = { ...JUMP_TARGET_KEY_INPUT, remotePath: '/root/projects/other' }
+    const otherBinding = {
+      ...jumpBinding,
+      remotePath: '/root/projects/other',
+      poolKey: remotePoolKey(otherKeyInput)
+    }
+    const secondAuto = await pool.connect(otherBinding)
+    check(
+      'P14-14 冷却窗口内另一个项目的自动路径零拨号（不产生新 client）',
+      created.length === dialedBefore,
+      JSON.stringify({ before: dialedBefore, after: created.length })
+    )
+    check(
+      'P14-15 短路返回仍是 auth-required（文案以「需要交互认证」开头）',
+      secondAuto.code === 'auth-required' && /^需要交互认证/.test(secondAuto.error ?? ''),
+      secondAuto.error
+    )
+    pool.disposeAll()
+  }
+
+  // auth-failed 重试 3 次（第 4 次终止）+ chain-failed 带 failedAt
+  {
+    const { FakeAuthClient, created } = makeAuthFakeClient({
+      byHost: {
+        'jump-a.example.com': { rounds: [[{ prompt: 'Jump password: ', echo: false }]], expectAnswers: [['right-pw']] },
+        'target.example.com': { rounds: [] }
+      }
+    })
+    const pool = new RemoteSshPool({
+      ClientClass: FakeAuthClient,
+      hostKeys: seededHostKeys(BASE_HOST_KEYS),
+      writeSshConfig: false,
+      supervisor: fastSupervisor
+    })
+    const bridge = makeRecordingBridge(jumpBinding.poolKey, {
+      answers: [['wrong'], ['wrong'], ['wrong'], ['wrong'], ['wrong']]
+    })
+    const result = await pool.connect(jumpBinding, { interactive: true, bridge })
+    const jumpDials = created.filter((c) => c.config?.host === 'jump-a.example.com').length
+    check(
+      'P14-16 auth-failed 允许重试 3 次（共 4 次拨号）后终止',
+      result.ok === false && result.code === 'auth-failed' && jumpDials === 4,
+      JSON.stringify({ code: result.code, jumpDials })
+    )
+    const failed = bridge.events.filter((e) => e.kind === 'chain-failed')
+    check(
+      'P14-17 chain-failed 带 failedAt（hopIndex 0 / role jump）',
+      failed.length === 1 && failed[0].failedAt?.hopIndex === 0 && failed[0].failedAt?.role === 'jump',
+      JSON.stringify(failed)
+    )
+    check('P14-18 失败时错误文案不带任何答案', !JSON.stringify({ e: result.error, s: result.status.lastError }).includes('wrong'))
+    pool.disposeAll()
+  }
+
+  // 指纹归属 + 跳板机指纹变化永不自动轮换
+  {
+    const { FakeAuthClient } = makeAuthFakeClient({
+      byHost: { 'jump-a.example.com': { rounds: [] }, 'target.example.com': { rounds: [] } }
+    })
+    const store = new MemoryHostKeyStore()
+    store.write('target.example.com:22', fingerprintOf(Buffer.from('host-key-target.example.com')))
+    const pool = new RemoteSshPool({ ClientClass: FakeAuthClient, hostKeys: store, writeSshConfig: false })
+    const result = await pool.connect(jumpBinding)
+    check(
+      'P14-19 跳板机指纹未确认 → host-key-unknown 且带 hopIndex/role/label',
+      result.code === 'host-key-unknown' &&
+        result.hostKey?.hopIndex === 0 &&
+        result.hostKey?.role === 'jump' &&
+        result.hostKey?.label === '跳板A' &&
+        Boolean(result.hostKey?.fingerprint),
+      JSON.stringify(result.hostKey)
+    )
+    pool.disposeAll()
+
+    const store2 = seededHostKeys(BASE_HOST_KEYS)
+    store2.write('jump-a.example.com:22', 'SHA256:stale-jump-fp')
+    const pool2 = new RemoteSshPool({ ClientClass: FakeAuthClient, hostKeys: store2, writeSshConfig: false })
+    const rotated = await pool2.connect(jumpBinding, { autoRotateHostKey: true })
+    check(
+      'P14-20 跳板机指纹变化永不自动轮换（即使 autoRotateHostKey）',
+      rotated.ok === false && rotated.code === 'host-key-changed' && rotated.hostKey?.role === 'jump',
+      JSON.stringify({ code: rotated.code, hostKey: rotated.hostKey })
+    )
+    check('P14-21 跳板机指纹存储未被改写', store2.read('jump-a.example.com:22') === 'SHA256:stale-jump-fp')
+    pool2.disposeAll()
+  }
+
+  // 交互式路径：指纹确认带归属（先跳板机后目标机）
+  {
+    const { FakeAuthClient } = makeAuthFakeClient({
+      byHost: { 'jump-a.example.com': { rounds: [] }, 'target.example.com': { rounds: [] } }
+    })
+    const store = new MemoryHostKeyStore()
+    const pool = new RemoteSshPool({ ClientClass: FakeAuthClient, hostKeys: store, writeSshConfig: false })
+    const bridge = makeRecordingBridge(jumpBinding.poolKey)
+    const result = await pool.connect(jumpBinding, { interactive: true, bridge })
+    check(
+      'P14-22 交互式路径：跳板机 + 目标机指纹都经界面确认',
+      result.ok === true && bridge.asked.hostKey.length === 2,
+      JSON.stringify({ ok: result.ok, roles: bridge.asked.hostKey.map((h) => h.hop.role), error: result.error })
+    )
+    check(
+      'P14-23 指纹确认带归属（先跳板机 index 0 后目标机 index 1）',
+      bridge.asked.hostKey[0].hop.role === 'jump' &&
+        bridge.asked.hostKey[0].hop.index === 0 &&
+        bridge.asked.hostKey[0].hop.label === '跳板A' &&
+        bridge.asked.hostKey[1].hop.role === 'target' &&
+        bridge.asked.hostKey[1].hop.index === 1,
+      JSON.stringify(bridge.asked.hostKey.map((h) => h.hop))
+    )
+    check(
+      'P14-24 确认后两个指纹都写回存储',
+      store.read('jump-a.example.com:22') === fingerprintOf(Buffer.from('host-key-jump-a.example.com')) &&
+        store.read('target.example.com:22') === fingerprintOf(Buffer.from('host-key-target.example.com'))
+    )
+    pool.disposeAll()
+  }
+
+  // 跳板机成功但目标机认证失败：hop 保留在 hopPool，重试只从目标机那步开始（R7）
+  {
+    const { FakeAuthClient, created } = makeAuthFakeClient({
+      byHost: {
+        'jump-a.example.com': { rounds: [[{ prompt: 'Jump password: ', echo: false }]], expectAnswers: [['jpw']] },
+        'target.example.com': { rounds: [[{ prompt: 'OTP: ', echo: true }]], expectAnswers: [['123456']] }
+      }
+    })
+    const pool = new RemoteSshPool({
+      ClientClass: FakeAuthClient,
+      hostKeys: seededHostKeys(BASE_HOST_KEYS),
+      writeSshConfig: false,
+      supervisor: fastSupervisor
+    })
+    const bridge1 = makeRecordingBridge(jumpBinding.poolKey, { answers: [['jpw'], ['wrong-otp']] })
+    const failed = await pool.connect(jumpBinding, { interactive: true, bridge: bridge1 })
+    check(
+      'P14-34 目标机认证失败（跳板机成功）→ 整体失败但 code=auth-failed',
+      failed.ok === false && failed.code === 'auth-failed',
+      JSON.stringify({ code: failed.code, error: failed.error })
+    )
+    check(
+      'P14-35 跳板机连接保留在 hopPool（不因下游失败而拆）',
+      pool.hopPoolRef.has(HOP_A_KEY) === true && created.filter((c) => c.config?.host === 'jump-a.example.com').length === 1,
+      JSON.stringify({ has: pool.hopPoolRef.has(HOP_A_KEY), jump: created.filter((c) => c.config?.host === 'jump-a.example.com').length })
+    )
+    const bridge2 = makeRecordingBridge(jumpBinding.poolKey, { answers: [['123456']] })
+    const retried = await pool.connect(jumpBinding, { interactive: true, bridge: bridge2 })
+    check(
+      'P14-36 重试只从目标机那步开始（跳板机零认证、不再拨号）',
+      retried.ok === true &&
+        created.filter((c) => c.config?.host === 'jump-a.example.com').length === 1 &&
+        bridge2.asked.prompts.length === 1 &&
+        bridge2.asked.prompts[0].hop.role === 'target',
+      JSON.stringify({ ok: retried.ok, error: retried.error, jump: created.filter((c) => c.config?.host === 'jump-a.example.com').length, asked: bridge2.asked.prompts.length })
+    )
+    pool.disposeAll()
+  }
+
+  // 换跳板机必重连（transportKey 含 hops）
+  {
+    const { FakeAuthClient, created } = makeAuthFakeClient({
+      byHost: {
+        'jump-a.example.com': { rounds: [] },
+        'jump-b.example.com': { rounds: [] },
+        'target.example.com': { rounds: [] }
+      }
+    })
+    const pool = new RemoteSshPool({
+      ClientClass: FakeAuthClient,
+      hostKeys: seededHostKeys(BASE_HOST_KEYS),
+      writeSshConfig: false,
+      supervisor: fastSupervisor
+    })
+    const first = await pool.connect(jumpBinding)
+    check('P14-25 经跳板机 A 连上', first.ok === true, JSON.stringify(first.error))
+    const changed = {
+      ...jumpBinding,
+      hops: [{ host: 'jump-b.example.com', port: 22, user: 'jumpuser', label: '跳板B' }]
+    }
+    const second = await pool.connect(changed)
+    check(
+      'P14-26 换跳板机必重连（transportKey 含 hops）',
+      second.ok === true && created.filter((c) => c.config?.host === 'target.example.com').length === 2,
+      JSON.stringify({ ok: second.ok, hosts: created.map((c) => c.config?.host), error: second.error })
+    )
+    check('P14-27 status.via 随绑定更新为跳板B', JSON.stringify(second.status.via) === JSON.stringify(['跳板B']), JSON.stringify(second.status.via))
+    const changedPort = {
+      ...changed,
+      hops: [{ host: 'jump-b.example.com', port: 2222, user: 'jumpuser', label: '跳板B' }]
+    }
+    const third = await pool.connect(changedPort)
+    check(
+      'P14-28 改跳板机端口也必重连',
+      third.ok === true && created.filter((c) => c.config?.host === 'target.example.com').length === 3,
+      JSON.stringify({ ok: third.ok, error: third.error })
+    )
+    pool.disposeAll()
+  }
+
+  // 同 poolKey 并发交互式连接复用 session（只弹一次面板）
+  {
+    const { FakeAuthClient, created } = makeAuthFakeClient({
+      rounds: [[{ prompt: 'Password: ', echo: false }]]
+    })
+    const pool = new RemoteSshPool({
+      ClientClass: FakeAuthClient,
+      hostKeys: seededHostKeys(BASE_HOST_KEYS),
+      writeSshConfig: false
+    })
+    const b1 = makeRecordingBridge(baseBinding.poolKey, { answers: [['pw']], sessionId: 's-1' })
+    const b2 = makeRecordingBridge(baseBinding.poolKey, { answers: [['pw']], sessionId: 's-2' })
+    const [r1, r2] = await Promise.all([
+      pool.connect(baseBinding, { interactive: true, bridge: b1 }),
+      pool.connect(baseBinding, { interactive: true, bridge: b2 })
+    ])
+    check(
+      'P14-29 同 poolKey 并发交互式连接只拨一次号（session 复用）',
+      created.length === 1 && r1.ok === true && r2.ok === true,
+      JSON.stringify({ created: created.length, r1: r1.ok, r2: r2.ok })
+    )
+    check(
+      'P14-30 只问了一轮（第二个调用复用同一会话，不重复弹面板）',
+      b1.asked.prompts.length === 1 && b2.asked.prompts.length === 0,
+      JSON.stringify({ b1: b1.asked.prompts.length, b2: b2.asked.prompts.length })
+    )
+    pool.disposeAll()
+  }
+
+  // 用户取消 → auth-cancelled，且不自动重试
+  {
+    const { FakeAuthClient, created } = makeAuthFakeClient({
+      rounds: [[{ prompt: 'Password: ', echo: false }]]
+    })
+    const pool = new RemoteSshPool({
+      ClientClass: FakeAuthClient,
+      hostKeys: seededHostKeys(BASE_HOST_KEYS),
+      writeSshConfig: false
+    })
+    const bridge = makeRecordingBridge(baseBinding.poolKey, { cancel: true })
+    const result = await pool.connect(baseBinding, { interactive: true, bridge })
+    check(
+      'P14-31 用户取消 → auth-cancelled 且不自动重试（只拨一次）',
+      result.ok === false && result.code === 'auth-cancelled' && created.length === 1,
+      JSON.stringify({ code: result.code, created: created.length })
+    )
+    check('P14-32 取消后 client 已销毁', created[0].destroyed === true)
+    const cancelled = bridge.events.filter((e) => e.kind === 'chain-cancelled')
+    check(
+      'P14-33 chain-cancelled 事件带 failedAt',
+      cancelled.length === 1 && cancelled[0].failedAt?.role === 'target',
+      JSON.stringify(cancelled)
+    )
+    pool.disposeAll()
+  }
+
+  /* ============ P15: sshConfig ProxyJump + 常量 + 静态守卫 ============ */
+  console.log('\n[P15] sshConfig ProxyJump + hopPool 常量 + 静态守卫')
+  {
+    const configMod = require(bundle(join(root, 'src/main/remote/sshConfig.ts'), join(work, 'sshConfig2.cjs')))
+    const update2 = configMod.updateSSHConfigText
+    const base = 'Host other\n  HostName other.example.com\n'
+    const noHops = update2(base, { alias: 'mir-remote-t', host: 't.example.com', port: 22, user: 'root' }, '')
+    check(
+      'P15-1 无 hops 时不写 ProxyJump（stanza 与旧行为一致）',
+      noHops.includes('ProxyJump') === false && noHops.includes('Host mir-remote-t'),
+      noHops
+    )
+    const withHops = update2(
+      base,
+      {
+        alias: 'mir-remote-t',
+        host: 't.example.com',
+        port: 22,
+        user: 'root',
+        hops: [
+          { host: 'jump-a.example.com', port: 2222, user: 'jumpuser' },
+          { host: 'jump-b.example.com' }
+        ]
+      },
+      ''
+    )
+    check(
+      'P15-2 hops 非空时追加 ProxyJump（多跳逗号分隔、user@host:port）',
+      withHops.includes('  ProxyJump jumpuser@jump-a.example.com:2222,jump-b.example.com:22'),
+      withHops
+    )
+    let message1 = ''
+    try {
+      update2(base, { alias: 'mir-remote-t', host: 't.example.com', port: 22, user: 'root', hops: [{ host: 'bad host' }] }, '')
+    } catch (error) {
+      message1 = String(error?.message ?? error)
+    }
+    check('P15-3 非法跳板机 host 直接拒绝（防换行/空白注入）', /非法 ProxyJump/.test(message1), message1)
+    let message2 = ''
+    try {
+      update2(
+        base,
+        { alias: 'mir-remote-t', host: 't.example.com', port: 22, user: 'root', hops: [{ host: '-oProxyCommand=x' }] },
+        ''
+      )
+    } catch (error) {
+      message2 = String(error?.message ?? error)
+    }
+    check('P15-4 `-` 开头的跳板机 host 拒绝（防 ssh 选项注入）', /非法 ProxyJump/.test(message2), message2)
+    check(
+      'P15-5 hopPool 空闲 TTL 缺省 30 分钟、区间夹到 5–120 分钟',
+      resolveHopIdleTtl() === 30 * 60_000 &&
+        resolveHopIdleTtl(60_000) === 5 * 60_000 &&
+        resolveHopIdleTtl(999 * 60_000) === 120 * 60_000,
+      JSON.stringify([resolveHopIdleTtl(), resolveHopIdleTtl(60_000), resolveHopIdleTtl(999 * 60_000)])
+    )
+    check(
+      'P15-6 交互式与自动调用的 connectOptionsSignature 不同（不共享 in-flight）',
+      cosSig({ interactive: true }) !== cosSig({}) &&
+        cosSig({ interactive: true }) === cosSig({ interactive: true }) &&
+        cosSig({ interactive: true }) !== cosSig({ acceptFingerprint: 'SHA256:x', interactive: true }),
+      JSON.stringify([cosSig({}), cosSig({ interactive: true })])
+    )
+    check(
+      'P15-7 clampAuthDeadline 夹到 30–900 秒',
+      clampAuthDeadline(1000) === 30_000 && clampAuthDeadline(10 ** 9) === 900_000,
+      JSON.stringify([clampAuthDeadline(1000), clampAuthDeadline(10 ** 9)])
+    )
+  }
+  // 静态守卫（既有断言保留在 remote-agent-exec-selftest 的 P7-6）：src/agent 不得 import ssh2
+  {
+    const agentDir = join(root, 'src/agent')
+    const offenders = []
+    let scanned = 0
+    if (existsSync(agentDir)) {
+      for (const name of readdirSync(agentDir).filter((f) => f.endsWith('.ts'))) {
+        const code = readFileSync(join(agentDir, name), 'utf8')
+          .replace(/\/\*[\s\S]*?\*\//g, '')
+          .replace(/(^|[^:])\/\/.*$/gm, '$1')
+        scanned += 1
+        if (
+          /from\s+['"]ssh2['"]/.test(code) ||
+          /require\(\s*['"]ssh2['"]\s*\)/.test(code) ||
+          /\bRemoteSshPool\b/.test(code)
+        ) {
+          offenders.push(name)
+        }
+      }
+    }
+    check(
+      'P15-8 静态守卫：src/agent 不得 import ssh2 / 引用 RemoteSshPool（连接池只在主进程）',
+      offenders.length === 0,
+      JSON.stringify({ scanned, offenders })
+    )
   }
 
 } catch (error) {

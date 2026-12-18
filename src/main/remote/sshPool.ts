@@ -4,12 +4,23 @@
  * 设计要点：
  *   - `pool: Map<poolKey, entry>`（`poolKey = host:port:user:remotePath`），
  *     transport 选项未变直接复用；
- *   - 认证：私钥 `keyPath`（可选，缺省走 ssh agent / ~/.ssh/config）；
- *     `tryKeyboard: true`、`readyTimeout: 120000`、`keepaliveInterval: 15000`、`keepaliveCountMax: 3`；
+ *   - 认证：私钥 `keyPath`（可选，**支持 `~/` 展开**，缺省走 ssh agent / ~/.ssh/config）；
+ *     `tryKeyboard: true`、`readyTimeout: 0`（关闭 ssh2 自带总超时，改**两级自管 deadline**）、
+ *     `keepaliveInterval: 15000`、`keepaliveCountMax: 3`；
+ *   - **多跳**：`binding.hops` 逐跳 `forwardOut` 拿 `ClientChannel` 当下一跳的 `config.sock`；
+ *     跳板机连接常驻 `HopPool`（`host:port:user`，不含 remotePath，跨项目共享）；
+ *   - **交互式认证**：
+ *     - 自动路径（`interactive` 缺省/false）用 `DenyAuthBridge`：**绝不交互**，任一跳需人工
+ *       立即返回 `auth-required`（文案以「需要交互认证」开头，永久错误）；
+ *     - 手动路径（`interactive: true` + 主进程注入的 `IpcAuthBridge`）：指纹确认 / 键盘交互逐轮
+ *       应答 / 「等手机推送确认」推断态；取消 → `auth-cancelled`（**不自动重试**）；
+ *     - 两级 deadline：机器阶段（握手 + 等服务器回应）默认 30s；人类阶段（等用户操作）
+ *       默认 300s（可配 30–900s）；
  *   - 主机指纹 **TOFU**：首次连接**不静默接受** —— 抛出 `host-key-unknown` 并把指纹带回渲染层，
  *     用户确认后带 `acceptFingerprint` 重连（主进程把用户确认的指纹与本次握手实际拿到的
  *     指纹做字符串相等比对，避免「显示的指纹」与「真正连上的指纹」不一致）；指纹变化时
- *     手动连接同样要确认，自动重连（`autoRotateHostKey`）只告警并把新指纹写回；
+ *     手动连接同样要确认，自动重连（`autoRotateHostKey`）只告警并把新指纹写回
+ *     —— **且只对 `role === 'target'` 生效，跳板机指纹变化永不自动轮换**；
  *   - **重连策略**：激活/重载不自动重连；只有「已连接过又意外断开」才由 RecoverySupervisor
  *     退避重连（见 recovery.ts 与本文件的 onClose 监听）；
  *   - SFTP 子系统**缓存复用**（`entry.sftp`），不再每次新建。
@@ -17,19 +28,24 @@
  * 本模块**不 import electron**：hostKeys 存储与日志由调用方注入，便于纯 Node 单测。
  */
 import { readFile } from 'node:fs/promises'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
+import { homedir } from 'node:os'
 import { dirname as dirnamePath, join as joinPath } from 'node:path'
 import { remotePoolKey } from '../../shared/remoteProject'
 import type {
+  RemoteAuthHop,
   RemoteConnectFailureCode,
   RemoteConnectOptions,
   RemoteConnectResult,
   RemoteConnectionStatus,
+  RemoteJumpHop,
   RemoteProjectBinding
 } from '../../shared/remoteProject'
 import type { SftpLike, SshChannelLike, SshClientCtor, SshClientLike } from './sshTypes'
 import { configureSSH } from './sshConfig'
 import { RecoverySupervisor, permanentError, type RecoveryState } from './recovery'
+import { DenyAuthBridge, type AuthBridge } from './authBridge'
+import { HopPool, hopPoolKey, hopTransportKey } from './hopPool'
 
 /** 主机指纹存储（`host:port` → `SHA256:...`）。缺省实现由主进程注入 electron-store。 */
 export interface HostKeyStore {
@@ -81,20 +97,22 @@ export interface RemoteEnsureResult {
   code?: RemoteEnsureCode
   error?: string
   /** 需要用户确认主机指纹时带回（自动路径**绝不**自己确认，交回上层/界面） */
-  hostKey?: { host: string; fingerprint: string; previous?: string }
+  hostKey?: RemoteConnectResult['hostKey']
   status: RemoteConnectionStatus
   /** 本次调用是否真的拨了号（false = 复用已有连接 / 被预算抑制） */
   dialed: boolean
 }
 
 /**
- * 连接选项的**等价签名**：只有「指纹确认 / 自动轮换」两项会改变握手语义。
+ * 连接选项的**等价签名**：只有「指纹确认 / 自动轮换 / 是否交互」三项会改变握手语义。
  *
  * 为什么去重要看它：`connect` 的并发去重按 poolKey 合并同一个 Promise，但
  *   - 用户手动带 `acceptFingerprint` 的调用若并入在途的**自动**拨号，会拿到
  *     `host-key-unknown` → 用户得再点一次确认（确认白点了）；
  *   - `RecoverySupervisor` 的 `autoRotateHostKey` 若并入在途的**普通**拨号，会被判
- *     `permanentError` 提前停止重试。
+ *     `permanentError` 提前停止重试；
+ *   - 带 `AuthBridge` 的**交互式**调用若并入在途的**自动**拨号，用户永远等不到输入框
+ *     （反过来自动路径并入交互式拨号则会挂在一个等人工的 Promise 上）。
  * 所以：**同 poolKey 且 options 等价才复用同一个 Promise**，不等价各拨各的。
  */
 export function connectOptionsSignature(options: RemoteConnectOptions = {}): string {
@@ -103,7 +121,8 @@ export function connectOptionsSignature(options: RemoteConnectOptions = {}): str
       ? 'fp:' + options.acceptFingerprint
       : '-'
   const rotate = options.autoRotateHostKey === true ? 'rotate' : '-'
-  return fingerprint + '|' + rotate
+  const interactive = options.interactive === true ? 'interactive' : '-'
+  return fingerprint + '|' + rotate + '|' + interactive
 }
 
 export type RemoteExecStream = 'stdout' | 'stderr'
@@ -144,6 +163,50 @@ export interface RemotePoolOptions {
   log?: (message: string) => void
   /** 恢复调度器参数（单测注入立即执行的 timer）。 */
   supervisor?: { timer?: (cb: () => void, ms: number) => ReturnType<typeof setTimeout>; clear?: (h: ReturnType<typeof setTimeout>) => void; random?: () => number; maxAttempts?: number }
+  /**
+   * 机器阶段 deadline（毫秒）：从拨号到握手完成 / 等服务器回应。
+   * 缺省 {@link HOP_CONNECT_TIMEOUT_DEFAULT_MS}（30s）。
+   */
+  hopConnectTimeoutMs?: number
+  /**
+   * 人类阶段 deadline（毫秒）：等用户确认指纹 / 输入 / 手机推送确认。
+   * 缺省 {@link AUTH_DEADLINE_DEFAULT_MS}（300s）；用户设置边界用 {@link clampAuthDeadline} 夹到 30–900s。
+   */
+  authDeadlineMs?: number
+  /** 「静默 N 秒 → 等手机确认」推断态的阀值（毫秒，缺省 3000）。 */
+  authSilenceMs?: number
+  /** 跳板机常驻池（跨项目共享；缺省内部新建一份）。 */
+  hopPool?: HopPool
+  /** 跳板机空闲 TTL（毫秒，5–120 分钟，缺省 30 分钟）。 */
+  hopIdleTtlMs?: number
+  /** 跳板机认证失败后自动路径的冷却窗口（毫秒，缺省 60s）。 */
+  hopAuthCooldownMs?: number
+}
+
+/** 机器阶段（握手 / 等服务器回应）缺省 deadline。 */
+export const HOP_CONNECT_TIMEOUT_DEFAULT_MS = 30_000
+/** 人类阶段（等用户操作）缺省 deadline。 */
+export const AUTH_DEADLINE_DEFAULT_MS = 300_000
+/** 人类阶段 deadline 的可配区间（30–900 秒）。 */
+export const AUTH_DEADLINE_MIN_MS = 30_000
+export const AUTH_DEADLINE_MAX_MS = 900_000
+/** 「发出认证请求后静默 N 秒 → 等手机推送确认」的阀值。 */
+export const AUTH_SILENCE_DEFAULT_MS = 3_000
+
+/** 人类阶段 deadline 区间校验（用户设置边界用：夹到 30–900 秒）。 */
+export function clampAuthDeadline(value?: number): number {
+  const ms = Number(value)
+  if (!Number.isFinite(ms) || ms <= 0) return AUTH_DEADLINE_DEFAULT_MS
+  return Math.min(Math.max(Math.floor(ms), AUTH_DEADLINE_MIN_MS), AUTH_DEADLINE_MAX_MS)
+}
+
+/**
+ * 连接池内部的 connect 选项：在可跨 IPC 的 `RemoteConnectOptions` 上多一个**主进程专用**的
+ * `bridge`（`AuthBridge` **永不跨 IPC**）。
+ */
+export interface RemotePoolConnectOptions extends RemoteConnectOptions {
+  /** 交互式认证桥（缺省 / 非交互路径一律用 `DenyAuthBridge`） */
+  bridge?: AuthBridge
 }
 
 interface PoolEntry {
@@ -169,12 +232,102 @@ export interface RemotePoolCloseEvent {
 
 type TaggedError = Error & {
   code?: string
+  /** 需要用户介入、自动重试无用的错误（recovery.isTransientError 会直接判 false） */
+  permanent?: boolean
   fingerprint?: string
   previous?: string
+  /** 指纹归属（`host-key-*` 错误必带） */
+  hopIndex?: number
+  role?: RemoteAuthHop['role']
+  label?: string
+  hostPort?: string
 }
 
 const describe = (error: unknown): string =>
   String((error as Error)?.message ?? error ?? '').trim() || '连接失败'
+
+/** 需要用户介入的分类码：这类错误一律打 `permanent = true`（自动重试无用）。 */
+const PERMANENT_CODES = new Set([
+  'host-key-unknown',
+  'host-key-changed',
+  'auth-required',
+  'auth-cancelled',
+  'auth-timeout'
+])
+
+/** 给错误打上分类码（保持 message 原样，不把任何敏感信息拼进去）。 */
+function tagError(code: string, message: string): TaggedError {
+  const error: TaggedError = new Error(message)
+  error.code = code
+  if (PERMANENT_CODES.has(code)) error.permanent = true
+  return error
+}
+
+/** 给错误附上「哪一跳」的归属信息（指纹确认文案 / 失败定位都要用）。 */
+function attachHopMeta(
+  error: TaggedError,
+  hop: RemoteAuthHop,
+  host: string,
+  port: number
+): TaggedError {
+  error.hopIndex = hop.index
+  error.role = hop.role
+  if (hop.label) error.label = hop.label
+  error.hostPort = `${host}:${port}`
+  return error
+}
+
+/** 把连接错误归到 `RemoteConnectFailureCode`（新码透传，老口径保持兼容）。 */
+function classifyConnectError(error: unknown): RemoteConnectFailureCode {
+  const tagged = error as TaggedError
+  const known = tagged?.code
+  if (
+    known === 'host-key-unknown' ||
+    known === 'host-key-changed' ||
+    known === 'auth-required' ||
+    known === 'auth-cancelled' ||
+    known === 'auth-timeout'
+  ) {
+    return known
+  }
+  const message = describe(error)
+  if (
+    known === 'auth-failed' ||
+    /认证|Permission denied|All configured authentication methods failed/i.test(message)
+  ) {
+    return 'auth-failed'
+  }
+  return 'error'
+}
+
+/** 正的毫秒数（缺省 / 非法值回退到 fallback）。 */
+function resolvePositiveMs(value: unknown, fallback: number): number {
+  const ms = Number(value)
+  if (!Number.isFinite(ms) || ms <= 0) return fallback
+  return Math.floor(ms)
+}
+
+/** `~/x` → `<home>/x`（私钥路径支持 `~` 展开；非 `~` 开头原样返回）。 */
+function expandHomePath(value: string, home: string): string {
+  if (value === '~') return home
+  if (value.startsWith('~/') || value.startsWith('~\\')) return joinPath(home, value.slice(2))
+  return value
+}
+
+/** 拨一跳（跳板机或目标机）的入参。 */
+interface DialSpec {
+  bridge: AuthBridge
+  options: RemotePoolConnectOptions
+  info: RemoteAuthHop
+  host: string
+  port: number
+  user: string
+  keyPath?: string
+  useAgent?: boolean
+  /** 上游 forwardOut 通道（多跳链）；无上游 = 直连本跳 */
+  sock?: unknown
+  poolKey: string
+}
 
 /** transport 指纹：只比较真正影响连接的字段，其余（alias/anchor/remotePath）变了不必重连。 */
 function transportKey(connection: RemoteProjectBinding): string {
@@ -184,7 +337,15 @@ function transportKey(connection: RemoteProjectBinding): string {
     user: connection.user,
     keyPath: connection.keyPath ?? '',
     useJumper: connection.useJumper === true,
-    jumperHost: connection.jumperHost ?? ''
+    jumperHost: connection.jumperHost ?? '',
+    // 跳板机链也算 transport：换跳板机（或改它的端口/用户/密钥/agent 开关）必重连。
+    hops: (connection.hops ?? []).map((hop) => ({
+      host: hop.host,
+      port: hop.port ?? 22,
+      user: hop.user ?? '',
+      keyPath: hop.keyPath ?? '',
+      useAgent: hop.useAgent === true
+    }))
   })
 }
 
@@ -244,6 +405,15 @@ export class RemoteSshPool {
   private readonly pending = new Set<SshClientLike>()
   private readonly closeListeners = new Set<(event: RemotePoolCloseEvent) => void>()
   private readonly supervisor: RecoverySupervisor
+  /** 跳板机常驻池（跨项目共享；连接成功一次，后续开文件树/终端/重连都免认证）。 */
+  private readonly hopPool: HopPool
+  private readonly hopConnectTimeoutMs: number
+  private readonly authDeadlineMs: number
+  private readonly authSilenceMs: number
+  /** 每个 poolKey 当前挂起中的交互认证状态（`remote:status.authPending`）。 */
+  private readonly authPending = new Map<string, 'host-key' | 'prompts' | 'waiting'>()
+  /** promptId 生成器的单调序号（**不**包含任何答案信息）。 */
+  private promptSeq = 0
   private disposed = false
 
   constructor(options: RemotePoolOptions = {}) {
@@ -255,14 +425,36 @@ export class RemoteSshPool {
     this.writeSshConfig = options.writeSshConfig !== false
     this.home = options.home
     this.log = options.log ?? (() => {})
+    this.hopConnectTimeoutMs = resolvePositiveMs(
+      options.hopConnectTimeoutMs,
+      HOP_CONNECT_TIMEOUT_DEFAULT_MS
+    )
+    this.authDeadlineMs = resolvePositiveMs(options.authDeadlineMs, AUTH_DEADLINE_DEFAULT_MS)
+    this.authSilenceMs = resolvePositiveMs(options.authSilenceMs, AUTH_SILENCE_DEFAULT_MS)
+    this.hopPool =
+      options.hopPool ??
+      new HopPool({
+        idleTtlMs: options.hopIdleTtlMs,
+        authCooldownMs: options.hopAuthCooldownMs,
+        log: this.log
+      })
     this.supervisor = new RecoverySupervisor({
       reconnect: async (poolKey) => {
         const binding = this.bindings.get(poolKey)
         if (!binding) throw permanentError('连接已不存在，放弃自动重连')
+        // 恢复调度器属于**自动路径**：interactive 缺省 false → DenyAuthBridge，绝不弹任何界面。
         const result = await this.connect(binding, { autoRotateHostKey: true })
         if (!result.ok) {
-          // 主机指纹未确认 / 认证失败 = 需要用户介入，重试无用（permanentError）。
-          if (result.code === 'host-key-unknown' || result.code === 'host-key-changed' || result.code === 'auth-failed') {
+          // 主机指纹未确认 / 认证失败 / 需要交互认证 / 认证被取消或超时 = 需要用户介入，
+          // 重试无用（permanentError，绝不自己弹框或重发手机推送）。
+          if (
+            result.code === 'host-key-unknown' ||
+            result.code === 'host-key-changed' ||
+            result.code === 'auth-failed' ||
+            result.code === 'auth-required' ||
+            result.code === 'auth-cancelled' ||
+            result.code === 'auth-timeout'
+          ) {
             throw permanentError(result.error || '自动重连失败')
           }
           // 其余按瞬时错误交给退避策略：把原始 errno 码带上，否则 ECONNREFUSED 这类
@@ -300,7 +492,7 @@ export class RemoteSshPool {
    */
   async connect(
     binding: RemoteProjectBinding,
-    options: RemoteConnectOptions = {}
+    options: RemotePoolConnectOptions = {}
   ): Promise<RemoteConnectResult> {
     // 老结构（无 poolKey）也走得通：缺就按 host:port:user:remotePath 现算。
     const poolKey = String(binding.poolKey ?? '') || remotePoolKey(binding)
@@ -320,14 +512,17 @@ export class RemoteSshPool {
   /**
    * 按需自动连接（终端 / 文件树 / Agent 远程执行等入口在「真正动手」前调用）。
    *
-   * 三条约束：
+   * 四条约束：
    *   1. **已连接就直接返回**：不拨号、不重连；
    *   2. **有预算**：同一 poolKey 只自动尝试一次，失败后进入冷却窗口
    *      （{@link AUTO_CONNECT_COOLDOWN_MS}），窗口内不再自动拨号，直接返回 `auto-suppressed`；
    *      手动 connect() 成功或手动断开清零；
    *   3. **绝不绕过主机指纹确认**：这里只调 `connect(binding, {})` —— 既不传 `acceptFingerprint`
    *      也不传 `autoRotateHostKey`。首次指纹必须由用户手动确认；`autoRotateHostKey` 只保留在
-   *      「已连过又断线」的 RecoverySupervisor 路径里。
+   *      「已连过又断线」的 RecoverySupervisor 路径里；
+   *   4. **绝不交互**：`interactive` 缺省就是 `false`，连接池内部一律用 `DenyAuthBridge` ——
+   *      任一跳需要人工输入/指纹确认，立即返回 `auth-required`（文案以「需要交互认证」开头），
+   *      不弹框、不发任何事件、不自动重试。
    */
   async ensureConnected(
     binding: RemoteProjectBinding,
@@ -413,113 +608,101 @@ export class RemoteSshPool {
     }
     this.bindings.set(poolKey, binding)
 
-    const clients: SshClientLike[] = []
-    const cleanup = (): void => {
-      for (const client of clients) {
-        this.pending.delete(client)
-        try {
-          client.destroy()
-        } catch {
-          /* 已销毁 */
-        }
-      }
+    // 交互式认证桥：**自动路径一律 DenyAuthBridge**（绝不交互、绝不弹界面、不发事件）。
+    const bridge = this.resolveBridge(options, poolKey)
+    const hops = binding.hops ?? []
+    const total = hops.length + 1
+    const targetPort = binding.port || 22
+    const targetInfo: RemoteAuthHop = {
+      index: hops.length,
+      total,
+      role: 'target',
+      label: binding.host,
+      host: binding.host,
+      port: targetPort,
+      user: binding.user
     }
+    // 跳板机没写 user 时退回本机登录名（与本地 ssh 一致）。
+    const fallbackUser = process.env.USER || process.env.USERNAME || ''
+    let currentHop: RemoteAuthHop = targetInfo
+    let upstream: { key: string; client: SshClientLike } | undefined
+    let live: SshClientLike | undefined
 
-    const hostPort = `${binding.host}:${binding.port || 22}`
-    let pendingHostKey: TaggedError | null = null
-    let verificationError: TaggedError | null = null
-
+    bridge.notifyProgress({ kind: 'chain-start', cancellable: true })
     try {
-      const privateKey = await this.readOptionalKey(binding.keyPath)
-      const client = new this.ClientClass()
-      clients.push(client)
-      this.pending.add(client)
+      // ---- 跳板机逐跳：命中 hopPool 且 transport 一致 → 零认证跳过 ----
+      for (let i = 0; i < hops.length; i++) {
+        const hop = hops[i]
+        const info: RemoteAuthHop = {
+          index: i,
+          total,
+          role: 'jump',
+          label: hop.label || hop.host,
+          host: hop.host,
+          port: hop.port || 22,
+          user: hop.user || fallbackUser
+        }
+        currentHop = info
+        const hopKey = hopPoolKey(hop, fallbackUser)
+        const hopTransport = hopTransportKey(hop)
+        const reused = this.hopPool.acquire(hopKey, hopTransport)
+        if (reused) {
+          // 跳板机已在 hopPool 里且 transport 一致：**零认证**直接复用。
+          bridge.notifyProgress({ kind: 'hop-up', hop: info })
+          upstream = { key: hopKey, client: reused.client }
+          continue
+        }
+        if (!bridge.interactive && this.hopPool.isCoolingDown(hopKey)) {
+          // 冷却窗口内自动路径**零拨号**直接返回：否则 10 项目 × 3 秒轮询 = 手机推送风暴。
+          throw attachHopMeta(
+            tagError(
+              'auth-required',
+              '需要交互认证：跳板机「' + info.label + '」认证失败后冷却中，请稍后手动连接'
+            ),
+            info,
+            info.host,
+            info.port
+          )
+        }
+        bridge.notifyProgress({ kind: 'hop-start', hop: info, cancellable: true })
+        const hopSock = upstream
+          ? await this.forwardOutChannel(upstream, info.host, info.port)
+          : undefined
+        const client = await this.ensureHopClient({
+          bridge,
+          options,
+          info,
+          hop,
+          hopKey,
+          hopTransport,
+          sock: hopSock,
+          upstreamKey: upstream?.key,
+          poolKey
+        })
+        upstream = { key: hopKey, client }
+        bridge.notifyProgress({ kind: 'hop-up', hop: info })
+      }
 
-      const opened = new Promise<SshClientLike>((resolve, reject) => {
-        let settled = false
-        const fail = (error: unknown): void => {
-          if (settled) return
-          settled = true
-          reject((verificationError ?? pendingHostKey ?? error) as Error)
-        }
-        client.on('error', fail)
-        client.once('close', () => {
-          if (!settled) fail(new Error('SSH 连接已关闭'))
-        })
-        const verify = (key: unknown, done: (ok: boolean) => void): void => {
-          try {
-            const fp = fingerprintOf(key as Buffer)
-            const stored = this.hostKeys.read(hostPort)
-            if (stored && stored !== fp) {
-              // 容器会被回收重建 → 主机指纹变化是常态。自动重连场景只告警并轮换；
-              // 手动连接要用户确认（除非用户已确认过这个指纹）。
-              if (options.autoRotateHostKey === true) {
-                this.log(
-                  '[remote-project] SSH 主机指纹已更新（容器可能被重建）：' + hostPort + ' ' + stored + ' → ' + fp
-                )
-                this.hostKeys.write(hostPort, fp)
-                done(true)
-                return
-              }
-              if (options.acceptFingerprint === fp) {
-                this.hostKeys.write(hostPort, fp)
-                done(true)
-                return
-              }
-              const err: TaggedError = new Error(
-                'SSH 主机指纹发生变化：' + hostPort + '。为防止中间人攻击，已拒绝连接，请核实后重新确认。'
-              )
-              err.code = 'host-key-changed'
-              err.fingerprint = fp
-              err.previous = stored
-              pendingHostKey = err
-              done(false)
-              return
-            }
-            if (!stored) {
-              // 首次连接：绝不静默接受，把指纹交回渲染层让用户确认。
-              if (options.acceptFingerprint === fp) {
-                this.hostKeys.write(hostPort, fp)
-                done(true)
-                return
-              }
-              const err: TaggedError = new Error('首次连接须确认 SSH 主机指纹：' + hostPort)
-              err.code = 'host-key-unknown'
-              err.fingerprint = fp
-              pendingHostKey = err
-              done(false)
-              return
-            }
-            done(true)
-          } catch (error) {
-            verificationError = error as TaggedError
-            done(false)
-          }
-        }
-        const config: Record<string, unknown> = {
-          host: binding.host,
-          port: binding.port || 22,
-          username: binding.user,
-          hostVerifier: verify,
-          readyTimeout: 120000,
-          keepaliveInterval: 15000,
-          keepaliveCountMax: 3,
-          tryKeyboard: true
-        }
-        if (privateKey) config.privateKey = privateKey
-        // 没给私钥路径时退到 ssh-agent（“缺省走 ssh agent” 的那一半；~/.ssh/config 的
-        // Host 段由我们写好后，本地 ssh 命令也能直接用）。
-        else if (process.env.SSH_AUTH_SOCK) config.agent = process.env.SSH_AUTH_SOCK
-        client.once('ready', () => {
-          if (settled) return
-          settled = true
-          this.pending.delete(client)
-          resolve(client)
-        })
-        client.connect(config)
+      // ---- 目标机 ----
+      bridge.notifyProgress({ kind: 'hop-start', hop: targetInfo, cancellable: true })
+      const targetSock = upstream
+        ? await this.forwardOutChannel(upstream, targetInfo.host, targetInfo.port)
+        : undefined
+      live = await this.dialHopWithRetry({
+        bridge,
+        options,
+        info: targetInfo,
+        host: binding.host,
+        port: targetPort,
+        user: binding.user,
+        ...(binding.keyPath ? { keyPath: binding.keyPath } : {}),
+        ...(targetSock ? { sock: targetSock } : {}),
+        poolKey
       })
+      // 目标机挂到最后一跳的下游：上游一断级联 destroy（不留半开连接）。
+      if (upstream) this.hopPool.addDownstream(upstream.key, live)
+      bridge.notifyProgress({ kind: 'hop-up', hop: targetInfo })
 
-      const live = await opened
       // 世代已推进（或模块已卸载）= 拨号期间用户点了断开：新连接绝不能再进池。
       if (this.disposed || this.generationOf(poolKey) !== generation) {
         this.pending.delete(live)
@@ -551,7 +734,7 @@ export class RemoteSshPool {
       this.attachLifecycle(entry)
       // 顺手把 Host 段写进 ~/.ssh/config，本地 `ssh <alias>` 也能直接排障。
       if (this.writeSshConfig) {
-        void this.writeConfig(binding, privateKey ? binding.keyPath ?? '' : '')
+        void this.writeConfig(binding, await this.configKeyPath(binding.keyPath))
       }
       this.failureCodes.delete(poolKey)
       // 手动连接成功：清零按需自动连接的失败预算（下次自动路径可以立刻再试）。
@@ -559,13 +742,26 @@ export class RemoteSshPool {
       if (options.autoRotateHostKey !== true) this.supervisor.clear(poolKey)
       return { ok: true, status: this.statusOf(poolKey, binding) }
     } catch (error) {
-      cleanup()
+      if (live && !this.pool.has(poolKey)) {
+        this.pending.delete(live)
+        try {
+          live.destroy()
+        } catch {
+          /* 已销毁 */
+        }
+      }
       const tagged = error as TaggedError
-      const code = tagged?.code === 'host-key-unknown' || tagged?.code === 'host-key-changed'
-        ? tagged.code
-        : /认证|Permission denied|All configured authentication methods failed/i.test(describe(error))
-          ? 'auth-failed'
-          : 'error'
+      const code = classifyConnectError(error)
+      // 跳板机认证类失败 → 置 hop 级冷却（自动路径窗口内零拨号）。
+      if (currentHop.role === 'jump' && (code === 'auth-failed' || code === 'auth-required')) {
+        this.hopPool.markAuthFailure(hopPoolKey(currentHop, fallbackUser))
+      }
+      bridge.notifyProgress({
+        kind: code === 'auth-cancelled' ? 'chain-cancelled' : 'chain-failed',
+        hop: currentHop,
+        failedAt: { hopIndex: currentHop.index, role: currentHop.role },
+        hint: describe(error)
+      })
       const status = this.statusOf(poolKey, binding)
       status.lastError = describe(error)
       const errno = (error as NodeJS.ErrnoException)?.code
@@ -576,16 +772,617 @@ export class RemoteSshPool {
         error: describe(error),
         status,
         ...(tagged?.fingerprint
-          ? { hostKey: { host: hostPort, fingerprint: tagged.fingerprint, previous: tagged.previous } }
+          ? {
+              hostKey: {
+                host: tagged.hostPort ?? `${binding.host}:${targetPort}`,
+                fingerprint: tagged.fingerprint,
+                ...(tagged.previous ? { previous: tagged.previous } : {}),
+                ...(typeof tagged.hopIndex === 'number' ? { hopIndex: tagged.hopIndex } : {}),
+                ...(tagged.role ? { role: tagged.role } : {}),
+                ...(tagged.label ? { label: tagged.label } : {})
+              }
+            }
           : {})
       }
+    } finally {
+      // 无论成败，本 poolKey 的挂起态都结束了（面板不会再显示「等待输入」）。
+      this.authPending.delete(poolKey)
     }
+  }
+
+  /* ------------------------- 交互式认证 / 多跳建链 ------------------------- */
+
+  /** 交互式开关 + 主进程注入的 bridge → 真正的桥（缺省一律 DenyAuthBridge）。 */
+  private resolveBridge(options: RemotePoolConnectOptions, poolKey: string): AuthBridge {
+    if (options.interactive === true && options.bridge) return options.bridge
+    return new DenyAuthBridge(poolKey)
+  }
+
+  /**
+   * 经上游跳板机开一条转发通道（多跳链的 `sock`）。
+   *
+   * 通道必须登记到上游条目上：上游断时一并关掉，不留半开通道。
+   */
+  private async forwardOutChannel(
+    upstream: { key: string; client: SshClientLike },
+    host: string,
+    port: number
+  ): Promise<SshChannelLike> {
+    const fn = upstream.client.forwardOut
+    if (typeof fn !== 'function') {
+      throw tagError('error', '当前 SSH 客户端不支持端口转发，无法经跳板机连接')
+    }
+    const channel = await new Promise<SshChannelLike>((resolve, reject) => {
+      fn.call(upstream.client, '127.0.0.1', 0, host, port, (error, ch) => {
+        if (error) reject(error)
+        else resolve(ch)
+      })
+    })
+    this.hopPool.addChannel(upstream.key, channel)
+    return channel
+  }
+
+  /**
+   * 拨一跳跳板机（带在途合并与冷却标记），成功后登记进 hopPool。
+   *
+   * 在途合并只看「同一个 hopKey + 同样的 interactive + 同样的上游」：
+   * 自动路径绝不并入一个正在等人工的拨号（否则会挂在一个等人类的 Promise 上）。
+   */
+  private async ensureHopClient(input: {
+    bridge: AuthBridge
+    options: RemotePoolConnectOptions
+    info: RemoteAuthHop
+    hop: RemoteJumpHop
+    hopKey: string
+    hopTransport: string
+    sock: SshChannelLike | undefined
+    upstreamKey: string | undefined
+    poolKey: string
+  }): Promise<SshClientLike> {
+    const inflight = this.hopPool.inflight(input.hopKey)
+    if (
+      inflight &&
+      inflight.interactive === input.bridge.interactive &&
+      inflight.upstreamKey === input.upstreamKey
+    ) {
+      return inflight.promise
+    }
+    const promise = this.dialHopWithRetry({
+      bridge: input.bridge,
+      options: input.options,
+      info: input.info,
+      host: input.hop.host,
+      port: input.hop.port || 22,
+      user: input.info.user,
+      ...(input.hop.keyPath ? { keyPath: input.hop.keyPath } : {}),
+      ...(input.hop.useAgent === true ? { useAgent: true } : {}),
+      ...(input.sock ? { sock: input.sock } : {}),
+      poolKey: input.poolKey
+    }).then(
+      (client) => {
+        this.hopPool.register(input.hopKey, input.hopTransport, client)
+        this.hopPool.clearCooldown(input.hopKey)
+        return client
+      },
+      (error) => {
+        const code = (error as TaggedError)?.code
+        if (code === 'auth-failed' || code === 'auth-required') {
+          this.hopPool.markAuthFailure(input.hopKey)
+        }
+        throw error
+      }
+    )
+    this.hopPool.trackInflight(input.hopKey, {
+      promise,
+      interactive: input.bridge.interactive,
+      ...(input.upstreamKey ? { upstreamKey: input.upstreamKey } : {})
+    })
+    return promise
+  }
+
+  /**
+   * 拨一跳，认证失败允许重试（最多 3 次，第 4 次终止并置 hop 级冷却）。
+   *
+   * 只有交互式路径才重试（自动路径重试毫无意义且会造成拨号风暴）；
+   * 取消（`auth-cancelled`）/ 需人工（`auth-required`）/ 超时（`auth-timeout`）**一律不重试**。
+   */
+  private async dialHopWithRetry(spec: DialSpec): Promise<SshClientLike> {
+    let attempt = 0
+    for (;;) {
+      try {
+        return await this.dialHopOnce(spec)
+      } catch (error) {
+        // 分类落到 `error.code` 上：否则「All configured authentication methods failed」
+        // 这种纯英文错误在重试判断里没有 code，会退化成不重试。
+        const tagged = error as TaggedError
+        if (tagged && typeof tagged === 'object' && !tagged.code) {
+          tagged.code = classifyConnectError(error)
+        }
+        if (
+          tagged?.code === 'auth-failed' &&
+          spec.bridge.interactive &&
+          attempt < 3 &&
+          !spec.bridge.signal.aborted
+        ) {
+          attempt++
+          continue
+        }
+        throw error
+      }
+    }
+  }
+
+  /**
+   * 拨一跳（跳板机或目标机）并等它 ready。
+   *
+   * 两级 deadline（`readyTimeout: 0` 关掉 ssh2 自带总超时）：
+   *   - 机器阶段：握手 + 等服务器回应，缺省 30s；
+   *   - 人类阶段：等用户确认指纹 / 输入 / 手机推送确认，缺省 300s。
+   * 所有 timer 都 `unref()` 且在 settle 时清理。
+   */
+  private async dialHopOnce(spec: DialSpec): Promise<SshClientLike> {
+    const { bridge } = spec
+    // M5/M6 变异锚点里的 `options.xxx` 字面量必须保持原样：这里直接别名到 spec.options。
+    const options = spec.options
+    const hostPort = `${spec.host}:${spec.port}`
+    const privateKey = await this.readOptionalKey(spec.keyPath)
+    const client = new this.ClientClass()
+    this.pending.add(client)
+    try {
+      const opened = new Promise<SshClientLike>((resolve, reject) => {
+        let settled = false
+        let machineTimer: ReturnType<typeof setTimeout> | undefined
+        let humanTimer: ReturnType<typeof setTimeout> | undefined
+        let silenceTimer: ReturnType<typeof setTimeout> | undefined
+        let promptRound = 0
+        let waitingNotified = false
+        let sawPrompt = false
+        let pendingHostKeyError: TaggedError | null = null
+        let verificationError: TaggedError | null = null
+
+        const clearTimers = (): void => {
+          if (machineTimer) clearTimeout(machineTimer)
+          if (humanTimer) clearTimeout(humanTimer)
+          if (silenceTimer) clearTimeout(silenceTimer)
+          machineTimer = undefined
+          humanTimer = undefined
+          silenceTimer = undefined
+        }
+        /**
+         * 落定本次拨号。`destroy=false` 用于「先落定再 respond/destroy」：
+         * ssh2 的 `finish()`（以及假 client）可能在同一次调用里同步触发 ready/error，
+         * 不先落定就会被它抢先（自动路径会把 auth-required 误判成连接成功）。
+         */
+        const settle = (error?: unknown, destroy = true): void => {
+          if (settled) return
+          settled = true
+          clearTimers()
+          this.pending.delete(client)
+          bridge.signal.removeEventListener('abort', onAbort)
+          if (error) {
+            if (destroy) {
+              try {
+                client.destroy()
+              } catch {
+                /* 已销毁 */
+              }
+            }
+            reject(error as Error)
+          } else {
+            resolve(client)
+          }
+        }
+        /** 失败：先落定再 destroy（destroy 会同步/异步触发 close，不能让它抢先）。 */
+        const abortWith = (error: unknown): void => settle(error)
+
+        const onAbort = (): void => {
+          abortWith(tagError('auth-cancelled', '认证已取消'))
+        }
+
+        const armMachineTimer = (): void => {
+          if (settled) return
+          if (machineTimer) clearTimeout(machineTimer)
+          if (humanTimer) return
+          machineTimer = setTimeout(() => {
+            abortWith(
+              tagError(
+                'error',
+                `连接超时（${Math.round(this.hopConnectTimeoutMs / 1000)} 秒内未完成握手）`
+              )
+            )
+          }, this.hopConnectTimeoutMs)
+          ;(machineTimer as { unref?: () => void })?.unref?.()
+        }
+        /** 进入人类阶段：停掉机器阶段 timer，改成 300s（可配 30–900s）的人类阶段 deadline。 */
+        const enterHumanPhase = (): void => {
+          if (settled) return
+          if (machineTimer) {
+            clearTimeout(machineTimer)
+            machineTimer = undefined
+          }
+          if (humanTimer) return
+          humanTimer = setTimeout(() => {
+            abortWith(tagError('auth-timeout', '认证超时（等待用户确认/输入超时）'))
+          }, this.authDeadlineMs)
+          ;(humanTimer as { unref?: () => void })?.unref?.()
+        }
+        /** 回到机器阶段：等服务器回应。 */
+        const backToMachinePhase = (): void => {
+          if (settled) return
+          if (humanTimer) {
+            clearTimeout(humanTimer)
+            humanTimer = undefined
+          }
+          armMachineTimer()
+        }
+
+        if (bridge.signal.aborted) {
+          settle(tagError('auth-cancelled', '认证已取消'))
+          return
+        }
+        bridge.signal.addEventListener('abort', onAbort, { once: true })
+
+        client.on('error', (error: unknown) => {
+          settle((verificationError ?? pendingHostKeyError ?? error) as Error)
+        })
+        client.once('close', () => {
+          settle(
+            (verificationError ?? pendingHostKeyError ?? new Error('SSH 连接已关闭')) as Error
+          )
+        })
+
+        // 指纹校验（TOFU）。M5/M6 变异锚点：下面两段文本是变异测试的固定替换目标，不要改写。
+        const verify = (key: unknown, done: (ok: boolean) => void): void => {
+          try {
+            const fp = fingerprintOf(key as Buffer)
+            const stored = this.hostKeys.read(hostPort)
+            if (stored && stored !== fp) {
+              // 跳板机指纹变化**永不**自动轮换（`autoRotateHostKey` 只对 role==='target' 生效）。
+              if (spec.info.role !== 'target' && options.autoRotateHostKey === true) {
+                const err = attachHopMeta(
+                  tagError(
+                    'host-key-changed',
+                    'SSH 主机指纹发生变化：' + hostPort + '。为防止中间人攻击，已拒绝连接，请核实后重新确认。'
+                  ),
+                  spec.info,
+                  spec.host,
+                  spec.port
+                )
+                err.fingerprint = fp
+                err.previous = stored
+                pendingHostKeyError = err
+                done(false)
+                return
+              }
+              if (options.autoRotateHostKey === true) {
+                this.log(
+                  '[remote-project] SSH 主机指纹已更新（容器可能被重建）：' + hostPort + ' ' + stored + ' → ' + fp
+                )
+                this.hostKeys.write(hostPort, fp)
+                done(true)
+                return
+              }
+              if (options.acceptFingerprint === fp) {
+                this.hostKeys.write(hostPort, fp)
+                done(true)
+                return
+              }
+              if (bridge.interactive) {
+                confirmHostKey(spec, fp, stored, done, () => settled)
+                return
+              }
+              const err = attachHopMeta(
+                tagError(
+                  'host-key-changed',
+                  'SSH 主机指纹发生变化：' + hostPort + '。为防止中间人攻击，已拒绝连接，请核实后重新确认。'
+                ),
+                spec.info,
+                spec.host,
+                spec.port
+              )
+              err.fingerprint = fp
+              err.previous = stored
+              pendingHostKeyError = err
+              done(false)
+              return
+            }
+            if (!stored) {
+              // 首次连接：绝不静默接受，把指纹交回渲染层让用户确认。
+              if (options.acceptFingerprint === fp) {
+                this.hostKeys.write(hostPort, fp)
+                done(true)
+                return
+              }
+              if (bridge.interactive) {
+                confirmHostKey(spec, fp, undefined, done, () => settled)
+                return
+              }
+              const err = attachHopMeta(
+                tagError('host-key-unknown', '首次连接须确认 SSH 主机指纹：' + hostPort),
+                spec.info,
+                spec.host,
+                spec.port
+              )
+              err.fingerprint = fp
+              pendingHostKeyError = err
+              done(false)
+              return
+            }
+            done(true)
+          } catch (error) {
+            verificationError = error as TaggedError
+            done(false)
+          }
+        }
+
+        // 认证顺序显式定序：agent → publickey → keyboard-interactive（'none' 探针在最前，
+        // 与 ssh2 缺省一致，兼容「无需认证」的服务器）。
+        const authOrder: string[] = ['none']
+        if (spec.useAgent === true || (!privateKey && process.env.SSH_AUTH_SOCK)) {
+          if (process.env.SSH_AUTH_SOCK) authOrder.push('agent')
+        }
+        if (privateKey) authOrder.push('publickey')
+        authOrder.push('keyboard-interactive')
+        const authHandler = (
+          methodsLeft: unknown,
+          _partialSuccess: unknown,
+          next: (method: unknown) => void
+        ): void => {
+          const left = Array.isArray(methodsLeft) ? (methodsLeft as string[]) : null
+          for (const method of authOrder) {
+            if (left && !left.includes(method)) continue
+            next(method)
+            return
+          }
+          next(false)
+        }
+
+        /** 把指纹交给界面确认（带归属：这是跳板机 A 的指纹，不是目标机 B 的）。 */
+        const confirmHostKey = (
+          dialSpec: DialSpec,
+          fingerprint: string,
+          previous: string | undefined,
+          done: (ok: boolean) => void,
+          isSettled: () => boolean
+        ): void => {
+          enterHumanPhase()
+          this.authPending.set(dialSpec.poolKey, 'host-key')
+          const promptId = this.nextPromptId(dialSpec.info)
+          void bridge
+            .askHostKey({
+              hop: dialSpec.info,
+              promptId,
+              fingerprint,
+              ...(previous ? { previous } : {}),
+              deadlineMs: this.authDeadlineMs
+            })
+            .then(
+              (ok) => {
+                this.authPending.delete(dialSpec.poolKey)
+                if (isSettled()) {
+                  done(false)
+                  return
+                }
+                if (ok) {
+                  this.hostKeys.write(hostPort, fingerprint)
+                  backToMachinePhase()
+                  done(true)
+                  return
+                }
+                const err = attachHopMeta(
+                  tagError('auth-cancelled', '已取消指纹确认：' + hostPort),
+                  dialSpec.info,
+                  dialSpec.host,
+                  dialSpec.port
+                )
+                err.fingerprint = fingerprint
+                if (previous) err.previous = previous
+                pendingHostKeyError = err
+                done(false)
+              },
+              (error) => {
+                this.authPending.delete(dialSpec.poolKey)
+                pendingHostKeyError = tagError('error', describe(error))
+                done(false)
+              }
+            )
+        }
+
+        const config: Record<string, unknown> = {
+          host: spec.host,
+          port: spec.port,
+          username: spec.user,
+          hostVerifier: verify,
+          authHandler,
+          // 关闭 ssh2 自带总超时：它会把「等用户输入 / 等手机确认」直接判成握手超时。
+          readyTimeout: 0,
+          keepaliveInterval: 15000,
+          keepaliveCountMax: 3,
+          tryKeyboard: true
+        }
+        if (privateKey) config.privateKey = privateKey
+        // 没给私钥路径时退到 ssh-agent（“缺省走 ssh agent” 的那一半；~/.ssh/config 的
+        // Host 段由我们写好后，本地 ssh 命令也能直接用）。显式 useAgent 时两者都给。
+        if (spec.useAgent === true || !privateKey) {
+          if (process.env.SSH_AUTH_SOCK) config.agent = process.env.SSH_AUTH_SOCK
+        }
+        // 多跳：上游的 forwardOut 通道直接当本跳的 sock（ssh2 只检查 sock.connecting 是布尔）。
+        if (spec.sock) config.sock = spec.sock
+
+        // 必须**始终**挂 keyboard-interactive listener：否则 ssh2 只 emit 不消费，会挂到超时。
+        // 0-prompt 的 USERAUTH_INFO_REQUEST 由 ssh2 自动应答（这里再兜一个空数组兼容假 client）。
+        const onKeyboardInteractive = (
+          _name: unknown,
+          _instructions: unknown,
+          _lang: unknown,
+          prompts: unknown,
+          respond: (answers: string[]) => void
+        ): void => {
+          /** respond 包一层：连接已销毁时 ssh2 可能抛错，但**必须**最终调用 finish。 */
+          const safeRespond = (answers: string[]): void => {
+            try {
+              respond(answers)
+            } catch {
+              /* 连接已销毁：服务端自然快速失败 */
+            }
+          }
+          const list = (Array.isArray(prompts) ? prompts : []) as Array<{
+            prompt?: unknown
+            echo?: unknown
+          }>
+          if (list.length === 0) {
+            safeRespond([])
+            return
+          }
+          sawPrompt = true
+          const items = list.map((p) => ({
+            text: String(p?.prompt ?? ''),
+            echo: p?.echo !== false
+          }))
+          if (!bridge.interactive) {
+            // 自动路径：绝不交互。**先落定** auth-required，再回空数组让服务端快速失败
+            // （listener 所有分支最终都必须 respond，否则真 ssh2 会挂到超时）。
+            settle(
+              attachHopMeta(
+                tagError(
+                  'auth-required',
+                  '需要交互认证：「' + (spec.info.label || spec.info.host) + '」要求键盘交互输入'
+                ),
+                spec.info,
+                spec.host,
+                spec.port
+              ),
+              false
+            )
+            safeRespond([])
+            try {
+              client.destroy()
+            } catch {
+              /* 已销毁 */
+            }
+            return
+          }          const promptId = this.nextPromptId(spec.info)
+          promptRound += 1
+          enterHumanPhase()
+          this.authPending.set(spec.poolKey, 'prompts')
+          void bridge
+            .askPrompts({
+              hop: spec.info,
+              promptId,
+              prompts: items,
+              round: promptRound,
+              deadlineMs: this.authDeadlineMs
+            })
+            .then(
+              (answers) => {
+                this.authPending.delete(spec.poolKey)
+                if (settled) {
+                  if (answers) answers.fill('')
+                  safeRespond([])
+                  return
+                }
+                if (!answers) {
+                  // 用户取消：先落定 auth-cancelled（**不自动重试**），再回空应答并销毁连接。
+                  settle(tagError('auth-cancelled', '已取消认证'), false)
+                  safeRespond([])
+                  try {
+                    client.destroy()
+                  } catch {
+                    /* 已销毁 */
+                  }
+                  return
+                }
+                // 凭据安全：答案只在局部变量里直接交 `respond`（ssh2 的 finish），
+                // 不落盘 / 不进日志 / 不进 binding / 不进 lastError；交完立即清空引用。
+                const copy = answers.map((value) => String(value ?? ''))
+                safeRespond(copy)
+                copy.fill('')
+                answers.fill('')
+                backToMachinePhase()
+              },
+              (error) => {
+                this.authPending.delete(spec.poolKey)
+                safeRespond([])
+                abortWith(tagError('error', describe(error)))
+              }
+            )
+        }
+        client.on(
+          'keyboard-interactive',
+          onKeyboardInteractive as unknown as (...args: unknown[]) => void
+        )
+
+        // 「等手机推送确认」推断态：banner 文案优先；无 banner 时静默 N 秒（缺省 3s）兜底。
+        // **不阻塞连接**、绝不因启发式中止连接。
+        client.on('handshake', () => {
+          if (!bridge.interactive || settled) return
+          if (silenceTimer) clearTimeout(silenceTimer)
+          silenceTimer = setTimeout(() => {
+            if (settled || sawPrompt || waitingNotified) return
+            waitingNotified = true
+            enterHumanPhase()
+            this.authPending.set(spec.poolKey, 'waiting')
+            bridge.notifyWaiting({
+              hop: spec.info,
+              hint: '正在等待认证（可能是手机推送确认）…',
+              deadlineMs: this.authDeadlineMs,
+              cancellable: true
+            })
+          }, this.authSilenceMs)
+          ;(silenceTimer as { unref?: () => void })?.unref?.()
+        })
+        client.on('banner', (message: unknown) => {
+          if (!bridge.interactive || settled) return
+          const hint = String(message ?? '').trim()
+          waitingNotified = true
+          if (silenceTimer) clearTimeout(silenceTimer)
+          enterHumanPhase()
+          this.authPending.set(spec.poolKey, 'waiting')
+          bridge.notifyWaiting({
+            hop: spec.info,
+            ...(hint ? { hint } : {}),
+            deadlineMs: this.authDeadlineMs,
+            cancellable: true
+          })
+        })
+
+        client.once('ready', () => {
+          this.authPending.delete(spec.poolKey)
+          settle()
+        })
+
+        armMachineTimer()
+        client.connect(config)
+      })
+      return await opened
+    } catch (error) {
+      this.pending.delete(client)
+      try {
+        client.destroy()
+      } catch {
+        /* 已销毁 */
+      }
+      throw error
+    }
+  }
+
+  /** promptId 一次性标识（**不含任何答案信息**）。 */
+  private nextPromptId(hop: RemoteAuthHop): string {
+    this.promptSeq += 1
+    return `${hop.index}-${hop.role}-${this.promptSeq}-${randomBytes(4).toString('hex')}`
   }
 
   private async writeConfig(binding: RemoteProjectBinding, keyPath: string): Promise<void> {
     try {
       await configureSSH(
-        { alias: binding.alias, host: binding.host, port: binding.port || 22, user: binding.user },
+        {
+          alias: binding.alias,
+          host: binding.host,
+          port: binding.port || 22,
+          user: binding.user,
+          // 有跳板机时把 ProxyJump 也写进去（本地 `ssh <alias>` 同样能排障）。
+          ...(binding.hops && binding.hops.length ? { hops: binding.hops } : {})
+        },
         keyPath,
         this.home
       )
@@ -880,6 +1677,8 @@ export class RemoteSshPool {
     const entry = this.pool.get(poolKey)
     const connection = entry?.connection ?? binding
     const recovery = this.supervisor.get(poolKey)
+    const via = (connection?.hops ?? []).map((hop) => hop.label || hop.host)
+    const authPending = this.authPending.get(poolKey)
     return {
       poolKey,
       connected: Boolean(entry),
@@ -891,7 +1690,9 @@ export class RemoteSshPool {
       ...(entry?.lastError ?? recovery?.error ? { lastError: entry?.lastError ?? recovery?.error } : {}),
       ...(recovery && (recovery.phase === 'connecting' || recovery.phase === 'waiting')
         ? { reconnecting: true, attempts: recovery.attempts }
-        : {})
+        : {}),
+      ...(via.length ? { via } : {}),
+      ...(authPending ? { authPending } : {})
     }
   }
 
@@ -919,7 +1720,15 @@ export class RemoteSshPool {
       }
     }
     this.pending.clear()
+    // 跳板机连接也一并拆除（否则进程退出前还会挂着已认证的上游连接）。
+    this.hopPool.disposeAll()
+    this.authPending.clear()
     this.closeListeners.clear()
+  }
+
+  /** 跳板机池（诊断/单测用）。 */
+  get hopPoolRef(): HopPool {
+    return this.hopPool
   }
 
   /* --------------------------------- SFTP --------------------------------- */
@@ -996,12 +1805,26 @@ export class RemoteSshPool {
 
   private async readOptionalKey(keyPath?: string): Promise<Buffer | undefined> {
     if (!keyPath) return undefined
+    // `~` 展开：`~/.ssh/id_demo` 这种写法以前会直接 ENOENT 被当成「没有密钥」，
+    // 于是默默退到 ssh-agent（或干脆认证失败）。
+    const resolved = expandHomePath(keyPath, this.home ?? homedir())
     try {
-      const key = await readFile(keyPath)
+      const key = await readFile(resolved)
       return key.length > 0 ? key : undefined
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
       throw error
+    }
+  }
+
+  /** `~/.ssh/config` 里写 IdentityFile 用的密钥路径：读不到就不写（留空才能走 agent）。 */
+  private async configKeyPath(keyPath?: string): Promise<string> {
+    if (!keyPath) return ''
+    try {
+      const key = await this.readOptionalKey(keyPath)
+      return key ? keyPath : ''
+    } catch {
+      return ''
     }
   }
 }

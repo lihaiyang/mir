@@ -12,6 +12,7 @@
  *   1. 只认中性字段名与中性标签，**绝不出现任何来源平台字面量**；
  *   2. 也**绝不**按锚点目录的路径名/父目录名去猜（那会引入平台词，且不可靠）。
  */
+import { normalizeHops, type RemoteJumpHop } from './remoteProject'
 
 /** 锚点自描述文件（相对锚点目录）。 */
 export const REMOTE_ANCHOR_DESCRIPTOR_REL = '.mir/remote.json'
@@ -32,6 +33,8 @@ export interface AnchorBindingFields {
   remotePath: string
   keyPath?: string
   alias?: string
+  /** 跳板机链（外层 → 内层）；有它时描述文件写 `version: 2` */
+  hops?: RemoteJumpHop[]
   useJumper?: boolean
   jumperHost?: string
 }
@@ -53,6 +56,7 @@ function validateFields(raw: {
   remotePath: string
   keyPath?: string
   alias?: string
+  hops?: unknown
   useJumper?: boolean
   jumperHost?: string
 }): AnchorBindingFields | null {
@@ -69,6 +73,14 @@ function validateFields(raw: {
   if (keyPath && !/[\0\r\n]/.test(keyPath)) fields.keyPath = keyPath
   const alias = safeText(raw.alias)
   if (alias) fields.alias = alias
+  // 跳板机链：与 normalizeRemoteBinding 同一套校验（含环路/重复/上限），不合法整体作废。
+  let hops: RemoteJumpHop[] | undefined
+  try {
+    hops = normalizeHops(raw.hops, { host, port })
+  } catch {
+    return null
+  }
+  if (hops && hops.length) fields.hops = hops
   if (raw.useJumper === true) fields.useJumper = true
   const jumperHost = safeText(raw.jumperHost)
   if (jumperHost) fields.jumperHost = jumperHost
@@ -79,7 +91,9 @@ function validateFields(raw: {
  * 解析 `.mir/remote.json`。
  *
  * 四个必填字段：`host` / `port` / `user` / `remotePath`；
- * `keyPath` / `alias` / `useJumper` / `jumperHost` 可选。不合法一律返回 `null`。
+ * `keyPath` / `alias` / `hops` / `useJumper` / `jumperHost` 可选。不合法一律返回 `null`。
+ *
+ * **向后兼容**：老文件没有 `hops` 字段照样能读（`version` 不参与判定）。
  */
 export function parseAnchorDescriptor(text: string): AnchorBindingFields | null {
   if (typeof text !== 'string' || !text.trim()) return null
@@ -98,6 +112,7 @@ export function parseAnchorDescriptor(text: string): AnchorBindingFields | null 
     remotePath: safeText(b.remotePath),
     keyPath: safeText(b.keyPath),
     alias: safeText(b.alias),
+    hops: b.hops,
     useJumper: b.useJumper === true,
     jumperHost: safeText(b.jumperHost)
   })
@@ -148,7 +163,10 @@ export function isAnchorOnlyDir(entries: string[]): boolean {
 }
 
 /**
- * 生成 `.mir/remote.json` 的文本内容（中性子集，`version: 1`）。
+ * 生成 `.mir/remote.json` 的文本内容（中性子集）。
+ *
+ * 有 `hops` 时写 `version: 2`（老版本读到会忽略 hops → 直连失败，属设计内可接受失败模式），
+ * 无 `hops` 时保持 `version: 1` 与原字节形状完全一致。
  * 写盘由主进程负责（见 `src/main/remote/anchor.ts` 的 `writeAnchorDescriptor`）。
  */
 export function anchorDescriptorText(binding: AnchorBindingFields): string {
@@ -159,12 +177,13 @@ export function anchorDescriptorText(binding: AnchorBindingFields): string {
     remotePath: safeText(binding?.remotePath),
     keyPath: safeText(binding?.keyPath),
     alias: safeText(binding?.alias),
+    hops: binding?.hops,
     useJumper: binding?.useJumper === true,
     jumperHost: safeText(binding?.jumperHost)
   })
   if (!fields) throw new Error('锚点描述字段不合法')
   const payload: Record<string, unknown> = {
-    version: 1,
+    version: fields.hops && fields.hops.length ? 2 : 1,
     host: fields.host,
     port: fields.port,
     user: fields.user,
@@ -172,6 +191,7 @@ export function anchorDescriptorText(binding: AnchorBindingFields): string {
   }
   if (fields.keyPath) payload.keyPath = fields.keyPath
   if (fields.alias) payload.alias = fields.alias
+  if (fields.hops && fields.hops.length) payload.hops = fields.hops
   if (fields.useJumper) payload.useJumper = true
   if (fields.jumperHost) payload.jumperHost = fields.jumperHost
   return JSON.stringify(payload, null, 2) + '\n'

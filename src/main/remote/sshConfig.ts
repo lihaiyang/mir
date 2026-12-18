@@ -13,12 +13,18 @@ import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { HOP_MAX, type RemoteJumpHop } from '../../shared/remoteProject'
 
 export interface SshConfigConnection {
   alias: string
   host: string
   port: number
   user: string
+  /**
+   * 跳板机链（外层 → 内层）。非空时在 stanza 里追加一行 `ProxyJump a,b`，
+   * 这样本地 `ssh <alias>` 也能直接排障；**无 hops 时 stanza 与本文件旧行为逐字节一致**。
+   */
+  hops?: RemoteJumpHop[]
 }
 
 const SAFE_NAME = /^[a-zA-Z0-9_.-]+$/
@@ -73,6 +79,33 @@ function assertConnection(connection: SshConfigConnection): void {
   }
   const port = Number(connection.port)
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('非法 SSH 端口')
+  if (connection.hops !== undefined) {
+    if (!Array.isArray(connection.hops) || connection.hops.length > HOP_MAX) {
+      throw new Error('非法 ProxyJump 跳数')
+    }
+    for (const hop of connection.hops) {
+      // 白名单校验：禁空白/换行/`-` 开头（防换行注入与 ssh 选项注入）。
+      if (typeof hop?.host !== 'string' || !SAFE_HOST.test(hop.host) || hop.host.startsWith('-')) {
+        throw new Error('非法 ProxyJump 主机')
+      }
+      const hopPort = hop.port === undefined ? 22 : Number(hop.port)
+      if (!Number.isInteger(hopPort) || hopPort < 1 || hopPort > 65535) {
+        throw new Error('非法 ProxyJump 端口')
+      }
+      if (
+        hop.user !== undefined &&
+        (typeof hop.user !== 'string' || !SAFE_NAME.test(hop.user) || hop.user.startsWith('-'))
+      ) {
+        throw new Error('非法 ProxyJump 用户')
+      }
+    }
+  }
+}
+
+/** 一跳的 `ProxyJump` 写法：`[user@]host[:port]`（逗号分隔成链）。 */
+function proxyJumpText(hop: RemoteJumpHop): string {
+  const user = hop.user ? hop.user + '@' : ''
+  return user + hop.host + ':' + (hop.port ?? 22)
 }
 
 /**
@@ -109,6 +142,10 @@ export function updateSSHConfigText(
     '  Port ' + Number(connection.port),
     '  User ' + connection.user
   ]
+  // 跳板机链：仅当 hops 非空时才写 ProxyJump（无 hops 时字节与旧行为完全一致）。
+  if (connection.hops && connection.hops.length) {
+    directives.push('  ProxyJump ' + connection.hops.map(proxyJumpText).join(','))
+  }
   // 没有私钥路径时**不写** IdentityFile / IdentitiesOnly：留空才能让 ssh 走 agent
   // 或 ~/.ssh/config 里用户自己的默认身份；写死一个不存在的密钥路径会让本地 `ssh <alias>`
   // 直接认证失败。
