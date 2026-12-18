@@ -4,8 +4,8 @@
  *
  * 覆盖内容：
  *   1. 色表不漂移：src/shared/appIcon.ts 的 APP_ICON_COLORS 与 scripts/gen-logo-colors.mjs
- *      的 PALETTE 名序列逐项相等且长度为 10；
- *   2. 资产齐全：build/icons/{1024,64,128,256}/logo-<c>.png 对 10 色均存在（缺就硬失败）；
+ *      的 PALETTE 名序列逐项相等且长度为 11；
+ *   2. 资产齐全：build/icons/{1024,64,128,256}/logo-<c>.png 对 11 色均存在（缺就硬失败）；
  *   3. 纯函数行为（用 esbuild 把真实 TS 打成 CJS 后真跑）：默认值 classic、
  *      normalizeAppIcon 各种脏输入归一、appIconFile / appIconLabelKey；
  *   4. 设置存储：defaults.appIcon === 'classic'，load()/update() 都过 normalizeAppIcon；
@@ -71,13 +71,13 @@ try {
   const paletteNames = [
     ...genSrc.slice(palStart, palEnd).matchAll(/\bname:\s*'([a-z0-9-]+)'/g)
   ].map((m) => m[1])
-  check('PALETTE 解析出 10 个色名', paletteNames.length === 10, `实际 ${paletteNames.length}: ${paletteNames}`)
+  check('PALETTE 解析出 11 个色名', paletteNames.length === 11, `实际 ${paletteNames.length}: ${paletteNames}`)
   check(
     'APP_ICON_COLORS 与 PALETTE 名序列逐项相等',
     JSON.stringify([...APP_ICON_COLORS]) === JSON.stringify(paletteNames),
     `shared=${JSON.stringify([...APP_ICON_COLORS])} gen=${JSON.stringify(paletteNames)}`
   )
-  check('APP_ICON_SETTINGS = classic + 10 色', APP_ICON_SETTINGS.length === 11 && APP_ICON_SETTINGS[0] === 'classic')
+  check('APP_ICON_SETTINGS = classic + 11 色', APP_ICON_SETTINGS.length === 12 && APP_ICON_SETTINGS[0] === 'classic')
 
   /* ── 2. 资产齐全（缺就硬失败，不静默跳过） ───────────────────────────── */
   section('2. 资产齐全（build/icons 下的 1024 / 64 / 128 / 256）')
@@ -100,7 +100,7 @@ try {
   check('normalizeAppIcon(null) === classic', normalizeAppIcon(null) === 'classic')
   check("normalizeAppIcon(123) === 'classic'", normalizeAppIcon(123) === 'classic')
   check("normalizeAppIcon('Blue') === 'classic'（大小写敏感，不做模糊匹配）", normalizeAppIcon('Blue') === 'classic')
-  check('normalizeAppIcon 对 10 色全部原样返回', APP_ICON_COLORS.every((c) => normalizeAppIcon(c) === c))
+  check('normalizeAppIcon 对 11 色全部原样返回', APP_ICON_COLORS.every((c) => normalizeAppIcon(c) === c))
   check("appIconFile('classic') === null", appIconFile('classic') === null)
   check("appIconFile('teal') === 'logo-teal.png'", appIconFile('teal') === 'logo-teal.png')
   check(
@@ -108,8 +108,8 @@ try {
     appIconLabelKey('classic') === 'settingsV2.appearance.appIconClassic'
   )
   check(
-    'appIconLabelKey 覆盖全部 11 个取值且互不相同',
-    new Set(APP_ICON_SETTINGS.map((s) => appIconLabelKey(s))).size === 11
+    'appIconLabelKey 覆盖全部 12 个取值且互不相同',
+    new Set(APP_ICON_SETTINGS.map((s) => appIconLabelKey(s))).size === 12
   )
 
   /* ── 4. 设置存储 ─────────────────────────────────────────────────── */
@@ -231,7 +231,7 @@ try {
   check("registry 条目 settingKey: 'appIcon'", /settingKey: 'appIcon'/.test(appIconEntry))
   check("registry 条目 route: 'appearance'", /route: 'appearance'/.test(appIconEntry))
   check("registry 条目 control: 'select'", /control: 'select'/.test(appIconEntry))
-  check('registry 条目 options 由 APP_ICON_SETTINGS 派生（含 classic + 10 色）',
+  check('registry 条目 options 由 APP_ICON_SETTINGS 派生（含 classic + 11 色）',
     /APP_ICON_SETTINGS\.map\([\s\S]{0,120}appIconLabelKey/.test(appIconEntry))
   check("registry keywords 含 icon / dock / logo / 图标 / 应用图标 / 配色",
     ['icon', 'dock', 'logo', '图标', '应用图标', '配色'].every((k) => appIconEntry.includes(`'${k}'`)))

@@ -2111,6 +2111,7 @@
         "statusStyleBar": "左侧色条",
         "appIconDesc": "只改 Dock 与窗口图标，不改安装包与 Finder 图标；macOS 上选完立即生效。",
         "appIconClassic": "原版",
+        "appIconBlack": "黑色",
         "appIconBlue": "蓝色",
         "appIconIndigo": "靛蓝",
         "appIconViolet": "紫罗兰",

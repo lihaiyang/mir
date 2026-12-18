@@ -319,6 +319,7 @@
             :aria-label="opt.label"
             @click="settingsStore.update({ appIcon: opt.id })"
           >
+            <!-- 原版与 11 色一样出缩略图（原版 = 纯黑 logo）；仅缩略图资产缺失时降级成 M 字标 -->
             <img v-if="opt.src" class="ap-icon-thumb" :src="opt.src" alt="" draggable="false" />
             <span v-else class="ap-icon-classic">M</span>
           </button>
@@ -389,12 +390,14 @@ function appIconThumb(color: AppIconColor): string | undefined {
   return appIconThumbs[`../../../assets/app-icons/logo-${color}.png`]
 }
 
-/** 原版（classic） + 10 个色彩变体；顺序与 settings/registry.ts 一致 */
+/** 原版（classic）+ 11 个色彩变体；顺序与 settings/registry.ts 一致 */
 const appIconOptions = computed<Array<{ id: AppIconSetting; label: string; src?: string }>>(() =>
   APP_ICON_SETTINGS.map((id) => ({
     id,
     label: t(appIconLabelKey(id)),
-    src: id === APP_ICON_DEFAULT ? undefined : appIconThumb(id as AppIconColor)
+    // 「原版」用的就是纯黑 logo（build/icon.png 的字形原色），跟其余 11 格一样出缩略图；
+    // 万一缩略图资产缺失，appIconThumb 返回 undefined → 模板回退成主题色 M 方块。
+    src: id === APP_ICON_DEFAULT ? appIconThumb('black') : appIconThumb(id as AppIconColor)
   }))
 )
 
@@ -927,7 +930,7 @@ onBeforeUnmount(() => {
   box-shadow: 0 0 0 2px var(--bg-secondary), 0 0 0 4px var(--swatch-color);
 }
 
-/* 11 格缩略图（原版 + 10 色）：限宽换行，窄面板下不挤压左侧文案 */
+/* 12 格缩略图（原版 + 11 色）：限宽换行，窄面板下不挤压左侧文案 */
 .ap-icon-swatches {
   display: inline-flex;
   flex-wrap: wrap;
@@ -956,7 +959,7 @@ onBeforeUnmount(() => {
   box-shadow: 0 0 0 2px var(--bg-secondary), 0 0 0 4px var(--accent);
 }
 
-/* 第 1 格「原版」：主题色小方块 + M 字标（与彩色变体的视觉重量对齐） */
+/* 无缩略图时的降级态（目前只在 app-icons 资产缺失时命中）：去掉主题色底，回退成 M 字标 */
 .ap-icon-swatch-classic,
 .ap-icon-swatch-classic:hover {
   background: none;

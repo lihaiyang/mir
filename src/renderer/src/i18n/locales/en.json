@@ -2111,6 +2111,7 @@
         "statusStyleBar": "Left bar",
         "appIconDesc": "Changes only the Dock and window icon; the installer and Finder icon stay unchanged. Applies immediately on macOS.",
         "appIconClassic": "Classic",
+        "appIconBlack": "Black",
         "appIconBlue": "Blue",
         "appIconIndigo": "Indigo",
         "appIconViolet": "Violet",

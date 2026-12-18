@@ -26,7 +26,7 @@
  *   node scripts/gen-logo-colors.mjs --check    # 只跑断言（不写文件）
  *
  * 输出：
- *   build/icons/logo-<color>.png          1024×1024 RGBA（10 个）
+ *   build/icons/logo-<color>.png          1024×1024 RGBA（11 个）
  *   build/icons/{64,128,256}/logo-<color>.png   多尺寸（需 macOS sips，缺失则跳过）
  *   .gitignore 已用 !build/icons/ + !build/icons/** 放行（只写 !build/icon* 不行）。
  *
@@ -46,8 +46,15 @@ const SIZES = [64, 128, 256]
 const SIPS = '/usr/bin/sips'
 const CHECK_ONLY = process.argv.includes('--check')
 
-/** 变体色板：双 stop 竖向渐变（顶部亮 → 底部深），与 dev 蓝紫图标同风格。 */
+/**
+ * 变体色板：双 stop 竖向渐变（顶部亮 → 底部深），与 dev 蓝紫图标同风格。
+ *
+ * 首位 `black` 是常数渐变（top === bottom === #2C2C2C），即 build/icon.png 的纯黑字形：
+ * 它同样是走 compose() 正常生成路径产出的，不是拷贝 build/icon.png。
+ * 色表顺序 = 设置页顺序：原版 → 黑 → 彩（APP_ICON_COLORS 必须逐项一致）。
+ */
 const PALETTE = [
+  { name: 'black', top: '#2C2C2C', bottom: '#2C2C2C' }, // 纯黑：母版字形原色（常数渐变）
   { name: 'blue', top: '#76B0F9', bottom: '#7E7DFA' }, // 基准：与 build/icon-dev.png 一致
   { name: 'indigo', top: '#9E7BF0', bottom: '#7A4CE0' },
   { name: 'violet', top: '#B87FCE', bottom: '#9B56AC' },

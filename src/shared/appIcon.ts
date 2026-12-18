@@ -10,6 +10,7 @@
  */
 
 export const APP_ICON_COLORS = [
+  'black',
   'blue',
   'indigo',
   'violet',
@@ -24,12 +25,12 @@ export const APP_ICON_COLORS = [
 
 export type AppIconColor = (typeof APP_ICON_COLORS)[number]
 
-/** 设置项取值：'classic' 或 10 个色彩变体之一。 */
+/** 设置项取值：'classic' 或 11 个色彩变体之一。 */
 export type AppIconSetting = 'classic' | AppIconColor
 
 export const APP_ICON_DEFAULT: AppIconSetting = 'classic'
 
-/** 全部可选值（顺序即设置页缩略图顺序：原版 → 10 色）。 */
+/** 全部可选值（顺序即设置页缩略图顺序：原版 → 黑 → 10 彩）。 */
 export const APP_ICON_SETTINGS: readonly AppIconSetting[] = ['classic', ...APP_ICON_COLORS]
 
 export function isAppIconColor(raw: unknown): raw is AppIconColor {
