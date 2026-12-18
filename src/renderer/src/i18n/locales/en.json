@@ -550,6 +550,7 @@
     "horizontalTabs": "Horizontal Tabs",
     "switchToVerticalTabs": "Turn On Vertical Tabs",
     "switchToHorizontalTabs": "Turn Off Vertical Tabs",
+    "keepAwake": "Keep Awake",
     "copyUrl": "Copy URL",
     "downloads": "Downloads",
     "downloadsActiveCount": "{count} active",

@@ -338,7 +338,7 @@
           class="bp-webview"
           :src="getInitialSrc(tab.id)"
           allowpopups
-          webpreferences="contextIsolation=yes,backgroundThrottling=no"
+          webpreferences="contextIsolation=yes"
           partition="persist:browser"
           @will-navigate="(e: WillNavigateEvent) => onWillNavigate(tab.id, e)"
           @did-redirect-navigation="(e: DidRedirectNavigationEvent) => onRedirectNavigation(tab.id, e)"
@@ -564,7 +564,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, reactive, nextTick, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, watchEffect, reactive, nextTick, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useBrowserStore, browserReloadBus, browserActionBus, PINNED_BROWSER_PROJECT_ID, NEWTAB_URL, type BrowserTabState } from '../../stores/browser'
 import { useWebPageStore, parseUnreadCount } from '../../stores/webPages'
@@ -592,6 +592,13 @@ import type {
 import Icon from '../ui/Icon.vue'
 import { injectSlimScrollbar } from '../../utils/webviewScrollbar'
 import { useContextMenu } from '../../composables/useContextMenu'
+import {
+  createWebviewThrottleScope,
+  isWebviewElementVisible,
+  useWebviewVisibilityEpoch,
+  webviewGuestWebContentsId
+} from '../../utils/webviewThrottle'
+import { hostOfUrl } from '@shared/webviewThrottle'
 import {
   USERSCRIPT_HOST_CHANNEL,
   type UserScriptHostMessage,
@@ -858,6 +865,47 @@ function state(id: string): TabRuntimeState {
   }
   return tabState[id]
 }
+
+// ── webview 节流上报（可见性 × 标签「不休眠」）────────────────────────────────
+// 绝对不在这里卸载 / 关闭 webview：只上报事实，由主进程调 setBackgroundThrottling。
+// NOTE: 这两块必须放在 `tabState` / `state()` 声明之后（flush:'post' 的 watchEffect
+// 在 setup() 里也会立即跑一次，引用还没初始化的 const 会直接 TDZ 报错）。
+const throttleScope = createWebviewThrottleScope()
+const visibilityEpoch = useWebviewVisibilityEpoch()
+
+function syncWebviewThrottle(): void {
+  throttleScope.sync(
+    tabs.value.map(tab => ({
+      webContentsId: webviewGuestWebContentsId(webviews[tab.id]),
+      source: 'panel' as const,
+      tabId: tab.id,
+      host: hostOfUrl(tab.url),
+      visible: isWebviewElementVisible(webviews[tab.id]),
+      keepAwake: tab.keepAwake === true
+    }))
+  )
+}
+
+// flush: 'post' —— 必须等 Vue 把 class（browser-panel-hidden / bp-webview-slot.hidden）
+// 落到 DOM 之后再量 checkVisibility()，否则读到的还是上一帧的可见性。
+watchEffect(() => {
+  // 依赖：标签集合 / 每个标签的 url 与「不休眠」/ webview 注册表 / guest 是否已 dom-ready
+  //（dom-ready 之前 getWebContentsId() 取不到 id，必须等它翻 true 再上报一次）/ 可见性 epoch
+  for (const tab of tabs.value) {
+    void tab.id
+    void tab.url
+    void tab.keepAwake
+    void webviews[tab.id]
+    void tabState[tab.id]?.domReadyOnce
+  }
+  void visibilityEpoch.value
+  syncWebviewThrottle()
+}, { flush: 'post' })
+
+onUnmounted(() => {
+  throttleScope.dispose()
+})
+
 
 // Tabs currently mid server-redirect: their `did-navigate` must NOT overwrite the
 // intended (pre-redirect) URL — otherwise SSO/host wrappers like
@@ -1614,6 +1662,13 @@ function onTabClick(tabId: string) {
 function showTabMenu(e: MouseEvent, tab: BrowserTabState) {
   showMenu(e, [
     { label: tab.pinned ? t('browser.unpinTab') : t('browser.pinTab'), action: () => browserStore.togglePinTab(tab.id, props.projectId) },
+    // 「不休眠」：勾选 = 该标签的 webview 后台也不节流（全速）；未勾选（默认）= 隐藏/失焦时
+    // 恢复正常后台节流。勾选态用菜单项的 ✓ 体现（轻量纯文字，不加角标）。
+    {
+      label: t('browser.keepAwake'),
+      checked: tab.keepAwake === true,
+      action: () => browserStore.toggleTabKeepAwake(tab.id, props.projectId)
+    },
     { label: t('browser.reload'), action: () => {
       if (tab.url) webviews[tab.id]?.loadURL(tab.url)
       else webviews[tab.id]?.reload()

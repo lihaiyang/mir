@@ -5,6 +5,7 @@ import { toPlainObject } from '../utils'
 import i18n from '../i18n'
 import { useSettingsStore } from './settings'
 import { MAX_UNREAD } from './webPages'
+import { normalizeKeepAwake } from '@shared/webviewThrottle'
 
 export interface BrowserTabState {
   id: string
@@ -12,6 +13,14 @@ export interface BrowserTabState {
   title: string
   favicon?: string
   pinned?: boolean
+  /**
+   * 「不休眠」开关（按标签粒度，持久化）。
+   * - `true`：该标签的 webview 永远全速，后台/隐藏/失焦也不节流；
+   * - 缺省 / `false`：隐藏或窗口失焦时恢复正常后台节流（Chromium 默认，定时器/rAF ≈1Hz），
+   *   可见时仍然全速。
+   * 决策真值表见 src/shared/webviewThrottle.ts。
+   */
+  keepAwake?: boolean
 }
 
 export interface BrowserProject {
@@ -146,6 +155,10 @@ export const useBrowserStore = defineStore('browser', () => {
 
     // Make sure every project has at least one tab, and pinned tabs stay grouped first.
     for (const p of projects.value) {
+      // 「不休眠」字段归一：旧数据 / 脏数据（非严格 true）一律当未勾选，不写回脏值
+      for (const t of p.tabs) {
+        if (t.keepAwake !== undefined && !normalizeKeepAwake(t.keepAwake)) delete t.keepAwake
+      }
       if (p.tabs.some(t => t.pinned)) {
         const pinned = p.tabs.filter(t => t.pinned)
         const unpinned = p.tabs.filter(t => !t.pinned)
@@ -386,6 +399,25 @@ export const useBrowserStore = defineStore('browser', () => {
     setTabPinned(id, !tab.pinned, pid)
   }
 
+  /** 「不休眠」开关（按标签粒度，持久化；切换即时生效——由 webview 节流上报重新裁决） */
+  function setTabKeepAwake(id: string, keepAwake: boolean, projectId?: string) {
+    const pid = projectId ?? activeProjectId.value ?? PINNED_BROWSER_PROJECT_ID
+    const p = getProject(pid)
+    const tab = p?.tabs.find(t => t.id === id)
+    if (!tab) return
+    const next = normalizeKeepAwake(keepAwake)
+    if (normalizeKeepAwake(tab.keepAwake) === next) return
+    tab.keepAwake = next
+    persist()
+  }
+
+  function toggleTabKeepAwake(id: string, projectId?: string) {
+    const pid = projectId ?? activeProjectId.value ?? PINNED_BROWSER_PROJECT_ID
+    const tab = getProject(pid)?.tabs.find(t => t.id === id)
+    if (!tab) return
+    setTabKeepAwake(id, !normalizeKeepAwake(tab.keepAwake), pid)
+  }
+
   function reorderTabs(fromIndex: number, toIndex: number, projectId?: string) {
     const pid = projectId ?? activeProjectId.value ?? PINNED_BROWSER_PROJECT_ID
     const p = getProject(pid)
@@ -466,6 +498,7 @@ export const useBrowserStore = defineStore('browser', () => {
     addProject, removeProject, renameProject, activateProject, activate, deactivate,
     openTab, closeTab, reopenClosedTab, duplicateTab, closeOtherTabs, closeTabsToRight,
     setTabPinned, togglePinTab, setVerticalTabs, setVerticalTabWidth,
+    setTabKeepAwake, toggleTabKeepAwake,
     reorderTabs, cycleTab, switchToTabIndex, setActiveTab, updateTab,
     ensurePinned, resolveHomeUrl
   }

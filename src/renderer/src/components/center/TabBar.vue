@@ -543,6 +543,18 @@ function showTabMenu(e: MouseEvent, tab: Tab, _idx: number) {
     { label: t('tab.rename'), icon: 'file-text', action: () => startTabRename(tab) },
     { label: tab.pinned ? t('tab.unpin') : t('tab.pin'), icon: 'pin', action: () => tabStore.togglePinTab(props.projectId, tab.id) },
     { label: t('tab.duplicate'), icon: 'copy', action: () => tabStore.duplicateTab(props.projectId, tab.id) },
+    // 浏览器标签（含项目内嵌的 browser 标签）：「不休眠」开关，勾选 = 后台也不节流。
+    // 真值表见 src/shared/webviewThrottle.ts。
+    ...(tab.type === 'browser'
+      ? [
+          {
+            label: t('browser.keepAwake'),
+            checked: tab.keepAwake === true,
+            action: () =>
+              tabStore.updateTab(props.projectId, tab.id, { keepAwake: !(tab.keepAwake === true) })
+          }
+        ]
+      : []),
     ...revealItems,
     { separator: true },
     { label: t('tab.close'), icon: 'x', action: () => confirmCloseTab(tab) },

@@ -39,10 +39,23 @@ async function loadRealModule() {
   const dir = mkdtempSync(join(tmpdir(), 'mir-open-target-'))
   const out = join(dir, 'openTargetPaths.mjs')
   try {
-    execFileSync(ESBUILD, [SOURCE, '--bundle', '--format=esm', '--platform=node', '--outfile=' + out], {
-      cwd: ROOT,
-      stdio: ['ignore', 'ignore', 'pipe']
-    })
+    execFileSync(
+      ESBUILD,
+      [
+        SOURCE,
+        '--bundle',
+        '--format=esm',
+        '--platform=node',
+        // stores/browser.ts 与 stores/webPages.ts 会走到 @shared/*（如 webviewThrottle 的
+        // normalizeKeepAwake），与其它 selftest 一致补上别名，否则 esbuild 解析失败。
+        `--alias:@shared=${join(ROOT, 'src/shared')}`,
+        '--outfile=' + out
+      ],
+      {
+        cwd: ROOT,
+        stdio: ['ignore', 'ignore', 'pipe']
+      }
+    )
   } catch (error) {
     console.error('esbuild 打包 openTargetPaths.ts 失败：', error?.stderr?.toString?.() ?? error)
     process.exit(1)

@@ -58,7 +58,7 @@
     <template v-for="bp in mountedBrowserProjects" :key="bp.id">
       <div
         class="browser-panel-host"
-        :class="{ 'browser-panel-hidden': browserStore.activeProjectId !== bp.id || (!!selectedWebPage && !browserStore.active) || !!activeGlobalViewId || remoteStore.active }"
+        :class="{ 'browser-panel-hidden': !isBrowserPanelVisible(bp.id) }"
       >
         <BrowserPanel :project-id="bp.id" />
       </div>
@@ -149,7 +149,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted, provide } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useProjectStore } from '../../stores/projects'
 import { useWebPageStore, standaloneNavBus } from '../../stores/webPages'
@@ -169,6 +169,7 @@ import {
   setActiveGlobalViewId
 } from '../../plugins/registries'
 import { activateView } from '../../utils/viewNavigation'
+import { WEBVIEW_VISIBILITY_EPOCH } from '../../utils/webviewThrottle'
 import { setNoProjectHintSurface, useNoProjectHint } from '../../composables/useNoProjectHint'
 import PaneGroup from './PaneGroup.vue'
 import EmptyPaneHint from './EmptyPaneHint.vue'
@@ -270,6 +271,16 @@ function isProjectPaneVisible(projectId: string): boolean {
   )
 }
 
+/** 浏览器面板（含内置面板与用户自建的浏览器项目）当前是否显示在中心区 */
+function isBrowserPanelVisible(projectId: string): boolean {
+  return (
+    browserStore.activeProjectId === projectId &&
+    !(selectedWebPage.value && !browserStore.active) &&
+    !activeGlobalViewId.value &&
+    !remoteStore.active
+  )
+}
+
 function isStandaloneWebPageVisible(wpId: string): boolean {
   return (
     wpId === selectedWebPage.value?.id &&
@@ -309,6 +320,36 @@ const mountedStandaloneTabs = computed(() => {
   }
   return result
 })
+
+/**
+ * 中心区可见性签名（webview 节流上报的重算触发器）。
+ *
+ * 模板里每个 host 容器是否可见（`:class` 上的 browser-panel-hidden / standalone-hidden /
+ * project-pane-hidden、分屏组里的 browser-pane-hidden）全部由本文件决定，所以本文件也是
+ * 唯一能回答「哪些状态可能改变 webview 的 DOM 可见性」的地方：把它们汇成一个签名，
+ * 通过 provide 下发给各 webview 宿主组件（它们只负责用 checkVisibility() 重新量一遍 DOM，
+ * 不再重算一遍这些条件）。新增／改动中心区可见性条件时，必须同步改这里。
+ */
+const webviewVisibilityEpoch = computed(() => {
+  const parts: string[] = []
+  for (const bp of browserStore.projects) {
+    parts.push(`b:${bp.id}:${bp.activeTabId ?? ''}:${isBrowserPanelVisible(bp.id) ? 1 : 0}`)
+  }
+  for (const wpId of mountedStandaloneIds.value) {
+    parts.push(`s:${wpId}:${isStandaloneWebPageVisible(wpId) ? 1 : 0}`)
+  }
+  for (const p of projectStore.projects) {
+    parts.push(`p:${p.id}:${isProjectPaneVisible(p.id) ? 1 : 0}`)
+  }
+  for (const [pid, groups] of Object.entries(tabStore.tabGroups)) {
+    if (!groups) continue
+    for (const g of Object.values(groups)) {
+      parts.push(`g:${pid}:${g.id}:${g.activeTabId ?? ''}`)
+    }
+  }
+  return parts.join('|')
+})
+provide(WEBVIEW_VISIBILITY_EPOCH, webviewVisibilityEpoch)
 
 let standalonePrewarmTimer: ReturnType<typeof setTimeout> | null = null
 let standalonePrewarmStarted = false

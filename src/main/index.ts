@@ -39,6 +39,7 @@ import { initUpdater, setUpdaterStateListener, performPendingUpdate, hasPendingU
 import { registerPluginProtocol, initMainPlugins, PLUGIN_SCHEME } from './plugins'
 import { registerDocPreviewProtocol, clearDocRootTokens, DOC_PREVIEW_SCHEME } from './docPreview'
 import { initBrowserDownloads, type PopupTracker } from './browserDownloads'
+import { forgetWebviewThrottle, initWebviewThrottle, reapplyWebviewThrottle } from './webviewThrottle'
 import { applyGlobalProxy } from './proxy'
 import { applyAppIconSetting, getCurrentAppIconImage } from './appIcon'
 import {
@@ -69,8 +70,13 @@ if (process.platform === 'linux') {
 }
 
 // Prevent Chromium from throttling or suspending backgrounded/occluded/hidden
-// renderers and embedded <webview> guests (e.g. IM, mail, dashboards) when the
-// main window is minimized/occluded or a tab slot is hidden via CSS visibility.
+// renderers when the main window is minimized/occluded or a tab slot is hidden
+// via CSS visibility.
+//
+// NOTE (webview-throttle): 这三个开关是全进程级的，**只管非 webview 的 webContents**
+// （主窗口 renderer、终端 pty、ACP 流式输出等不能被降频）。`<webview>` guest 的节流已经
+// 改成逐标签动态裁决：默认可节流，只对「可见」或勾了「不休眠」的标签关掉节流，
+// 见 src/main/webviewThrottle.ts 与 src/shared/webviewThrottle.ts。
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows')
 app.commandLine.appendSwitch('disable-renderer-backgrounding')
 app.commandLine.appendSwitch('disable-background-timer-throttling')
@@ -342,20 +348,13 @@ function createWindow(): void {
   })
 
   // Inject the webview-specific preload so navigator.serviceWorker.register
-  // is patched before any page script in the embedded browser runs, and disable
-  // backgroundThrottling so hidden/background webview tabs (e.g. IM/mail/music)
-  // keep running timers, WebSockets, and title updates without sleeping.
+  // is patched before any page script in the embedded browser runs.
+  //
+  // backgroundThrottling 不再在这里写死：默认交给 Chromium（隐藏即节流），
+  // 由 src/main/webviewThrottle.ts 按「DOM 可见性 × 标签不休眠开关」动态调
+  // webContents.setBackgroundThrottling()（见 index.ts 下方 did-finish-load 的重算）。
   win.webContents.on('will-attach-webview', (_event, webPreferences) => {
     webPreferences.preload = join(getActiveOutRoot(), 'preload/webview.js')
-    webPreferences.backgroundThrottling = false
-  })
-
-  // Belt-and-suspenders: also ensure backgroundThrottling is disabled right
-  // after the guest WebContents is attached to the embedder.
-  win.webContents.on('did-attach-webview', (_event, wc) => {
-    if (!wc.isDestroyed()) {
-      wc.setBackgroundThrottling(false)
-    }
   })
 
   if (process.env.ELECTRON_RENDERER_URL) {
@@ -537,7 +536,8 @@ function configurePopupWindow(childWindow: BrowserWindow, hostWebContents: Elect
 // Configure webview sessions when they are created
 app.on('web-contents-created', (_event, webContents) => {
   if (webContents.getType() === 'webview') {
-    webContents.setBackgroundThrottling(false)
+    // 节流状态由 webviewThrottle.ts 按每个 guest 的「可见性 × 不休眠」动态决定，
+    // 这里不再无条件下调 setBackgroundThrottling(false)。
     configureWebviewSession(webContents)
     // Intercept browser shortcuts inside embedded webview pages and forward to
     // the host renderer so Cmd/Ctrl+W, Cmd/Ctrl+T, Cmd/Ctrl+L, Cmd/Ctrl+F, etc.
@@ -586,11 +586,14 @@ app.on('web-contents-created', (_event, webContents) => {
     webContents.on('did-create-window', (childWindow) => {
       configurePopupWindow(childWindow, webContents.hostWebContents)
     })
-    // Re-assert backgroundThrottling=false after navigations/crashes in case a
-    // renderer swap resets WebContents throttling state.
+    // Re-apply the tracked throttling decision after navigations/crashes, in case a
+    // renderer swap resets the WebContents throttling state back to the default.
+    const guestId = webContents.id
     webContents.on('did-finish-load', () => {
-      if (!webContents.isDestroyed()) webContents.setBackgroundThrottling(false)
+      if (!webContents.isDestroyed()) reapplyWebviewThrottle(guestId)
     })
+    // guest 真的被销毁了（关标签/崩溃后回收）→ 清掉映射，避免 webContentsId 复用串状态
+    webContents.on('destroyed', () => forgetWebviewThrottle(guestId))
   }
 })
 
@@ -634,6 +637,8 @@ app.whenReady().then(async () => {
   }
   await initMainPlugins()
   createWindow()
+  // webview 节流动态裁决（默认可节流 + 每标签「不休眠」开关）
+  initWebviewThrottle(() => mainWindow)
   // 存量 acp-chats 旧格式（.json → .jsonl）后台迁移：延迟 20s 启动 + 单飞 + 节流，
   // 避开首屏恢复（重迁移在后台把旧格式文件换成 JSONL，不阻塞窗口就绪）
   startChatStoreMigration()

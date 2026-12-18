@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref, reactive } from 'vue'
 import { v4 as uuidv4 } from 'uuid'
 import { toPlainObject } from '../utils'
+import { normalizeKeepAwake } from '@shared/webviewThrottle'
 import { useProjectStore } from './projects'
 
 export interface WebPage {
@@ -18,6 +19,11 @@ export interface WebPage {
   // events on sites that do not put a number in the tab title, and to avoid
   // re-counting the same title on every title-updated event.
   lastObservedTitle: string
+  /**
+   * 「不休眠」开关（持久化）。true = 该独立网页的 webview 永远全速（后台/失焦也不节流）；
+   * 缺省/false = 隐藏时恢复正常后台节流。真值表见 src/shared/webviewThrottle.ts。
+   */
+  keepAwake?: boolean
 }
 
 export const MAX_UNREAD = 999
@@ -108,7 +114,9 @@ export const useWebPageStore = defineStore('webPages', () => {
           ...p,
           unreadCount: count,
           hasNotification: count > 0,
-          lastObservedTitle: typeof p.lastObservedTitle === 'string' ? p.lastObservedTitle : p.baselineTitle
+          lastObservedTitle: typeof p.lastObservedTitle === 'string' ? p.lastObservedTitle : p.baselineTitle,
+          // 「不休眠」字段归一：只有严格 true 才是勾选
+          ...(normalizeKeepAwake(p.keepAwake) ? { keepAwake: true } : { keepAwake: undefined })
         }
       })
     }
@@ -159,6 +167,22 @@ export const useWebPageStore = defineStore('webPages', () => {
   async function renameWebPage(id: string, newTitle: string) {
     const w = webPages.value.find(w => w.id === id)
     if (w) { w.title = newTitle; await persist() }
+  }
+
+  /** 「不休眠」开关（持久化；切换即时生效） */
+  async function setKeepAwake(id: string, keepAwake: boolean) {
+    const w = webPages.value.find(w => w.id === id)
+    if (!w) return
+    const next = normalizeKeepAwake(keepAwake)
+    if (normalizeKeepAwake(w.keepAwake) === next) return
+    w.keepAwake = next
+    await persist()
+  }
+
+  async function toggleKeepAwake(id: string) {
+    const w = webPages.value.find(w => w.id === id)
+    if (!w) return
+    await setKeepAwake(id, !normalizeKeepAwake(w.keepAwake))
   }
 
   async function selectWebPage(id: string | null) {
@@ -229,7 +253,7 @@ export const useWebPageStore = defineStore('webPages', () => {
   return {
     webPages, selectedWebPageId,
     load, persist, addWebPage, removeWebPage,
-    renameWebPage, selectWebPage, markAsRead,
+    renameWebPage, selectWebPage, markAsRead, setKeepAwake, toggleKeepAwake,
     setNotification, setUnread, noteTitle, updateBaselineTitle, bumpNotification
   }
 })
