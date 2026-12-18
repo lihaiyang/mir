@@ -827,12 +827,17 @@ function itemSubtitle(item: OrderedItem): string {
 
 /**
  * 远程项目行的悬浮提示：完整链路 `user@A:22 → user@B:22 → /abs/path`。
+ * 待确认主机指纹时，额外带上**归属强提示**（跳板机的指纹 ≠ 目标机的指纹）。
  * 无跳板机时就是原来的 `host:remotePath`。
  */
 function itemSubtitleTitle(item: OrderedItem): string {
   if (item.type === 'project') {
     const p = item.data as Project
-    if (p.remote) return remoteChainFull(p)
+    if (p.remote) {
+      const chain = remoteChainFull(p)
+      const owner = remoteHostKeyOwnership(p.remote.poolKey, p)
+      return owner ? `${owner}\n${chain}` : chain
+    }
   }
   return itemSubtitle(item)
 }
@@ -868,7 +873,8 @@ function remoteChainShort(p: Project): string {
 /**
  * 远程项目行的纯文字状态（空串 = 无状态，按常规副标题展示）。
  *
- * 优先级：正在挂起的交互认证（等待手机确认 / 需要输入）> 需要认证（点击连接）> 已取消 / 超时。
+ * 优先级：正在挂起的交互认证（等待手机确认 / 需要输入）> 待确认主机指纹（带链上归属）>
+ * 需要认证（点击连接）> 已取消 / 超时。
  * **自动路径绝不弹窗**：需要人工时只在这里写一行。
  */
 function remoteRowStatus(poolKey: string): string {
@@ -878,6 +884,15 @@ function remoteRowStatus(poolKey: string): string {
     return pending.kind === 'waiting'
       ? t('leftPane.remoteWaitingPhone')
       : t('leftPane.remoteWaitingInput')
+  }
+  // 自动路径遇到待确认的主机指纹：入口文案按归属区分（跳板机的指纹 ≠ 目标机的指纹）。
+  const hostKey = remoteProjectStore.pendingHostKeyOf(poolKey)
+  if (hostKey) {
+    if (hostKey.role === 'jump') {
+      const jump = hostKey.label || hostKey.host
+      return t('leftPane.remoteNeedsJumpHostKey', { jump })
+    }
+    return t('leftPane.remoteNeedsHostKey')
   }
   if (remoteProjectStore.needsAuth(poolKey)) return t('leftPane.remoteNeedsAuth')
   const code = remoteProjectStore.failureCodeOf(poolKey)
@@ -890,11 +905,34 @@ function remoteRowStatus(poolKey: string): string {
   return ''
 }
 
+/**
+ * 待确认主机指纹的归属强提示（放进行的 title 悬浮）：
+ * `注意：这是「跳板机A」的指纹，不是目标机 b.example 的。`
+ */
+function remoteHostKeyOwnership(poolKey: string, project?: Project): string {
+  const hostKey = remoteProjectStore.pendingHostKeyOf(poolKey)
+  if (!hostKey) return ''
+  const target = project?.remote?.host || ''
+  if (hostKey.role === 'jump') {
+    const jump = hostKey.label || hostKey.host
+    return target
+      ? t('leftPane.remoteAuthFingerprintJumpHint', { jump, target })
+      : t('remoteAuth.jumpOwnershipHintNoTarget', { jump })
+  }
+  return t('remoteAuth.targetOwnershipHint', {
+    target: hostKey.label || target || t('remoteAuth.targetFallback')
+  })
+}
+
 /** 这一行是否处于「需要认证 · 点击连接」态（点行时手动重连，interactive）。 */
 function rowNeedsAuth(item: OrderedItem): boolean {
   if (item.type !== 'project') return false
   const p = item.data as Project
-  return Boolean(p.remote && remoteProjectStore.needsAuth(p.remote.poolKey))
+  if (!p.remote) return false
+  return (
+    remoteProjectStore.needsAuth(p.remote.poolKey) ||
+    Boolean(remoteProjectStore.pendingHostKeyOf(p.remote.poolKey))
+  )
 }
 
 /**
@@ -967,8 +1005,9 @@ function onItemClick(item: OrderedItem) {
     if (p.remote) {
       // 面板重开 / 刷新后恢复主进程侧的挂起认证态（不弹窗，只用于步骤列表与倒计时）。
       void remoteProjectStore.restoreAuth(p.remote.poolKey)
-      // 「需要认证 · 点击连接」：点行即手动重连（interactive），自动路径不弹任何框。
-      if (remoteProjectStore.needsAuth(p.remote.poolKey)) {
+      // 「需要认证 · 点击连接」/「需要确认主机指纹 · 点击连接」：点行即手动重连
+      // （interactive → 指纹确认/逐轮输入走认证面板），自动路径不弹任何框。
+      if (rowNeedsAuth(item)) {
         void remoteProjectStore.connect(p, { reason: 'manual' })
       }
     }

@@ -40,7 +40,7 @@
 
       <!-- 指纹确认：必须显示归属（这是跳板机的指纹，不是目标机的） -->
       <template v-else-if="pending?.kind === 'host-key'">
-        <div class="remote-auth-hint">{{ t('leftPane.remoteAuthFingerprint') }}</div>
+        <div class="remote-auth-hint">{{ fingerprintTitle }}</div>
         <div class="remote-auth-hop">
           {{ hopOwnership }}
         </div>
@@ -166,6 +166,13 @@ const targetName = computed(() => targetLabel.value)
 
 /** 目标机未知时的兑底文案（中文「目标机」/ 英文「the target host」）。 */
 const targetFallbackName = computed(() => t('remoteAuth.targetFallback'))
+
+/** 指纹确认的标题：指纹变化（带 `previous`）时不能再说「首次连接」。 */
+const fingerprintTitle = computed(() =>
+  pending.value?.previous
+    ? t('leftPane.remoteAuthFingerprintChanged')
+    : t('leftPane.remoteAuthFingerprint')
+)
 
 /** 当前跳对应的步骤文案（用于判重）。 */
 const activeStepText = computed(() => {

@@ -26,6 +26,7 @@ import { unwrapReactiveDeep } from '../utils/reactivePlain'
 import type {
   RemoteAuthEvent,
   RemoteAuthHop,
+  RemoteAuthRole,
   RemoteConnectionStatus,
   RemoteProjectBinding
 } from '@shared/remoteProject'
@@ -120,10 +121,29 @@ export interface RemoteConnectUiResult {
    * 需要用户确认主机指纹（自动路径不弹框，把这个标记交回调用方去展示入口）。
    */
   needsConfirm?: boolean
-  /** `needsConfirm` 时的主机指纹信息 */
-  hostKey?: { host: string; fingerprint: string; previous?: string }
+  /**
+   * `needsConfirm` 时的主机指纹信息。
+   *
+   * 归属字段（`hopIndex` / `role` / `label`）由主进程 `sshPool` 回报：跳板机的指纹
+   * 不是目标机的指纹，入口文案必须能区分开（TOFU 被多跳稀释的防线）。
+   */
+  hostKey?: RemoteHostKeyInfo
   /** 连接失败分类码（`auth-required` 等，供调用方决定展示哪个纯文字入口） */
   code?: string
+}
+
+/** 待确认的主机指纹（含链上归属）。 */
+export interface RemoteHostKeyInfo {
+  host: string
+  fingerprint: string
+  /** 指纹变化时的旧指纹 */
+  previous?: string
+  /** 链上第几跳（0 = 最外层跳板机，`hops.length` = 目标机） */
+  hopIndex?: number
+  /** 归属：跳板机 / 目标机 */
+  role?: RemoteAuthRole
+  /** 归属展示名（跳板机 label 或 host） */
+  label?: string
 }
 
 /** 认证事件订阅只允许存在一份（模块级标记：热重载 / 组件重挂都不会重复绑定）。 */
@@ -148,6 +168,11 @@ export const useRemoteProjectStore = defineStore('remoteProject', () => {
   const failureCodes = ref<Record<string, string>>({})
   /** 交互式认证会话（sessionId → 界面态）。同一 poolKey 同时只保留一个。 */
   const authSessions = ref<Record<string, RemoteAuthSessionState>>({})
+  /**
+   * 自动路径遇到「待确认主机指纹」的 poolKey → 指纹信息（含链上归属）。
+   * 自动路径**绝不弹框**，左栏据此显示一条带归属的纯文字入口。
+   */
+  const pendingHostKeys = ref<Record<string, RemoteHostKeyInfo>>({})
   /** 当前要展示的那一个会话（sessionId）；`null` = 不展示认证面板。 */
   const activeAuthSessionId = ref<string | null>(null)
   /** `remoteAuthSnapshot` 的在途去重（面板重开 / 激活项目会重复调用） */
@@ -199,6 +224,11 @@ export const useRemoteProjectStore = defineStore('remoteProject', () => {
   /** 该 poolKey 是否处于「需要认证 · 点击连接」态。 */
   function needsAuth(poolKey: string): boolean {
     return failureCodes.value[poolKey] === 'auth-required'
+  }
+
+  /** 自动路径待确认的主机指纹（含链上归属）；无则 undefined。 */
+  function pendingHostKeyOf(poolKey: string): RemoteHostKeyInfo | undefined {
+    return pendingHostKeys.value[poolKey]
   }
 
   /* ------------------------------ 交互式认证 ------------------------------ */
@@ -502,23 +532,38 @@ export const useRemoteProjectStore = defineStore('remoteProject', () => {
     try {
       let result = await window.electronAPI.remoteConnect(binding, connectOptions)
       if (!result.ok && result.hostKey && (result.code === 'host-key-unknown' || result.code === 'host-key-changed')) {
-        const { host, fingerprint, previous } = result.hostKey
+        const { host, fingerprint, previous, hopIndex, role, label } = result.hostKey
         // 自动路径绝不弹指纹确认框（TOFU 红线）：把待确认状态交回调用方。
+        // 归属字段原样透传（跳板机的指纹 ≠ 目标机的指纹）。
         if (reason === 'auto') {
           const pending = result.error ?? '需要确认 SSH 主机指纹'
           errors.value = { ...errors.value, [poolKey]: pending }
           setStatus({ ...result.status, connected: false, lastError: pending })
+          const hostKeyInfo: RemoteHostKeyInfo = {
+            host,
+            fingerprint,
+            ...(previous ? { previous } : {}),
+            ...(typeof hopIndex === 'number' ? { hopIndex } : {}),
+            ...(role ? { role } : {}),
+            ...(label ? { label } : {})
+          }
+          pendingHostKeys.value = { ...pendingHostKeys.value, [poolKey]: hostKeyInfo }
           return {
             ok: false,
             needsConfirm: true,
-            hostKey: { host, fingerprint, ...(previous ? { previous } : {}) },
+            hostKey: hostKeyInfo,
             error: pending
           }
         }
+        // 归属提示：跳板机的指纹 ≠ 目标机的指纹（TOFU 被多跳稀释的防线）。
+        const ownerNote =
+          role === 'jump'
+            ? `\n注意：这是跳板机「${label || host}」的指纹，不是目标机 ${binding.host} 的。`
+            : ''
         const message =
           result.code === 'host-key-changed'
-            ? `SSH 主机指纹已变化：\n${host}\n旧指纹：${previous ?? '（无）'}\n新指纹：${fingerprint}\n\n容器可能被重建。确认信任新指纹并连接？`
-            : `首次连接需要确认 SSH 主机指纹：\n${host}\n指纹：${fingerprint}\n\n确认信任并连接？`
+            ? `SSH 主机指纹已变化：\n${host}${ownerNote}\n旧指纹：${previous ?? '（无）'}\n新指纹：${fingerprint}\n\n容器可能被重建。确认信任新指纹并连接？`
+            : `首次连接需要确认 SSH 主机指纹：\n${host}${ownerNote}\n指纹：${fingerprint}\n\n确认信任并连接？`
         const accepted = window.confirm(message)
         if (!accepted) {
           errors.value = { ...errors.value, [poolKey]: '已取消主机指纹确认' }
@@ -539,6 +584,12 @@ export const useRemoteProjectStore = defineStore('remoteProject', () => {
         const nextCodes = { ...failureCodes.value }
         delete nextCodes[poolKey]
         failureCodes.value = nextCodes
+        // 连上了 → 待确认指纹的入口可以消失（下次需要时会重新出现）。
+        if (pendingHostKeys.value[poolKey]) {
+          const nextPending = { ...pendingHostKeys.value }
+          delete nextPending[poolKey]
+          pendingHostKeys.value = nextPending
+        }
         // 目录校验（主进程在 connect 成功后 stat 一次）：路径填错要让用户看得见。
         const nextDirErrors = { ...dirErrors.value }
         if (result.dirExists === false && result.dirError) nextDirErrors[poolKey] = result.dirError
@@ -578,6 +629,11 @@ export const useRemoteProjectStore = defineStore('remoteProject', () => {
     const nextCodes = { ...failureCodes.value }
     delete nextCodes[poolKey]
     failureCodes.value = nextCodes
+    if (pendingHostKeys.value[poolKey]) {
+      const nextPending = { ...pendingHostKeys.value }
+      delete nextPending[poolKey]
+      pendingHostKeys.value = nextPending
+    }
   }
 
   /** 从主进程同步一次全量状态（app 启动 / 面板打开时调用）。 */
@@ -624,9 +680,9 @@ export const useRemoteProjectStore = defineStore('remoteProject', () => {
 
   return {
     statuses, connecting, errors, dirErrors, failureCodes,
-    authSessions, activeAuthSessionId, activeAuth,
+    authSessions, activeAuthSessionId, activeAuth, pendingHostKeys,
     statusOf, isConnected, errorOf, dirErrorOf, setStatus, refresh, connect, disconnect, load, bindEvents,
-    viaOf, authPendingOf, failureCodeOf, needsAuth,
+    viaOf, authPendingOf, failureCodeOf, needsAuth, pendingHostKeyOf,
     authSessionOfPool, applyAuthEvent, answerAuth, cancelAuth, restoreAuth, dismissAuth
   }
 })

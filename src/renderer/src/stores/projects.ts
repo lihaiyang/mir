@@ -9,6 +9,7 @@ import { BROWSER_PANEL_ORDER_KEY } from './browser'
 import {
   normalizeRemoteBinding,
   remotePoolKey,
+  type RemoteJumpHop,
   type RemoteProjectBinding
 } from '../../../shared/remoteProject'
 
@@ -240,10 +241,30 @@ export const useProjectStore = defineStore('projects', () => {
   }
 
   /**
+   * 跳板机链的「连接字段」签名（**不包括 label**）：空数组与 `undefined` 等价。
+   *
+   * 用途：同一 poolKey（host:port:user:remotePath）以不同跳板机链重复添加时，
+   * 判断链接参数是否真的变了（变了就必须写回，否则新的 hops 被静默丢弃）。
+   */
+  function hopsSignature(hops?: RemoteJumpHop[]): string {
+    const list = Array.isArray(hops) ? hops : []
+    return list
+      .map((hop) => {
+        const port = Number(hop?.port ?? 22) || 22
+        const user = String(hop?.user ?? '').trim()
+        const keyPath = String(hop?.keyPath ?? '').trim()
+        return `${String(hop?.host ?? '').trim()}:${port}:${user}:${keyPath}:${hop?.useAgent === true ? '1' : '0'}`
+      })
+      .join('|')
+  }
+
+  /**
    * 登记一个「真·远程项目」：本地只建一个锚点目录，远程根存在 `remote.remotePath`。
    *
    * - 锚点目录由**主进程**创建（渲染层不直接碰 fs），路径规则见 src/main/remote/anchor.ts；
    * - 同一 `(host, port, user, remotePath)`（= poolKey）已存在则**复用并激活**，不重复建；
+   *   但若新的 `hops` 与既有不同（poolKey 不含 hops），**写回** `remote.hops`，
+   *   不静默丢弃用户新填的跳板机链；
    * - **不设** `virtual`（否则用户无法移除项目）。
    */
   async function addRemoteProject(
@@ -253,6 +274,18 @@ export const useProjectStore = defineStore('projects', () => {
       (p) => p.remote && (p.remote.poolKey || remotePoolKey(p.remote)) === binding.poolKey
     )
     if (existing) {
+      // 同一 poolKey 可能以**不同的跳板机链**重复添加（poolKey 不含 hops）：
+      // 旧实现直接返回既有项目，导致新的 hops 被静默丢弃（连接仍走旧链路）。
+      // 这里按连接字段比对，变了就写回 `remote.hops` 并落盘；主进程的 transportKey
+      // 含 hops，会自动重连，语义安全。
+      const nextHops = binding.hops && binding.hops.length > 0 ? unwrapReactiveDeep(binding.hops) : undefined
+      const currentHops = existing.remote?.hops
+      if (existing.remote && hopsSignature(nextHops) !== hopsSignature(currentHops)) {
+        const nextRemote: RemoteProjectBinding = unwrapReactiveDeep(existing.remote)
+        if (nextHops) nextRemote.hops = nextHops
+        else delete nextRemote.hops
+        existing.remote = nextRemote
+      }
       useTabStore().ensureProject(existing.id)
       activeProjectId.value = existing.id
       await persist()
