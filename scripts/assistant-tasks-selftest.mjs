@@ -3214,6 +3214,197 @@ async function run() {
     '15.6 auto_retry wake priority should be 26 (between dispatch_failed=30 and watchdog_alert=20)'
   )
 
+  // 16. 子步骤排序（shared/assistantTasks.ts 纯函数）+ rollup.activeSessions 排序断言
+  const sharedTasksMod = await import(
+    pathToFileURL(bundle('src/shared/assistantTasks.ts', 'assistantTasks.mjs')).href
+  )
+  const {
+    ASSISTANT_TASK_STAGE_ORDER,
+    ASSISTANT_TASK_STATUS_WEIGHT,
+    ASSISTANT_TASK_ATTENTION_WEIGHT,
+    taskStageRank,
+    taskStatusWeight,
+    taskAttentionWeight,
+    compareTaskSteps,
+    sortTaskSteps,
+    isStepTaskRow,
+    taskStageTagOf
+  } = sharedTasksMod
+
+  // 16.1 阶段固定序 + 未知阶段沉底
+  assert(
+    ASSISTANT_TASK_STAGE_ORDER.join(',') === 'research,design,implement,verify,release',
+    `16.1 stage order must be research→design→implement→verify→release, got ${ASSISTANT_TASK_STAGE_ORDER.join(',')}`
+  )
+  assert(
+    taskStageRank('research') === 0 && taskStageRank('release') === 4,
+    '16.1 known stages must rank 0..4'
+  )
+  assert(
+    taskStageRank('unknown_stage') === 5 && taskStageRank(undefined) === 5 && taskStageRank(null) === 5,
+    '16.1 unknown/missing stage must rank last'
+  )
+  // 16.2 状态权重表（唯一口径）：working > blocked > open > paused > done > failed > cancelled
+  assert(
+    ['working', 'blocked', 'open', 'paused', 'done', 'failed', 'cancelled']
+      .map((s) => ASSISTANT_TASK_STATUS_WEIGHT[s])
+      .join(',') === '0,1,2,3,4,5,6',
+    `16.2 status weight table mismatch: ${JSON.stringify(ASSISTANT_TASK_STATUS_WEIGHT)}`
+  )
+  assert(
+    taskStatusWeight('cancelled') === 6 && taskStatusWeight('unknown_status') === 7,
+    '16.2 unknown status must sort after every known status'
+  )
+
+  // 16.2b 顶层任务列表权重（需用户干预程度）：blocked 置顶，不得被步骤列表权重覆盖
+  assert(
+    ASSISTANT_TASK_ATTENTION_WEIGHT && typeof ASSISTANT_TASK_ATTENTION_WEIGHT === 'object',
+    '16.2b ASSISTANT_TASK_ATTENTION_WEIGHT must be exported as a named constant from shared/assistantTasks.ts'
+  )
+  assert(
+    ['blocked', 'working', 'open', 'paused', 'done', 'failed', 'cancelled']
+      .map((s) => ASSISTANT_TASK_ATTENTION_WEIGHT[s])
+      .join(',') === '0,1,2,3,4,5,6',
+    `16.2b attention weight table mismatch: ${JSON.stringify(ASSISTANT_TASK_ATTENTION_WEIGHT)}`
+  )
+  assert(
+    taskAttentionWeight('blocked') === 0 && taskAttentionWeight('working') === 1,
+    '16.2b top-level list must rank blocked above working'
+  )
+  assert(
+    taskAttentionWeight('blocked') < taskAttentionWeight('working') &&
+      taskAttentionWeight('unknown_status') === 7,
+    '16.2b blocked must sort before working in the attention table; unknown status last'
+  )
+  // 两套权重语义不得互梱：步骤列表 working 优先，顶层列表 blocked 优先
+  assert(
+    taskStatusWeight('working') < taskStatusWeight('blocked') &&
+      taskAttentionWeight('blocked') < taskAttentionWeight('working'),
+    '16.2b step weights and attention weights must stay two distinct semantics'
+  )
+  // 静态守卫：顶层权重只能来自 shared 的具名常量，前端不得再写一份内联数组/对象
+  const rpSource = readFileSync(join(root, 'src/renderer/src/components/center/RemotePanel.vue'), 'utf8')
+  assert(
+    rpSource.includes('taskAttentionWeight('),
+    '16.2b RemotePanel must consume shared taskAttentionWeight'
+  )
+  assert(
+    !/const\s+TASK_STATUS_PRIORITY\b/.test(rpSource) && !/\bworking:\s*0\b/.test(rpSource),
+    '16.2b RemotePanel must not inline its own status priority table (single source of truth lives in shared/assistantTasks.ts)'
+  )
+
+  // 16.3 乱序输入 → 严格等于预期顺序（含未知 stage、cancelled、同阶段状态分组、createdAt 正序）
+  const shuffledSteps = [
+    // 用户实测回放：三个 updatedAt 严格递减，修复前 cancelled 的 implement 排第一
+    { taskId: 'task_impl_cancelled', stage: 'implement', status: 'cancelled', createdAt: 100, updatedAt: 1797607767463 },
+    { taskId: 'task_impl_working', stage: 'implement', status: 'working', createdAt: 200, updatedAt: 1797607763947 },
+    { taskId: 'task_research_done', stage: 'research', status: 'done', createdAt: 300, updatedAt: 1797607460352 },
+    // 同阶段同状态：createdAt 正序
+    { taskId: 'task_impl_open_late', stage: 'implement', status: 'open', createdAt: 500, updatedAt: 9 },
+    { taskId: 'task_impl_open_early', stage: 'implement', status: 'open', createdAt: 400, updatedAt: 999999 },
+    // 同阶段：blocked 必须在 working 之下、open 之上
+    { taskId: 'task_impl_blocked', stage: 'implement', status: 'blocked', createdAt: 1, updatedAt: 5 },
+    // 后期阶段 + 未知阶段
+    { taskId: 'task_verify_open', stage: 'verify', status: 'open', createdAt: 50, updatedAt: 50 },
+    { taskId: 'task_design_failed', stage: 'design', status: 'failed', createdAt: 20, updatedAt: 20 },
+    { taskId: 'task_unknown_stage', stage: 'mystery', status: 'working', createdAt: 1, updatedAt: 2 },
+    { taskId: 'task_no_stage', status: 'working', createdAt: 1, updatedAt: 3 }
+  ]
+  const sortedIds = sortTaskSteps(shuffledSteps).map((s) => s.taskId)
+  const expectedIds = [
+    'task_research_done', // research / done
+    'task_design_failed', // design / failed
+    'task_impl_working', // implement / working(0)
+    'task_impl_blocked', // implement / blocked(1)
+    'task_impl_open_early', // implement / open(2) 且 createdAt 更早
+    'task_impl_open_late',
+    'task_impl_cancelled', // implement / cancelled(6) 沉底
+    'task_verify_open', // verify
+    // 未知 / 缺失 stage 沉底，同秩内按 taskId 字典序兑底（task_no_stage < task_unknown_stage）
+    'task_no_stage',
+    'task_unknown_stage'
+  ]
+  assert(
+    sortedIds.join('|') === expectedIds.join('|'),
+    `16.3 step order mismatch:\n  got      ${sortedIds.join(' | ')}\n  expected ${expectedIds.join(' | ')}`
+  )
+  // 纯函数：不得改动入参
+  assert(
+    shuffledSteps[0].taskId === 'task_impl_cancelled',
+    '16.3 sortTaskSteps must not mutate the input array'
+  )
+  // 空列表 / 单元素
+  assert(sortTaskSteps([]).length === 0, '16.3 empty list should sort to empty list')
+  assert(sortTaskSteps([shuffledSteps[0]])[0].taskId === 'task_impl_cancelled', '16.3 single item should be preserved')
+  // 比较器自反/反对称
+  assert(compareTaskSteps(shuffledSteps[0], shuffledSteps[0]) === 0, '16.3 comparator must be reflexive')
+
+  // 16.4 cancelled 不再排最前：即使它 updatedAt 最新，也必须沉到同阶段末尾
+  const cancelledFirst = sortTaskSteps([
+    { taskId: 'a_cancelled', stage: 'implement', status: 'cancelled', createdAt: 1, updatedAt: Number.MAX_SAFE_INTEGER },
+    { taskId: 'b_working', stage: 'implement', status: 'working', createdAt: 2, updatedAt: 1 }
+  ])
+  assert(cancelledFirst[0].taskId === 'b_working' && cancelledFirst[1].taskId === 'a_cancelled', '16.4 cancelled step must sink even with the newest updatedAt')
+
+  // 16.5 需求单行不展示阶段标签（只有 step 才有 stage 标签）
+  assert(
+    isStepTaskRow({ kind: 'requirement', parentTaskId: null }) === false &&
+      isStepTaskRow({ kind: undefined, parentTaskId: null }) === false &&
+      isStepTaskRow({ kind: 'step', parentTaskId: null }) === true &&
+      isStepTaskRow({ kind: undefined, parentTaskId: 'task_req' }) === true,
+    '16.5 isStepTaskRow must classify requirements (incl. kind-less top-level tasks) as non-step'
+  )
+  assert(
+    taskStageTagOf({ kind: 'requirement', parentTaskId: null, stage: 'implement' }) === null &&
+      taskStageTagOf({ kind: 'requirement', parentTaskId: 'task_x', stage: 'implement' }) === null &&
+      taskStageTagOf({ kind: undefined, parentTaskId: null, stage: 'implement' }) === null &&
+      taskStageTagOf({ kind: 'step', parentTaskId: 'task_req', stage: 'verify' }) === 'verify' &&
+      taskStageTagOf({ kind: 'step', parentTaskId: 'task_req', stage: null }) === null,
+    '16.5 requirement rows must never expose a stage tag'
+  )
+
+  // 16.6 数据层：TaskStore.buildRollup().activeSessions 已按新口径排序（不再按 updatedAt 倒序）
+  const orderDir = join(workDir, 'step-order-state')
+  const orderStore = new TaskStore(orderDir)
+  const orderReq = orderStore.createTask({ goal: '16.6 需求：看板排序', kind: 'requirement', acceptance: '顺序可控' })
+  const sResearch = orderStore.createTask({
+    goal: '16.6 research step',
+    kind: 'step',
+    stage: 'research',
+    parentTaskId: orderReq.taskId,
+    executorSessionId: 'sess-r'
+  })
+  const sImplWorking = orderStore.createTask({
+    goal: '16.6 implement working',
+    kind: 'step',
+    stage: 'implement',
+    parentTaskId: orderReq.taskId,
+    executorSessionId: 'sess-w'
+  })
+  const sImplCancelled = orderStore.createTask({
+    goal: '16.6 implement cancelled',
+    kind: 'step',
+    stage: 'implement',
+    parentTaskId: orderReq.taskId,
+    executorSessionId: 'sess-c'
+  })
+  orderStore.transitionTask(sResearch.taskId, 'done', { summary: '调研完成' })
+  orderStore.transitionTask(sImplWorking.taskId, 'working', { waitingOn: 'worker' })
+  orderStore.transitionTask(sImplCancelled.taskId, 'cancelled', { reason: '用户取消' })
+  const orderRollup = orderStore.toView(orderStore.getTask(orderReq.taskId)).rollup
+  assert(orderRollup && orderRollup.activeSessions.length === 3, '16.6 rollup should list all 3 steps')
+  const orderIds = orderRollup.activeSessions.map((s) => s.taskId)
+  const expectedOrderIds = [sResearch.taskId, sImplWorking.taskId, sImplCancelled.taskId]
+  assert(
+    orderIds.join('|') === expectedOrderIds.join('|'),
+    `16.6 rollup.activeSessions must be stage-ordered (research → implement; cancelled 沉底):\n  got      ${orderIds.join(' | ')}\n  expected ${expectedOrderIds.join(' | ')}`
+  )
+  // 同一需求单下，cancelled 步骤的 updatedAt 最新，但必须排在同阶段 working 之后
+  assert(
+    orderRollup.activeSessions[2].status === 'cancelled' && orderRollup.activeSessions[1].status === 'working',
+    `16.6 cancelled step must sink below working, got ${orderRollup.activeSessions.map((s) => s.status).join(',')}`
+  )
+
   console.log('✓ assistant-tasks-selftest passed all assertions!')
 }
 

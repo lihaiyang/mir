@@ -619,7 +619,7 @@
                             :title="taskBadgeTitle(task)"
                           />
                           <span class="session-title" :title="task.goal">{{ task.goal }}</span>
-                          <span v-if="task.stage && task.kind !== 'requirement'" class="task-stage-tag">{{ taskStageLabel(task.stage) }}</span>
+                          <span v-if="taskStageTagText(task)" class="task-stage-tag">{{ taskStageTagText(task) }}</span>
                           <span v-if="task.checklistProgress" class="task-progress-tag">{{ taskChecklistProgressText(task) }}</span>
                         </div>
                         <div v-if="taskRollupSummary(task)" class="task-rollup-row">
@@ -682,7 +682,7 @@
                         :title="taskBadgeTitle(task)"
                       />
                       <span class="session-title" :title="task.goal">{{ task.goal }}</span>
-                      <span v-if="task.stage && task.kind !== 'requirement'" class="task-stage-tag">{{ taskStageLabel(task.stage) }}</span>
+                      <span v-if="taskStageTagText(task)" class="task-stage-tag">{{ taskStageTagText(task) }}</span>
                       <span v-if="task.checklistProgress" class="task-progress-tag">{{ taskChecklistProgressText(task) }}</span>
                     </div>
                     <div v-if="taskRollupSummary(task)" class="task-rollup-row">
@@ -853,6 +853,7 @@ import type {
   AssistantTaskUiActionOptions,
   AssistantTaskView
 } from '@shared/assistantTasks'
+import { taskAttentionWeight, taskStageTagOf } from '@shared/assistantTasks'
 import {
   agentRunStateColorVars,
   queueStateColorVars,
@@ -1301,16 +1302,10 @@ const blockedTaskCount = computed(
     tasksSnapshot.value.tasks.filter((t) => isTopLevelTask(t) && taskDisplayStatus(t) === 'blocked').length
 )
 
-const TASK_STATUS_PRIORITY: Record<AssistantTaskStatus, number> = {
-  blocked: 0,
-  working: 1,
-  paused: 2,
-  open: 3,
-  failed: 4,
-  done: 5,
-  cancelled: 6
-}
-
+// 状态优先级不在本文件另维护一张表：顶层任务列表统一用 shared/assistantTasks.ts 的
+// ASSISTANT_TASK_ATTENTION_WEIGHT（blocked > working > open > paused > done > failed > cancelled）
+// —— 顶层列表按「需用户干预程度」排序，blocked（卡住等用户拍板）必须置顶；
+// 子步骤列表则用同一文件里的 ASSISTANT_TASK_STATUS_WEIGHT（working 优先）。两套语义不同。
 function matchesTaskSearch(t: AssistantTaskView, q: string): boolean {
   const summary =
     t.resolution && typeof t.resolution === 'object' && 'summary' in t.resolution
@@ -1358,8 +1353,8 @@ const displayedTasks = computed<AssistantTaskView[]>(() => {
     const aTerminal = isTerminalTask(a) ? 1 : 0
     const bTerminal = isTerminalTask(b) ? 1 : 0
     if (aTerminal !== bTerminal) return aTerminal - bTerminal
-    const pa = TASK_STATUS_PRIORITY[taskDisplayStatus(a)] ?? 9
-    const pb = TASK_STATUS_PRIORITY[taskDisplayStatus(b)] ?? 9
+    const pa = taskAttentionWeight(taskDisplayStatus(a))
+    const pb = taskAttentionWeight(taskDisplayStatus(b))
     if (pa !== pb) return pa - pb
     // 同优先级桶内按 createdAt 降序 + 原索引保稳，避免并发更新时列表行在鼠标下频繁跳动
     if (b.createdAt !== a.createdAt) return b.createdAt - a.createdAt
@@ -1860,6 +1855,15 @@ function taskStageLabel(stage: AssistantTaskStage | undefined): string {
     release: '合流'
   }
   return stage ? map[stage] ?? stage : ''
+}
+
+/**
+ * 任务行内阶段标签文案。
+ * 只有 step 才有语义化的 stage：需求单（kind=requirement 或无父任务的顶层任务）的
+ * stage 是创建时随手带的（实测被存成 implement），因此不展示任何阶段标签。
+ */
+function taskStageTagText(task: AssistantTaskView): string {
+  return taskStageLabel(taskStageTagOf(task) ?? undefined)
 }
 
 /**
