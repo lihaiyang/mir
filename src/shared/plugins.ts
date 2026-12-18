@@ -103,6 +103,13 @@ export interface PluginManifest {
   version: string
   description?: string
   author?: string
+  /**
+   * 插件图标（可选，向后兼容）：
+   * - `icons.ts` 里的图标名（如 `cloud`）或 emoji；
+   * - 插件目录内图片的相对路径（由插件自己在 registerGlobal 时解析成 mir-plugin:// URL）。
+   * 未填写时继续使用插件 `registerGlobal({ icon })` 传的字符串（emoji 或图标名）。
+   */
+  icon?: string
   kind?: PluginKind
   main?: string
   mainMain?: string
@@ -157,6 +164,8 @@ export interface PluginMarketEntry {
   version: string
   description?: string
   author?: string
+  /** 插件图标（可选，向后兼容）：icons.ts 图标名 / emoji / 插件目录内相对路径 */
+  icon?: string
   homepage?: string
   kind?: PluginKind
   tags?: string[]

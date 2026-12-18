@@ -3,12 +3,18 @@ import { ref, reactive } from 'vue'
 import { v4 as uuidv4 } from 'uuid'
 import { toPlainObject } from '../utils'
 import { normalizeKeepAwake } from '@shared/webviewThrottle'
+import { isPersistableFavicon } from '../utils/siteIcon'
 import { useProjectStore } from './projects'
 
 export interface WebPage {
   id: string
   title: string
   url: string
+  /**
+   * 站点 favicon（只存 `http(s)://` 形态；`data:` 内联图标不落盘，
+   * 避免 config.json 随网页列表膨胀）。写入前过 isPersistableFavicon。
+   */
+  favicon?: string
   baselineTitle: string
   hasNotification: boolean
   // Unread notification count shown as a badge on the left-pane row. Kept in
@@ -169,6 +175,21 @@ export const useWebPageStore = defineStore('webPages', () => {
     if (w) { w.title = newTitle; await persist() }
   }
 
+  /**
+   * 记录页面自报的 favicon。只接受 `http(s)://` 形态（isPersistableFavicon），
+   * 其余（data: / blob: / 空串）直接忽略——宁可不存，也不让存档膨胀。
+   * 传空串可清除已有图标。
+   */
+  async function setFavicon(id: string, favicon: string) {
+    const w = webPages.value.find(w => w.id === id)
+    if (!w) return
+    const next = isPersistableFavicon(favicon) ? favicon.trim() : ''
+    if ((w.favicon || '') === next) return
+    if (next) w.favicon = next
+    else delete w.favicon
+    await persist()
+  }
+
   /** 「不休眠」开关（持久化；切换即时生效） */
   async function setKeepAwake(id: string, keepAwake: boolean) {
     const w = webPages.value.find(w => w.id === id)
@@ -253,7 +274,7 @@ export const useWebPageStore = defineStore('webPages', () => {
   return {
     webPages, selectedWebPageId,
     load, persist, addWebPage, removeWebPage,
-    renameWebPage, selectWebPage, markAsRead, setKeepAwake, toggleKeepAwake,
+    renameWebPage, selectWebPage, markAsRead, setKeepAwake, toggleKeepAwake, setFavicon,
     setNotification, setUnread, noteTitle, updateBaselineTitle, bumpNotification
   }
 })

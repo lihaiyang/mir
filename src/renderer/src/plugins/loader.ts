@@ -38,7 +38,7 @@ interface LoadedPlugin {
 
 const loaded = new Map<string, LoadedPlugin>()
 
-function createContext(pluginId: string) {
+function createContext(pluginId: string, pluginIcon?: string) {
   const registeredGlobalViewIds: string[] = []
   const registeredRightPanelIds: string[] = []
   const registeredTabTypes: string[] = []
@@ -119,7 +119,8 @@ function createContext(pluginId: string) {
       unregisterRight: (id: string) => unregisterRightPanel(id),
       registerGlobal: (reg: GlobalViewRegistration) => {
         registeredGlobalViewIds.push(reg.id)
-        registerGlobalView(reg)
+        // 图标向后兼容：插件自己传的 icon（emoji 或图标名）优先；没传才用 manifest.icon
+        registerGlobalView({ ...reg, icon: reg.icon || pluginIcon || 'plugin' })
       },
       unregisterGlobal: (id: string) => unregisterGlobalView(id),
       activateGlobal: activateGlobalView,
@@ -240,7 +241,7 @@ async function loadRendererPlugin(manifest: PluginManifest): Promise<void> {
     const url = `mir-plugin://${manifest.id}/${manifest.main}?${cacheBust}`
     const mod = await import(/* @vite-ignore */ url)
     if (typeof mod.activate === 'function') {
-      const ctx = createContext(manifest.id)
+      const ctx = createContext(manifest.id, manifest.icon)
       const { _cleanup, ...publicCtx } = ctx
       await mod.activate(publicCtx)
       loaded.set(manifest.id, {

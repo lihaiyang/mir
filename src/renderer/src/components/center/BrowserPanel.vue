@@ -572,6 +572,12 @@ import { useProjectStore } from '../../stores/projects'
 import { useRemoteStore } from '../../stores/remote'
 import { useBookmarkStore, type BookmarkItem } from '../../stores/bookmarks'
 import { useBrowserHistoryStore, extractHostname, type BrowserSuggestionItem } from '../../stores/browserHistory'
+import {
+  bookmarkMonogram as sharedBookmarkMonogram,
+  isPersistableFavicon,
+  monogramColor,
+  urlMonogram
+} from '../../utils/siteIcon'
 import { useSettingsStore } from '../../stores/settings'
 import { useBrowserDownloadsStore } from '../../stores/browserDownloads'
 import BrowserDownloadPopover from './BrowserDownloadPopover.vue'
@@ -1371,28 +1377,11 @@ function showBmMenu(e: MouseEvent, bm: BookmarkItem) {
 }
 
 function bookmarkMonogram(bm: BookmarkItem): string {
-  const s = (bm.title || bm.url || '?').trim()
-  return s.charAt(0).toUpperCase()
+  return sharedBookmarkMonogram(bm)
 }
 
-const BADGE_PALETTE = [
-  '#4f6ef7', '#0ea5e9', '#10b981', '#f59e0b',
-  '#ef4444', '#8b5cf6', '#ec4899', '#14b8a6'
-]
-
-function monogramColor(seed: string): string {
-  let hash = 0
-  for (let i = 0; i < seed.length; i++) {
-    hash = ((hash << 5) - hash + seed.charCodeAt(i)) | 0
-  }
-  return BADGE_PALETTE[Math.abs(hash) % BADGE_PALETTE.length]
-}
-
-function urlMonogram(title: string | undefined, url: string): string {
-  const host = extractHostname(url)
-  const src = (title && title !== url ? title : host || url).trim()
-  return (src.charAt(0) || '?').toUpperCase()
-}
+// monogram / 配色哈希 / 主机名提取全部来自共享模块 utils/siteIcon.ts（唯一实现），
+// 本文件不再保留第二份定义。
 
 function submitStartPageSearch(tabId: string) {
   const q = startPageQuery.value.trim()
@@ -2041,12 +2030,13 @@ function onTitleUpdated(id: string, e: PageTitleUpdatedEvent) {
 
 function onFaviconUpdated(id: string, e: PageFaviconUpdatedEvent) {
   const favicon = e?.favicons?.[0]
-  if (favicon) {
-    browserStore.updateTab(id, { favicon }, props.projectId)
-    const tab = tabs.value.find(t => t.id === id)
-    if (tab?.url && tab.url !== NEWTAB_URL) {
-      browserHistoryStore.updateMetadata(tab.url, { favicon })
-    }
+  // 只落盘 http(s) 形态（data: 内联图标不写进存档，避免 config.json 膨胀）
+  if (!isPersistableFavicon(favicon)) return
+  const clean = String(favicon).trim()
+  browserStore.updateTab(id, { favicon: clean }, props.projectId)
+  const tab = tabs.value.find(t => t.id === id)
+  if (tab?.url && tab.url !== NEWTAB_URL) {
+    browserHistoryStore.updateMetadata(tab.url, { favicon: clean })
   }
 }
 

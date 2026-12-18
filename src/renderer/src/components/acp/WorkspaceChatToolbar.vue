@@ -11,10 +11,7 @@
           : t('acp.workspaceToolbar.sidebarShowTitle', '展开当前项目的会话侧边栏')"
         @click="wsSidebar.toggle()"
       >
-        <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3">
-          <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
-          <path d="M6 2.5v11" />
-        </svg>
+        <Icon name="panel-left" :size="13" />
         <span>{{ t('acp.workspaceToolbar.sessions', '会话') }} ({{ sessionCount }})</span>
       </button>
 
@@ -37,9 +34,7 @@
         :title="t('acp.workspaceToolbar.openDirTitle', '在系统文件管理器中打开：') + projectPath"
         @click="openDir"
       >
-        <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3">
-          <path d="M1.8 3.5h4.3l1.3 1.5h6.8v7.5H1.8z" stroke-linejoin="round" />
-        </svg>
+        <Icon name="folder" :size="13" />
         <span>{{ t('acp.workspaceToolbar.openDir', '打开目录') }} · {{ projectName }}</span>
       </button>
 
@@ -53,9 +48,7 @@
         :title="t('acp.projectMemory.buttonTitle', '查看与编辑当前项目的项目记忆')"
         @click="openMemoryModal"
       >
-        <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3">
-          <path d="M4 2.5h8a1 1 0 0 1 1 1v10l-5-2.8L3 13.5v-10a1 1 0 0 1 1-1z" stroke-linejoin="round" />
-        </svg>
+        <Icon name="bookmark" :size="13" />
         <span>{{ t('acp.workspaceToolbar.memory', '记忆') }} ({{ memoryCount }})</span>
       </button>
 
@@ -69,10 +62,7 @@
           : t('mirPreview.reopen', '展开就地预览')"
         @click="toggleMirPreview"
       >
-        <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3">
-          <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
-          <path d="M2 7.5h12" />
-        </svg>
+        <Icon name="panel-top" :size="13" />
         <span>{{ t('mirPreview.toolbarBtn', '预览') }}<template v-if="mirPreviewStore.items.length > 0"> ({{ mirPreviewStore.items.length }})</template></span>
       </button>
     </div>
@@ -118,6 +108,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import MemoryEditorModal from '../center/MemoryEditorModal.vue'
+import Icon from '../ui/Icon.vue'
 import { useWorkspaceSessionSidebar } from '../../composables/useWorkspaceSessionSidebar'
 import { useAcpStore } from '../../stores/acp'
 import { useMirPreviewStore } from '../../stores/mirPreview'

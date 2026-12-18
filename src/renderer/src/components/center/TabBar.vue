@@ -30,7 +30,17 @@
       @mousedown.middle.prevent="confirmCloseTab(tab)"
       @contextmenu.prevent="showTabMenu($event, tab, idx)"
     >
-      <span class="tab-icon"><Icon :name="tabIcon(tab.type)" :size="16" /></span>
+      <span class="tab-icon">
+        <!-- browser 标签走 <SiteIcon>（种子 = tab.browserUrl）；其余类型保持原线性图标 -->
+        <SiteIcon
+          v-if="tab.type === 'browser'"
+          :url="tab.browserUrl || ''"
+          :title="tab.title"
+          :favicon="tab.favicon || ''"
+          :size="16"
+        />
+        <Icon v-else :name="tabIcon(tab.type)" :size="16" />
+      </span>
       <!-- 全局编号：AI 工具按 #N 引用标签（只增不复用，见 stores/tabNumbers.ts） -->
       <span v-if="typeof tab.tabNo === 'number'" class="tab-no">#{{ tab.tabNo }}</span>
       <span
@@ -150,6 +160,7 @@ import { revealInFinder } from '../../utils/openTarget'
 import { openSettings } from '../../composables/useGlobalActions'
 import { resolveTabIcon, resolveTabTitle } from '../../plugins/registries'
 import Icon from '../ui/Icon.vue'
+import SiteIcon from '../ui/SiteIcon.vue'
 
 const props = defineProps<{
   projectId: string

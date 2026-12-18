@@ -551,3 +551,103 @@ input::placeholder, textarea::placeholder { color: var(--text-faint); }
   background: var(--accent-strong);
   height: 56px;
 }
+
+/* -------------------------------------------------------------------------- */
+/* 图标系统：风格（data-icon-style）× 配色（data-icon-tint）× 站点底板配色       */
+/*                                                                            */
+/* 全部由根级属性 + 主题变量驱动，组件里不硬编码任何色值（设置 → 外观）。         */
+/* 粗细由 <Icon> 传给 lucide 的 stroke-width prop（line/framed 1.75，bold 2.25），*/
+/* 这里只负责「底板」与「颜色」，不再用 CSS 覆写 stroke-width（避免两处真相）。   */
+/* -------------------------------------------------------------------------- */
+
+/* framed = 每个图标套统一圆角底板（浅底 + 极淡描边）。
+   box-sizing: border-box + padding 让字形缩进底板内部，而元素外框尺寸保持不变，
+   所以不会把任何既有布局撑开。 */
+html[data-icon-style='framed'] .mir-icon {
+  box-sizing: border-box;
+  padding: 2px;
+  border-radius: 5px;
+  background: var(--bg-tertiary);
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+}
+
+/* emoji 兜底（插件 registerGlobal 传的 emoji）在 framed 下同样套底板，
+   与线性图标保持同一视觉重量。 */
+html[data-icon-style='framed'] .mir-icon-emoji {
+  box-sizing: border-box;
+  padding: 2px;
+  border-radius: 5px;
+  background: var(--bg-tertiary);
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* ── 图标配色：中性（默认）──────────────────────────────────────────────────
+   图标仍以容器给的颜色为基准（选中态 = accent），只在主题变量层做一点点提亮 +
+   一丝强调色倾向，避免侧栏图标「灰得发死」；不改任何组件的 color 声明。
+   --icon-lift-mix 是混合比例，调它一个数就能整体加减，不需要碰组件。 */
+:root {
+  --icon-lift-mix: 20%;
+  --icon-lift: color-mix(in srgb, var(--text-secondary) 62%, var(--text-accent) 38%);
+}
+
+html[data-icon-tint='neutral'] .mir-icon[fill='none'] {
+  /* color-mix 只给一侧百分比时，另一侧自动取 100% - 它，不用 calc() */
+  stroke: color-mix(in srgb, var(--icon-lift) var(--icon-lift-mix), currentColor);
+}
+
+/* ── 图标配色：柔和彩色 ─────────────────────────────────────────────────────
+   每个图标按语义分组拿到一个色相变量（<Icon> 内联挂 --icon-hue），再与容器色
+   （currentColor）按比例混合：中性场景 → 柔和的彩色；选中态（accent）→ 仍以
+   accent 为主，不会把选中态盖掉。色相分暗/亮两套，见下方主题变量块。 */
+:root {
+  --icon-hue-mix: 32%;
+  --icon-hue-nav: #5979c2;
+  --icon-hue-dev: #3c83a2;
+  --icon-hue-action: #32887c;
+  --icon-hue-file: #997538;
+  --icon-hue-ai: #9366c7;
+  --icon-hue-status: #c1577b;
+}
+
+html[data-theme='light'] {
+  --icon-hue-nav: #476cc2;
+  --icon-hue-dev: #317693;
+  --icon-hue-action: #297a70;
+  --icon-hue-file: #8c692f;
+  --icon-hue-ai: #8a55c6;
+  --icon-hue-status: #bf406a;
+}
+
+html[data-icon-tint='soft'] .mir-icon[fill='none'] {
+  stroke: color-mix(in srgb, var(--icon-hue, var(--icon-lift)) var(--icon-hue-mix), currentColor);
+}
+
+/* ── 站点字母底板配色（monogram）────────────────────────────────────────────
+   8 个低饱和色（HSL 手调：暗色 S 46% / 亮色 S 50%，白字对比度 ≥ 4.2 / ≥ 5.0）。
+   JS 侧的 monogramColor() 只返回 var(--site-badge-N) 令牌，所以同一主机名的
+   颜色映射稳定，且随 data-theme 自动换亮/暗两套。 */
+:root {
+  --site-badge-0: #5979c2; /* 靛蓝 */
+  --site-badge-1: #3c83a2; /* 钢青 */
+  --site-badge-2: #32887c; /* 青绿 */
+  --site-badge-3: #338a57; /* 草绿 */
+  --site-badge-4: #997538; /* 赭石 */
+  --site-badge-5: #bb6247; /* 陶土 */
+  --site-badge-6: #c1577b; /* 干玫 */
+  --site-badge-7: #9366c7; /* 雾紫 */
+}
+
+html[data-theme='light'] {
+  --site-badge-0: #476cc2;
+  --site-badge-1: #317693;
+  --site-badge-2: #297a70;
+  --site-badge-3: #2a7e4d;
+  --site-badge-4: #8c692f;
+  --site-badge-5: #ae553a;
+  --site-badge-6: #bf406a;
+  --site-badge-7: #8a55c6;
+}

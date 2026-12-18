@@ -7,6 +7,14 @@ import {
 } from '../../../shared/proxy'
 import { toPlainObject } from '../utils'
 import { normalizeAppIcon, type AppIconSetting } from '../../../shared/appIcon'
+import {
+  normalizeIconStyle,
+  normalizeIconTint,
+  normalizeSiteIconMode,
+  type IconStyle,
+  type IconTint,
+  type SiteIconMode
+} from '../../../shared/iconStyle'
 import { normalizeViewMode, type MarkdownViewMode } from '../composables/useMarkdownViewMode'
 import {
   defaultPresetForBase,
@@ -75,6 +83,12 @@ export interface Settings {
   fontSize: number
   /** 会话 / 任务 / 定时列表的状态表达样式 */
   statusStyle: StatusStyle
+  /** 全站图标风格：line（现行线性，默认）/ bold（更粗更实）/ framed（统一圆角底板） */
+  iconStyle: IconStyle
+  /** 网页类图标来源：favicon（真实站点图标，默认）/ monogram（仅字母底板，不联网） */
+  siteIconMode: SiteIconMode
+  /** 图标配色：neutral（中性克制，默认）/ soft（柔和彩色，按语义分组） */
+  iconTint: IconTint
   /** 应用图标（Dock / 窗口）配色：classic = 维持现状，其余为 11 个色彩变体之一 */
   appIcon?: AppIconSetting
   terminalShell: string
@@ -130,6 +144,10 @@ const defaults: Settings = {
   fontSize: 15,
   statusStyle: 'dotText',
   appIcon: 'classic',
+  // 图标体系三轴（风格 / 网页图标来源 / 配色）
+  iconStyle: 'line',
+  siteIconMode: 'favicon',
+  iconTint: 'neutral',
   terminalShell: '',
   terminalFontSize: 13,
   gitExecutable: 'git',
@@ -280,6 +298,10 @@ export const useSettingsStore = defineStore('settings', () => {
       if ((cleaned as any).fontSize === 14) (cleaned as any).fontSize = 15
       // 非法 / 历史脏值兜底成默认样式，避免模板里出现未知 class
       ;(cleaned as any).statusStyle = normalizeStatusStyle((cleaned as any).statusStyle)
+      // 图标风格与网页图标来源：脏值 / 缺省一律归一（老存档没有这两个字段 → 走默认）
+      ;(cleaned as any).iconStyle = normalizeIconStyle((cleaned as any).iconStyle)
+      ;(cleaned as any).siteIconMode = normalizeSiteIconMode((cleaned as any).siteIconMode)
+      ;(cleaned as any).iconTint = normalizeIconTint((cleaned as any).iconTint)
       // 应用图标配色：非法 / 缺省（含历史存档无此字段）一律归一到 'classic'
       ;(cleaned as any).appIcon = normalizeAppIcon((cleaned as any).appIcon)
       const rawStartupPage = (cleaned as Record<string, unknown>).startupPage
@@ -395,6 +417,18 @@ export const useSettingsStore = defineStore('settings', () => {
       // 只接受 'classic' 或 11 个色彩变体；其余一律归一到 'classic'
       cleanPatch.appIcon = normalizeAppIcon(cleanPatch.appIcon)
     }
+    if ('iconStyle' in cleanPatch) {
+      // 只接受 line / bold / framed；其余一律归一到默认 line
+      cleanPatch.iconStyle = normalizeIconStyle(cleanPatch.iconStyle)
+    }
+    if ('siteIconMode' in cleanPatch) {
+      // 只接受 favicon / monogram；其余一律归一到默认 favicon
+      cleanPatch.siteIconMode = normalizeSiteIconMode(cleanPatch.siteIconMode)
+    }
+    if ('iconTint' in cleanPatch) {
+      // 只接受 neutral / soft；其余一律归一到默认 neutral
+      cleanPatch.iconTint = normalizeIconTint(cleanPatch.iconTint)
+    }
 
     const hasPreset = 'themePreset' in cleanPatch && cleanPatch.themePreset !== undefined
     const hasTheme = 'theme' in cleanPatch && (cleanPatch.theme === 'dark' || cleanPatch.theme === 'light')
@@ -454,6 +488,11 @@ export const useSettingsStore = defineStore('settings', () => {
     const activePreset = resolveThemePreset(settings.value.themePreset, settings.value.theme)
     root.setAttribute('data-theme', activePreset.base)
     root.setAttribute('data-theme-preset', activePreset.id)
+    // 图标风格走根级属性 + 全局 CSS（main.css 的 [data-icon-style] 规则），
+    // 不去改 Icon.vue 的 svg 属性，否则 400+ 处引用会一起变粗。
+    root.setAttribute('data-icon-style', normalizeIconStyle(settings.value.iconStyle))
+    // 图标配色同样是根级属性 + 全局 CSS 变量（main.css 的 [data-icon-tint] 规则）
+    root.setAttribute('data-icon-tint', normalizeIconTint(settings.value.iconTint))
     // Screen readers and hyphenation need the document language to follow the UI.
     root.setAttribute('lang', settings.value.language)
     root.style.setProperty('--base-font-size', `${settings.value.fontSize}px`)

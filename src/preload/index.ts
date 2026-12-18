@@ -127,6 +127,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // webview 节流（可见性 × 「不休眠」开关，主进程裁决，fire-and-forget）
   reportWebviewThrottle: (report: WebviewThrottleReport) => ipcRenderer.send('webview:throttle', report),
 
+  // 站点 favicon 兜底抓取：只取站点自身 origin 的 /favicon.ico（主进程带磁盘缓存 + 失败抑制）
+  fetchSiteFavicon: (url: string) => ipcRenderer.invoke('site:fetchFavicon', url),
+
   // Network proxy
   testNetworkProxy: (config: NetworkProxyConfig): Promise<ProxyTestResult> =>
     ipcRenderer.invoke('proxy:test', config),

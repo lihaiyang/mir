@@ -3,6 +3,11 @@ import { ref, computed } from 'vue'
 import { toPlainObject } from '../utils'
 import { NEWTAB_URL } from './browser'
 import { useBookmarkStore, type BookmarkItem } from './bookmarks'
+import { extractHostname } from '../utils/siteIcon'
+
+// 主机名提取的唯一实现已提升到 utils/siteIcon.ts（与 <SiteIcon> 字母底板共用），
+// 这里重新导出，保持现有 `import { extractHostname } from 'stores/browserHistory'` 不变。
+export { extractHostname }
 
 export interface BrowserHistoryEntry {
   url: string
@@ -40,16 +45,6 @@ export function isTrackableUrl(rawUrl: string | undefined | null): boolean {
     return false
   }
   return u.startsWith('http://') || u.startsWith('https://') || u.startsWith('file://')
-}
-
-export function extractHostname(rawUrl: string): string {
-  try {
-    const parsed = new URL(rawUrl)
-    if (parsed.protocol === 'file:') return 'local'
-    return parsed.hostname.replace(/^www\./i, '') || rawUrl
-  } catch {
-    return rawUrl
-  }
 }
 
 export function getShortUrlPath(rawUrl: string): string {
