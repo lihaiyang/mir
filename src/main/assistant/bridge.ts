@@ -222,7 +222,7 @@ const MAIN_ALLOWED_TOOL_ACTIONS = new Map<string, ReadonlySet<string>>([
   ['mir_schedule', new Set(['list', 'webhook_info'])],
   // 更新器：用户明确授权 Mirai 主会话远程检查下载并应用更新重启；set_auto_update / open_releases 保持禁用。
   ['mir_updater', new Set(['status', 'list_releases', 'check', 'apply'])],
-  // 远程控制只读与媒体发送；start_*/stop_* 属网络服务启停（含公网隧道），保持禁用。
+  // 远程控制只读与媒体发送；start_*/stop_* 属网络服务启停，保持禁用。
   ['mir_remote_control', new Set(['status', 'send_media'])],
   // 窗口状态查询与安全重启整个应用；minimize/maximize/unmaximize/toggle_fullscreen/focus/reload 保持禁用。
   ['mir_window', new Set(['status', 'restart'])]
@@ -1621,7 +1621,7 @@ const TOOLS: ToolDescriptor[] = [
   {
     name: 'mir_remote_control',
     description:
-      '查看远程控制（QQ 机器人 / 飞书机器人 / 微信 Claw / Telegram / Web 隧道）当前状态，向远程 IM（如 QQ）发送本地图片/文件/音视频（send_media），或启停手机 Web 控制台隧道、飞书机器人、微信 Claw、Telegram Bot。',
+      '查看远程控制（QQ 机器人 / 飞书机器人 / 微信 Claw / Telegram / 本地 Web 控制台）当前状态，向远程 IM（如 QQ）发送本地图片/文件/音视频（send_media），或启停手机 Web 控制台（局域网）、飞书机器人、微信 Claw、Telegram Bot。',
     inputSchema: {
       type: 'object',
       properties: {

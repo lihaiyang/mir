@@ -72,14 +72,9 @@ function emptyWebStatus(): WebTunnelStatusView {
     phase: 'idle',
     port: 0,
     localUrl: '',
-    publicUrl: '',
     qr: '',
     token: '',
     error: '',
-    cloudflaredInstalled: false,
-    cloudflaredSource: 'none',
-    installingCloudflared: false,
-    installProgress: '',
     connectedClients: 0
   }
 }
@@ -296,13 +291,10 @@ export function useRemoteControl() {
   /* ── 状态 → 状态灯（SettingStatusPill） ──────────────────────────────── */
 
   const webState = computed<{ status: StatusPillKind; label: string }>(() => {
-    if (web.value.running && web.value.publicUrl) {
-      return { status: 'online', label: t('settingsV2.remote.webBadgePublic') }
-    }
     if (web.value.running) {
       return { status: 'online', label: t('settingsV2.remote.webBadgeLocal') }
     }
-    if (web.value.phase === 'starting' || web.value.installingCloudflared) {
+    if (web.value.phase === 'starting') {
       return { status: 'connecting', label: t('settingsV2.remote.webBadgeStarting') }
     }
     if (web.value.phase === 'error') {
@@ -372,19 +364,7 @@ export function useRemoteControl() {
     return { status: 'idle', label: t('remote.statusIdle') }
   })
 
-  const cloudflaredStatusText = computed(() => {
-    if (web.value.installingCloudflared) {
-      return web.value.installProgress || t('settingsV2.remote.webInstalling')
-    }
-    if (web.value.cloudflaredInstalled) {
-      return web.value.cloudflaredSource === 'mir'
-        ? t('settingsV2.remote.webCloudflaredMir')
-        : t('settingsV2.remote.webCloudflaredSystem')
-    }
-    return t('settingsV2.remote.webCloudflaredNone')
-  })
-
-  /* ── 动作：Web 隧道 ──────────────────────────────────────────────────── */
+  /* ── 动作：本地 Web 控制台 ──────────────────────────────────────────── */
 
   async function startWeb(): Promise<void> {
     busy.value = true
@@ -413,17 +393,8 @@ export function useRemoteControl() {
     }
   }
 
-  async function installCloudflared(): Promise<void> {
-    busy.value = true
-    try {
-      web.value = await window.electronAPI.remoteInstallCloudflared()
-    } finally {
-      busy.value = false
-    }
-  }
-
   async function copyWebUrl(): Promise<void> {
-    const base = web.value.publicUrl || web.value.localUrl
+    const base = web.value.localUrl
     if (!base) return
     await navigator.clipboard.writeText(`${base}/?token=${encodeURIComponent(web.value.token)}`)
     flash(copiedWeb, 1500)
@@ -845,8 +816,8 @@ export function useRemoteControl() {
         statusLabel: webState.value.label,
         metrics: [
           {
-            label: t('settingsV2.remote.metricPublicUrl'),
-            value: web.value.publicUrl || web.value.localUrl || '—'
+            label: t('settingsV2.remote.webLocalUrlLabel'),
+            value: web.value.localUrl || '—'
           },
           {
             label: t('settingsV2.remote.metricClients'),
@@ -855,8 +826,7 @@ export function useRemoteControl() {
         ],
         action: webAction,
         actionLabel: cardActionLabel(webAction),
-        actionDisabled:
-          busy.value || web.value.phase === 'starting' || web.value.installingCloudflared
+        actionDisabled: busy.value || web.value.phase === 'starting'
       },
       {
         key: 'qq',
@@ -1028,7 +998,6 @@ export function useRemoteControl() {
     feishuState,
     wechatState,
     telegramState,
-    cloudflaredStatusText,
     channelCards,
     firstOnlineChannel,
     // 动作
@@ -1037,7 +1006,6 @@ export function useRemoteControl() {
     startWeb,
     stopWeb,
     rotateToken,
-    installCloudflared,
     copyWebUrl,
     startQqLogin,
     logoutQq,

@@ -1449,7 +1449,7 @@ export const SETTINGS_REGISTRY: SettingRegistryItem[] = [
     titleKey: 'settingsV2.nav.remote',
     descKey: 'settingsV2.registry.remoteDesc',
     control: 'link',
-    keywords: ['remote', 'qq', 'feishu', 'lark', 'wechat', 'weixin', 'web', 'tunnel', 'bot', 'yuancheng', 'yc', 'fs', 'wx', '飞书', '微信', '远程', '机器人', '隧道']
+    keywords: ['remote', 'qq', 'feishu', 'lark', 'wechat', 'weixin', 'web', 'bot', 'yuancheng', 'yc', 'fs', 'wx', '飞书', '微信', '远程', '机器人']
   },
   // [Phase2-C] append below
 
@@ -1462,7 +1462,7 @@ export const SETTINGS_REGISTRY: SettingRegistryItem[] = [
     titleKey: 'remote.webTitle',
     descKey: 'remote.webDesc',
     control: 'link',
-    keywords: ['web', 'tunnel', 'cloudflared', 'console', 'public', 'url', 'token', 'qrcode', 'wangye', 'suidao', '手机', '网页', '隧道', '公网', '令牌', '二维码']
+    keywords: ['web', 'console', 'url', 'token', 'qrcode', 'wangye', 'kongzhitai', '手机', '网页', '控制台', '令牌', '二维码']
   },
   {
     id: 'connect.remote.qq',

@@ -385,7 +385,7 @@ interface ElectronAPI {
   userscriptsDeleteBackup: (backupId: string) => Promise<void>
   userscriptsBackupDetail: (backupId: string) => Promise<{ backup: import('@shared/userscripts').UserScriptBackupEntry; source: string } | null>
 
-  // Remote Control（手机远程控制 / QQ / 飞书 / 微信 Claw / Web 隧道）
+  // Remote Control（手机远程控制 / QQ / 飞书 / 微信 Claw / Web 控制台）
   remoteGetState: () => Promise<import('@shared/remote').RemoteStateSnapshot>
   remoteSetConfig: (patch: Partial<import('@shared/remote').RemoteConfig>) => Promise<import('@shared/remote').RemoteStateSnapshot>
   remoteQqLogin: () => Promise<import('@shared/remote').QqBotStatusView>
@@ -414,7 +414,6 @@ interface ElectronAPI {
   remoteWebStart: () => Promise<import('@shared/remote').WebTunnelStatusView>
   remoteWebStop: () => Promise<import('@shared/remote').WebTunnelStatusView>
   remoteWebRotateToken: () => Promise<import('@shared/remote').WebTunnelStatusView>
-  remoteInstallCloudflared: () => Promise<import('@shared/remote').WebTunnelStatusView>
   onRemoteEvent: (cb: (event: import('@shared/remote').RemoteEvent) => void) => () => void
 
   // Mir Assistant Control Bridge

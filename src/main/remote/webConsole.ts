@@ -1,12 +1,9 @@
 /**
- * 本地 Web/WS 控制台 + Cloudflare Quick Tunnel（无需自建中转服务器）。
+ * 本地 Web/WS 控制台（局域网直连，无需自建中转服务器与域名）。
  *
- * 1. 在本地回环端口启动 HTTP + WebSocket 服务，托管移动端 H5 页面；
- * 2. 拉起 `cloudflared tunnel --url http://127.0.0.1:<port> --no-autoupdate`；
- * 3. 解析出 `https://*.trycloudflare.com` 公网地址并生成带鉴权 Token 的二维码；
- *    若本机未安装 cloudflared，仍可提供局域网 / 本机地址，并在界面给出安装指引。
+ * 1. 在本地端口启动 HTTP + WebSocket 服务，托管移动端 H5 页面；
+ * 2. 生成带鉴权 Token 的局域网地址与二维码，同网段手机浏览器扫码即可实时控制。
  */
-import { spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import http from 'node:http'
 import os from 'node:os'
@@ -14,7 +11,6 @@ import QRCode from 'qrcode'
 import { WebSocket, WebSocketServer } from 'ws'
 import type { AcpEvent } from '../../shared/acp'
 import type { WebTunnelPhase, WebTunnelStatusView } from '../../shared/remote'
-import { installCloudflared, resolveCloudflaredBin } from './cloudflared'
 import { renderMobilePage } from './mobilePage'
 
 export interface WebConsoleServiceOptions {
@@ -42,17 +38,13 @@ export class WebConsoleService {
   private readonly opts: WebConsoleServiceOptions
   private server: http.Server | null = null
   private wss: WebSocketServer | null = null
-  private tunnelProc: ChildProcess | null = null
   private clients = new Set<WebSocket>()
   private phase: WebTunnelPhase = 'idle'
   private port = 0
   private localUrl = ''
-  private publicUrl = ''
   private qr = ''
   private error = ''
   private token = ''
-  private installingCloudflared = false
-  private installProgress = ''
 
   constructor(opts: WebConsoleServiceOptions) {
     this.opts = opts
@@ -71,26 +63,20 @@ export class WebConsoleService {
   }
 
   statusView(): WebTunnelStatusView {
-    const resolved = resolveCloudflaredBin()
     return {
       running: Boolean(this.server),
       phase: this.phase,
       port: this.port,
       localUrl: this.localUrl,
-      publicUrl: this.publicUrl,
       qr: this.qr,
       token: this.token,
       error: this.error,
-      cloudflaredInstalled: Boolean(resolved),
-      cloudflaredSource: resolved?.source ?? 'none',
-      installingCloudflared: this.installingCloudflared,
-      installProgress: this.installProgress,
       connectedClients: this.clients.size
     }
   }
 
   private async refreshQr(): Promise<void> {
-    const base = this.publicUrl || this.localUrl
+    const base = this.localUrl
     if (!base) {
       this.qr = ''
       return
@@ -103,38 +89,18 @@ export class WebConsoleService {
     if (this.server) return this.statusView()
     this.error = ''
     this.phase = 'starting'
-    this.publicUrl = ''
     this.emitStatus()
 
     try {
       await this.startHttpAndWs()
       await this.refreshQr()
-
-      let bin = resolveCloudflaredBin()?.path ?? null
-      if (!bin) {
-        try {
-          bin = await this.performInstallCloudflared()
-        } catch (err) {
-          const reason = err instanceof Error ? err.message : String(err)
-          this.phase = 'running'
-          this.error = `未检测到 cloudflared，自动安装失败（${reason}）。已开启局域网访问，可稍后点击“一键安装”。`
-          this.emitStatus()
-          return this.statusView()
-        }
-      }
-
-      if (!this.server) {
-        return this.statusView()
-      }
-
-      this.startCloudflared(bin)
+      this.phase = 'running'
       this.emitStatus()
       return this.statusView()
     } catch (err) {
       this.error = err instanceof Error ? err.message : String(err)
       this.phase = 'error'
       this.stop()
-      this.emitStatus()
       return this.statusView()
     }
   }
@@ -197,42 +163,6 @@ export class WebConsoleService {
         this.localUrl = `http://${firstLanIp()}:${port}`
         resolve()
       })
-    })
-  }
-
-  private startCloudflared(bin: string): void {
-    const proc = spawn(bin, ['tunnel', '--url', `http://127.0.0.1:${this.port}`, '--no-autoupdate'], {
-      stdio: ['ignore', 'pipe', 'pipe']
-    })
-    this.tunnelProc = proc
-
-    const onLog = (chunk: Buffer): void => {
-      const text = chunk.toString('utf8')
-      const match = text.match(/https:\/\/[a-zA-Z0-9-]+\.trycloudflare\.com/)
-      if (match && !this.publicUrl) {
-        this.publicUrl = match[0]
-        this.phase = 'running'
-        this.error = ''
-        void this.refreshQr().then(() => this.emitStatus())
-      }
-    }
-
-    proc.stdout?.on('data', onLog)
-    proc.stderr?.on('data', onLog)
-    proc.on('error', (err) => {
-      if (this.tunnelProc !== proc) return
-      this.error = `cloudflared 启动失败：${err.message}`
-      this.phase = 'running'
-      this.emitStatus()
-    })
-    proc.on('close', (code) => {
-      if (this.tunnelProc !== proc) return
-      this.tunnelProc = null
-      this.publicUrl = ''
-      if (this.server && code !== 0 && code !== null) {
-        this.error = `cloudflared 已退出 (${code})`
-        void this.refreshQr().then(() => this.emitStatus())
-      }
     })
   }
 
@@ -306,47 +236,6 @@ export class WebConsoleService {
     }
   }
 
-  private async performInstallCloudflared(): Promise<string> {
-    this.installingCloudflared = true
-    this.installProgress = '准备下载 cloudflared…'
-    this.error = ''
-    this.emitStatus()
-
-    try {
-      const bin = await installCloudflared((msg) => {
-        this.installProgress = msg
-        this.emitStatus()
-      })
-      return bin
-    } finally {
-      this.installingCloudflared = false
-      this.installProgress = ''
-      this.emitStatus()
-    }
-  }
-
-  async installCloudflaredBin(): Promise<WebTunnelStatusView> {
-    const existing = resolveCloudflaredBin()
-    if (existing) {
-      if (this.server && !this.tunnelProc) {
-        this.startCloudflared(existing.path)
-      }
-      this.emitStatus()
-      return this.statusView()
-    }
-
-    try {
-      const bin = await this.performInstallCloudflared()
-      if (this.server && !this.tunnelProc) {
-        this.startCloudflared(bin)
-      }
-    } catch (err) {
-      this.error = `安装 cloudflared 失败：${err instanceof Error ? err.message : String(err)}`
-    }
-    this.emitStatus()
-    return this.statusView()
-  }
-
   async rotateToken(): Promise<WebTunnelStatusView> {
     this.token = this.generateAndSaveToken()
     for (const ws of this.clients) {
@@ -359,14 +248,6 @@ export class WebConsoleService {
   }
 
   stop(): WebTunnelStatusView {
-    if (this.tunnelProc) {
-      try {
-        this.tunnelProc.kill('SIGTERM')
-      } catch {
-        // ignore
-      }
-      this.tunnelProc = null
-    }
     for (const ws of this.clients) {
       try {
         ws.close()
@@ -393,7 +274,6 @@ export class WebConsoleService {
     }
     this.port = 0
     this.localUrl = ''
-    this.publicUrl = ''
     this.qr = ''
     this.phase = 'idle'
     this.emitStatus()
