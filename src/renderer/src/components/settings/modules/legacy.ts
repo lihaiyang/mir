@@ -87,7 +87,7 @@ export const LegacyAiUsageModule = legacyPageModule({
   route: 'ai.usage',
   titleKey: 'settingsV2.nav.aiUsage',
   subtitleKey: 'settingsV2.registry.aiUsageDesc',
-  groupKey: 'settingsV2.groups.aiEngine',
+  groupKey: 'settingsV2.groups.system',
   routeTitleKey: 'settingsV2.nav.aiUsage',
   render: () => h(TokenStatsSection)
 })

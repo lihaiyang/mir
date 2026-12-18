@@ -614,12 +614,12 @@ export const SETTINGS_REGISTRY: SettingRegistryItem[] = [
   {
     id: 'ai.usage',
     route: 'ai.usage',
-    groupKey: 'settingsV2.groups.aiEngine',
+    groupKey: 'settingsV2.groups.system',
     routeTitleKey: 'settingsV2.nav.aiUsage',
     titleKey: 'settingsV2.nav.aiUsage',
     descKey: 'settingsV2.registry.aiUsageDesc',
     control: 'link',
-    keywords: ['token', 'stats', 'usage', 'cost', 'tongji', 'tj', 'yongliang', '统计', '用量', '消耗', '费用']
+    keywords: ['token', 'stats', 'usage', 'cost', 'tongji', 'tj', 'yongliang', '统计', '用量', '消耗', '费用', '成本', '成本与用量']
   },
   {
     id: 'ai.memory',

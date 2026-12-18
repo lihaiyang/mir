@@ -1097,7 +1097,7 @@ await check('U8-4 i18n 两语言文件 key 齐平，且 usage.* 全部存在、�
   }
 })
 
-await check('U8-5 UI：看板无图表库依赖，TokenStatsSection 委托给 UsageDashboard，侧栏有「用量」Tab', () => {
+await check('U8-5 UI：看板无图表库依赖，TokenStatsSection 委托给 UsageDashboard（入口唯一在设置页 ai.usage）', () => {
   const dash = read('src/renderer/src/components/UsageDashboard.vue')
   assert(/UsageTrend/.test(dash), '看板必须用自写 SVG 趋势组件')
   assert(!/chart\.js|echarts|d3|recharts|apexcharts/i.test(dash), '不得引入图表库')
@@ -1105,10 +1105,6 @@ await check('U8-5 UI：看板无图表库依赖，TokenStatsSection 委托给 Us
   assert(/<svg/.test(trend) && /<rect/.test(trend), '趋势必须手写 SVG（<svg> + <rect>）')
   const shell = read('src/renderer/src/components/TokenStatsSection.vue')
   assert(/UsageDashboard/.test(shell), 'TokenStatsSection 应委托给 UsageDashboard（保留 ai.usage 挂载点）')
-  const panel = read('src/renderer/src/components/center/RemotePanel.vue')
-  assert(panel.includes("sectionTab === 'usage'"), 'RemotePanel 缺 usage Tab 分支')
-  assert(panel.includes("setSectionTab('usage')"), 'RemotePanel 缺 usage Tab 按钮')
-  assert(panel.includes("import UsageDashboard from '../UsageDashboard.vue'"), 'RemotePanel 未引入 UsageDashboard')
   const store = read('src/renderer/src/stores/usage.ts')
   assert(store.includes('acpUsageDashboard'), 'usage store 必须走 acpUsageDashboard IPC')
 })

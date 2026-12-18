@@ -318,35 +318,12 @@
                   type="button"
                   role="tab"
                   class="subtab-btn"
-                  :aria-selected="sectionTab === 'dag'"
-                  :class="{ active: sectionTab === 'dag' }"
-                  @click="setSectionTab('dag')"
-                >
-                  <span>{{ t('remote.taskDagTabLabel') }}</span>
-                  <span class="subtab-count">{{ dagTasks.length }}</span>
-                </button>
-                <button
-                  v-if="historyTab === 'active'"
-                  type="button"
-                  role="tab"
-                  class="subtab-btn"
                   :aria-selected="sectionTab === 'schedules'"
                   :class="{ active: sectionTab === 'schedules' }"
                   @click="setSectionTab('schedules')"
                 >
                   <span>{{ t('schedules.tabLabel') }}</span>
                   <span class="subtab-count">{{ schedulesStore.enabledCount }}</span>
-                </button>
-                <button
-                  v-if="historyTab === 'active'"
-                  type="button"
-                  role="tab"
-                  class="subtab-btn"
-                  :aria-selected="sectionTab === 'usage'"
-                  :class="{ active: sectionTab === 'usage' }"
-                  @click="setSectionTab('usage')"
-                >
-                  <span>{{ t('usage.title', '成本与用量') }}</span>
                 </button>
               </div>
               <button
@@ -360,25 +337,6 @@
                 + 新建
               </button>
               <div v-else-if="sectionTab === 'tasks'" class="sidebar-task-actions">
-                <button
-                  type="button"
-                  class="sidebar-filter-toggle"
-                  :class="{ active: showSubtasks }"
-                  :title="showSubtasks ? t('remote.taskTopLevelOnlyTitle') : t('remote.taskShowSubtasksTitle')"
-                  @click="toggleShowSubtasks"
-                >
-                  {{ showSubtasks ? t('remote.taskTopLevelOnly') : t('remote.taskShowSubtasks') }}
-                </button>
-                <button
-                  type="button"
-                  class="sidebar-new-btn"
-                  title="刷新任务列表"
-                  @click="refreshTasks()"
-                >
-                  刷新
-                </button>
-              </div>
-              <div v-else-if="sectionTab === 'dag'" class="sidebar-task-actions">
                 <button
                   type="button"
                   class="sidebar-new-btn"
@@ -778,64 +736,6 @@
                 {{ remoteStore.coldTasksLoading ? t('remote.loadingColdTasks') : t('remote.loadMoreColdTasks') }}
               </button>
             </template>
-
-            <template v-else-if="sectionTab === 'dag'">
-              <div v-if="dagTasks.length === 0" class="history-empty">
-                {{ t('remote.taskDagEmpty') }}
-              </div>
-              <div v-else class="history-list">
-                <div
-                  v-for="task in dagTasks"
-                  :key="task.taskId"
-                  role="button"
-                  tabindex="0"
-                  class="session-item task-list-item"
-                  :class="{ active: task.taskId === remoteStore.selectedTaskId }"
-                  :style="taskRowStyle(task)"
-                  @click="openTaskDetail(task.taskId)"
-                  @keydown.enter="openTaskDetail(task.taskId)"
-                  @keydown.space.prevent="openTaskDetail(task.taskId)"
-                >
-                  <div class="session-item-main">
-                    <div class="session-item-top">
-                      <StatusBadge
-                        kind="task"
-                        :status="taskDisplayStatus(task)"
-                        :attention-kind="taskDisplayAttentionKind(task)"
-                        :title="taskBadgeTitle(task)"
-                      />
-                      <span class="session-title" :title="task.goal">{{ task.goal }}</span>
-                    </div>
-                    <div class="session-meta session-meta--task">
-                      <span class="history-cwd">{{ taskMetaText(task) }}</span>
-                      <span v-if="task.dependsOn.length > 0">{{ t('remote.taskDagDepCount', { count: task.dependsOn.length }) }}</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </template>
-
-            <template v-else-if="sectionTab === 'usage'">
-              <!-- 用量排行（紧凑纯文字行：名称 + token 合计）；点击 → 中间详情聚焦该条 -->
-              <div v-if="usageStore.rows.length === 0" class="history-empty">
-                {{ t('usage.empty', '暂无用量记录：与 Agent 对话一轮后会自动出现。') }}
-              </div>
-              <div v-else class="history-list">
-                <button
-                  v-for="row in usageStore.rows"
-                  :key="row.key"
-                  type="button"
-                  class="usage-side-row"
-                  :class="{ active: usageStore.focus?.key === row.key }"
-                  :title="row.key"
-                  @click="usageStore.focusRow(usageStore.dimension, row.key)"
-                >
-                  <span class="usage-side-name">{{ row.label || row.key }}</span>
-                  <span class="usage-side-val">{{ formatTokenCount(row.inputTokens + row.outputTokens) }}</span>
-                </button>
-              </div>
-            </template>
-
             <template v-else>
               <div v-if="schedulesStore.sortedJobs.length === 0" class="history-empty">
                 {{ t('schedules.emptyList') }}
@@ -885,12 +785,8 @@
           <span>{{ switchError }}</span>
           <button type="button" class="history-icon-btn" title="关闭提示" @click="switchError = ''">✕</button>
         </div>
-        <!-- 成本与用量看板（侧栏「成本与用量」Tab 的中间详情） -->
-        <div v-if="sectionTab === 'usage'" class="remote-usage-wrap">
-          <UsageDashboard />
-        </div>
         <AssistantSchedulesPanel
-          v-else-if="schedulesStore.isEditingView"
+          v-if="schedulesStore.isEditingView"
           :job="schedulesStore.selectedJob"
           :is-create="schedulesStore.creatingNew"
           @close="schedulesStore.closeEditor()"
@@ -904,12 +800,6 @@
           @open-session="openWorkerSession"
           @select-task="openTaskDetail"
           @action="onTaskAction"
-        />
-        <TaskDagView
-          v-else-if="remoteStore.taskDagOpen"
-          :tasks="dagTasks"
-          @select-task="openTaskDetail"
-          @close="closeTaskDag"
         />
         <AcpChatTab
           v-else-if="remoteStore.sessionId"
@@ -969,48 +859,46 @@ import {
   scheduleBadgeColorVars,
   taskStatusColorVars
 } from '@shared/statusColors'
-import { formatTokenCount } from '@shared/tokenFormat'
 import { HISTORY_TAIL_ITEMS, useAcpStore, type ChatItem } from '../../stores/acp'
 import { useLayoutStore } from '../../stores/layout'
 import { useAcpUnreadStore } from '../../stores/acpUnread'
 import { useMirPreviewStore } from '../../stores/mirPreview'
 import { useRemoteStore } from '../../stores/remote'
 import { useSchedulesStore, type ScheduleJob, type ScheduleKind } from '../../stores/schedules'
-import { useUsageStore } from '../../stores/usage'
 import { useSettingsStore, type StatusStyle } from '../../stores/settings'
 import { startDragShield, endDragShield } from '../../utils/dragShield'
 import Icon from '../ui/Icon.vue'
 import StatusBadge from '../ui/StatusBadge.vue'
 import AcpChatTab from './AcpChatTab.vue'
-import UsageDashboard from '../UsageDashboard.vue'
 import AssistantTaskDetail from './AssistantTaskDetail.vue'
-import TaskDagView from './TaskDagView.vue'
 import AssistantSchedulesPanel from './AssistantSchedulesPanel.vue'
 import MirPreviewDrawer from './MirPreviewDrawer.vue'
 import MemoryEditorModal from './MemoryEditorModal.vue'
 
 const SIDEBAR_STORAGE_KEY = 'mir:assistant-sidebar-open'
 const SECTION_TAB_STORAGE_KEY = 'mir:assistant-sidebar-section-tab'
-const TASK_SHOW_SUBTASKS_KEY = 'mir:assistant-task-show-subtasks'
 const MANUALLY_ARCHIVED_TASKS_KEY = 'mir:assistant-manually-archived-tasks'
 const MANUALLY_ARCHIVED_TASKS_LIMIT = 200
 const TASK_ARCHIVE_GRACE_MS = 2 * 60 * 60 * 1000
 
 /**
- * 侧栏分区 Tab：分支会话 / 任务 / 依赖图(DAG) / 定时任务 / 成本与用量。
+ * 侧栏分区 Tab：分支会话 / 任务 / 定时任务。
  *
  * 抽成具名类型（而非模板与脚本两处内联字面量）是为了让「新增 Tab」只改一处：
  * 之前 `'schedules'` 的特判散在搜索框 placeholder / 搜索按钮显隐 / `headShowsTabs` /
  * `openSearch` / `setHistoryTab` 共 5 处，新增 Tab 必漏改。
+ *
+ * 「依赖图」与「成本与用量」已从 Tab 栏移除：「成本与用量」看板统一
+ * 只在设置页 `ai.usage`（`TokenStatsSection → UsageDashboard`）渲染，此处不再保留入口。
  */
-type AssistantSidebarSectionTab = 'branches' | 'tasks' | 'dag' | 'schedules' | 'usage'
+type AssistantSidebarSectionTab = 'branches' | 'tasks' | 'schedules'
 
 /**
- * 不吃侧栏关键词搜索的分区（图表类）。
+ * 不吃侧栏关键词搜索的分区（定时任务）。
  * 这些分区下搜索按钮隐藏、搜索框不展示，也不再触发归档关键词拉取。
  */
 function isGraphSectionTab(tab: AssistantSidebarSectionTab): boolean {
-  return tab === 'dag' || tab === 'schedules' || tab === 'usage'
+  return tab === 'schedules'
 }
 
 const { t, locale } = useI18n()
@@ -1020,7 +908,6 @@ const layout = useLayoutStore()
 const mirPreviewStore = useMirPreviewStore()
 const remoteStore = useRemoteStore()
 const schedulesStore = useSchedulesStore()
-const usageStore = useUsageStore()
 const settingsStore = useSettingsStore()
 
 function toggleMirPreview(): void {
@@ -1072,16 +959,10 @@ let sidebarResizeStartX = 0
 let sidebarResizeStartWidth = 268
 const historyTab = ref<'active' | 'archived'>('active')
 const storedSectionTab = localStorage.getItem(SECTION_TAB_STORAGE_KEY)
+// 老用户 localStorage 里如果存着已移除的 'dag' / 'usage'，白名单不命中，自动回落 'branches'
 const sectionTab = ref<AssistantSidebarSectionTab>(
-  storedSectionTab === 'tasks' || storedSectionTab === 'dag' || storedSectionTab === 'schedules' || storedSectionTab === 'usage'
-    ? storedSectionTab
-    : 'branches'
+  storedSectionTab === 'tasks' || storedSectionTab === 'schedules' ? storedSectionTab : 'branches'
 )
-const showSubtasks = ref(localStorage.getItem(TASK_SHOW_SUBTASKS_KEY) === 'true')
-function toggleShowSubtasks(): void {
-  showSubtasks.value = !showSubtasks.value
-  localStorage.setItem(TASK_SHOW_SUBTASKS_KEY, String(showSubtasks.value))
-}
 const memoryOpen = ref(false)
 const memoryCount = ref(0)
 const memoryPath = ref('')
@@ -1409,21 +1290,15 @@ function taskDisplayAttentionKind(task: AssistantTaskView): 'question' | 'approv
   return undefined
 }
 
-/**
- * 依赖图视图的**唯一**数据源：既用于侧栏 subtab 计数，也直接传给
- * `<TaskDagView :tasks="dagTasks">`（两处必须同一口径，否则会出现「Tab 显示 3、
- * 图里画 10」）。
- *
- * 与 `allMergedTasks`（热存 + 已加载归档）同源，但只保留未终态或仍在宽限期内的
- * 任务，避免历史归档把图撑爆；`TaskDagView` 内部还有 MAX_GRAPH_NODES=200 的第二道护栏。
- */
-const dagTasks = computed<AssistantTaskView[]>(() => {
-  const now = nowTick.value
-  return remoteStore.allMergedTasks.filter((t) => isTaskInActiveView(t, now))
-})
+/** 顶层任务（需求单）：没有 parentTaskId 的任务，任务列表只展示这一层 */
+function isTopLevelTask(task: AssistantTaskView): boolean {
+  return !task.refs?.parentTaskId && !task.parentTaskId
+}
 
+/** 阻塞红点：只数顶层任务（与任务列表同口径，避免「红点报 3、列表里却只有 1 条」） */
 const blockedTaskCount = computed(
-  () => tasksSnapshot.value.tasks.filter((t) => taskDisplayStatus(t) === 'blocked').length
+  () =>
+    tasksSnapshot.value.tasks.filter((t) => isTopLevelTask(t) && taskDisplayStatus(t) === 'blocked').length
 )
 
 const TASK_STATUS_PRIORITY: Record<AssistantTaskStatus, number> = {
@@ -1461,19 +1336,15 @@ const displayedTasks = computed<AssistantTaskView[]>(() => {
       ? source.filter((t) => isTerminalTask(t) && !isTaskInActiveView(t, now))
       : source.filter((t) => isTaskInActiveView(t, now))
 
-  const filtered = showSubtasks.value
-    ? filteredByArchive
-    : filteredByArchive.filter((t) => !t.refs?.parentTaskId && !t.parentTaskId)
+  // 子步骤不进列表（只列顶层任务）；父任务行上的「N/M 步骤」汇总保留
+  const filtered = filteredByArchive.filter((t) => isTopLevelTask(t))
 
   const matched = q
     ? filtered.filter((t) => {
         if (matchesTaskSearch(t, q)) return true
-        // 若不显示子任务，顶层需求在关键词命中其任意子任务时也一并匹配展示
-        if (!showSubtasks.value) {
-          const children = getChildTasksFor(t)
-          return children.some((c) => matchesTaskSearch(c, q))
-        }
-        return false
+        // 顶层需求在关键词命中其任意子步骤时也一并匹配展示
+        const children = getChildTasksFor(t)
+        return children.some((c) => matchesTaskSearch(c, q))
       })
     : filtered
 
@@ -1695,7 +1566,6 @@ function scheduleMetaText(job: ScheduleJob): string {
 async function pickHistory(sessionId: string): Promise<void> {
   schedulesStore.closeEditor()
   remoteStore.selectTask(null)
-  remoteStore.setTaskDagOpen(false)
   switchError.value = ''
   try {
     await remoteStore.switchSession(sessionId)
@@ -1847,8 +1717,7 @@ async function openMemoryFile(): Promise<void> {
 
 async function refreshTasks(): Promise<void> {
   await remoteStore.refreshTasks()
-  // 只有 `tasks` 分区会展示归档列表（`dag` subtab 仅在 historyTab === 'active' 时可见，
-  // 且 setHistoryTab('archived') 会把 dag 切回 branches），因此这里只判 tasks。
+  // 只有 `tasks` 分区会展示归档列表（其余分区没有归档态），因此这里只判 tasks。
   if (historyTab.value === 'archived' && sectionTab.value === 'tasks') {
     await remoteStore.loadColdTasks({ query: searchQuery.value.trim() || undefined })
   }
@@ -1863,7 +1732,7 @@ async function loadMoreColdTasks(): Promise<void> {
 
 function setHistoryTab(tab: 'active' | 'archived'): void {
   historyTab.value = tab
-  // 图表类分区（dag / schedules / usage）只属于「进行中」态（归档态下 tab 按钮也不渲染）
+  // 定时任务分区只属于「进行中」态（归档态下 tab 按钮也不渲染）
   if (tab === 'archived' && isGraphSectionTab(sectionTab.value)) {
     setSectionTab('branches')
   }
@@ -1875,16 +1744,7 @@ function setHistoryTab(tab: 'active' | 'archived'): void {
 function setSectionTab(tab: AssistantSidebarSectionTab): void {
   sectionTab.value = tab
   localStorage.setItem(SECTION_TAB_STORAGE_KEY, tab)
-  // 依赖图视图与侧栏分区保持同步：只有 'dag' 分区才打开图视图。
-  remoteStore.setTaskDagOpen(tab === 'dag')
-  if (tab === 'dag') {
-    // 进图前收口其它主区视图，避免「图 + 详情 / 定时编辑」叠在同一位置
-    schedulesStore.closeEditor()
-    remoteStore.selectTask(null)
-  } else if (tab === 'usage') {
-    searchExpanded.value = false
-    void usageStore.refresh()
-  } else if (tab === 'tasks') {
+  if (tab === 'tasks') {
     void refreshTasks()
     if (historyTab.value === 'archived') {
       void remoteStore.loadColdTasks({ query: searchQuery.value.trim() || undefined })
@@ -1895,12 +1755,6 @@ function setSectionTab(tab: AssistantSidebarSectionTab): void {
   }
 }
 
-/** 关闭依赖图：主区回落聊天，侧栏同步切回「任务」分区（避免高亮与主区不一致） */
-function closeTaskDag(): void {
-  remoteStore.setTaskDagOpen(false)
-  if (sectionTab.value === 'dag') setSectionTab('tasks')
-}
-
 function openTaskDetail(taskId: string): void {
   schedulesStore.closeEditor()
   remoteStore.selectTask(taskId)
@@ -1908,13 +1762,11 @@ function openTaskDetail(taskId: string): void {
 
 function openScheduleDetail(jobId: string): void {
   remoteStore.selectTask(null)
-  remoteStore.setTaskDagOpen(false)
   schedulesStore.selectSchedule(jobId)
 }
 
 function openCreateSchedule(): void {
   remoteStore.selectTask(null)
-  remoteStore.setTaskDagOpen(false)
   schedulesStore.startCreate()
 }
 
@@ -2049,9 +1901,6 @@ async function onTaskAction(
 
 onMounted(() => {
   schedulesStore.init()
-  // 恢复上次停留的分区：上次停在 DAG 时把主区图视图一并打开，避免刷新后侧栏高亮 dag
-  // 但主区仍显示聊天区。
-  if (sectionTab.value === 'dag') remoteStore.setTaskDagOpen(true)
   void refreshMemory()
   void refreshTasks()
   pollTimer = setInterval(() => {
@@ -2492,29 +2341,6 @@ onUnmounted(() => {
   flex-shrink: 0;
 }
 
-.sidebar-filter-toggle {
-  border: 1px solid var(--border-subtle);
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: var(--text-3xs);
-  padding: 1px 6px;
-  border-radius: var(--radius-pill);
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background var(--transition-fast) ease, border-color var(--transition-fast) ease, color var(--transition-fast) ease;
-}
-
-.sidebar-filter-toggle:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.sidebar-filter-toggle.active {
-  background: var(--accent-soft);
-  border-color: color-mix(in srgb, var(--accent-strong) 45%, transparent);
-  color: var(--accent-strong);
-}
-
 .task-rollup-row {
   padding-left: 13px;
   display: flex;
@@ -2712,59 +2538,6 @@ onUnmounted(() => {
   min-height: 0;
   display: flex;
   flex-direction: column;
-}
-
-/* 成本与用量看板：中间详情容器（滚动交给内部，避免整页跟着撑开） */
-.remote-usage-wrap {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 10px 14px 16px;
-}
-
-/* 侧栏用量行：紧凑纯文字（无边框/无胶囊/无背景块），右侧数值右对齐 */
-.usage-side-row {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  padding: 2px 8px;
-  border: none;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: var(--text-2xs);
-  text-align: left;
-  cursor: pointer;
-}
-
-.usage-side-row:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.usage-side-row.active {
-  color: var(--text-primary);
-  font-weight: 600;
-}
-
-.usage-side-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.usage-side-val {
-  flex-shrink: 0;
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  color: var(--text-faint);
-}
-
-.usage-side-row.active .usage-side-val {
-  color: var(--text-secondary);
 }
 
 .history-tab {

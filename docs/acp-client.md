@@ -1389,12 +1389,14 @@ ACP 的 `PromptResponse.usage`（`@agentclientprotocol/sdk@0.21.1`，`types.gen.
 - 设置页 `ai.usage`：`src/renderer/src/components/TokenStatsSection.vue` 变为薄壳，
   委托给新的 `src/renderer/src/components/UsageDashboard.vue`（文件名与路径保留，
   `settings/modules/legacy.ts` 与 `settings/registry.ts` 的 `id: 'ai.usage'` 搜索锚点都不用改）。
-- Mirai 面板侧栏新增第 4 个 subtab「成本与用量」（`RemotePanel.vue`，`sectionTab` 联合类型
-  扩为 `'branches' | 'tasks' | 'schedules' | 'usage'`，localStorage key 复用
-  `mir:assistant-sidebar-section-tab`）；侧栏列出紧凑纯文字排行（名称 + token 合计），
-  点击 → 中间详情聚焦该条（明细 + 趋势）。该 tab 与 `schedules` 一致：只在「进行中」态出现，
-  切到「已归档」会被强制切回 `branches`。聚焦后侧栏与排行仍用**未过滤**的 `summary`
-  （不会塌成 1 行），详情面板才用带 `focus` 的 `focusSummary`。
+- **入口唯一**：成本与用量看板只在设置页 `ai.usage` 渲染（`TokenStatsSection.vue` 薄壳 →
+  `UsageDashboard.vue`）。Mirai 面板侧栏的「成本与用量」subtab 与中间详情容器已整体移除，
+  `sectionTab` 联合类型收窄回 `'branches' | 'tasks' | 'schedules'`（老用户 localStorage 里
+  残留的 `'usage'` / `'dag'` 不命中白名单，自动回落 `'branches'`）。
+  设置侧栏把该页从「AI 与引擎」组挪到「系统与数据」组（`SettingsShell.vue` 的 NavItem、
+  `settings/registry.ts` 与 `settings/modules/{index,legacy}.ts` 三处 `groupKey` 同步为
+  `settingsV2.groups.system`），命名与侧栏 Tab 对齐为「成本与用量」；深链
+  `resolveSettingsRoute('usage' | 'token-stats') → 'ai.usage'` 保持有效。
 - 趋势：**手写 SVG 柱状图**（`UsageTrend.vue` + 纯函数几何 `utils/usageTrend.ts`），
   **不引任何图表库**（`package.json` 依赖零新增）。
 - 风格遵循用户偏好：纯文字轻量（无胶囊 / 无圆角徽章堆叠 / 无重边框 / 无阴影）、
