@@ -15,6 +15,8 @@ export interface SshChannelLike {
   on(event: 'error', listener: (err: Error) => void): unknown
   on(event: string, listener: (...args: unknown[]) => void): unknown
   stderr?: { on(event: string, listener: (...args: unknown[]) => void): unknown }
+  /** 销毁通道（ssh2 的 ClientChannel 是 Duplex，有 destroy()） */
+  destroy?(): void
   close?(): void
   end?(): void
   signal?(name: string): void

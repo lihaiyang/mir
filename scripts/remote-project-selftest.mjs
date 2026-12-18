@@ -2106,6 +2106,9 @@ try {
       }
       connect(config) {
         this.config = config
+        // 建连那一刻 `config.sock` 是不是已经销毁（真 ssh2 在写入路径上有 isWritable(sock) 守卫，
+        // 复用已销毁通道会静默丢写入 → 既不报错也不前进）。断言用这个快照，不能用事后的 destroyed。
+        this.sockDestroyedAtConnect = config.sock ? config.sock.destroyed === true : null
         const spec = byHost[config.host] ?? behaviour
         this.spec = spec
         const hostKeyBytes = spec.hostKeyBytes ?? Buffer.from('host-key-' + config.host)
@@ -2157,6 +2160,25 @@ try {
       }
       destroy() {
         this.destroyed = true
+        // 贴近真 ssh2 语义：Client.destroy() 会销毁 `this._sock`（= 自定义 sock 时就是
+        // 上游 forwardOut 给的那条通道），以及本连接自己开出来的通道。
+        // 不联动的话「复用已销毁通道重试」这个缺陷在假 client 上抓不出来。
+        if (this.config?.sock && !this.config.sock.destroyed) {
+          try {
+            this.config.sock.destroy()
+          } catch {
+            /* 已销毁 */
+          }
+        }
+        for (const channel of this.forwardChannels) {
+          if (!channel.destroyed) {
+            try {
+              channel.destroy()
+            } catch {
+              /* 已销毁 */
+            }
+          }
+        }
         if (!this.closeEmitted) {
           this.closeEmitted = true
           setImmediate(() => this.emit('close'))
@@ -2896,6 +2918,188 @@ try {
         bridge2.asked.prompts[0].hop.role === 'target',
       JSON.stringify({ ok: retried.ok, error: retried.error, jump: created.filter((c) => c.config?.host === 'jump-a.example.com').length, asked: bridge2.asked.prompts.length })
     )
+    pool.disposeAll()
+  }
+
+  // D1 回归：多跳链下 auth-failed 重试必须**每轮重新 forwardOut**（不能复用已销毁通道）
+  {
+    const { FakeAuthClient, created } = makeAuthFakeClient({
+      byHost: {
+        'jump-a.example.com': { rounds: [] },
+        'target.example.com': {
+          rounds: [[{ prompt: 'OTP: ', echo: true }]],
+          expectAnswers: [['right-otp']]
+        }
+      }
+    })
+    const pool = new RemoteSshPool({
+      ClientClass: FakeAuthClient,
+      hostKeys: seededHostKeys(BASE_HOST_KEYS),
+      writeSshConfig: false,
+      supervisor: fastSupervisor
+    })
+    const bridge = makeRecordingBridge(jumpBinding.poolKey, {
+      answers: [['w'], ['w'], ['w'], ['w']]
+    })
+    const result = await pool.connect(jumpBinding, { interactive: true, bridge })
+    const jumpClient = created.find((c) => c.config?.host === 'jump-a.example.com')
+    const targets = created.filter((c) => c.config?.host === 'target.example.com')
+    check(
+      'P14-37 多跳链 target 认证失败重试 4 次（每轮一个新 client）',
+      result.ok === false && result.code === 'auth-failed' && targets.length === 4,
+      JSON.stringify({ code: result.code, targets: targets.length, error: result.error })
+    )
+    check(
+      'P14-38 每轮重试各产生一次新的 forwardOut（不复用已销毁通道）',
+      jumpClient.forwardCalls.length === 4,
+      String(jumpClient.forwardCalls.length)
+    )
+    check(
+      'P14-39 每轮拿到的通道互不相同，且建连那一刻都未被销毁',
+      new Set(targets.map((t) => t.config.sock)).size === 4 &&
+        targets.every((t) => t.sockDestroyedAtConnect === false),
+      JSON.stringify(targets.map((t) => t.sockDestroyedAtConnect))
+    )
+    check(
+      'P14-40 失败后没有残留转发通道（hopPool.channels 清零）',
+      pool.hopPoolRef.channelCount(HOP_A_KEY) === 0,
+      String(pool.hopPoolRef.channelCount(HOP_A_KEY))
+    )
+    pool.disposeAll()
+  }
+
+  // D1 回归（第 2 跳）：中间跳板机认证失败重试同样每轮重新 forwardOut
+  {
+    const twoHopBinding = {
+      ...jumpBinding,
+      hops: [
+        { host: 'jump-a.example.com', port: 22, user: 'jumpuser', label: '跳板A' },
+        { host: 'jump-b.example.com', port: 22, user: 'jumpuser', label: '跳板B' }
+      ]
+    }
+    const { FakeAuthClient, created } = makeAuthFakeClient({
+      byHost: {
+        'jump-a.example.com': { rounds: [] },
+        'jump-b.example.com': {
+          rounds: [[{ prompt: 'B password: ', echo: false }]],
+          expectAnswers: [['right-b']]
+        },
+        'target.example.com': { rounds: [] }
+      }
+    })
+    const pool = new RemoteSshPool({
+      ClientClass: FakeAuthClient,
+      hostKeys: seededHostKeys(BASE_HOST_KEYS),
+      writeSshConfig: false,
+      supervisor: fastSupervisor
+    })
+    const bridge = makeRecordingBridge(jumpBinding.poolKey, {
+      answers: [['w'], ['w'], ['w'], ['w']]
+    })
+    const result = await pool.connect(twoHopBinding, { interactive: true, bridge })
+    const jumpA = created.find((c) => c.config?.host === 'jump-a.example.com')
+    const jumpBs = created.filter((c) => c.config?.host === 'jump-b.example.com')
+    check(
+      'P14-41 第 2 跳（跳板B）认证失败重试 4 次',
+      result.ok === false && result.code === 'auth-failed' && jumpBs.length === 4,
+      JSON.stringify({ code: result.code, jumpBs: jumpBs.length, error: result.error })
+    )
+    check(
+      'P14-42 第 2 跳每轮重试各重新 forwardOut 一次（共 4 次，目标都是跳板B）',
+      jumpA.forwardCalls.length === 4 &&
+        jumpA.forwardCalls.every((c) => c.dstIP === 'jump-b.example.com' && c.dstPort === 22),
+      JSON.stringify(jumpA.forwardCalls)
+    )
+    check(
+      'P14-43 第 2 跳每轮通道互不相同，且建连那一刻都未被销毁',
+      new Set(jumpBs.map((c) => c.config.sock)).size === 4 &&
+        jumpBs.every((c) => c.sockDestroyedAtConnect === false),
+      JSON.stringify(jumpBs.map((c) => c.sockDestroyedAtConnect))
+    )
+    check(
+      'P14-44 第 2 跳失败后跳板A 上无残留通道',
+      pool.hopPoolRef.channelCount(HOP_A_KEY) === 0,
+      String(pool.hopPoolRef.channelCount(HOP_A_KEY))
+    )
+    pool.disposeAll()
+  }
+
+  // D3 回归：跳板机拨号失败（自动路径 auth-required）前已建的通道必须回收
+  {
+    const twoHopBinding = {
+      ...jumpBinding,
+      hops: [
+        { host: 'jump-a.example.com', port: 22, user: 'jumpuser', label: '跳板A' },
+        { host: 'jump-b.example.com', port: 22, user: 'jumpuser', label: '跳板B' }
+      ]
+    }
+    const { FakeAuthClient, created } = makeAuthFakeClient({
+      byHost: {
+        'jump-a.example.com': { rounds: [] },
+        'jump-b.example.com': { rounds: [[{ prompt: 'B password: ', echo: false }]] },
+        'target.example.com': { rounds: [] }
+      }
+    })
+    const pool = new RemoteSshPool({
+      ClientClass: FakeAuthClient,
+      hostKeys: seededHostKeys(BASE_HOST_KEYS),
+      writeSshConfig: false,
+      supervisor: fastSupervisor
+    })
+    const result = await pool.connect(twoHopBinding)
+    const jumpA = created.find((c) => c.config?.host === 'jump-a.example.com')
+    check(
+      'P14-45 自动路径：跳板B 需人工 → auth-required',
+      result.ok === false && result.code === 'auth-required',
+      JSON.stringify({ code: result.code, error: result.error })
+    )
+    check(
+      'P14-46 跳板A 上为跳板B 建的转发通道已回收（不残留半开通道）',
+      pool.hopPoolRef.channelCount(HOP_A_KEY) === 0 && jumpA.forwardChannels.every((c) => c.destroyed === true),
+      JSON.stringify({
+        channels: pool.hopPoolRef.channelCount(HOP_A_KEY),
+        destroyed: jumpA.forwardChannels.map((c) => c.destroyed)
+      })
+    )
+    check(
+      'P14-47 跳板A 认证成功仍留在 hopPool（不因下游失败被拆）',
+      pool.hopPoolRef.has(HOP_A_KEY) === true
+    )
+    pool.disposeAll()
+  }
+
+  // D2 回归：目标机断开后，它在跳板机上开的通道必须从 hopPool 里摘掉（addChannel 只增不删 = 泄漏）
+  {
+    const { FakeAuthClient, created } = makeAuthFakeClient({
+      byHost: {
+        'jump-a.example.com': { rounds: [] },
+        'target.example.com': { rounds: [] }
+      }
+    })
+    const pool = new RemoteSshPool({
+      ClientClass: FakeAuthClient,
+      hostKeys: seededHostKeys(BASE_HOST_KEYS),
+      writeSshConfig: false,
+      supervisor: fastSupervisor
+    })
+    const first = await pool.connect(jumpBinding)
+    check(
+      'P14-48 前置：经跳板机连上，跳板机上挂着 1 条转发通道',
+      first.ok === true && pool.hopPoolRef.channelCount(HOP_A_KEY) === 1,
+      JSON.stringify({ ok: first.ok, channels: pool.hopPoolRef.channelCount(HOP_A_KEY), error: first.error })
+    )
+    const targetClient = created.find((c) => c.config?.host === 'target.example.com')
+    pool.disconnect(jumpBinding.poolKey)
+    await new Promise((r) => setTimeout(r, 30))
+    check(
+      'P14-49 目标机断开后死通道被摘除（hopPool.channels 清零）',
+      targetClient.config.sock.destroyed === true && pool.hopPoolRef.channelCount(HOP_A_KEY) === 0,
+      JSON.stringify({
+        sockDestroyed: targetClient.config.sock.destroyed,
+        channels: pool.hopPoolRef.channelCount(HOP_A_KEY)
+      })
+    )
+    check('P14-50 断开目标机不拆跳板机（hop 连接仍在 hopPool）', pool.hopPoolRef.has(HOP_A_KEY) === true)
     pool.disposeAll()
   }
 

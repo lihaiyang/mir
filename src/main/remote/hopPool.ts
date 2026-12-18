@@ -66,6 +66,8 @@ export interface HopChannelLike {
   destroy?(): void
   close?(): void
   end?(): void
+  /** 通道关闭事件（用于「通道关了就从事先登记的集合里摘掉」） */
+  on?(event: string, listener: (...args: unknown[]) => void): unknown
 }
 
 export interface HopPoolEntry {
@@ -196,7 +198,25 @@ export class HopPool {
     const entry = this.entries.get(String(hopKey))
     if (!entry) return
     entry.channels.add(channel)
+    // 通道自己关了就从集合里摘掉：否则 `channels` 只增不减（长会话里会无限涨）。
+    try {
+      channel.on?.('close', () => entry.channels.delete(channel))
+    } catch {
+      /* 假通道 / 已关闭：忽略 */
+    }
     entry.lastUsedAt = this.now()
+  }
+
+  /** 摘掉一条已登记的转发通道（**不负责销毁**：销毁由调用方做）。 */
+  removeChannel(hopKey: string, channel: HopChannelLike): void {
+    const entry = this.entries.get(String(hopKey))
+    if (!entry) return
+    entry.channels.delete(channel)
+  }
+
+  /** 某跳板机当前挂着的转发通道数（诊断/单测用：确认失败/重试后没有残留）。 */
+  channelCount(hopKey: string): number {
+    return this.entries.get(String(hopKey))?.channels.size ?? 0
   }
 
   /* ------------------------------ 在途合并 ------------------------------ */

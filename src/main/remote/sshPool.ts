@@ -324,8 +324,14 @@ interface DialSpec {
   user: string
   keyPath?: string
   useAgent?: boolean
-  /** 上游 forwardOut 通道（多跳链）；无上游 = 直连本跳 */
-  sock?: unknown
+  /**
+   * 上游跳板机（多跳链）；无上游 = 直连本跳。
+   *
+   * 注意：这里只存「上游是谁」，**不存通道** —— `forwardOut` 通道必须在
+   * `dialHopWithRetry` 的每一轮里重新建（真 ssh2 的 `client.destroy()` 会连带销毁本跳的
+   * sock，复用已销毁通道会让写入静默丢弃 → 重试形同虚设）。
+   */
+  upstream?: { key: string; client: SshClientLike }
   poolKey: string
 }
 
@@ -665,9 +671,6 @@ export class RemoteSshPool {
           )
         }
         bridge.notifyProgress({ kind: 'hop-start', hop: info, cancellable: true })
-        const hopSock = upstream
-          ? await this.forwardOutChannel(upstream, info.host, info.port)
-          : undefined
         const client = await this.ensureHopClient({
           bridge,
           options,
@@ -675,7 +678,7 @@ export class RemoteSshPool {
           hop,
           hopKey,
           hopTransport,
-          sock: hopSock,
+          upstream,
           upstreamKey: upstream?.key,
           poolKey
         })
@@ -685,9 +688,6 @@ export class RemoteSshPool {
 
       // ---- 目标机 ----
       bridge.notifyProgress({ kind: 'hop-start', hop: targetInfo, cancellable: true })
-      const targetSock = upstream
-        ? await this.forwardOutChannel(upstream, targetInfo.host, targetInfo.port)
-        : undefined
       live = await this.dialHopWithRetry({
         bridge,
         options,
@@ -696,7 +696,7 @@ export class RemoteSshPool {
         port: targetPort,
         user: binding.user,
         ...(binding.keyPath ? { keyPath: binding.keyPath } : {}),
-        ...(targetSock ? { sock: targetSock } : {}),
+        ...(upstream ? { upstream } : {}),
         poolKey
       })
       // 目标机挂到最后一跳的下游：上游一断级联 destroy（不留半开连接）。
@@ -801,7 +801,8 @@ export class RemoteSshPool {
   /**
    * 经上游跳板机开一条转发通道（多跳链的 `sock`）。
    *
-   * 通道必须登记到上游条目上：上游断时一并关掉，不留半开通道。
+   * 通道必须登记到上游条目上：上游断时一并关掉，不留半开通道；
+   * 失败/重试时由 {@link releaseChannel} 主动摘除并销毁。
    */
   private async forwardOutChannel(
     upstream: { key: string; client: SshClientLike },
@@ -823,6 +824,26 @@ export class RemoteSshPool {
   }
 
   /**
+   * 回收一条本轮建立但没用上的转发通道（失败 / 重试 / 取消时都要调）。
+   *
+   * 不回收的后果：通道只增不减地挂在 hopPool 里，直到上游断开才被级联拆除。
+   */
+  private releaseChannel(
+    hopKey: string | undefined,
+    channel: SshChannelLike | undefined
+  ): void {
+    if (!channel) return
+    if (hopKey) this.hopPool.removeChannel(hopKey, channel)
+    try {
+      if (typeof channel.destroy === 'function') channel.destroy()
+      else if (typeof channel.close === 'function') channel.close()
+      else channel.end?.()
+    } catch {
+      /* 已关闭 */
+    }
+  }
+
+  /**
    * 拨一跳跳板机（带在途合并与冷却标记），成功后登记进 hopPool。
    *
    * 在途合并只看「同一个 hopKey + 同样的 interactive + 同样的上游」：
@@ -835,7 +856,8 @@ export class RemoteSshPool {
     hop: RemoteJumpHop
     hopKey: string
     hopTransport: string
-    sock: SshChannelLike | undefined
+    /** 上游跳板机（通道由 `dialHopWithRetry` 每轮现建，不在外面预算） */
+    upstream: { key: string; client: SshClientLike } | undefined
     upstreamKey: string | undefined
     poolKey: string
   }): Promise<SshClientLike> {
@@ -856,7 +878,7 @@ export class RemoteSshPool {
       user: input.info.user,
       ...(input.hop.keyPath ? { keyPath: input.hop.keyPath } : {}),
       ...(input.hop.useAgent === true ? { useAgent: true } : {}),
-      ...(input.sock ? { sock: input.sock } : {}),
+      ...(input.upstream ? { upstream: input.upstream } : {}),
       poolKey: input.poolKey
     }).then(
       (client) => {
@@ -885,13 +907,30 @@ export class RemoteSshPool {
    *
    * 只有交互式路径才重试（自动路径重试毫无意义且会造成拨号风暴）；
    * 取消（`auth-cancelled`）/ 需人工（`auth-required`）/ 超时（`auth-timeout`）**一律不重试**。
+   *
+   * **每一轮重试都在循环体里重新 `forwardOut`**：真 ssh2 的 `Client.destroy()` 会销毁本跳的
+   * `config.sock`（`forwardOut` 返回的 ClientChannel 就是可写 Duplex），而 ssh2 的写入路径有
+   * `if (isWritable(sock))` 守卫 —— 复用已销毁通道会静默丢写入，既不报错也不前进，
+   * 最后拖成 30s 握手超时，把真正的「认证失败」覆盖掉。
    */
   private async dialHopWithRetry(spec: DialSpec): Promise<SshClientLike> {
     let attempt = 0
     for (;;) {
+      // 本轮专用的转发通道（无上游 = 直连，不建通道）。
+      let sock: SshChannelLike | undefined
+      if (spec.upstream) {
+        try {
+          sock = await this.forwardOutChannel(spec.upstream, spec.host, spec.port)
+        } catch (error) {
+          // forwardOut 本身失败（前置校验 / 上游拒绝）：没有通道需要回收，直接上抛。
+          throw error
+        }
+      }
       try {
-        return await this.dialHopOnce(spec)
+        return await this.dialHopOnce(spec, sock)
       } catch (error) {
+        // 本轮通道随连接一起销毁并摘除（失败 / 取消 / 超时 / 重试都走这里）。
+        this.releaseChannel(spec.upstream?.key, sock)
         // 分类落到 `error.code` 上：否则「All configured authentication methods failed」
         // 这种纯英文错误在重试判断里没有 code，会退化成不重试。
         const tagged = error as TaggedError
@@ -920,7 +959,7 @@ export class RemoteSshPool {
    *   - 人类阶段：等用户确认指纹 / 输入 / 手机推送确认，缺省 300s。
    * 所有 timer 都 `unref()` 且在 settle 时清理。
    */
-  private async dialHopOnce(spec: DialSpec): Promise<SshClientLike> {
+  private async dialHopOnce(spec: DialSpec, sock?: SshChannelLike): Promise<SshClientLike> {
     const { bridge } = spec
     // M5/M6 变异锚点里的 `options.xxx` 字面量必须保持原样：这里直接别名到 spec.options。
     const options = spec.options
@@ -1206,8 +1245,8 @@ export class RemoteSshPool {
         if (spec.useAgent === true || !privateKey) {
           if (process.env.SSH_AUTH_SOCK) config.agent = process.env.SSH_AUTH_SOCK
         }
-        // 多跳：上游的 forwardOut 通道直接当本跳的 sock（ssh2 只检查 sock.connecting 是布尔）。
-        if (spec.sock) config.sock = spec.sock
+        // 多跳：本轮现建的 forwardOut 通道直接当本跳的 sock（ssh2 只检查 sock.connecting 是布尔）。
+        if (sock) config.sock = sock
 
         // 必须**始终**挂 keyboard-interactive listener：否则 ssh2 只 emit 不消费，会挂到超时。
         // 0-prompt 的 USERAUTH_INFO_REQUEST 由 ssh2 自动应答（这里再兜一个空数组兼容假 client）。
