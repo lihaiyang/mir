@@ -6,6 +6,7 @@ import { useRemoteStore } from '../stores/remote'
 import { useTabStore } from '../stores/tabs'
 import { isPreviewableDocument } from './docPreview'
 import { useContextMenu } from '../composables/useContextMenu'
+import { useImageLightbox } from '../composables/useImageLightbox'
 import {
   comparablePath,
   copyTargetPath,
@@ -161,6 +162,29 @@ export function handleMarkdownLinkHover(event: MouseEvent): void {
     if (pending) return
     markRefMissing(anchor, !hit)
   })
+}
+
+/**
+ * Markdown / 聊天消息 / 工具卡片里的图片点击放大（事件委托，配合 v-html）。
+ *
+ * 必须**先于** `handleMarkdownLinkClick` 调用：`[![alt](x.png)](https://…)` 里图片被
+ * `<a>` 包裹，若先走链接分支就会误开浏览器标签。命中图片时返回 true（已 preventDefault），
+ * 调用方据此短路；未命中返回 false，交回原有链接处理。
+ *
+ * 取 `currentSrc || src`：`currentSrc` 是浏览器实际选用的地址（含 srcset / 规范化结果）。
+ */
+export function handleMarkdownImageClick(event: MouseEvent): boolean {
+  const target = event.target as (HTMLElement & { closest?: (sel: string) => HTMLElement | null }) | null
+  const img = target?.closest?.('img') as HTMLImageElement | null
+  if (!img) return false
+  // 只接管消息正文 / 工具输出里的图片，别处的 <img>（favicon、二维码等）不受影响。
+  if (!img.closest?.('.markdown, .tool-text, .md-content, .message-body')) return false
+  const src = img.currentSrc || img.src || img.getAttribute('src') || ''
+  if (!src) return false
+  event.preventDefault()
+  event.stopPropagation()
+  useImageLightbox().open(src, img.alt || '')
+  return true
 }
 
 /**

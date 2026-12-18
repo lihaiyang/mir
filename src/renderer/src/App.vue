@@ -32,6 +32,7 @@
     <!-- Global modals -->
      <CommandPalette v-if="showPalette" @close="showPalette = false" />
      <ContextMenuHost />
+     <ImageLightbox />
      <!-- 版本更新提示不再弹右下角气泡（用户要求）；更新检查/下载/安装能力保留，
           更新状态在设置-系统/关于 与左栏版本徽标中查看。 -->
      <ToastHost>
@@ -72,6 +73,7 @@ import LeftPane from './components/left/LeftPane.vue'
 import CenterPane from './components/center/CenterPane.vue'
 import RightPane from './components/right/RightPane.vue'
 import ContextMenuHost from './components/ContextMenuHost.vue'
+import ImageLightbox from './components/ui/ImageLightbox.vue'
 import CommandPalette from './components/CommandPalette.vue'
 import NotificationToast from './components/NotificationToast.vue'
 import ToastHost from './components/ui/ToastHost.vue'
@@ -85,6 +87,7 @@ import {
   settingsOverlayIsOpen,
   settingsOverlayOwnsKeyboard
 } from './composables/useGlobalActions'
+import { imageLightboxIsOpen } from './composables/useImageLightbox'
 import { initRendererPlugins, reloadRendererPlugin, unloadRendererPlugin } from './plugins/loader'
 import { getAllGlobalViews } from './plugins/registries'
 import { calcGlobalViewsDockBadge } from './plugins/dockBadge'
@@ -659,6 +662,9 @@ function openNewTerminalTab() {
 
 function handleGlobalKey(e: KeyboardEvent) {
   const s = settingsStore.settings.shortcuts
+
+  // 图片放大遮罩开着时，全局快捷键（含 ESC / +/- 缩放）一律交给 lightbox 自己处理。
+  if (imageLightboxIsOpen()) return
 
   // 设置浮层是模态的：它开着时，App 级全局快捷键（打开设置 / 命令面板 / 浏览器快捷键 /
   // 快速打开 / 布局切换…）一律不处理，交给设置面板自己的键盘处理

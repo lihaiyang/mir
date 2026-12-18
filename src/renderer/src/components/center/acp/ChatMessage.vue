@@ -15,6 +15,13 @@
               loading="lazy"
               decoding="async"
               class="user-image"
+              data-image-zoom="message"
+              role="button"
+              tabindex="0"
+              :aria-label="t('common.imagePreview', '图片预览')"
+              @click="openUserImage(img)"
+              @keydown.enter.prevent="openUserImage(img)"
+              @keydown.space.prevent="openUserImage(img)"
             />
           </div>
           <span v-if="item.text">{{ item.text }}</span>
@@ -32,7 +39,7 @@
         <div
           class="markdown"
           v-html="agentHtml"
-          @click="handleMarkdownLinkClick"
+          @click="handleAgentClick"
           @contextmenu="handleMarkdownLinkContextMenu"
           @mouseover="handleMarkdownLinkHover"
         />
@@ -121,10 +128,12 @@ import { useSettingsStore } from '../../../stores/settings'
 import { formatMessageTime } from '../../../utils/messageTime'
 import { renderChatMarkdown } from '../../../utils/markdown'
 import {
+  handleMarkdownImageClick,
   handleMarkdownLinkClick,
   handleMarkdownLinkContextMenu,
   handleMarkdownLinkHover
 } from '../../../utils/markdownLink'
+import { useImageLightbox } from '../../../composables/useImageLightbox'
 import { ACP_VIEW_ENTERED_AT_KEY, useSmoothReveal } from './useSmoothReveal'
 import { stripExplicitSilentMarkerLines } from '@shared/silentTurn'
 
@@ -168,6 +177,21 @@ const receiptText = computed(() => {
 const { t } = useI18n()
 const acpStore = useAcpStore()
 const settingsStore = useSettingsStore()
+const lightbox = useImageLightbox()
+
+/** 用户消息贴图：直接复用模板里拼好的 data URL。 */
+function openUserImage(img: { data: string; mimeType: string; name?: string }): void {
+  lightbox.open(`data:${img.mimeType};base64,${img.data}`, img.name || '')
+}
+
+/**
+ * 消息正文点击：先判图片（放大查看），未命中再走原有链接处理。
+ * `[![alt](x.png)](https://…)` 必须先命中图片，否则会误开浏览器标签。
+ */
+function handleAgentClick(event: MouseEvent): void {
+  if (handleMarkdownImageClick(event)) return
+  handleMarkdownLinkClick(event)
+}
 
 /**
  * 内联时间戳（设置项 settings.showMessageTimestamps，默认开启）。
@@ -343,6 +367,7 @@ const noticeIcon = computed(() => {
   max-height: 140px;
   border-radius: var(--radius-sm);
   object-fit: cover;
+  cursor: zoom-in;
 }
 .user-col {
   display: flex;
@@ -460,7 +485,7 @@ const noticeIcon = computed(() => {
 .markdown :deep(td) { border: 1px solid var(--border-subtle); padding: 4px 8px; text-align: left; font-size: var(--text-sm); }
 .markdown :deep(th) { background: var(--bg-secondary); font-weight: 600; }
 .markdown :deep(hr) { border: none; border-top: 1px solid var(--border-subtle); margin: 0.8em 0; }
-.markdown :deep(img) { max-width: 100%; border-radius: var(--radius-md); }
+.markdown :deep(img) { max-width: 100%; border-radius: var(--radius-md); cursor: zoom-in; }
 
 .truncated-row {
   display: flex;

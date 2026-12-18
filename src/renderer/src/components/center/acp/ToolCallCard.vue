@@ -28,7 +28,7 @@
           <div
             class="tool-text"
             v-html="block.html"
-            @click="handleMarkdownLinkClick"
+            @click="handleToolTextClick"
             @contextmenu="handleMarkdownLinkContextMenu"
             @mouseover="handleMarkdownLinkHover"
           />
@@ -133,6 +133,7 @@ import { useTabStore } from '../../../stores/tabs'
 import { useProjectStore } from '../../../stores/projects'
 import { renderChatMarkdown } from '../../../utils/markdown'
 import {
+  handleMarkdownImageClick,
   handleMarkdownLinkClick,
   handleMarkdownLinkContextMenu,
   handleMarkdownLinkHover
@@ -164,6 +165,12 @@ const durationText = computed(() => {
 const { t } = useI18n()
 const tabStore = useTabStore()
 const projectStore = useProjectStore()
+
+/** 工具输出正文点击：先判图片（放大查看），未命中再走原有链接处理。 */
+function handleToolTextClick(event: MouseEvent): void {
+  if (handleMarkdownImageClick(event)) return
+  handleMarkdownLinkClick(event)
+}
 
 const MAX_DIFF_LINES = 400
 const MAX_RAW_CHARS = 20_000

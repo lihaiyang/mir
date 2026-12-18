@@ -30,7 +30,10 @@
     "edit": "Edit",
     "loading": "Loading…",
     "maximize": "Maximize",
-    "restore": "Restore"
+    "restore": "Restore",
+    "imagePreview": "Image preview",
+    "imagePreviewHint": "ESC to close · scroll to zoom",
+    "imageUnavailable": "Image unavailable"
   },
   "titlebar": {
     "leftTitle": "Items",

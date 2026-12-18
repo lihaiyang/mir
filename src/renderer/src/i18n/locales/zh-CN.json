@@ -30,7 +30,10 @@
     "edit": "编辑",
     "loading": "加载中…",
     "maximize": "最大化",
-    "restore": "还原"
+    "restore": "还原",
+    "imagePreview": "图片预览",
+    "imagePreviewHint": "ESC 关闭 · 滚轮缩放",
+    "imageUnavailable": "图片不可用"
   },
   "titlebar": {
     "leftTitle": "项目",
