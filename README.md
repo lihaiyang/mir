@@ -245,7 +245,7 @@ mir/
 │   │   ├── updater.ts              # macOS 双通道自动更新与 Blockmap 增量下载
 │   │   ├── acp/                    # ACP Client（会话管理、文件系统/终端/权限处理器、Registry）
 │   │   ├── assistant/              # Mir 控制桥 (bridge.ts)、任务账本/协调器、记忆、定时与 Webhook、静默 CDP
-│   │   └── remote/                 # 远程网关（Web 控制台、Cloudflare Tunnel、QQ/IM 通道）
+│   │   └── remote/                 # 远程网关（本地 Web 控制台、QQ/飞书/微信 Claw/Telegram 通道）
 │   ├── agent/                      # 独立 MIR Harness 子进程（基于 Pi Coding Agent 内核）
 │   ├── assistant-mcp/              # Mirai stdio MCP 垫片（回环 Token 转发至主进程 Bridge）
 │   ├── preload/                    # contextBridge 安全桥接与 webview 油猴注入脚本
