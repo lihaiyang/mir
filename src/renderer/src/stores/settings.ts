@@ -6,6 +6,7 @@ import {
   type NetworkProxyConfig
 } from '../../../shared/proxy'
 import { toPlainObject } from '../utils'
+import { normalizeAppIcon, type AppIconSetting } from '../../../shared/appIcon'
 import { normalizeViewMode, type MarkdownViewMode } from '../composables/useMarkdownViewMode'
 import {
   defaultPresetForBase,
@@ -74,6 +75,8 @@ export interface Settings {
   fontSize: number
   /** 会话 / 任务 / 定时列表的状态表达样式 */
   statusStyle: StatusStyle
+  /** 应用图标（Dock / 窗口）配色：classic = 维持现状，其余为 10 个色彩变体之一 */
+  appIcon?: AppIconSetting
   terminalShell: string
   terminalFontSize: number
   gitExecutable: string
@@ -126,6 +129,7 @@ const defaults: Settings = {
   accentColor: 'default',
   fontSize: 15,
   statusStyle: 'dotText',
+  appIcon: 'classic',
   terminalShell: '',
   terminalFontSize: 13,
   gitExecutable: 'git',
@@ -276,6 +280,8 @@ export const useSettingsStore = defineStore('settings', () => {
       if ((cleaned as any).fontSize === 14) (cleaned as any).fontSize = 15
       // 非法 / 历史脏值兜底成默认样式，避免模板里出现未知 class
       ;(cleaned as any).statusStyle = normalizeStatusStyle((cleaned as any).statusStyle)
+      // 应用图标配色：非法 / 缺省（含历史存档无此字段）一律归一到 'classic'
+      ;(cleaned as any).appIcon = normalizeAppIcon((cleaned as any).appIcon)
       const rawStartupPage = (cleaned as Record<string, unknown>).startupPage
       hasStoredStartupPage.value = rawStartupPage !== undefined && rawStartupPage !== null
       const merged: Settings = {
@@ -384,6 +390,10 @@ export const useSettingsStore = defineStore('settings', () => {
     if ('markdownViewMode' in cleanPatch) {
       // 只接受三态之一；其余一律归一（避免脏值写进存档）
       cleanPatch.markdownViewMode = normalizeViewMode(cleanPatch.markdownViewMode)
+    }
+    if ('appIcon' in cleanPatch) {
+      // 只接受 'classic' 或 10 个色彩变体；其余一律归一到 'classic'
+      cleanPatch.appIcon = normalizeAppIcon(cleanPatch.appIcon)
     }
 
     const hasPreset = 'themePreset' in cleanPatch && cleanPatch.themePreset !== undefined

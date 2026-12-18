@@ -1,6 +1,5 @@
-import { app, BrowserWindow, session, nativeImage, Menu, MenuItemConstructorOptions, clipboard, protocol, shell } from 'electron'
+import { app, BrowserWindow, session, Menu, MenuItemConstructorOptions, clipboard, protocol, shell } from 'electron'
 import { join } from 'path'
-import { existsSync } from 'fs'
 import { getActiveOutRoot, markHotBootOk } from './hotRuntime'
 import { setupMenu, updateMenuForState } from './appMenu'
 
@@ -41,6 +40,7 @@ import { registerPluginProtocol, initMainPlugins, PLUGIN_SCHEME } from './plugin
 import { registerDocPreviewProtocol, clearDocRootTokens, DOC_PREVIEW_SCHEME } from './docPreview'
 import { initBrowserDownloads, type PopupTracker } from './browserDownloads'
 import { applyGlobalProxy } from './proxy'
+import { applyAppIconSetting, getCurrentAppIconImage } from './appIcon'
 import {
   getRestoredWindowBounds,
   applyWindowState,
@@ -60,15 +60,8 @@ for (const stream of [process.stdout, process.stderr]) {
   stream.on('error', () => {})
 }
 
-// Dock / window icon. Packaged builds carry their channel's .icns inside the
-// bundle (build/icon.icns for stable, build/icon-dev.icns for dev), so this
-// path only affects the unpackaged `npm run dev` app: an unpackaged run is a
-// dev instance, so it uses the dev channel's icon (build/icon-dev.png).
-const ICON_PATH = (() => {
-  const devIcon = join(__dirname, '../../build/icon-dev.png')
-  return !app.isPackaged && existsSync(devIcon) ? devIcon : join(__dirname, '../../build/icon.png')
-})()
-
+// 应用图标（Dock / 窗口）见 src/main/appIcon.ts：默认 classic 走发布通道图标，
+// 用户在「设置 → 外观」选过色彩变体后覆盖为 out/icons/logo-<c>.png；通道图标文件本身永不改写。
 
 // Linux: Chrome sandbox requires user namespaces; disable for broader compatibility
 if (process.platform === 'linux') {
@@ -280,6 +273,8 @@ function createWindow(): void {
   // full screen). Falls back to the defaults when nothing was saved or the
   // saved rectangle is no longer on a connected display.
   const restored = getRestoredWindowBounds()
+  // 用户选过的色彩变体图标（classic 时 = 通道图标）；无可用图标则不传，交给 Electron 默认行为。
+  const windowIcon = getCurrentAppIconImage()
   const win = new BrowserWindow({
     width: restored.width ?? DEFAULT_WINDOW_WIDTH,
     height: restored.height ?? DEFAULT_WINDOW_HEIGHT,
@@ -287,7 +282,7 @@ function createWindow(): void {
     minWidth: MIN_WINDOW_WIDTH,
     minHeight: MIN_WINDOW_HEIGHT,
     titleBarStyle: 'hiddenInset',
-    ...(existsSync(ICON_PATH) ? { icon: ICON_PATH } : {}),
+    ...(windowIcon ? { icon: windowIcon } : {}),
     webPreferences: {
       preload: join(getActiveOutRoot(), 'preload/index.js'),
       nodeIntegration: false,
@@ -600,11 +595,15 @@ app.on('web-contents-created', (_event, webContents) => {
 })
 
 app.whenReady().then(async () => {
-  if (process.platform === 'darwin' && existsSync(ICON_PATH)) {
-    // Optional chaining: since Electron 44 `app.dock` is typed `Dock | undefined`
-    // (it only exists on macOS, which the platform check above already covers).
-    app.dock?.setIcon(nativeImage.createFromPath(ICON_PATH))
+  // 应用图标：默认 classic（打包版不动 Dock、dev 用 build/icon-dev.png），
+  // 用户选过色彩变体才覆盖。存档尚未落盘时读到 undefined → 归一成 classic。
+  let startupAppIcon: unknown
+  try {
+    startupAppIcon = (getStore().get('settings') as { appIcon?: unknown } | undefined)?.appIcon
+  } catch {
+    startupAppIcon = undefined
   }
+  applyAppIconSetting(startupAppIcon)
 
   setupBrowserSession()
   void applyGlobalProxy()
