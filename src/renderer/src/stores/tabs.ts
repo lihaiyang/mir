@@ -38,6 +38,11 @@ export interface Tab {
   modified?: boolean
   terminalCwd?: string
   browserUrl?: string
+  /**
+   * 网页标签的 favicon（只存 `http(s)://` 形态，见 utils/siteIcon.ts 的
+   * isPersistableFavicon；`data:` 内联图标不落盘，避免 config.json 膨胀）。
+   */
+  favicon?: string
   editorOpenFiles?: string[]
   editorActiveFile?: string
   filePath?: string

@@ -299,6 +299,73 @@
       </SettingRow>
 
       <SettingRow
+        setting-id="appearance.iconStyle"
+        :label="t('settings.iconStyle')"
+        :description="t('settingsV2.appearance.iconStyleDesc')"
+        :modified="settings.iconStyle !== defaults.iconStyle"
+        resettable
+        @reset="settingsStore.update({ iconStyle: defaults.iconStyle })"
+      >
+        <!-- 纯文字选项（不要胶囊 / 边框 / 笨重按钮）：选中档位靠字重 + 强调色表达 -->
+        <div class="ap-text-opts" role="radiogroup" :aria-label="t('settings.iconStyle')">
+          <button
+            v-for="opt in iconStyleOptions"
+            :key="opt.value"
+            type="button"
+            role="radio"
+            class="ap-text-opt"
+            :class="{ active: settings.iconStyle === opt.value }"
+            :aria-checked="settings.iconStyle === opt.value"
+            @click="settingsStore.update({ iconStyle: opt.value })"
+          >{{ opt.label }}</button>
+        </div>
+      </SettingRow>
+
+      <SettingRow
+        setting-id="appearance.siteIconMode"
+        :label="t('settings.siteIconMode')"
+        :description="t('settingsV2.appearance.siteIconDesc')"
+        :modified="settings.siteIconMode !== defaults.siteIconMode"
+        resettable
+        @reset="settingsStore.update({ siteIconMode: defaults.siteIconMode })"
+      >
+        <div class="ap-text-opts" role="radiogroup" :aria-label="t('settings.siteIconMode')">
+          <button
+            v-for="opt in siteIconModeOptions"
+            :key="opt.value"
+            type="button"
+            role="radio"
+            class="ap-text-opt"
+            :class="{ active: settings.siteIconMode === opt.value }"
+            :aria-checked="settings.siteIconMode === opt.value"
+            @click="settingsStore.update({ siteIconMode: opt.value })"
+          >{{ opt.label }}</button>
+        </div>
+      </SettingRow>
+
+      <SettingRow
+        setting-id="appearance.iconTint"
+        :label="t('settings.iconTint')"
+        :description="t('settingsV2.appearance.iconTintDesc')"
+        :modified="settings.iconTint !== defaults.iconTint"
+        resettable
+        @reset="settingsStore.update({ iconTint: defaults.iconTint })"
+      >
+        <div class="ap-text-opts" role="radiogroup" :aria-label="t('settings.iconTint')">
+          <button
+            v-for="opt in iconTintOptions"
+            :key="opt.value"
+            type="button"
+            role="radio"
+            class="ap-text-opt"
+            :class="{ active: settings.iconTint === opt.value }"
+            :aria-checked="settings.iconTint === opt.value"
+            @click="settingsStore.update({ iconTint: opt.value })"
+          >{{ opt.label }}</button>
+        </div>
+      </SettingRow>
+
+      <SettingRow
         setting-id="appearance.appIcon"
         :label="t('settings.appIcon')"
         :description="t('settingsV2.appearance.appIconDesc')"
@@ -338,6 +405,7 @@ import {
   type Settings,
   type StatusStyle
 } from '../../../stores/settings'
+import { ICON_STYLES, ICON_TINTS, SITE_ICON_MODES, type IconStyle, type IconTint, type SiteIconMode } from '@shared/iconStyle'
 import {
   APP_ICON_DEFAULT,
   APP_ICON_SETTINGS,
@@ -368,6 +436,30 @@ const uiStore = useUIStore()
 
 const settings = computed(() => settingsStore.settings)
 const defaults = settingsStore.defaults
+
+/** 图标风格三档：线性（默认）/ 加粗 / 底板 */
+const iconStyleOptions = computed<Array<{ value: IconStyle; label: string }>>(() =>
+  ICON_STYLES.map((value) => ({
+    value,
+    label: t(`settingsV2.appearance.iconStyle_${value}`)
+  }))
+)
+
+/** 网页类图标来源：真实站点图标（默认）/ 字母底板（不联网） */
+const siteIconModeOptions = computed<Array<{ value: SiteIconMode; label: string }>>(() =>
+  SITE_ICON_MODES.map((value) => ({
+    value,
+    label: t(`settingsV2.appearance.siteIcon_${value}`)
+  }))
+)
+
+/** 图标配色：中性（默认，单色克制）/ 柔和彩色（按语义分组上色） */
+const iconTintOptions = computed<Array<{ value: IconTint; label: string }>>(() =>
+  ICON_TINTS.map((value) => ({
+    value,
+    label: t(`settingsV2.appearance.iconTint_${value}`)
+  }))
+)
 
 /** 状态表达样式三档：胶囊 / 圆点 + 文字 / 左侧色条 */
 const statusStyleOptions = computed<Array<{ value: StatusStyle; label: string }>>(() => [
@@ -1007,5 +1099,34 @@ onBeforeUnmount(() => {
 .ap-num-input {
   width: 64px;
   text-align: center;
+}
+
+/* 纯文字选项（图标风格 / 网页标签图标）：无胶囊、无边框、无背景块，
+   选中档位只靠强调色 + 字重表达（用户明确偏好）。 */
+.ap-text-opts {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.ap-text-opt {
+  padding: 2px 0;
+  background: none;
+  border: none;
+  font-size: var(--text-sm);
+  font-weight: 400;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: color var(--transition-fast) ease;
+}
+
+.ap-text-opt:hover {
+  color: var(--text-primary);
+}
+
+.ap-text-opt.active {
+  color: var(--text-accent);
+  font-weight: 600;
+  cursor: default;
 }
 </style>

@@ -73,6 +73,7 @@ import {
 import { attachRegisteredTarget } from './assistant/browserInspector'
 import { registerUserscriptIpc } from './userscripts-ipc'
 import { registerBrowserDownloadIpc } from './browserDownloads'
+import { registerSiteFaviconIpc } from './siteFavicon'
 import { registerResourcesIpc } from './resources/ipc'
 import {
   listPluginsForRenderer,
@@ -538,6 +539,9 @@ export function setupIpcHandlers(): void {
 
   // --- Browser Downloads ---
   registerBrowserDownloadIpc()
+
+  // --- 站点 favicon 兜底抓取（只取站点自身 origin 的 /favicon.ico，带磁盘缓存） ---
+  registerSiteFaviconIpc()
 
   // --- 进程与存储管理器（只读视图） ---
   registerResourcesIpc()

@@ -25,6 +25,8 @@ interface ElectronAPI {
   storeDelete: (key: string) => Promise<void>
   /** webview 节流状态上报（可见性 × 「不休眠」开关） */
   reportWebviewThrottle: (report: import('@shared/webviewThrottle').WebviewThrottleReport) => void
+  /** 站点 favicon 兜底抓取：传 URL 或 origin，主进程只访问该站点自身 origin 的 /favicon.ico */
+  fetchSiteFavicon: (url: string) => Promise<string | null>
   testNetworkProxy: (config: import('@shared/proxy').NetworkProxyConfig) => Promise<{
     ok: boolean
     tcpOk: boolean

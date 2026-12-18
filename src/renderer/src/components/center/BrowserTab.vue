@@ -69,6 +69,7 @@
       @render-process-gone="onRenderProcessGone"
       @crashed="onRenderProcessGone"
       @page-title-updated="onTitleUpdate"
+      @page-favicon-updated="onFaviconUpdated"
       @ipc-message="onIpcMessage"
     />
 
@@ -103,6 +104,7 @@ import { browserReloadBus, browserActionBus, useBrowserStore, PINNED_BROWSER_PRO
 import { useRemoteStore } from '../../stores/remote'
 import { useBookmarkStore, type BookmarkItem } from '../../stores/bookmarks'
 import { activateView } from '../../utils/viewNavigation'
+import { isPersistableFavicon } from '../../utils/siteIcon'
 import { useBrowserHistoryStore } from '../../stores/browserHistory'
 import { useSettingsStore } from '../../stores/settings'
 import { useBrowserDownloadsStore } from '../../stores/browserDownloads'
@@ -858,6 +860,34 @@ function onTitleUpdate(e: any) {
 function updateTabState(url: string) {
   if (!projectStore.activeProject) return
   tabStore.updateTab(projectStore.activeProject.id, props.tab.id, { browserUrl: url })
+}
+
+/**
+ * 页面自报 favicon（与 BrowserPanel 的 onFaviconUpdated 同一套写法）。
+ * - 只落盘 `http(s)://` 形态（isPersistableFavicon）；`data:` 内联图标直接丢掉，
+ *   否则 config.json 会随浏览历史线性膨胀；
+ * - 独立网页 → webPageStore；项目内 browser 标签 → tabStore；
+ * - 两边都同步写 browserHistory 元数据（已有的 updateMetadata 动作）。
+ */
+function onFaviconUpdated(e: any) {
+  const raw = e?.favicons?.[0] ?? e?.detail?.favicons?.[0]
+  if (!isPersistableFavicon(raw)) return
+  const favicon = String(raw).trim()
+
+  if (standaloneWebPageId.value) {
+    void webPageStore.setFavicon(standaloneWebPageId.value, favicon)
+  } else if (props.tab.type === 'browser' && props.tab.favicon !== favicon) {
+    // 带上原 lastAccessedAt，避免后台标签因 favicon 上报被当成「刚访问过」
+    tabStore.updateTab(props.tab.projectId, props.tab.id, {
+      favicon,
+      lastAccessedAt: props.tab.lastAccessedAt ?? Date.now()
+    })
+  }
+
+  const activeUrl = safeGetWebviewUrl() || urlBar.value || props.tab.browserUrl || ''
+  if (activeUrl && activeUrl !== 'about:blank') {
+    browserHistoryStore.updateMetadata(activeUrl, { favicon })
+  }
 }
 
 function openBookmark(url: string) {

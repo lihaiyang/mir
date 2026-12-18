@@ -10,10 +10,7 @@
           :title="sidebarOpen ? '收起会话侧边栏' : '展开主会话与分支会话侧边栏'"
           @click="toggleSidebar"
         >
-          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3">
-            <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
-            <path d="M6 2.5v11" />
-          </svg>
+          <Icon name="panel-left" :size="13" />
           <span>会话 ({{ remoteStore.activeHistory.length }})</span>
         </button>
 
@@ -56,9 +53,7 @@
           :title="'打开当前会话目录：' + remoteStore.currentCwd"
           @click="openSessionDir(remoteStore.currentCwd)"
         >
-          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3">
-            <path d="M1.8 3.5h4.3l1.3 1.5h6.8v7.5H1.8z" stroke-linejoin="round" />
-          </svg>
+          <Icon name="folder" :size="13" />
           <span>打开目录 · {{ shortCwd(remoteStore.currentCwd) }}</span>
         </button>
 
@@ -68,9 +63,7 @@
           title="查看与编辑 Mirai 跨会话长期记忆"
           @click="openMemoryModal"
         >
-          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3">
-            <path d="M4 2.5h8a1 1 0 0 1 1 1v10l-5-2.8L3 13.5v-10a1 1 0 0 1 1-1z" stroke-linejoin="round" />
-          </svg>
+          <Icon name="bookmark" :size="13" />
           <span>记忆 ({{ memoryCount }})</span>
         </button>
 
@@ -81,10 +74,7 @@
           :title="mirPreviewStore.open ? t('mirPreview.close', '收起预览 (Esc)') : t('mirPreview.reopen', '展开就地预览')"
           @click="toggleMirPreview"
         >
-          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3">
-            <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
-            <path d="M2 7.5h12" />
-          </svg>
+          <Icon name="panel-top" :size="13" />
           <span>{{ t('mirPreview.toolbarBtn', '预览') }}<template v-if="mirPreviewStore.items.length > 0"> ({{ mirPreviewStore.items.length }})</template></span>
         </button>
       </div>

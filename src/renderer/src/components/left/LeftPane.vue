@@ -93,8 +93,8 @@
         @click="openGlobalView(gv.id)"
         @keydown.enter="openGlobalView(gv.id)"
       >
-        <span class="left-global-icon">
-          <Icon :name="gv.icon" :size="16" />
+        <span class="left-global-icon" :class="{ 'is-emoji': isEmojiIcon(gv.icon) }">
+          <Icon :name="gv.icon" :size="isEmojiIcon(gv.icon) ? 12 : 16" />
         </span>
         <span class="left-global-name">{{ gv.label }}</span>
         <span class="left-global-sub" :title="gv.subtitle">{{ gv.subtitle }}</span>
@@ -156,7 +156,16 @@
         @dragend="dragEnd"
       >
         <span class="item-icon">
-          <Icon :name="itemIcon(row.item)" :size="16" />
+          <!-- 网页 / 浏览器项目：走公共 <SiteIcon>（favicon → 字母底板 → globe 三级回退）；
+               其余行保持原有线性图标。 -->
+          <SiteIcon
+            v-if="isSiteRow(row.item)"
+            :url="siteRowUrl(row.item)"
+            :title="itemTitle(row.item)"
+            :favicon="siteRowFavicon(row.item)"
+            :size="16"
+          />
+          <Icon v-else :name="itemIcon(row.item)" :size="16" />
         </span>
         <span
           v-if="!editing || editingId !== row.item.orderKey"
@@ -416,6 +425,8 @@ import {
 import { activateView } from '../../utils/viewNavigation'
 import { unreadBadgeLabel } from '@shared/acpUnread'
 import Icon from '../ui/Icon.vue'
+import SiteIcon from '../ui/SiteIcon.vue'
+import { isIconName } from '../ui/icons'
 
 const { t } = useI18n()
 
@@ -796,6 +807,33 @@ function itemIcon(item: OrderedItem): string {
     return p.remote ? 'globe' : 'folder'
   }
   return 'globe'
+}
+
+/** 左栏里哪些行用 <SiteIcon>（网页 / 内置浏览器项目）而非普通线性图标。 */
+function isSiteRow(item: OrderedItem): boolean {
+  return item.type === 'webpage' || item.type === 'browser'
+}
+
+/** <SiteIcon> 的种子地址：独立网页用 wp.url，浏览器项目用活动标签的 URL。 */
+function siteRowUrl(item: OrderedItem): string {
+  if (item.type === 'webpage') return (item.data as WebPage).url || ''
+  if (item.type === 'browser') return browserStore.getActiveTab((item.data as BrowserProject).id)?.url || ''
+  return ''
+}
+
+/** <SiteIcon> 的 favicon：独立网页取 wp.favicon，浏览器项目取活动标签的 favicon。 */
+function siteRowFavicon(item: OrderedItem): string {
+  if (item.type === 'webpage') return (item.data as WebPage).favicon || ''
+  if (item.type === 'browser') {
+    const tab = browserStore.getActiveTab((item.data as BrowserProject).id)
+    return (tab as { favicon?: string } | null)?.favicon || ''
+  }
+  return ''
+}
+
+/** 插件全局视图图标：不在 icons.ts 里的（emoji）要套统一圆角底板。 */
+function isEmojiIcon(name: string): boolean {
+  return !isIconName(name)
 }
 
 function itemSubtitle(item: OrderedItem): string {
@@ -2293,6 +2331,20 @@ function cancelEdit() { editing.value = false }
 }
 .left-global-item.active .left-global-icon {
   color: var(--accent-strong);
+}
+/* 插件 registerGlobal 传的 emoji（不在 icons.ts 里的 name）：套 20×20 圆角底板，
+   让它与 1.75px 线性图标有同一视觉重量（framed 图标风格下尤其明显）。 */
+.left-global-icon.is-emoji {
+  border-radius: 6px;
+  background: var(--bg-tertiary);
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+}
+/* framed 图标风格下，全局样式会给 emoji 再套一层底板——外层已经是底板了，
+   这里去掉内层，避免「底板套底板」。 */
+.left-global-icon.is-emoji .mir-icon-emoji {
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
 }
 .left-global-name {
   flex: 0 1 auto;
