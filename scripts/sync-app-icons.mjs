@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 把 build/icons 下的 10 色 logo 变体同步到「运行期 / 渲染期可达」的位置。
+ * 把 build/icons 下的 11 色 logo 变体同步到「运行期 / 渲染期可达」的位置。
  *
  * 为什么需要：`build/icons/**` 既不在 electron-builder 的 `files`（只有 out/** 与
  * package.json）里，也不会进热更新包，所以运行期读不到它。本脚本把 256px 变体复制到

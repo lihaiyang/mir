@@ -359,7 +359,7 @@ export const SETTINGS_REGISTRY: SettingRegistryItem[] = [
     descKey: 'settingsV2.appearance.appIconDesc',
     settingKey: 'appIcon',
     control: 'select',
-    // 原版 + 10 个色彩变体；选项顺序与 AppearancePage 缩略图一致
+    // 原版 + 11 个色彩变体；选项顺序与 AppearancePage 缩略图一致
     options: APP_ICON_SETTINGS.map((id) => ({ value: id, labelKey: appIconLabelKey(id) })),
     keywords: [
       'icon',

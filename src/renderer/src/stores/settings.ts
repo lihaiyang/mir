@@ -75,7 +75,7 @@ export interface Settings {
   fontSize: number
   /** 会话 / 任务 / 定时列表的状态表达样式 */
   statusStyle: StatusStyle
-  /** 应用图标（Dock / 窗口）配色：classic = 维持现状，其余为 10 个色彩变体之一 */
+  /** 应用图标（Dock / 窗口）配色：classic = 维持现状，其余为 11 个色彩变体之一 */
   appIcon?: AppIconSetting
   terminalShell: string
   terminalFontSize: number
@@ -392,7 +392,7 @@ export const useSettingsStore = defineStore('settings', () => {
       cleanPatch.markdownViewMode = normalizeViewMode(cleanPatch.markdownViewMode)
     }
     if ('appIcon' in cleanPatch) {
-      // 只接受 'classic' 或 10 个色彩变体；其余一律归一到 'classic'
+      // 只接受 'classic' 或 11 个色彩变体；其余一律归一到 'classic'
       cleanPatch.appIcon = normalizeAppIcon(cleanPatch.appIcon)
     }
 
