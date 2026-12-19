@@ -738,6 +738,8 @@
       "installWithCustomUrl": "Install via Custom URL",
       "installed": "Installed",
       "installing": "Installing…",
+      "queued": "Queued…",
+      "queueRemaining": "{count} more install(s) queued",
       "intranetTag": "Intranet Only",
       "manageInstalled": "Manage",
       "manageSources": "Sources",

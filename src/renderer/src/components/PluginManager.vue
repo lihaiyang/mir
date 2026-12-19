@@ -95,7 +95,7 @@
             class="pm-btn pm-btn-primary"
             :disabled="!gitUrl.trim() || gitInstalling"
             @click="installFromGit"
-          >{{ gitInstalling ? t('plugins.market.installing') : t('plugins.installFromGit') }}</button>
+          >{{ gitInstallButtonLabel }}</button>
         </div>
       </div>
     </div>
@@ -103,6 +103,9 @@
     <!-- Install / operation feedback -->
     <div v-if="installMsg" :class="['pm-msg', installMsg.success ? 'ok' : 'fail']">
       {{ installMsg.success ? '✓ ' : '✗ ' }}{{ installMsg.text }}
+    </div>
+    <div v-if="queuedInstallCount > 0" class="pm-queue-hint">
+      {{ t('plugins.market.queueRemaining', { count: queuedInstallCount }) }}
     </div>
 
     <!-- TAB 1: Installed Plugins -->
@@ -341,7 +344,7 @@
             :disabled="!quickGitUrl.trim() || quickGitInstalling"
             @click="installFromQuickGit"
           >
-            {{ quickGitInstalling ? t('plugins.market.installing') : t('plugins.market.quickGitInstall') }}
+            {{ quickGitButtonLabel }}
           </button>
         </div>
       </div>
@@ -533,19 +536,19 @@
             </button>
             <button
               class="pm-btn pm-btn-sm"
-              :disabled="installingId === entry.id"
+              :disabled="isEntryInstallBusy(entry.id)"
               @click="installMarketPlugin(entry)"
             >
-              {{ installingId === entry.id ? t('plugins.market.installing') : t('plugins.market.install') }}
+              {{ entryInstallLabel(entry, 'install') }}
             </button>
           </template>
           <button
             v-else-if="!entry.installed"
             class="pm-btn pm-btn-sm pm-btn-primary"
-            :disabled="installingId === entry.id"
+            :disabled="isEntryInstallBusy(entry.id)"
             @click="installMarketPlugin(entry)"
           >
-            {{ installingId === entry.id ? t('plugins.market.installing') : t('plugins.market.install') }}
+            {{ entryInstallLabel(entry, 'install') }}
           </button>
           <template v-else-if="isMarketThemeEntry(entry)">
             <button
@@ -559,10 +562,10 @@
             <button
               v-if="entry.updateAvailable"
               class="pm-btn pm-btn-sm"
-              :disabled="installingId === entry.id"
+              :disabled="isEntryInstallBusy(entry.id)"
               @click="installMarketPlugin(entry)"
             >
-              {{ installingId === entry.id ? t('plugins.market.updating') : t('plugins.market.update') }}
+              {{ entryInstallLabel(entry, 'update') }}
             </button>
             <button
               class="pm-btn pm-btn-sm pm-btn-danger"
@@ -574,10 +577,10 @@
           <template v-else-if="entry.updateAvailable">
             <button
               class="pm-btn pm-btn-sm pm-btn-primary"
-              :disabled="installingId === entry.id"
+              :disabled="isEntryInstallBusy(entry.id)"
               @click="installMarketPlugin(entry)"
             >
-              {{ installingId === entry.id ? t('plugins.market.updating') : t('plugins.market.update') }}
+              {{ entryInstallLabel(entry, 'update') }}
             </button>
             <button
               v-if="entry.intranetOnly"
@@ -604,10 +607,10 @@
             <button
               v-else
               class="pm-btn pm-btn-sm"
-              :disabled="installingId === entry.id"
+              :disabled="isEntryInstallBusy(entry.id)"
               @click="installMarketPlugin(entry)"
             >
-              {{ installingId === entry.id ? t('plugins.market.installing') : t('plugins.market.reinstall') }}
+              {{ entryInstallLabel(entry, 'reinstall') }}
             </button>
           </template>
         </div>
@@ -633,6 +636,7 @@ import type { PluginManagerTab, PluginMarketCategory } from '../stores/ui'
 import { useSettingsStore } from '../stores/settings'
 import { getPluginThemesByPluginId } from '../themes/registry'
 import { toPlainObject } from '../utils'
+import { createPluginInstallQueue, applyInstallFeedback, type PluginInstallState } from '../utils/pluginInstallQueue'
 import Icon from './ui/Icon.vue'
 
 const props = withDefaults(defineProps<{
@@ -663,18 +667,57 @@ const activeTab = ref<PluginManagerTab>(normalizeTab(props.initialTab))
 const plugins = ref<PluginEntry[]>([])
 const pluginsDir = ref('')
 const installMsg = ref<{ success: boolean; text: string } | null>(null)
+// 尚未在成功提示里带出的失败文案（队列中 A 失败后被 B 成功覆盖前的暂存）。
+const retainedFeedbackFailures = ref<string[]>([])
+let feedbackTimer: ReturnType<typeof setTimeout> | null = null
 const showGitModal = ref(false)
 const gitUrl = ref('')
 const gitBranch = ref('')
 const gitSubPath = ref('')
 const gitTargetPluginName = ref('')
-const gitInstalling = ref(false)
+// 该 Git 弹窗提交的任务在队列里的 key（未提交时为 null）
+const gitInstallKey = ref<string | null>(null)
 
 // Quick Git HTTP install bar inside market tab
 const quickGitUrl = ref('')
 const quickGitBranch = ref('')
 const quickGitSubPath = ref('')
-const quickGitInstalling = ref(false)
+const quickGitInstallKey = ref<string | null>(null)
+
+// 插件安装队列（FIFO，并发度恒为 1）：市场 / Git / 目录三个入口共用，per-plugin 状态 queued | installing。
+const installStates = ref<Record<string, PluginInstallState>>({})
+const installQueue = createPluginInstallQueue({
+  onStateChange: (states) => {
+    installStates.value = states
+  },
+  onError: (_id, err: any) => {
+    showFeedback(false, err?.message ? String(err.message) : String(err || 'Installation failed'))
+  }
+})
+
+const queuedInstallCount = computed(
+  () => Object.values(installStates.value).filter((s) => s === 'queued').length
+)
+
+const gitInstallState = computed<PluginInstallState | null>(() =>
+  gitInstallKey.value ? installStates.value[gitInstallKey.value] ?? null : null
+)
+const gitInstalling = computed(() => gitInstallState.value !== null)
+const gitInstallButtonLabel = computed(() => {
+  if (gitInstallState.value === 'queued') return t('plugins.market.queued')
+  if (gitInstallState.value === 'installing') return t('plugins.market.installing')
+  return t('plugins.installFromGit')
+})
+
+const quickGitInstallState = computed<PluginInstallState | null>(() =>
+  quickGitInstallKey.value ? installStates.value[quickGitInstallKey.value] ?? null : null
+)
+const quickGitInstalling = computed(() => quickGitInstallState.value !== null)
+const quickGitButtonLabel = computed(() => {
+  if (quickGitInstallState.value === 'queued') return t('plugins.market.queued')
+  if (quickGitInstallState.value === 'installing') return t('plugins.market.installing')
+  return t('plugins.market.quickGitInstall')
+})
 
 // Market state
 const marketLoading = ref(false)
@@ -689,7 +732,6 @@ const newSourceUrl = ref('')
 const marketQuery = ref('')
 const selectedTag = ref('')
 const marketCategory = ref<PluginMarketCategory>(props.initialMarketCategory ?? 'all')
-const installingId = ref<string | null>(null)
 
 let unsubPluginChanged: (() => void) | null = null
 
@@ -824,9 +866,20 @@ function capabilityLabel(cap: PluginCapability): string {
 }
 
 function showFeedback(success: boolean, text: string) {
-  installMsg.value = { success, text }
-  setTimeout(() => {
-    if (installMsg.value?.text === text) installMsg.value = null
+  // 同批排队安装里 A 失败不应被紧接的 B 成功静默覆盖：失败会带进后续成功提示合并展示。
+  const next = applyInstallFeedback(
+    { message: installMsg.value, failures: retainedFeedbackFailures.value },
+    { success, text }
+  )
+  installMsg.value = next.message
+  retainedFeedbackFailures.value = next.failures
+  if (feedbackTimer) clearTimeout(feedbackTimer)
+  feedbackTimer = setTimeout(() => {
+    if (installMsg.value?.text === next.message?.text) {
+      installMsg.value = null
+      // 成功提示（含合并后的失败）已被用户看到，遗留失败列表随之清掉；失败提示过期则保留失败列表。
+      if (next.message?.success) retainedFeedbackFailures.value = []
+    }
   }, 5000)
 }
 
@@ -1049,27 +1102,39 @@ async function resetMarketSources() {
 }
 
 async function installMarketPlugin(entry: PluginMarketEntry) {
-  if (installingId.value) return
-  installingId.value = entry.id
-  try {
+  installQueue.enqueue(entry.id, async () => {
     const result = await window.electronAPI.pluginMarketInstall(toPlainObject(entry))
-    if (result.success) {
-      const isTheme = isMarketThemeEntry(entry)
-      showFeedback(
-        true,
-        isTheme
-          ? t('plugins.themeInstalled', { name: entry.name })
-          : t('plugins.installed', { id: result.pluginId ?? entry.id })
-      )
-      await Promise.all([load(), loadMarket(false)])
-    } else {
-      showFeedback(false, result.error || 'Installation failed')
+    if (!result.success) {
+      throw new Error(result.error || 'Installation failed')
     }
-  } catch (err: any) {
-    showFeedback(false, err?.message ? String(err.message) : String(err || 'Installation failed'))
-  } finally {
-    installingId.value = null
+    const isTheme = isMarketThemeEntry(entry)
+    showFeedback(
+      true,
+      isTheme
+        ? t('plugins.themeInstalled', { name: entry.name })
+        : t('plugins.installed', { id: result.pluginId ?? entry.id })
+    )
+    await Promise.all([load(), loadMarket(false)])
+  })
+}
+
+/** 该市场条目是否有安装任务在排队 / 执行中（随其 disabled 与文案）。 */
+function isEntryInstallBusy(id: string): boolean {
+  return Boolean(installStates.value[id])
+}
+
+function entryInstallLabel(
+  entry: PluginMarketEntry,
+  kind: 'install' | 'update' | 'reinstall'
+): string {
+  const state = installStates.value[entry.id]
+  if (state === 'queued') return t('plugins.market.queued')
+  if (state === 'installing') {
+    return kind === 'update' ? t('plugins.market.updating') : t('plugins.market.installing')
   }
+  if (kind === 'update') return t('plugins.market.update')
+  if (kind === 'reinstall') return t('plugins.market.reinstall')
+  return t('plugins.market.install')
 }
 
 function openHomepage(url?: string) {
@@ -1079,18 +1144,21 @@ function openHomepage(url?: string) {
 async function installFromDir() {
   const dir = await window.electronAPI.openFolder()
   if (!dir) return
-  const result = (await window.electronAPI.pluginInstall(dir)) as {
-    success: boolean
-    error?: string
-    pluginId?: string
-  }
-  if (result.success) {
-    showFeedback(true, t('plugins.installed', { id: result.pluginId }))
-  } else {
-    showFeedback(false, result.error || 'Installation failed')
-  }
-  await load()
-  if (marketLoaded.value) await loadMarket(false)
+  installQueue.enqueue(`dir:${dir}`, async () => {
+    const result = (await window.electronAPI.pluginInstall(dir)) as {
+      success: boolean
+      error?: string
+      pluginId?: string
+    }
+    if (result.success) {
+      showFeedback(true, t('plugins.installed', { id: result.pluginId }))
+    }
+    await load()
+    if (marketLoaded.value) await loadMarket(false)
+    if (!result.success) {
+      throw new Error(result.error || 'Installation failed')
+    }
+  })
 }
 
 async function uninstall(p: PluginEntry) {
@@ -1136,58 +1204,55 @@ function openCustomGitForEntry(entry: PluginMarketEntry) {
   showGitModal.value = true
 }
 
-async function installFromQuickGit() {
+function installFromQuickGit() {
   const url = quickGitUrl.value.trim()
-  if (!url || quickGitInstalling.value) return
-  quickGitInstalling.value = true
-  try {
-    const result = (await window.electronAPI.pluginInstallGit(
-      url,
-      quickGitSubPath.value.trim(),
-      quickGitBranch.value.trim() || undefined
-    )) as { success: boolean; error?: string; pluginId?: string }
-    if (result.success) {
-      showFeedback(true, t('plugins.installed', { id: result.pluginId }))
-      quickGitUrl.value = ''
-      quickGitBranch.value = ''
-      quickGitSubPath.value = ''
-      await Promise.all([load(), loadMarket(false)])
-    } else {
-      showFeedback(false, result.error || 'Installation failed')
+  if (!url) return
+  const key = `quick-git:${url}`
+  const subPath = quickGitSubPath.value.trim()
+  const branch = quickGitBranch.value.trim() || undefined
+  const accepted = installQueue.enqueue(key, async () => {
+    const result = (await window.electronAPI.pluginInstallGit(url, subPath, branch)) as {
+      success: boolean
+      error?: string
+      pluginId?: string
     }
-  } catch (err: any) {
-    showFeedback(false, err?.message ? String(err.message) : String(err || 'Installation failed'))
-  } finally {
-    quickGitInstalling.value = false
-  }
+    if (!result.success) {
+      throw new Error(result.error || 'Installation failed')
+    }
+    showFeedback(true, t('plugins.installed', { id: result.pluginId }))
+    quickGitUrl.value = ''
+    quickGitBranch.value = ''
+    quickGitSubPath.value = ''
+    await Promise.all([load(), loadMarket(false)])
+  })
+  if (accepted) quickGitInstallKey.value = key
 }
 
-async function installFromGit() {
-  if (!gitUrl.value.trim() || gitInstalling.value) return
-  gitInstalling.value = true
-  try {
-    const result = (await window.electronAPI.pluginInstallGit(
-      gitUrl.value.trim(),
-      gitSubPath.value.trim(),
-      gitBranch.value.trim() || undefined
-    )) as { success: boolean; error?: string; pluginId?: string }
-    if (result.success) {
-      showFeedback(true, t('plugins.installed', { id: result.pluginId }))
-      showGitModal.value = false
-      gitUrl.value = ''
-      gitBranch.value = ''
-      gitSubPath.value = ''
-      gitTargetPluginName.value = ''
-      await load()
-      if (marketLoaded.value) await loadMarket(false)
-    } else {
-      showFeedback(false, result.error || 'Installation failed')
+function installFromGit() {
+  const url = gitUrl.value.trim()
+  if (!url) return
+  const key = `git:${url}`
+  const subPath = gitSubPath.value.trim()
+  const branch = gitBranch.value.trim() || undefined
+  const accepted = installQueue.enqueue(key, async () => {
+    const result = (await window.electronAPI.pluginInstallGit(url, subPath, branch)) as {
+      success: boolean
+      error?: string
+      pluginId?: string
     }
-  } catch (err: any) {
-    showFeedback(false, err?.message ? String(err.message) : String(err || 'Installation failed'))
-  } finally {
-    gitInstalling.value = false
-  }
+    if (!result.success) {
+      throw new Error(result.error || 'Installation failed')
+    }
+    showFeedback(true, t('plugins.installed', { id: result.pluginId }))
+    showGitModal.value = false
+    gitUrl.value = ''
+    gitBranch.value = ''
+    gitSubPath.value = ''
+    gitTargetPluginName.value = ''
+    await load()
+    if (marketLoaded.value) await loadMarket(false)
+  })
+  if (accepted) gitInstallKey.value = key
 }
 
 async function reload() {
@@ -1304,6 +1369,7 @@ onUnmounted(() => {
 }
 .pm-msg.ok { background: var(--success-soft); color: var(--text-success); }
 .pm-msg.fail { background: var(--danger-soft); color: var(--text-danger); }
+.pm-queue-hint { font-size: var(--text-xs); color: var(--text-secondary); }
 .pm-empty {
   color: var(--text-faint);
   padding: 32px;

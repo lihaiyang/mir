@@ -738,6 +738,8 @@
       "installWithCustomUrl": "输入内网地址安装",
       "installed": "已安装",
       "installing": "安装中…",
+      "queued": "排队中…",
+      "queueRemaining": "队列中还有 {count} 个安装任务",
       "intranetTag": "内网专用",
       "manageInstalled": "去管理",
       "manageSources": "市场源设置",

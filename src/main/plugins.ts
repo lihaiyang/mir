@@ -4,6 +4,7 @@ import { pathToFileURL } from 'url'
 import { createRequire } from 'module'
 import { existsSync, readdirSync, readFileSync, statSync, mkdirSync, cpSync, rmSync, writeFileSync, renameSync } from 'fs'
 import { execFile } from 'child_process'
+import { randomBytes } from 'crypto'
 import { promisify } from 'util'
 import { getStore } from './store'
 import { getShellPath, buildAugmentedPathEnv, resolveExecutable } from '../shared/commandPath'
@@ -184,6 +185,42 @@ function readStoreSafe(): Record<string, PluginStateRecord> {
 
 function readPluginState(): Record<string, PluginStateRecord> {
   return readStoreSafe()
+}
+
+/**
+ * 插件状态（store `plugins` 键）读-改-写的互斥锁。
+ *
+ * 安装链路（installPluginFromDir / installPluginFromGit 等）里“读状态 → 改 → 写回 + 同步 MCP 配置”
+ * 都是全量读-改-写，并发时后写会覆盖先写（丢插件状态条目）。这里用一条 Promise 链把**只包含这几行
+ * 同步代码**的临界区串行化。
+ *
+ * 注意：绝对不要把 npm install / build / cpSync 等耗时 I/O 包进这把锁，否则并行安装会被迫串行化。
+ */
+let pluginStateLock: Promise<unknown> = Promise.resolve()
+
+export function withPluginStateLock<T>(fn: () => T | Promise<T>): Promise<T> {
+  const run = pluginStateLock.then(fn, fn)
+  pluginStateLock = run.then(
+    () => undefined,
+    () => undefined
+  )
+  return run
+}
+
+/**
+ * 同一 plugin id 的并发安装保护：两个安装同时写 `<userData>/plugins/<id>` 会互相覆盖目标目录。
+ * 前端安装队列已保证单入口串行，这里是跨入口（IPC / 助手 bridge / 市场）的兵底。
+ */
+const installingPluginIds = new Set<string>()
+
+function beginPluginInstall(pluginId: string): boolean {
+  if (installingPluginIds.has(pluginId)) return false
+  installingPluginIds.add(pluginId)
+  return true
+}
+
+function endPluginInstall(pluginId: string): void {
+  installingPluginIds.delete(pluginId)
 }
 
 export function discoverPlugins(): PluginRecord[] {
@@ -388,16 +425,18 @@ export async function switchPluginVersion(
     // 确保依赖与构建产物存在
     await prepareInstalledPlugin(activeDir, manifest)
 
-    const state = readPluginState()
-    if (!state[pluginId]) state[pluginId] = {}
-    state[pluginId].enabled = true
-    state[pluginId].installedAt = new Date().toISOString()
-    state[pluginId].version = manifest.version
-    if (archivedMeta?.source) {
-      state[pluginId].source = archivedMeta.source
-    }
-    getStore().set('plugins', state)
-    syncPluginMcpConfig()
+    await withPluginStateLock(() => {
+      const state = readPluginState()
+      if (!state[pluginId]) state[pluginId] = {}
+      state[pluginId].enabled = true
+      state[pluginId].installedAt = new Date().toISOString()
+      state[pluginId].version = manifest.version
+      if (archivedMeta?.source) {
+        state[pluginId].source = archivedMeta.source
+      }
+      getStore().set('plugins', state)
+      syncPluginMcpConfig()
+    })
 
     const installedRecord = discoverPlugins().find((r) => r.manifest.id === pluginId)
     if (installedRecord) {
@@ -1240,11 +1279,13 @@ export function listPluginsForRenderer(): Array<{
 }
 
 export async function setPluginEnabled(pluginId: string, enabled: boolean): Promise<void> {
-  const state = readPluginState()
-  if (!state[pluginId]) state[pluginId] = {}
-  state[pluginId].enabled = enabled
-  getStore().set('plugins', state)
-  syncPluginMcpConfig()
+  await withPluginStateLock(() => {
+    const state = readPluginState()
+    if (!state[pluginId]) state[pluginId] = {}
+    state[pluginId].enabled = enabled
+    getStore().set('plugins', state)
+    syncPluginMcpConfig()
+  })
   if (!enabled) {
     // Unload the main-process side immediately so its IPC handlers and module
     // closures don't stay resident (and callable) after disabling.
@@ -1344,10 +1385,17 @@ export async function installPluginFromDir(
   if (!existsSync(manifestPath)) {
     return { success: false, error: 'plugin.json not found in selected directory' }
   }
+  let manifest: PluginManifest
   try {
-    const manifest = JSON.parse(readFileSync(manifestPath, 'utf-8')) as PluginManifest
-    if (!manifest.id) return { success: false, error: 'plugin.json missing "id" field' }
-
+    manifest = JSON.parse(readFileSync(manifestPath, 'utf-8')) as PluginManifest
+  } catch (e: any) {
+    return { success: false, error: e?.message ? String(e.message) : String(e) }
+  }
+  if (!manifest.id) return { success: false, error: 'plugin.json missing "id" field' }
+  if (!beginPluginInstall(manifest.id)) {
+    return { success: false, error: `Plugin "${manifest.id}" is already being installed` }
+  }
+  try {
     const pluginsDir = getPluginsDir()
     const destDir = join(pluginsDir, manifest.id)
 
@@ -1365,19 +1413,21 @@ export async function installPluginFromDir(
     await prepareInstalledPlugin(destDir, manifest)
 
     // Initialize plugin state as enabled
-    const state = readPluginState()
-    if (!state[manifest.id]) state[manifest.id] = {}
-    state[manifest.id].enabled = true
-    state[manifest.id].installedAt = new Date().toISOString()
-    state[manifest.id].version = manifest.version
-    state[manifest.id].source = {
-      type: 'dir',
-      dirPath: srcDir,
-      ...(sourceMeta?.sourceId ? { marketSourceId: sourceMeta.sourceId } : {}),
-      ...(sourceMeta?.marketUrl ? { marketUrl: sourceMeta.marketUrl } : {})
-    }
-    getStore().set('plugins', state)
-    syncPluginMcpConfig()
+    await withPluginStateLock(() => {
+      const state = readPluginState()
+      if (!state[manifest.id]) state[manifest.id] = {}
+      state[manifest.id].enabled = true
+      state[manifest.id].installedAt = new Date().toISOString()
+      state[manifest.id].version = manifest.version
+      state[manifest.id].source = {
+        type: 'dir',
+        dirPath: srcDir,
+        ...(sourceMeta?.sourceId ? { marketSourceId: sourceMeta.sourceId } : {}),
+        ...(sourceMeta?.marketUrl ? { marketUrl: sourceMeta.marketUrl } : {})
+      }
+      getStore().set('plugins', state)
+      syncPluginMcpConfig()
+    })
 
     // Hot activation on main process
     const installedRecord = discoverPlugins().find((r) => r.manifest.id === manifest.id)
@@ -1393,6 +1443,8 @@ export async function installPluginFromDir(
     return { success: true, pluginId: manifest.id }
   } catch (e: any) {
     return { success: false, error: e?.message ? String(e.message) : String(e) }
+  } finally {
+    endPluginInstall(manifest.id)
   }
 }
 
@@ -1408,10 +1460,12 @@ export async function uninstallPlugin(pluginId: string): Promise<{ success: bool
   try {
     rmSync(record.dir, { recursive: true, force: true })
     // Remove from state
-    const state = readPluginState()
-    delete state[pluginId]
-    getStore().set('plugins', state)
-    syncPluginMcpConfig()
+    await withPluginStateLock(() => {
+      const state = readPluginState()
+      delete state[pluginId]
+      getStore().set('plugins', state)
+      syncPluginMcpConfig()
+    })
     notifyPluginsChanged({ action: 'uninstall', pluginId })
     return { success: true }
   } catch (e) {
@@ -1734,9 +1788,14 @@ export async function installPluginFromGit(
   branch?: string,
   sourceMeta?: { sourceId?: string; marketUrl?: string }
 ): Promise<{ success: boolean; error?: string; pluginId?: string }> {
-  const tmpDir = join(app.getPath('temp'), `mir-plugin-git-${Date.now()}`)
+  // 临时目录名加随机后缀：同一毫秒内并发发起多次 Git 安装不会撞名。
+  const tmpDir = join(
+    app.getPath('temp'),
+    `mir-plugin-git-${Date.now()}-${randomBytes(4).toString('hex')}`
+  )
   let effectiveRepoUrl = gitUrl
   let effectiveBranch = branch?.trim() || ''
+  let installingId: string | null = null
   try {
     const normalized = normalizeGitRepoUrl(gitUrl)
     effectiveRepoUrl = normalized.repoUrl
@@ -1770,6 +1829,10 @@ export async function installPluginFromGit(
 
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf-8')) as PluginManifest
     if (!manifest.id) return { success: false, error: 'plugin.json missing "id" field' }
+    if (!beginPluginInstall(manifest.id)) {
+      return { success: false, error: `Plugin "${manifest.id}" is already being installed` }
+    }
+    installingId = manifest.id
 
     // Install: archive existing version (if any) and copy to plugins dir
     const pluginsDir = getPluginsDir()
@@ -1785,21 +1848,23 @@ export async function installPluginFromGit(
     await prepareInstalledPlugin(destDir, manifest)
 
     // Record state
-    const state = readPluginState()
-    if (!state[manifest.id]) state[manifest.id] = {}
-    state[manifest.id].enabled = true
-    state[manifest.id].installedAt = new Date().toISOString()
-    state[manifest.id].version = manifest.version
-    state[manifest.id].source = {
-      type: 'git',
-      url: normalized.repoUrl,
-      subPath: effectiveSubPath,
-      ...(effectiveBranch ? { branch: effectiveBranch } : {}),
-      ...(sourceMeta?.sourceId ? { marketSourceId: sourceMeta.sourceId } : {}),
-      ...(sourceMeta?.marketUrl ? { marketUrl: sourceMeta.marketUrl } : {})
-    }
-    getStore().set('plugins', state)
-    syncPluginMcpConfig()
+    await withPluginStateLock(() => {
+      const state = readPluginState()
+      if (!state[manifest.id]) state[manifest.id] = {}
+      state[manifest.id].enabled = true
+      state[manifest.id].installedAt = new Date().toISOString()
+      state[manifest.id].version = manifest.version
+      state[manifest.id].source = {
+        type: 'git',
+        url: normalized.repoUrl,
+        subPath: effectiveSubPath,
+        ...(effectiveBranch ? { branch: effectiveBranch } : {}),
+        ...(sourceMeta?.sourceId ? { marketSourceId: sourceMeta.sourceId } : {}),
+        ...(sourceMeta?.marketUrl ? { marketUrl: sourceMeta.marketUrl } : {})
+      }
+      getStore().set('plugins', state)
+      syncPluginMcpConfig()
+    })
 
     // Hot activation on main process
     const installedRecord = discoverPlugins().find((r) => r.manifest.id === manifest.id)
@@ -1816,6 +1881,7 @@ export async function installPluginFromGit(
   } catch (e: unknown) {
     return { success: false, error: formatGitInstallError(e, effectiveRepoUrl, effectiveBranch || undefined) }
   } finally {
+    if (installingId) endPluginInstall(installingId)
     if (existsSync(tmpDir)) rmSync(tmpDir, { recursive: true, force: true })
   }
 }
