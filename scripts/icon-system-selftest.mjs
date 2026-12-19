@@ -227,6 +227,28 @@ try {
   const leftPane = read('src/renderer/src/components/left/LeftPane.vue')
   check('左栏 webpage/browser 行走 SiteIcon', /SiteIcon/.test(leftPane) && /isSiteRow/.test(leftPane))
   check('左栏插件全局视图 emoji 套圆角底板', /isEmojiIcon/.test(leftPane) && /left-global-icon\.is-emoji/.test(leftPane))
+
+  // 左栏底部「插件」入口（直达扩展管理）：
+  // 按钮存在 + 用 plugin 图标 + 图标尺寸与设置按钮一致（16px），
+  // 且点击走统一的 openPluginManager()（不自己 dispatch 事件 / 不拼 settingsRoute）。
+  const pluginsBtnMatch = /<button[^>]*class="left-plugins-btn"[\s\S]*?<\/button>/.exec(leftPane)
+  const pluginsBtn = pluginsBtnMatch ? pluginsBtnMatch[0] : ''
+  check(
+    '左栏底部有插件按钮（left-plugins-btn + plugin 图标 16px）',
+    !!pluginsBtn && /name="plugin"/.test(pluginsBtn) && /:size="16"/.test(pluginsBtn),
+    '未找到 left-plugins-btn 或其图标'
+  )
+  check(
+    '左栏底部插件按钮同时有 title 与 aria-label',
+    /\s:title="[^"]+"/.test(pluginsBtn) && /\s:aria-label="[^"]+"/.test(pluginsBtn)
+  )
+  check(
+    '守卫：左栏底部插件按钮点击走 openPluginManager()（不是 openSettings / dispatchEvent）',
+    /@click="openPluginManager\(\)"/.test(pluginsBtn) &&
+      !/@click="openSettings/.test(pluginsBtn) &&
+      !/dispatchEvent/.test(pluginsBtn) &&
+      /import \{[^}]*\bopenPluginManager\b[^}]*\} from '\.\.\/\.\.\/composables\/useGlobalActions'/.test(leftPane)
+  )
   const tabBar = read('src/renderer/src/components/center/TabBar.vue')
   check('TabBar browser 标签走 SiteIcon（种子 tab.browserUrl）', /tab\.type === 'browser'/.test(tabBar) && /tab\.browserUrl/.test(tabBar) && /SiteIcon/.test(tabBar))
 

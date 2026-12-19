@@ -229,10 +229,24 @@
     </div>
 
     <div class="left-footer">
-      <button class="left-settings-btn" type="button" :title="$t('common.settings')" @click="openSettings()" :aria-label="$t('common.settings')">
-        <span class="left-settings-icon"><Icon name="settings" :size="16" /></span>
-        <span class="left-settings-label">{{ $t('common.settings') }}</span>
-      </button>
+      <!-- 底部动作组：插件（直达扩展管理）+ 设置，两者等宽共享剩余空间，
+           文字溢出走 ellipsis，保证最窄 180px 时两个按钮都还在、也不挤掉版本 pill。 -->
+      <div class="left-footer-actions">
+        <button
+          class="left-plugins-btn"
+          type="button"
+          :title="$t('plugins.title')"
+          :aria-label="$t('plugins.title')"
+          @click="openPluginManager()"
+        >
+          <span class="left-plugins-icon"><Icon name="plugin" :size="16" /></span>
+          <span class="left-plugins-label">{{ $t('plugins.title') }}</span>
+        </button>
+        <button class="left-settings-btn" type="button" :title="$t('common.settings')" @click="openSettings()" :aria-label="$t('common.settings')">
+          <span class="left-settings-icon"><Icon name="settings" :size="16" /></span>
+          <span class="left-settings-label">{{ $t('common.settings') }}</span>
+        </button>
+      </div>
       <button
         v-if="currentVersion || updaterStatus !== 'idle'"
         class="left-version-pill"
@@ -417,7 +431,7 @@ import { useAcpStore } from '../../stores/acp'
 import { useAcpUnreadStore } from '../../stores/acpUnread'
 import { useSettingsStore } from '../../stores/settings'
 import { useContextMenu, type MenuItemDef } from '../../composables/useContextMenu'
-import { openSettings } from '../../composables/useGlobalActions'
+import { openSettings, openPluginManager } from '../../composables/useGlobalActions'
 import {
   getAllGlobalViews,
   getActiveGlobalViewId
@@ -2432,7 +2446,15 @@ function cancelEdit() { editing.value = false }
   padding: 8px 8px 10px;
   border-top: 1px solid var(--border-subtle);
 }
-.left-settings-btn {
+.left-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+.left-settings-btn,
+.left-plugins-btn {
   display: flex;
   align-items: center;
   gap: 9px;
@@ -2447,9 +2469,11 @@ function cancelEdit() { editing.value = false }
   line-height: var(--leading-sm);
   font-weight: 500;
   cursor: pointer;
+  overflow: hidden;
   transition: background var(--transition-fast) ease, color var(--transition-fast) ease;
 }
-.left-settings-icon {
+.left-settings-icon,
+.left-plugins-icon {
   width: 20px;
   height: 20px;
   display: inline-flex;
@@ -2457,12 +2481,14 @@ function cancelEdit() { editing.value = false }
   justify-content: center;
   flex-shrink: 0;
 }
-.left-settings-label {
+.left-settings-label,
+.left-plugins-label {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.left-settings-btn:hover {
+.left-settings-btn:hover,
+.left-plugins-btn:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
 }
