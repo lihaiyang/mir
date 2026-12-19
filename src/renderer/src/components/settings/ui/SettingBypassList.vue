@@ -212,6 +212,12 @@ async function focusRow(index: number, at: 'end' | 'start' = 'end') {
   await nextTick()
   const row = rows.value[index] ?? rows.value[rows.value.length - 1]
   if (!row) return
+  if (import.meta.env.DEV && !rows.value[index]) {
+    // 越界兜底会把「本该聚焦的新行被吃掉」这类失败藏起来，开发期点名提醒
+    console.warn(
+      `[SettingBypassList] focusRow(${index}) 越界（当前 ${rows.value.length} 行），已兜底聚焦最后一行`
+    )
+  }
   const el = inputEls.get(row.id)
   if (!el) return
   el.focus()
@@ -280,6 +286,13 @@ function onRowInput(index: number, e: Event) {
 }
 
 function insertRowAt(index: number) {
+  // 必须先主动 blur 掉「添加一条规则」按钮（这是本次点击的焦点持有者）：
+  // 插入空行后 showAddRow 变 false，按钮会被 v-if 从 DOM 移除，Chromium 因此派发一次
+  // relatedTarget === null 的 focusout → 冒泡到根节点 onFocusOut 判定「焦点离开容器」→
+  // dirty 为真触发 finalize() 丢掉空行，刚插的行会被立刻吃掉（表现为点新增只聚焦到最后一行）。
+  // 提前 blur 让这次 focusout 落在插行之前：finalize 只收敛旧草稿，不会吃掉新行。
+  const active = document.activeElement
+  if (active instanceof HTMLElement && active.classList.contains('sbl-add')) active.blur()
   const row = makeRow('')
   rows.value.splice(index, 0, row)
   dirty.value = true

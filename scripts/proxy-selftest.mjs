@@ -8,10 +8,12 @@
  *   3. toElectronProxyConfig：direct / system / custom（含 bypass 规范化）；
  *   4. buildProxyEnv：direct 清环境变量、system 保持宿主机不变、custom 写入 HTTP/HTTPS/ALL/NO_PROXY（大小写不敏感地过滤 <local>）；
  *   5. parseBypassList / formatBypassList / normalizeBypassString：按行编辑器的多分隔符拆分、
- *      保序去重、空串语义与默认值往返；isValidBypassEntry 宽松白名单校验。
+ *      保序去重、空串语义与默认值往返；isValidBypassEntry 宽松白名单校验；
+ *   6. SettingBypassList.vue「点新增不插行」回归：源码锚定 insertRowAt 先 blur .sbl-add 再 splice
+ *      （带变异自证：去掉 blur 行必须变红）+ Vite SSR 渲染（6 条规则 → 6 行 + 新增按钮在）。
  */
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -353,6 +355,116 @@ try {
       rejected.every((v) => isValidBypassEntry(v) === false),
       JSON.stringify(rejected.filter((v) => isValidBypassEntry(v)))
     )
+  }
+
+  // --- 6. SettingBypassList.vue「点新增不插行」回归 ---
+  {
+    const vueFile = join(
+      root,
+      'src/renderer/src/components/settings/ui/SettingBypassList.vue'
+    )
+    const vueSrc = readFileSync(vueFile, 'utf8')
+
+    /**
+     * 定位 insertRowAt 函数体：里面必须先主动 blur 掉 `.sbl-add`（本次点击的焦点持有者）
+     * 再 splice，否则空行出现 → showAddRow 变 false → 按钮被 v-if 移除 → Chromium 派发
+     * relatedTarget=null 的 focusout → onFocusOut → finalize() 把刚插的空行吃掉。
+     * 返回 { ok, detail }，真源码与变异副本共用（变异自证）。
+     */
+    function inspectInsertRowAt(src) {
+      const fnStart = src.indexOf('function insertRowAt(')
+      if (fnStart < 0) return { ok: false, detail: '未找到 function insertRowAt(' }
+      const fnEnd = src.indexOf('\n}\n', fnStart)
+      if (fnEnd < 0) return { ok: false, detail: 'insertRowAt 函数体未闭合' }
+      const body = src.slice(fnStart, fnEnd)
+
+      const blurGuardIdx = body.search(
+        /classList\.contains\('sbl-add'\)[\s\S]{0,40}?\.blur\(\)/
+      )
+      const spliceIdx = body.indexOf('rows.value.splice(index, 0, row)')
+      const focusIdx = body.search(/void focusRow\(index, 'end'\)/)
+
+      if (blurGuardIdx < 0)
+        return { ok: false, detail: "insertRowAt 里缺少 .sbl-add 的 blur() 前置守卫" }
+      if (spliceIdx < 0) return { ok: false, detail: 'insertRowAt 里未找到 rows.value.splice(index, 0, row)' }
+      if (focusIdx < 0) return { ok: false, detail: "insertRowAt 里未找到 void focusRow(index, 'end')" }
+      if (blurGuardIdx > spliceIdx)
+        return {
+          ok: false,
+          detail: `blur() 必须在 splice 之前（blur=${blurGuardIdx}, splice=${spliceIdx}）`
+        }
+      return { ok: true, detail: '' }
+    }
+
+    const real = inspectInsertRowAt(vueSrc)
+    check('6a insertRowAt 先 blur .sbl-add 再 splice 插空行', real.ok, real.detail)
+
+    // 变异自证：把 blur 那行删掉，同一条断言必须变红
+    const mutatedSrc = vueSrc.replace(
+      "  if (active instanceof HTMLElement && active.classList.contains('sbl-add')) active.blur()\n",
+      ''
+    )
+    check(
+      '6b 变异自证：删掉 blur 行后 insertRowAt 断言必须失败',
+      mutatedSrc !== vueSrc && inspectInsertRowAt(mutatedSrc).ok === false,
+      mutatedSrc === vueSrc ? '变异未生效（源码形态已变）' : JSON.stringify(inspectInsertRowAt(mutatedSrc))
+    )
+
+    // SSR 渲染：6 条规则 → 6 行 + 新增按钮仍在（showAddRow = 最后一行非空）
+    const { createServer } = await import('vite')
+    const vue = (await import('@vitejs/plugin-vue')).default
+    const { createSSRApp } = await import('vue')
+    const { renderToString } = await import('@vue/server-renderer')
+    const { createI18n } = await import('vue-i18n')
+
+    const zh = JSON.parse(
+      readFileSync(join(root, 'src/renderer/src/i18n/locales/zh-CN.json'), 'utf8')
+    )
+    const server = await createServer({
+      root,
+      configFile: false,
+      appType: 'custom',
+      logLevel: 'error',
+      plugins: [vue()],
+      resolve: {
+        alias: {
+          '@': join(root, 'src/renderer/src'),
+          '@shared': join(root, 'src/shared')
+        }
+      },
+      server: { middlewareMode: true, watch: null, hmr: false },
+      // 只做 SSR 渲染，不需要预构建依赖扫描（否则会去扫整个 renderer 产生无关报错）
+      optimizeDeps: { noDiscovery: true, include: [] }
+    })
+    try {
+      const BypassList = (
+        await server.ssrLoadModule(
+          '/src/renderer/src/components/settings/ui/SettingBypassList.vue'
+        )
+      ).default
+      const app = createSSRApp(BypassList, {
+        modelValue: 'localhost,127.0.0.1,<local>,.example.com,10.0.0.0/8,[::1]:8080'
+      })
+      app.use(
+        createI18n({
+          legacy: false,
+          locale: 'zh-CN',
+          fallbackLocale: 'zh-CN',
+          messages: { 'zh-CN': zh }
+        })
+      )
+      const html = await renderToString(app)
+      const rowCount = (html.match(/class="sbl-input"/g) || []).length
+      check('6c SSR 渲染 6 条规则为 6 行输入框', rowCount === 6, `实际 ${rowCount} 行`)
+      check('6d SSR 渲染出「添加一条规则」按钮 .sbl-add', html.includes('sbl-add'))
+      check(
+        '6e SSR 无裸 i18n key 泄漏',
+        !/settingsV2\.bypass\./.test(html),
+        html.slice(0, 300)
+      )
+    } finally {
+      await server.close()
+    }
   }
 } finally {
   rmSync(work, { recursive: true, force: true })
