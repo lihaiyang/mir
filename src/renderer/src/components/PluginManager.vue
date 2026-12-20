@@ -163,10 +163,20 @@
               <span>{{ p.manifest.id }}</span>
               <span v-if="p.source" class="pm-card-source"> · {{ formatPluginSource(p.source) }}</span>
             </div>
+            <div v-if="installedUpgradeEntry(p)" class="pm-card-upgrade-hint">
+              {{ t('plugins.installed.upgradeBadge', { version: installedUpgradeEntry(p)?.version ?? '' }) }}
+            </div>
             <div v-if="p.manifest.description" class="pm-card-desc">{{ p.manifest.description }}</div>
             <div v-if="p.manifest.author" class="pm-card-author">by {{ p.manifest.author }}</div>
           </div>
           <div class="pm-card-actions">
+            <button
+              v-if="installedUpgradeEntry(p)"
+              class="pm-btn pm-btn-sm pm-btn-primary"
+              :disabled="Boolean(installStates[p.manifest.id])"
+              :title="t('plugins.installed.upgradeTo', { version: installedUpgradeEntry(p)?.version ?? '' })"
+              @click="upgradeInstalledPlugin(p, installedUpgradeEntry(p))"
+            >{{ installedUpgradeButtonLabel(p) }}</button>
             <button
               v-if="p.enabled && p.themes && p.themes.length > 0"
               class="pm-btn pm-btn-sm"
@@ -632,6 +642,7 @@ import type {
   PluginMarketSourceResult,
   PluginVersionEntry
 } from '@shared/plugins'
+import { isPluginUpgradeAvailable } from '@shared/pluginUpgrade'
 import type { PluginManagerTab, PluginMarketCategory } from '../stores/ui'
 import { useSettingsStore } from '../stores/settings'
 import { getPluginThemesByPluginId } from '../themes/registry'
@@ -967,16 +978,24 @@ async function loadSources() {
   sourceDrafts.value = marketSources.value.map((s) => ({ ...s }))
 }
 
-async function loadMarket(forceRefresh = false) {
+async function loadMarket(forceRefresh = false, silent = false) {
   marketLoading.value = true
   try {
     await loadSources()
     const res = await window.electronAPI.pluginMarketList({ forceRefresh })
+    // 静默模式 + 源级失败且一条条目也没拿到：listMarketPlugins 对单源失败是 catch 后正常 resolve
+    // （entries 为空 + sources[].ok=false），此时直接返回，保留上一轮已加载的 marketEntries，
+    // 避免已安装列表的升级提示被一次失败的后台拉取静默抹掉。
+    if (silent && res.entries.length === 0 && res.sources.some((s) => !s.ok)) {
+      return
+    }
     marketEntries.value = res.entries
     sourceResults.value = res.sources
     marketLoaded.value = true
   } catch (err: any) {
     const msg = err?.message ? String(err.message) : String(err)
+    // 静默模式（已安装 Tab 后台拉索引只为拿升级提示）：断网/源失败不弹错误、不清空已有市场条目。
+    if (silent) return
     marketEntries.value = []
     sourceResults.value = [
       {
@@ -1112,9 +1131,58 @@ async function installMarketPlugin(entry: PluginMarketEntry) {
       true,
       isTheme
         ? t('plugins.themeInstalled', { name: entry.name })
-        : t('plugins.installed', { id: result.pluginId ?? entry.id })
+        : t('plugins.installedNotice', { id: result.pluginId ?? entry.id })
     )
     await Promise.all([load(), loadMarket(false)])
+  })
+}
+
+/** 市场条目按 id 索引（同名 id 以先出现者为准，与主进程 merge 顺序一致）。 */
+const marketEntryById = computed(() => {
+  const map = new Map<string, PluginMarketEntry>()
+  for (const entry of marketEntries.value) {
+    if (!map.has(entry.id)) map.set(entry.id, entry)
+  }
+  return map
+})
+
+/**
+ * 已安装插件对应的「可升级市场条目」；没有更新（或不该提示升级）时返回 null。
+ * 判定统一走共享纯函数 `isPluginUpgradeAvailable`，不要在组件里另写版本比较。
+ */
+function installedUpgradeEntry(p: PluginEntry): PluginMarketEntry | null {
+  const entry = marketEntryById.value.get(p.manifest.id)
+  if (!entry) return null
+  const builtin = (p.manifest as PluginManifest & { builtin?: boolean }).builtin === true
+  return isPluginUpgradeAvailable(
+    { id: p.manifest.id, version: p.manifest.version, source: p.source, builtin },
+    entry
+  )
+    ? entry
+    : null
+}
+
+/** 已安装卡片升级按钮文案（queued / updating / 升级 三态）。 */
+function installedUpgradeButtonLabel(p: PluginEntry): string {
+  const state = installStates.value[p.manifest.id]
+  if (state === 'queued') return t('plugins.market.queued')
+  if (state === 'installing') return t('plugins.market.updating')
+  return t('plugins.market.update')
+}
+
+/** 从已安装列表一键升级（复用安装队列与市场安装 IPC，覆盖安装 + 归档旧版本由主进程完成）。 */
+async function upgradeInstalledPlugin(p: PluginEntry, entry: PluginMarketEntry | null): Promise<void> {
+  if (!entry) return
+  installQueue.enqueue(p.manifest.id, async () => {
+    const result = await window.electronAPI.pluginMarketInstall(toPlainObject(entry))
+    if (!result.success) {
+      throw new Error(result.error || 'Upgrade failed')
+    }
+    showFeedback(
+      true,
+      t('plugins.installed.upgraded', { id: result.pluginId ?? p.manifest.id, version: entry.version })
+    )
+    await Promise.all([load(), loadMarket(false, true)])
   })
 }
 
@@ -1151,7 +1219,7 @@ async function installFromDir() {
       pluginId?: string
     }
     if (result.success) {
-      showFeedback(true, t('plugins.installed', { id: result.pluginId }))
+      showFeedback(true, t('plugins.installedNotice', { id: result.pluginId }))
     }
     await load()
     if (marketLoaded.value) await loadMarket(false)
@@ -1219,7 +1287,7 @@ function installFromQuickGit() {
     if (!result.success) {
       throw new Error(result.error || 'Installation failed')
     }
-    showFeedback(true, t('plugins.installed', { id: result.pluginId }))
+    showFeedback(true, t('plugins.installedNotice', { id: result.pluginId }))
     quickGitUrl.value = ''
     quickGitBranch.value = ''
     quickGitSubPath.value = ''
@@ -1243,7 +1311,7 @@ function installFromGit() {
     if (!result.success) {
       throw new Error(result.error || 'Installation failed')
     }
-    showFeedback(true, t('plugins.installed', { id: result.pluginId }))
+    showFeedback(true, t('plugins.installedNotice', { id: result.pluginId }))
     showGitModal.value = false
     gitUrl.value = ''
     gitBranch.value = ''
@@ -1271,11 +1339,14 @@ onMounted(() => {
   void loadSources()
   if (activeTab.value === 'market') {
     void loadMarket(false)
+  } else {
+    // 已安装 Tab 也需要升级信息：后台静默拉一次市场索引（失败不打断用户）。
+    void loadMarket(false, true)
   }
   window.addEventListener('mir-plugin-manager-tab', onTabSwitchEvent)
   unsubPluginChanged = window.electronAPI.onPluginChanged(() => {
     void load()
-    if (marketLoaded.value) void loadMarket(false)
+    if (marketLoaded.value) void loadMarket(false, activeTab.value !== 'market')
   })
 })
 
@@ -1459,6 +1530,7 @@ onUnmounted(() => {
   border: 1px solid var(--border-subtle);
 }
 .pm-card-actions { display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; }
+.pm-card-upgrade-hint { font-size: var(--text-xs); color: var(--text-warning); }
 .pm-btn {
   display: inline-flex;
   align-items: center;

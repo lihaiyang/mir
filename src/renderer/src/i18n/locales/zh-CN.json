@@ -715,7 +715,12 @@
     "uninstall": "卸载",
     "uninstallConfirm": "卸载「{name}」？将删除插件文件夹。",
     "restartHint": "更改需重启应用后生效。",
-    "installed": "已安装：{id}。重启后生效。",
+    "installedNotice": "已安装：{id}。重启后生效。",
+    "installed": {
+      "upgradeBadge": "可升级 → v{version}",
+      "upgradeTo": "升级到 v{version}",
+      "upgraded": "已升级：{id} 至 v{version}"
+    },
     "manage": "插件：管理",
     "reloaded": "已重新加载插件",
     "themeBadge": "主题",

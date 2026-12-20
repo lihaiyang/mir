@@ -20,6 +20,7 @@ import { promisify } from 'node:util'
 import type {
   PluginCapability,
   PluginInstallResult,
+  PluginInstallSourceInfo,
   PluginKind,
   PluginMarketEntry,
   PluginMarketListResult,
@@ -27,6 +28,10 @@ import type {
   PluginMarketSourceResult,
   PluginThemePreview
 } from '../shared/plugins'
+import {
+  comparePluginVersions,
+  isPluginUpgradeAvailable
+} from '../shared/pluginUpgrade'
 import {
   hasBuiltinMarketTheme,
   materializeBuiltinThemeToTempDir
@@ -112,21 +117,10 @@ export function expandHomePath(input: string): string {
 }
 
 /**
- * 简单可靠的 Semver 比较（支持 `0.1.0`, `v1.2.3-beta.1` 等格式）。
- * 返回 >0 表示 a > b，0 表示相等，<0 表示 a < b。
+ * 版本比较（实现已收敛到共享纯函数 `@shared/pluginUpgrade`，渲染层与主进程共用同一口径）。
+ * 这里保留原导出名，避免破坏既有调用方。
  */
-export function compareVersions(a: string | undefined, b: string | undefined): number {
-  const clean = (v?: string) => (v ?? '').trim().replace(/^v/i, '').split('-')[0]
-  const pa = clean(a).split('.').map((n) => Number.parseInt(n, 10))
-  const pb = clean(b).split('.').map((n) => Number.parseInt(n, 10))
-  const len = Math.max(pa.length, pb.length)
-  for (let i = 0; i < len; i++) {
-    const na = Number.isFinite(pa[i]) ? pa[i] : 0
-    const nb = Number.isFinite(pb[i]) ? pb[i] : 0
-    if (na !== nb) return na - nb
-  }
-  return 0
-}
+export const compareVersions = comparePluginVersions
 
 function parseCapabilities(raw: unknown): PluginCapability[] | undefined {
   if (!Array.isArray(raw)) return undefined
@@ -466,6 +460,9 @@ export async function listMarketPlugins(options?: {
   const sources = getMarketSources().filter((s) => s.enabled)
   const installedList = discoverPlugins()
   const installedById = new Map(installedList.map((r) => [r.manifest.id, r]))
+  // 已安装插件的来源（store `plugins` 键）用于升级判定过滤：手动目录 / Git 安装（无 marketSourceId）不提示升级。
+  const pluginStates =
+    (getStore().get('plugins') as Record<string, { source?: PluginInstallSourceInfo }> | undefined) ?? {}
 
   const sourceResults: PluginMarketSourceResult[] = []
   const errors: Array<{ sourceId: string; sourceName: string; sourceUrl: string; error: string }> = []
@@ -485,7 +482,16 @@ export async function listMarketPlugins(options?: {
         if (merged.has(entry.id)) continue
         const local = installedById.get(entry.id)
         const installedVersion = local?.manifest.version
-        const updateAvailable = local ? compareVersions(entry.version, installedVersion) > 0 : false
+        const updateAvailable = local
+          ? isPluginUpgradeAvailable(
+              {
+                id: entry.id,
+                version: installedVersion,
+                source: pluginStates[entry.id]?.source
+              },
+              entry
+            )
+          : false
         merged.set(entry.id, {
           ...entry,
           sourceId: src.id,

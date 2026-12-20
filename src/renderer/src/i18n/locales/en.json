@@ -715,7 +715,12 @@
     "uninstall": "Uninstall",
     "uninstallConfirm": "Uninstall \"{name}\"? This deletes the plugin folder.",
     "restartHint": "Changes take effect after restarting the app.",
-    "installed": "Installed: {id}. Restart to activate.",
+    "installedNotice": "Installed: {id}. Restart to activate.",
+    "installed": {
+      "upgradeBadge": "Update available → v{version}",
+      "upgradeTo": "Update to v{version}",
+      "upgraded": "Updated: {id} is now v{version}"
+    },
     "manage": "Plugins: Manage",
     "reloaded": "Plugins reloaded",
     "themeBadge": "Theme",
