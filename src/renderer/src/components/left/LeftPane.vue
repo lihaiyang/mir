@@ -15,6 +15,9 @@
         </div>
       </div>
 
+    <!-- ── 固定区（置顶、不分 Tab）：Mirai 常驻 + 已固定的项目/插件 ── -->
+    <div class="left-pinned">
+    <!-- Mirai 永远固定、不可取消 → 这一行根本不生成图钉按钮节点（不是 CSS 隐藏） -->
     <!-- Top-pinned Mir assistant / remote entry -->
     <div
       class="left-remote-wrap"
@@ -80,152 +83,114 @@
       >{{ acpUnreadStore.labelOf(miraiUnreadCount) }}</span>
     </div>
 
-    <!-- Global plugin views -->
-    <div v-if="globalViews.length > 0" class="left-global-views">
-      <div
-        v-for="gv in globalViews"
-        :key="gv.id"
-        class="left-global-item"
-        :class="{ active: activeGlobalViewId === gv.id }"
-        role="button"
-        tabindex="0"
-        :title="gv.label"
-        @click="openGlobalView(gv.id)"
-        @keydown.enter="openGlobalView(gv.id)"
-      >
-        <span class="left-global-icon" :class="{ 'is-emoji': isEmojiIcon(gv.icon) }">
-          <Icon :name="gv.icon" :size="isEmojiIcon(gv.icon) ? 12 : 16" />
-        </span>
-        <span class="left-global-name">{{ gv.label }}</span>
-        <span class="left-global-sub" :title="gv.subtitle">{{ gv.subtitle }}</span>
-        <!-- 行尾动作组（齿轮）：排在角标左侧紧邻，不预留宽度；且只在真有齿轮时渲染
-             （空容器也会多贡献一个 flex gap → 无齿轮行的「副标题 → 角标」间隙实测 18px，
-             加 v-if 后回到 9px = 一个 gap）。
-             .left-global-sub 的 flex:1 吃满空白 → 没有角标的行齿轮直接顶到最右（比 v0.3.126 只右移 1px），
-             副标题/URL 一直撑到齿轮或角标，中间零空白。 -->
-        <span v-if="gv.onSettings" class="left-global-actions">
-          <button
-            v-if="gv.onSettings"
-            class="left-global-gear"
-            type="button"
-            :title="$t('common.settings')"
-            :aria-label="$t('common.settings')"
-            @click.stop="gv.onSettings?.()"
-          >
-            <Icon name="settings" :size="12" />
-          </button>
-        </span>
-        <!-- 角标（红未读 / 灰「N 个标签」pill）：行的最后一个元素、贴右内边距，
-             所以「有齿轮 / 无齿轮」两行的角标右缘天然同列（不靠固定宽度尾组兜）。
-             无角标时零占位。 -->
-        <span
-          v-if="gv.badge"
-          class="left-global-badge"
-          :class="gv.badgeType && gv.badgeType !== 'default' ? 'is-' + gv.badgeType : ''"
-        >{{ gv.badge }}</span>
-      </div>
-    </div>
-
-    <!-- The browser panel is a regular, pinnable row (it lives in itemOrder /
-         pinnedOrder like everything else) so it can be moved below any item. -->
-    <div class="item-list">
-      <div
-        v-if="orderedItems.length === 0"
-        class="empty-hint"
-      >
-        {{ $t('leftPane.emptyHint') }}
-      </div>
-
-      <div
-        v-for="row in displayItems"
+      <!-- 已固定的项目 / 网页 / 浏览器（pinnedOrder 顺序，组内仍可拖拽/右键排序） -->
+      <LeftItemRow
+        v-for="row in pinnedRows"
         :key="row.item.orderKey"
-        class="left-item"
-        :class="{
-          active: isItemActive(row.item),
-          pinned: row.group === 'pinned',
-          'section-start': row.group === 'normal' && row.idx === 0 && pinnedItems.length > 0,
-          'needs-auth': rowNeedsAuth(row.item)
-        }"
-        draggable="true"
-        @click="onItemClick(row.item)"
-        @contextmenu="showItemMenu($event, row)"
+        :view="rowView(row.item)"
+        :editing="editing && editingId === row.item.orderKey"
+        :edit-value="editValue"
+        @activate="onItemClick(row.item)"
+        @menu="showItemMenu($event, row)"
+        @agent="startAgentForProject(row.item.data as Project)"
+        @pin="projectStore.togglePin(row.item.orderKey)"
+        @edit-start="startEdit(row.item)"
+        @edit-input="onEditInput"
+        @edit-commit="commitEdit"
+        @edit-cancel="cancelEdit"
         @dragstart="dragStart($event, row)"
         @dragover="dragOver($event, row)"
         @dragleave="dragLeave($event)"
-        @drop.stop="dragDrop(row)"
+        @drop="dragDrop(row)"
         @dragend="dragEnd"
+      />
+
+      <!-- 已固定的插件（pinnedPlugins 顺序；失效 id 不解析、静默跳过） -->
+      <LeftPluginRow
+        v-for="gv in pinnedPluginViews"
+        :key="'plugin:' + gv.id"
+        :view="pluginView(gv)"
+        @activate="openGlobalView(gv.id)"
+        @menu="showPluginMenu($event, gv)"
+        @settings="gv.onSettings?.()"
+        @pin="projectStore.togglePluginPin(gv.id)"
+      />
+    </div>
+
+    <!-- ── 项目 / 插件 Tab：纯文字（12px），选中 = 文字提亮 + 600 + 1.5px accent 下划线 ── -->
+    <div class="left-tabbar" role="tablist">
+      <button
+        v-for="tab in SIDEBAR_TABS"
+        :key="tab"
+        class="left-tab"
+        :class="{ active: sidebarTab === tab }"
+        type="button"
+        role="tab"
+        :aria-selected="sidebarTab === tab"
+        @click="sidebarTab = tab"
+      >{{ tab === 'projects' ? t('leftPane.tabProjects') : t('leftPane.tabPlugins') }}</button>
+    </div>
+
+    <!-- 插件 Tab 顶部搜索框：无边框 input，仅 1px 底部 hairline，聚焦变 accent -->
+    <div v-if="sidebarTab === 'plugins'" class="left-plugin-search">
+      <span class="left-plugin-search-icon"><Icon name="search" :size="12" /></span>
+      <input
+        v-model="pluginQuery"
+        class="left-plugin-search-input"
+        type="text"
+        :placeholder="t('leftPane.pluginSearchPlaceholder')"
+        :aria-label="t('leftPane.pluginSearchPlaceholder')"
+        autocomplete="off"
+        spellcheck="false"
+      />
+    </div>
+
+    <!-- ── Tab 下方的列表（Tab 只影响这里；固定区不受 Tab 影响） ── -->
+    <div v-if="sidebarTab === 'projects'" class="item-list">
+      <div
+        v-if="unpinnedRows.length === 0"
+        class="empty-hint"
       >
-        <span class="item-icon">
-          <!-- 网页 / 浏览器项目：走公共 <SiteIcon>（favicon → 字母底板 → globe 三级回退）；
-               其余行保持原有线性图标。 -->
-          <SiteIcon
-            v-if="isSiteRow(row.item)"
-            :url="siteRowUrl(row.item)"
-            :title="itemTitle(row.item)"
-            :favicon="siteRowFavicon(row.item)"
-            :size="16"
-          />
-          <Icon v-else :name="itemIcon(row.item)" :size="16" />
-        </span>
-        <span
-          v-if="!editing || editingId !== row.item.orderKey"
-          class="item-name"
-          @dblclick.stop="startEdit(row.item)"
-        >{{ itemTitle(row.item) }}</span>
-        <input
-          v-else
-          ref="editInput"
-          v-model="editValue"
-          class="item-name-input"
-          @blur="commitEdit"
-          @keydown.enter="commitEdit"
-          @keydown.esc="cancelEdit"
-          @click.stop
-        />
-        <!-- 远程项目标记：纯文字小字（不要胶囊），紧跟在项目名后面 -->
-        <span
-          v-if="row.item.type === 'project' && (row.item.data as Project).remote"
-          class="item-remote-tag"
-          :title="t('leftPane.remoteProject')"
-        >{{ t('leftPane.remoteTag') }}</span>
-        <span class="item-subtitle" :title="itemSubtitleTitle(row.item)">{{ itemSubtitle(row.item) }}</span>
-        <!-- 「N 个标签」灰 pill：与未读红角标是两回事，排在动作组左侧 -->
-        <span
-          v-if="tabCountOf(row.item) > 0"
-          class="item-tab-count"
-          :title="$t('leftPane.openTabsCount', { count: tabCountOf(row.item) })"
-        >{{ tabCountOf(row.item) }}</span>
-        <!-- 行尾动作组（机器人 + 置顶）：绝对定位浮出、默认零占位（不抢副标题宽度）；
-             hover / 键盘聚焦时行右内边距加宽同宽，行内尾项（tab 数 / 角标）随 padding 左移，
-             所以它仍紧贴在角标左侧、永不压住角标。 -->
-        <span class="item-actions">
-          <button
-            v-if="row.item.type === 'project'"
-            class="item-agent-btn"
-            type="button"
-            :title="$t('leftPane.newAgentSession')"
-            :aria-label="$t('leftPane.newAgentSession')"
-            @click.stop="startAgentForProject(row.item.data as Project)"
-          >
-            <Icon name="robot" :size="12" />
-          </button>
-          <button
-            class="item-pin-btn"
-            :class="{ pinned: projectStore.isPinned(row.item.orderKey) }"
-            :title="projectStore.isPinned(row.item.orderKey) ? $t('leftPane.unpin') : $t('leftPane.pinToTop')"
-            @click.stop="projectStore.togglePin(row.item.orderKey)"
-           :aria-label="projectStore.isPinned(row.item.orderKey) ? $t('leftPane.unpin') : $t('leftPane.pinToTop')">
-            <Icon name="pin" :size="12" />
-          </button>
-        </span>
-        <!-- 未读红角标：行的最后一个元素、贴右内边距 → 与 Mirai / 全局视图行天然同列，
-             不再依赖有没有 pin / 机器人按钮 / tab 数。无角标时零占位。 -->
-        <span
-          v-if="unreadOf(row.item) > 0"
-          class="item-unread"
-          :title="unreadTitle(row.item)"
-        >{{ unreadLabel(row.item) }}</span>
+        {{ orderedItems.length === 0 ? $t('leftPane.emptyHint') : $t('leftPane.allPinned') }}
       </div>
+      <LeftItemRow
+        v-for="row in unpinnedRows"
+        :key="row.item.orderKey"
+        :view="rowView(row.item)"
+        :editing="editing && editingId === row.item.orderKey"
+        :edit-value="editValue"
+        @activate="onItemClick(row.item)"
+        @menu="showItemMenu($event, row)"
+        @agent="startAgentForProject(row.item.data as Project)"
+        @pin="projectStore.togglePin(row.item.orderKey)"
+        @edit-start="startEdit(row.item)"
+        @edit-input="onEditInput"
+        @edit-commit="commitEdit"
+        @edit-cancel="cancelEdit"
+        @dragstart="dragStart($event, row)"
+        @dragover="dragOver($event, row)"
+        @dragleave="dragLeave($event)"
+        @drop="dragDrop(row)"
+        @dragend="dragEnd"
+      />
+    </div>
+
+    <div v-else class="item-list">
+      <div
+        v-if="unpinnedPluginViews.length === 0"
+        class="empty-hint"
+      >
+        {{ globalViews.length === 0 ? $t('leftPane.noPlugins') : pluginQuery.trim() ? $t('leftPane.pluginSearchEmpty') : $t('leftPane.allPinned') }}
+      </div>
+      <LeftPluginRow
+        v-for="gv in unpinnedPluginViews"
+        :key="'plugin:' + gv.id"
+        :view="pluginView(gv)"
+        @activate="openGlobalView(gv.id)"
+        @menu="showPluginMenu($event, gv)"
+        @settings="gv.onSettings?.()"
+        @pin="projectStore.togglePluginPin(gv.id)"
+      />
     </div>
 
     <div class="left-footer">
@@ -433,14 +398,24 @@ import { useSettingsStore } from '../../stores/settings'
 import { useContextMenu, type MenuItemDef } from '../../composables/useContextMenu'
 import { openSettings, openPluginManager } from '../../composables/useGlobalActions'
 import {
+  areRendererPluginsInitialized,
   getAllGlobalViews,
   getActiveGlobalViewId
 } from '../../plugins/registries'
 import { activateView } from '../../utils/viewNavigation'
 import { unreadBadgeLabel } from '@shared/acpUnread'
 import Icon from '../ui/Icon.vue'
-import SiteIcon from '../ui/SiteIcon.vue'
 import { isIconName } from '../ui/icons'
+import LeftItemRow from './LeftItemRow.vue'
+import LeftPluginRow from './LeftPluginRow.vue'
+import {
+  SIDEBAR_TABS,
+  pinnedGlobalViews as pickPinnedGlobalViews,
+  unpinnedGlobalViews as pickUnpinnedGlobalViews,
+  type LeftItemRowView,
+  type LeftPluginRowView,
+  type SidebarTab
+} from './sidebarModel'
 
 const { t } = useI18n()
 
@@ -471,21 +446,77 @@ function openRemoteSettings(): void {
 }
 
 const globalViews = computed(() =>
-  getAllGlobalViews().map((v) => ({
-    id: v.id,
-    label: typeof v.label === 'function' ? v.label() : v.label,
-    subtitle: v.subtitle ? (typeof v.subtitle === 'function' ? v.subtitle() : v.subtitle) : '',
-    icon: v.icon,
-    badge: v.badge ? (typeof v.badge === 'function' ? v.badge() : v.badge) : '',
-    badgeType: (typeof v.badgeType === 'function' ? v.badgeType() : v.badgeType) || 'default',
-    onSettings: v.onSettings
-  }))
+  getAllGlobalViews().map((v) => {
+    const badgeType = (typeof v.badgeType === 'function' ? v.badgeType() : v.badgeType) || 'default'
+    return {
+      id: v.id,
+      label: typeof v.label === 'function' ? v.label() : v.label,
+      subtitle: v.subtitle ? (typeof v.subtitle === 'function' ? v.subtitle() : v.subtitle) : '',
+      icon: v.icon,
+      badge: v.badge ? (typeof v.badge === 'function' ? v.badge() : v.badge) : '',
+      badgeType,
+      badgeClass: badgeType && badgeType !== 'default' ? `is-${badgeType}` : '',
+      onSettings: v.onSettings
+    }
+  })
 )
 
 const activeGlobalViewId = computed(() => getActiveGlobalViewId())
 
 function openGlobalView(id: string): void {
   activateView({ kind: 'plugin', id }, { userInitiated: true })
+}
+
+/* ───────────────────────── 侧栏 Tab / 搜索 / 固定区 ─────────────────────────
+   固定区（.left-pinned）永远置顶、不分 Tab：Mirai（硬编码、不可取消）+
+   已固定的项目/网页/浏览器（projectStore.pinnedOrder）+ 已固定的插件
+   （projectStore.pinnedPlugins，持久化到 mir-state.json 的同名顶层 key）。
+   Tab 只影响固定区下面的列表。 */
+const sidebarTab = ref<SidebarTab>('projects')
+const pluginQuery = ref('')
+
+/** 固定区里的插件（按 pinnedPlugins 的固定顺序；失效 id 静默跳过）。 */
+const pinnedPluginViews = computed(() =>
+  pickPinnedGlobalViews(globalViews.value, projectStore.pinnedPlugins)
+)
+
+/** 插件 Tab 的列表：未固定 + 按 label / subtitle / id 实时过滤。 */
+const unpinnedPluginViews = computed(() =>
+  pickUnpinnedGlobalViews(globalViews.value, projectStore.pinnedPlugins, pluginQuery.value)
+)
+
+function pluginView(gv: (typeof globalViews.value)[number]): LeftPluginRowView {
+  const pinned = projectStore.isPluginPinned(gv.id)
+  return {
+    id: gv.id,
+    label: gv.label,
+    icon: gv.icon,
+    isEmoji: isEmojiIcon(gv.icon),
+    badge: gv.badge,
+    badgeClass: gv.badgeClass,
+    hasSettings: Boolean(gv.onSettings),
+    settingsTitle: t('common.settings'),
+    pinned,
+    pinTitle: pinned ? t('leftPane.unpin') : t('leftPane.pinToTop'),
+    active: activeGlobalViewId.value === gv.id
+  }
+}
+
+function showPluginMenu(e: MouseEvent, gv: (typeof globalViews.value)[number]): void {
+  const pinned = projectStore.isPluginPinned(gv.id)
+  const items: MenuItemDef[] = [
+    { label: t('common.open'), icon: 'plugin', action: () => openGlobalView(gv.id) },
+    {
+      label: pinned ? t('leftPane.unpin') : t('leftPane.pinToTop'),
+      icon: 'pin',
+      action: () => { void projectStore.togglePluginPin(gv.id) }
+    }
+  ]
+  if (gv.onSettings) {
+    items.push({ separator: true })
+    items.push({ label: t('common.settings'), icon: 'settings', action: () => gv.onSettings?.() })
+  }
+  showMenu(e, items)
 }
 
 const mirWorkspaceTabCount = computed(() =>
@@ -707,7 +738,44 @@ onMounted(() => {
   })
 })
 
+/**
+ * 清理残留的插件固定 id（插件被卸载 / 禁用后 mir-state.json 里留下的脏数据）。
+ *
+ * 两道闸，缺一不可：
+ *  1) **插件注册表就绪闸**：插件是异步加载的，就绪前 globalViews 为空 —— 此时按
+ *     「当前注册 id」清理会把用户已固定的插件全清掉。所以只认
+ *     areRendererPluginsInitialized() === true（loader 在首次 initRendererPlugins
+ *     结束时置位）；插件还没就绪就直接返回。
+ *  2) **防抖 1.5s**：插件热重载 / 禁用→启用会有一瞬间「视图先注销再注册」的空窗，
+ *     立刻清理会误删 pin；等注册表稳定后再清（真被卸载/禁用的会一直缺席 → 被清掉）。
+ */
+const PRUNE_PINNED_PLUGINS_DEBOUNCE_MS = 1500
+let prunePinnedPluginsTimer: ReturnType<typeof setTimeout> | null = null
+function cancelPrunePinnedPlugins(): void {
+  if (prunePinnedPluginsTimer) {
+    clearTimeout(prunePinnedPluginsTimer)
+    prunePinnedPluginsTimer = null
+  }
+}
+watch(
+  [
+    () => globalViews.value.map((v) => v.id).join('\u0001'),
+    () => areRendererPluginsInitialized()
+  ],
+  ([ids, pluginsReady]) => {
+    cancelPrunePinnedPlugins()
+    if (!pluginsReady) return
+    const knownIds = ids ? ids.split('\u0001').filter(Boolean) : []
+    prunePinnedPluginsTimer = setTimeout(() => {
+      prunePinnedPluginsTimer = null
+      void projectStore.prunePinnedPlugins(knownIds)
+    }, PRUNE_PINNED_PLUGINS_DEBOUNCE_MS)
+  },
+  { immediate: true }
+)
+
 onUnmounted(() => {
+  cancelPrunePinnedPlugins()
   remoteStore.dispose()
   offUpdaterEvent?.()
   offUpdaterEvent = null
@@ -764,12 +832,50 @@ const unpinnedItems = computed<OrderedItem[]>(() =>
   orderedItems.value.filter(item => !projectStore.isPinned(item.orderKey))
 )
 
-// Single render list for the expanded pane. Drag / move-up / move-down use
-// `group` + `idx`, so the two sections sort independently.
-const displayItems = computed<DisplayItem[]>(() => [
-  ...pinnedItems.value.map((item, idx) => ({ item, group: 'pinned' as const, idx })),
-  ...unpinnedItems.value.map((item, idx) => ({ item, group: 'normal' as const, idx }))
-])
+// 固定区 / Tab 列表的两份渲染列表。Drag / move-up / move-down 仍用
+// `group` + `idx`，所以两个分组各自排序（固定区在 .left-pinned，普通列表在 .item-list）。
+const pinnedRows = computed<DisplayItem[]>(() =>
+  pinnedItems.value.map((item, idx) => ({ item, group: 'pinned' as const, idx }))
+)
+
+const unpinnedRows = computed<DisplayItem[]>(() =>
+  unpinnedItems.value.map((item, idx) => ({ item, group: 'normal' as const, idx }))
+)
+
+/**
+ * 行的展示数据（LeftItemRow.vue 只负责画，不读 store）。
+ * 每次渲染重新组装：列表很短，比维护一堆逐字段 computed 更直白。
+ */
+function rowView(item: OrderedItem): LeftItemRowView {
+  const subtitle = itemSubtitle(item)
+  const tabCount = tabCountOf(item)
+  const unread = unreadOf(item)
+  const pinned = projectStore.isPinned(item.orderKey)
+  return {
+    key: item.orderKey,
+    title: itemTitle(item),
+    icon: itemIcon(item),
+    isSite: isSiteRow(item),
+    siteUrl: siteRowUrl(item),
+    siteFavicon: siteRowFavicon(item),
+    remoteTag: item.type === 'project' && (item.data as Project).remote ? t('leftPane.remoteTag') : '',
+    subtitle,
+    subtitleTitle: subtitle ? itemSubtitleTitle(item) : '',
+    tabCount,
+    tabCountTitle: t('leftPane.openTabsCount', { count: tabCount }),
+    unread,
+    unreadLabel: unreadBadgeLabel(unread),
+    unreadTitle: item.type === 'project'
+      ? t('leftPane.sessionUnread', { count: unread })
+      : t('leftPane.unreadNotifications', { count: unread }),
+    active: isItemActive(item),
+    needsAuth: rowNeedsAuth(item),
+    pinned,
+    pinTitle: pinned ? t('leftPane.unpin') : t('leftPane.pinToTop'),
+    canAgent: item.type === 'project',
+    agentTitle: t('leftPane.newAgentSession')
+  }
+}
 
 function tabCountOf(item: OrderedItem): number {
   if (item.type === 'project') {
@@ -850,31 +956,18 @@ function isEmojiIcon(name: string): boolean {
   return !isIconName(name)
 }
 
+/**
+ * 行副标题（紧凑版）：**只承载功能状态**。
+ * 远程项目的交互式认证状态（等待手机确认 / 需认证 / 主机指纹 / 超时 / 已取消）
+ * 必须保留——它是自动路径唯一告知用户的地方（绝不弹窗）；
+ * 普通路径（…/GitHub/mir）、网页 URL、「N 个标签页」这类重复信息一律不再进副标题。
+ */
 function itemSubtitle(item: OrderedItem): string {
   if (item.type === 'project') {
     const p = item.data as Project
-    // 虚拟项目没有真实目录：展示标签数，而不是无意义的 home 路径
-    if (p.virtual) {
-      const count = tabStore.getProjectTabs(p.id).length
-      return t('leftPane.openTabsCount', { count })
-    }
-    // 远程项目：交互式认证的纯文字状态优先（自动路径只写这一行，绝不弹窗）
-    if (p.remote) {
-      const status = remoteRowStatus(p.remote.poolKey)
-      if (status) return status
-      const chain = remoteChainShort(p)
-      if (chain) return chain
-      return p.remote.host + ':' + p.remote.remotePath
-    }
-    const parts = p.path.split('/')
-    if (parts.length <= 3) return p.path
-    return '…/' + parts.slice(-2).join('/')
+    if (p.remote) return remoteRowStatus(p.remote.poolKey)
   }
-  if (item.type === 'browser') {
-    const bp = item.data as BrowserProject
-    return `${bp.tabs.length} ${t('browser.tabs')}`
-  }
-  return (item.data as WebPage).url
+  return ''
 }
 
 /**
@@ -908,18 +1001,6 @@ function remoteChainFull(p: Project): string {
   parts.push(`${binding.user ? binding.user + '@' : ''}${binding.host}:${binding.port}`)
   parts.push(binding.remotePath)
   return parts.join(' → ')
-}
-
-/** 副标题的短链路：`经 A → B`（>3 跳 `经 A → … → C`）；无跳板机返回空串。 */
-function remoteChainShort(p: Project): string {
-  const hops = p.remote?.hops ?? []
-  // 绑定里没写 hops（老数据尚未归一化）时，用主进程 status.via 兑底。
-  const names = hops.length
-    ? hops.map((hop) => hop.label || hop.host)
-    : remoteProjectStore.viaOf(p.remote?.poolKey ?? '')
-  if (names.length === 0) return ''
-  const chain = names.length > 3 ? `${names[0]} → … → ${names[names.length - 1]}` : names.join(' → ')
-  return t('leftPane.remoteViaChain', { chain })
 }
 
 /**
@@ -1035,19 +1116,6 @@ function unreadOf(item: OrderedItem): number {
     return acpUnreadStore.totalForCwd(p.path)
   }
   return 0
-}
-
-/**
- * 角标文案（>99 → `99+`，0 → 空串）。与 Mirai 入口行、浏览器/网页行共用
- * `shared/acpUnread.ts` 的同一份实现，避免两套 `99+` 规则各自漂移。
- */
-function unreadLabel(item: OrderedItem): string {
-  return unreadBadgeLabel(unreadOf(item))
-}
-
-function unreadTitle(item: OrderedItem): string {
-  if (item.type === 'project') return t('leftPane.sessionUnread', { count: unreadOf(item) })
-  return t('leftPane.unreadNotifications', { count: unreadOf(item) })
 }
 
 function onItemClick(item: OrderedItem) {
@@ -1629,8 +1697,10 @@ async function confirmRemove() {
 const editing = ref(false)
 const editingId = ref('')
 const editValue = ref('')
-const editInput = ref<HTMLInputElement | null>(null)
 
+function onEditInput(value: string) {
+  editValue.value = value
+}
 function startEdit(item: OrderedItem) {
   // The built-in browser panel keeps its localized label and is not renameable.
   if (item.type === 'browser' && (item.data as BrowserProject).id === PINNED_BROWSER_PROJECT_ID) return
@@ -1641,7 +1711,6 @@ function startEdit(item: OrderedItem) {
   editing.value = true
   editingId.value = item.orderKey
   editValue.value = itemTitle(item)
-  nextTick(() => editInput.value?.select())
 }
 
 async function commitEdit() {
@@ -1751,14 +1820,92 @@ function cancelEdit() { editing.value = false }
 }
 .add-dropdown-item:hover { background: var(--bg-hover); }
 
+/* ── 固定区（置顶、不分 Tab）：Mirai 常驻 + 已固定的项目/插件 ──
+   与下方 Tab 栏之间用一条 1px var(--border-subtle) 分隔线
+   （原 .left-item.section-start 的分组语义挪到这里）。
+   固定项多到撑满时内部滚动，不会把下方 Tab / 列表挤没。 */
+.left-pinned {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 2px 0 3px;
+  border-bottom: 1px solid var(--border-subtle);
+  max-height: 45%;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+
+/* ── 项目 / 插件 Tab：纯文字 12px，无胶囊 / 无边框 / 无底色 ── */
+.left-tabbar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 4px 12px 0 18px;
+}
+.left-tab {
+  position: relative;
+  padding: 2px 0 5px;
+  background: transparent;
+  border: none;
+  font-family: var(--font-ui);
+  font-size: var(--text-xs);
+  line-height: var(--leading-xs);
+  font-weight: 500;
+  color: var(--text-faint);
+  cursor: pointer;
+  transition: color var(--transition-fast) ease;
+}
+.left-tab:hover { color: var(--text-secondary); }
+.left-tab.active {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+.left-tab.active::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 1.5px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+}
+
+/* ── 插件 Tab 顶部搜索框：无边框 input，仅 1px 底部 hairline，聚焦变 accent ── */
+.left-plugin-search {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px 5px 18px;
+}
+.left-plugin-search-icon {
+  display: inline-flex;
+  color: var(--text-faint);
+}
+.left-plugin-search-input {
+  flex: 1;
+  min-width: 0;
+  padding: 1px 0 3px;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--border-subtle);
+  outline: none;
+  font-family: var(--font-ui);
+  font-size: var(--text-xs);
+  color: var(--text-primary);
+}
+.left-plugin-search-input::placeholder { color: var(--text-faint); }
+.left-plugin-search-input:focus { border-bottom-color: var(--accent); }
+
 .item-list {
   flex: 1;
   overflow-y: auto;
   /* 预留滚动条槽位（main.css 里 ::-webkit-scrollbar 宽 6px）：列表溢出时行宽
-     不会再被挤窄 6px，行内未读角标才能与 Mirai 入口行角标落在同一条对齐线上。
-     行的右边距同步减掉 6px 抵消（margin-right: 2px），无滚动条时行宽和改动前一样。 */
+     不会再被挤窄 6px。行的右边距 2px + 槽位 6px = 原 8px，行左右缩进不变。 */
   scrollbar-gutter: stable;
-  padding: 4px 0;
+  padding: 2px 0 4px;
 }
 .empty-hint {
   text-align: center;
@@ -1766,175 +1913,6 @@ function cancelEdit() { editing.value = false }
   font-size: var(--text-sm);
   line-height: 1.6;
   padding: 24px 16px;
-}
-
-.left-item {
-  position: relative;
-  display: flex;
-  align-items: center;
-  padding: 5px 10px;
-  cursor: pointer;
-  border-radius: var(--radius-sm);
-  /* 右边距 2px + .item-list 的 6px 滚动条槽 = 改动前 8px，保证整行左右缩进不变，
-     且滚动条出现与否行的右边缘都对齐 Mirai 入口行。 */
-  margin: 2px 2px 2px 8px;
-  gap: 9px;
-  min-height: 32px;
-  flex-wrap: nowrap;
-  overflow: hidden;
-  transition: background var(--transition-fast) ease, color var(--transition-fast) ease,
-    padding-right var(--transition-fast) ease;
-}
-/* 行尾动作组（机器人 + 置顶）已改为绝对定位浮出（见 .item-actions），默认零占位：
-   hover / 键盘聚焦时才把行右内边距加宽到「按钮组宽 + 行 gap」给按钮让位，
-   行内 flex 尾项（tab 数 / 未读角标）随 padding 一起左移 → 按钮永不压住角标
-   （角标宽度随位数变化，用固定 right 偏移算不准）。
-   算式：行右内边距(10) + 按钮宽(20) × 2 + 组内 gap(9) + 行 gap(9) = 68。 */
-/* pinned 行常驻一枚 pin 按钮（opacity: 1）：不 hover 也要给它留位
-   （行右内边距 10 + 按钮宽 20 + 行 gap 9 = 39）。
-   **必须写在 :hover / :has(:focus-visible) 之前**：两者特异性相同（.left-item.pinned 与
-   .left-item:hover 都是 0-2-0），后写的 hover 68px 才能覆盖它
-   （pinned 项目行 hover 时两枚按钮都要让位）。
-   ⚠️ 有意取舍：pinned 行常驻让出 39px，而未读角标是行内最后一个 flex 尾项，
-   于是 pinned 行的角标右缘会比其他行左移 29px（= 按钮宽 20 + 组内 gap 9）。
-   我们选「默认零空白 + pin 位置稳定」，而不是「角标全列对齐」——
-   反过来的做法（pinned 行也让 10px）会让常驻的 pin 压在副标题文字上。 */
-.left-item.pinned { padding-right: 39px; }
-.left-item:hover { background: var(--bg-hover); padding-right: 68px; }
-/* 键盘可见焦点（**不是 :focus-within**）：macOS Chromium 上鼠标点击 <button> 也会给焦点，
-   用 :focus-within 会让「点完按钮、鼠标移开」的行一直保持展开（padding-right 停在 68px、
-   两枚按钮常驻）。:has(:focus-visible) 只在键盘 Tab 聚焦时命中 → 点击不残留，
-   键盘可达性不退化。 */
-.left-item:has(:focus-visible) { padding-right: 68px; }
-/* 单按钮行（网页 / 浏览器等非项目行只有 pin）：hover 时只需让出一列 pin 的位置
-   （行右内边距 10 + 按钮宽 20 + 行 gap 9 = 39），不必白让出机器人按钮那一列。
-   :not(:has(…)) 特异性 0-3-0，压得住上面的 68px。 */
-.left-item:hover:not(:has(.item-agent-btn)),
-.left-item:has(:focus-visible):not(:has(.item-agent-btn)) { padding-right: 39px; }
-.left-item.active {
-  background: var(--bg-active);
-  color: var(--text-primary);
-}
-.left-item.active::after {
-  content: '';
-  position: absolute;
-  left: 3px;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 2.5px;
-  height: 14px;
-  border-radius: var(--radius-pill);
-  background: var(--accent);
-}
-.left-item.drag-source { opacity: 0.4; }
-/* Drop indicator: an absolutely-positioned line that does NOT change the
-   item's box, so it cannot shift layout mid-drag and disrupt the drop. */
-.left-item.drop-above::before,
-.left-item.drop-below::before {
-  content: '';
-  position: absolute;
-  left: 4px;
-  right: 4px;
-  height: 2px;
-  background: var(--accent-strong);
-  border-radius: var(--radius-pill);
-  pointer-events: none;
-  z-index: 2;
-}
-.left-item.drop-above::before { top: -1px; }
-.left-item.drop-below::before { bottom: -1px; }
-
-/* Pinned rows echo the fixed browser entry: accent icon, kept in the top group. */
-.left-item.pinned .item-icon { color: var(--accent-strong); }
-
-/* Separator between the pinned group and the normal list. Drawn with a border
-   on the row box instead of ::before, which is reserved for drop indicators,
-   so a hovered row can still show its drag line. */
-.left-item.section-start {
-  margin-top: 5px;
-  border-top: 1px solid var(--border-subtle);
-  padding-top: 5px;
-}
-
-/* Pin & quick-agent toggles. Always in the DOM (only opacity changes) so revealing
-   on hover never shifts the row; pinned rows keep pin visible as a state cue.
-   动作组本身绝对定位（零占位），hover 让位靠 .left-item 的 padding-right。 */
-.item-agent-btn,
-.item-pin-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border: none;
-  border-radius: var(--radius-xs);
-  background: transparent;
-  color: var(--text-faint);
-  cursor: pointer;
-  opacity: 0;
-  flex-shrink: 0;
-  transition: opacity var(--transition-fast) ease, color var(--transition-fast) ease, background var(--transition-fast) ease;
-}
-.left-item:hover .item-agent-btn,
-.left-item:has(:focus-visible) .item-agent-btn,
-.left-item:hover .item-pin-btn,
-.left-item:has(:focus-visible) .item-pin-btn,
-.item-pin-btn.pinned { opacity: 1; }
-.item-pin-btn.pinned { color: var(--accent-strong); }
-.item-agent-btn:hover,
-.item-pin-btn:hover { background: var(--bg-tertiary); color: var(--text-primary); }
-.item-agent-btn:hover { color: var(--accent-strong); }
-.item-pin-btn.pinned:hover { color: var(--accent-strong); }
-
-.item-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  color: var(--text-faint);
-  flex-shrink: 0;
-}
-.left-item.active .item-icon { color: var(--accent-strong); }
-
-.item-name {
-  flex: 0 1 auto;
-  min-width: 40px;
-  font-family: var(--font-ui);
-  font-size: var(--text-sm);
-  line-height: var(--leading-sm);
-  font-weight: 500;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.left-item.active .item-name {
-  font-weight: 600;
-}
-.item-name-input {
-  flex: 1 1 auto;
-  min-width: 0;
-  font-family: var(--font-ui);
-  font-size: var(--text-sm);
-  line-height: var(--leading-sm);
-  padding: 2px 6px;
-  background: var(--bg-tertiary);
-  border: 1px solid var(--accent);
-  color: var(--text-primary);
-  border-radius: var(--radius-xs);
-}
-.item-subtitle {
-  flex: 1 1 0;
-  min-width: 0;
-  margin-left: 2px;
-  font-size: var(--text-xs);
-  line-height: var(--leading-xs);
-  font-weight: 400;
-  color: var(--text-faint);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 /* Pin badge (collapsed icon bar) */
@@ -1975,52 +1953,6 @@ function cancelEdit() { editing.value = false }
   line-height: 1;
   flex-shrink: 0;
   font-variant-numeric: tabular-nums;
-}
-/* 列表行尾动作组（机器人按钮 + 置顶按钮）：**绝对定位浮出、默认零占位**，宽就是内容宽。
-   副标题的 flex:1 吃满整行；hover / 键盘聚焦时行右内边距加宽同宽（见 .left-item:hover），
-   行内尾项（tab 数 / 未读角标）随 padding 左移，动作组紧贴角标左侧且永不压住它。
-   right = 行右内边距 → pin 右缘与改动前逐像素一致。
-   不可见时 pointer-events: none（透明按钮不许可点）。 */
-.item-actions {
-  position: absolute;
-  right: 10px;
-  top: 50%;
-  transform: translateY(-50%);
-  z-index: 1;
-  display: inline-flex;
-  align-items: center;
-  gap: 9px;
-  flex-shrink: 0;
-  pointer-events: none;
-}
-.left-item:hover .item-actions,
-.left-item:has(:focus-visible) .item-actions,
-.left-item.pinned .item-actions { pointer-events: auto; }
-/* pinned 项目行未 hover / 未键盘聚焦时只有 pin 常驻（机器人按钮仍 opacity: 0），
-   而它压在副标题末尾那块区域上 → 必须不可点，否则点文字会误触发「新建 Agent」。 */
-.left-item.pinned:not(:hover):not(:has(:focus-visible)) .item-agent-btn { pointer-events: none; }
-.item-tab-count {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
-  border-radius: var(--radius-pill);
-  background: var(--bg-tertiary);
-  border: 1px solid var(--border-subtle);
-  color: var(--text-faint);
-  font-size: var(--text-2xs);
-  font-weight: 600;
-  line-height: 1;
-  flex-shrink: 0;
-  font-variant-numeric: tabular-nums;
-  transition: background var(--transition-fast) ease, color var(--transition-fast) ease, border-color var(--transition-fast) ease;
-}
-.left-item.active .item-tab-count {
-  background: var(--bg-primary);
-  border-color: var(--border-color);
-  color: var(--text-accent);
 }
 .icon-bar-btn .icon-unread {
   position: absolute;
@@ -2147,18 +2079,6 @@ function cancelEdit() { editing.value = false }
   color: var(--text-faint);
   margin-bottom: 4px;
 }
-/* 「需要认证 · 点击连接」：只改副标题颜色（纯文字，不加胶囊/边框） */
-.left-item.needs-auth .item-subtitle {
-  color: var(--accent);
-}
-.item-remote-tag {
-  flex-shrink: 0;
-  font-size: var(--text-3xs);
-  line-height: 1;
-  color: var(--text-faint);
-  margin-left: 4px;
-  white-space: nowrap;
-}
 .path-row {
   display: flex;
   gap: 8px;
@@ -2171,39 +2091,36 @@ function cancelEdit() { editing.value = false }
   font-size: var(--text-sm);
   white-space: nowrap;
 }
+/* Mirai 入口行：与项目/插件行同一套紧凑规格（26px、无边框、无底色），
+   常驻固定区首位。这一行不生成图钉按钮（模板里没有该节点）——Mirai 永远固定。 */
 .left-remote-wrap {
   flex-shrink: 0;
   display: flex;
   align-items: center;
-  gap: 9px;
-  margin: 2px 8px;
-  /* 右边框 1px + padding-right 9px = 10px → 角标右缘与无边框的列表行（padding-right 10px）同列。
-     左边框不动左边距，行内文字位置不变。 */
-  padding: 5px 9px 5px 10px;
-  min-height: 32px;
+  gap: 8px;
+  margin: 1px 2px 1px 8px;
+  padding: 3px 10px;
+  min-height: 26px;
   border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--bg-elevated) 70%, transparent);
-  border: 1px solid var(--border-hairline);
   color: var(--text-primary);
   cursor: pointer;
-  transition: background var(--transition-fast) ease, border-color var(--transition-fast) ease;
+  transition: background var(--transition-fast) ease;
 }
 .left-remote-wrap:hover {
   background: var(--bg-hover);
 }
 .left-remote-wrap.active {
   background: var(--accent-soft);
-  border-color: var(--accent);
 }
 .mir-avatar-wrap {
   position: relative;
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  color: var(--text-secondary);
+  color: var(--accent-strong);
   transition: color var(--transition-fast) ease;
 }
 .left-remote-wrap.active .mir-avatar-wrap {
@@ -2218,7 +2135,7 @@ function cancelEdit() { editing.value = false }
   font-family: var(--font-ui);
   font-size: var(--text-sm);
   font-weight: 500;
-  line-height: var(--leading-sm);
+  line-height: 1.35;
   color: var(--text-primary);
   white-space: nowrap;
   overflow: hidden;
@@ -2240,14 +2157,14 @@ function cancelEdit() { editing.value = false }
 .left-remote-actions {
   display: inline-flex;
   align-items: center;
-  gap: 9px;
+  gap: 2px;
   flex-shrink: 0;
 }
 .left-remote-action {
   position: relative;
   flex-shrink: 0;
-  width: 22px;
-  height: 22px;
+  width: 18px;
+  height: 18px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -2290,8 +2207,8 @@ function cancelEdit() { editing.value = false }
 }
 .left-remote-gear {
   flex-shrink: 0;
-  width: 22px;
-  height: 22px;
+  width: 18px;
+  height: 18px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -2301,139 +2218,6 @@ function cancelEdit() { editing.value = false }
   transition: background var(--transition-fast) ease, color var(--transition-fast) ease;
 }
 .left-remote-gear:hover {
-  background: var(--bg-tertiary);
-  color: var(--text-primary);
-}
-.left-global-views {
-  flex-shrink: 0;
-  display: flex;
-  flex-direction: column;
-  margin-bottom: 2px;
-}
-.left-global-item {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  margin: 2px 8px;
-  /* 右边框 1px + padding-right 9px = 10px → 角标右缘与无边框的列表行（padding-right 10px）同列。
-     左边框不动左边距，行内文字位置不变。 */
-  padding: 5px 9px 5px 10px;
-  min-height: 32px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-hairline);
-  background: color-mix(in srgb, var(--bg-elevated) 70%, transparent);
-  color: var(--text-primary);
-  cursor: pointer;
-  overflow: hidden;
-  transition: background var(--transition-fast) ease, border-color var(--transition-fast) ease;
-}
-.left-global-item:hover {
-  background: var(--bg-hover);
-}
-.left-global-item.active {
-  background: var(--accent-soft);
-  border-color: var(--accent);
-}
-.left-global-icon {
-  width: 20px;
-  height: 20px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  color: var(--text-secondary);
-}
-.left-global-item.active .left-global-icon {
-  color: var(--accent-strong);
-}
-/* 插件 registerGlobal 传的 emoji（不在 icons.ts 里的 name）：套 20×20 圆角底板，
-   让它与 1.75px 线性图标有同一视觉重量（framed 图标风格下尤其明显）。 */
-.left-global-icon.is-emoji {
-  border-radius: 6px;
-  background: var(--bg-tertiary);
-  box-shadow: inset 0 0 0 1px var(--border-subtle);
-}
-/* framed 图标风格下，全局样式会给 emoji 再套一层底板——外层已经是底板了，
-   这里去掉内层，避免「底板套底板」。 */
-.left-global-icon.is-emoji .mir-icon-emoji {
-  padding: 0;
-  background: transparent;
-  box-shadow: none;
-}
-.left-global-name {
-  flex: 0 1 auto;
-  min-width: 0;
-  font-family: var(--font-ui);
-  font-size: var(--text-sm);
-  font-weight: 500;
-  line-height: var(--leading-sm);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.left-global-item.active .left-global-name {
-  font-weight: 600;
-}
-.left-global-sub {
-  flex: 1 1 0;
-  min-width: 0;
-  margin-left: 2px;
-  font-size: var(--text-xs);
-  font-weight: 400;
-  line-height: var(--leading-xs);
-  color: var(--text-faint);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-/* 全局视图行尾动作组（齿轮）：**不预留宽度**。v0.3.126 的
-   calc(--unread-tail-w - 1px) = 48px 正是「没角标的行也白丢 48px」的元凶
-   （日历 / DeepSeek 行 URL 因此提前截断）。没角标时 .left-global-sub 的 flex:1
-   把齿轮顶到最右（齿轮右缘 = 行右内边距，比 v0.3.126 只右移 1px）。 */
-.left-global-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 9px;
-  flex-shrink: 0;
-}
-.left-global-badge {
-  flex-shrink: 0;
-  padding: 1px 6px;
-  border-radius: var(--radius-pill);
-  background: var(--bg-tertiary);
-  color: var(--text-secondary);
-  font-size: var(--text-3xs);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-.left-global-badge.is-danger {
-  background: var(--text-danger, #f53f3f);
-  color: var(--text-on-accent);
-  font-weight: 700;
-  min-width: 16px;
-  height: 16px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0 5px;
-  line-height: 1;
-}
-.left-global-badge.is-accent {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-.left-global-gear {
-  flex-shrink: 0;
-  width: 22px;
-  height: 22px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: var(--radius-xs);
-  color: var(--text-secondary);
-  cursor: pointer;
-}
-.left-global-gear:hover {
   background: var(--bg-tertiary);
   color: var(--text-primary);
 }

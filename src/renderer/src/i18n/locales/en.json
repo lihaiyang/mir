@@ -109,7 +109,13 @@
     "unreadNotifications": "{count} unread notifications",
     "sessionUnread": "{count} unread session turns",
     "homeProject": "Home",
-    "mirWorkspace": "Mirai Workspace"
+    "mirWorkspace": "Mirai Workspace",
+    "tabProjects": "Projects",
+    "tabPlugins": "Plugins",
+    "pluginSearchPlaceholder": "Search plugins",
+    "pluginSearchEmpty": "No matching plugins",
+    "allPinned": "All pinned",
+    "noPlugins": "No plugins installed"
   },
   "workspace": {
     "title": "Workspaces",
@@ -650,7 +656,9 @@
     "toggleFiles": "Show File Tree",
     "toggleGit": "Show Git Panel",
     "togglePanelIcons": "Toggle Panel Icons",
-    "resources": "Open Processes & Storage"
+    "resources": "Open Processes & Storage",
+    "openGlobalView": "Open plugin panel: {name}",
+    "groupPlugins": "Plugins"
   },
   "quickOpen": {
     "placeholder": "Search files by name (supports file:line)...",

@@ -25,11 +25,14 @@ import {
   registerGlobalView,
   unregisterGlobalView,
   getActiveGlobalViewId,
+  getGlobalView,
+  markRendererPluginsInitialized,
   type TabTypeRegistration,
   type RightPanelRegistration,
   type GlobalViewRegistration
 } from './registries'
 import { registerCommand, unregisterCommand } from '../composables/useCommandPalette'
+import { autoOpenCommandId, isGlobalViewCoveredByPlugin } from './globalViewCommands'
 
 interface LoadedPlugin {
   id: string
@@ -182,6 +185,33 @@ function createContext(pluginId: string, pluginIcon?: string) {
       warn: (...args: unknown[]) => console.warn(`[plugin:${pluginId}]`, ...args),
       error: (...args: unknown[]) => console.error(`[plugin:${pluginId}]`, ...args)
     },
+    /**
+     * 命令面板兜底：插件的全局视图必须能被命令面板搜到。
+     *
+     * 绝大多数插件自己会注册 `<viewId>.open` / `<viewId>:open` 命令，这里在 activate()
+     * 跑完之后逐个检查 —— 判据**只认本插件（本 ctx）自己注册过的命令**，且要求
+     * 全串匹配 `<viewId>.open` / `<viewId>:open`（见 globalViewCommands.ts）：
+     * 旧判据 `registry.some(c => c.id.includes(viewId))` 会被非 open 命令
+     * （`mir-mail.send`）或跨插件命令（`mir-mail-helper.open`）误命中而漏补。
+     * 没覆盖的自动补一条 `打开插件面板：<label>`（id = mir.globalView.open.<viewId>，
+     * 随插件卸载一起注销）。
+     */
+    _ensureGlobalViewCommands() {
+      for (const viewId of registeredGlobalViewIds) {
+        if (isGlobalViewCoveredByPlugin(viewId, registeredCommandIds)) continue
+        const reg = getGlobalView(viewId)
+        const rawLabel = reg ? (typeof reg.label === 'function' ? reg.label() : reg.label) : viewId
+        const cmdId = autoOpenCommandId(viewId)
+        registerCommand({
+          id: cmdId,
+          label: i18n.global.t('commandPalette.openGlobalView', { name: rawLabel }),
+          group: i18n.global.t('commandPalette.groupPlugins'),
+          icon: 'plugin',
+          run: () => activateGlobalView(viewId)
+        })
+        registeredCommandIds.push(cmdId)
+      }
+    },
     _cleanup() {
       for (const unsub of unsubscribers) {
         try {
@@ -217,20 +247,26 @@ function createContext(pluginId: string, pluginIcon?: string) {
 }
 
 export async function initRendererPlugins(): Promise<void> {
-  const plugins = (await window.electronAPI.pluginList()) as Array<{
-    manifest: PluginManifest
-    enabled: boolean
-    themes?: LoadedPluginTheme[]
-  }>
+  try {
+    const plugins = (await window.electronAPI.pluginList()) as Array<{
+      manifest: PluginManifest
+      enabled: boolean
+      themes?: LoadedPluginTheme[]
+    }>
 
-  for (const { manifest, enabled, themes } of plugins) {
-    if (!enabled) continue
-    if (themes?.length) {
-      registerPluginThemes(manifest.id, themes)
+    for (const { manifest, enabled, themes } of plugins) {
+      if (!enabled) continue
+      if (themes?.length) {
+        registerPluginThemes(manifest.id, themes)
+      }
+      if (manifest.main) {
+        await loadRendererPlugin(manifest)
+      }
     }
-    if (manifest.main) {
-      await loadRendererPlugin(manifest)
-    }
+  } finally {
+    // 插件注册表就绪信号：LeftPane 只在此之后才清理残留的 pinnedPlugins，
+    // 避免「插件还没加载完就按空注册表把用户的 pin 全清掉」。
+    markRendererPluginsInitialized()
   }
 }
 
@@ -242,8 +278,10 @@ async function loadRendererPlugin(manifest: PluginManifest): Promise<void> {
     const mod = await import(/* @vite-ignore */ url)
     if (typeof mod.activate === 'function') {
       const ctx = createContext(manifest.id, manifest.icon)
-      const { _cleanup, ...publicCtx } = ctx
+      const { _cleanup, _ensureGlobalViewCommands, ...publicCtx } = ctx
       await mod.activate(publicCtx)
+      // 插件自己注册完命令后，给没有被任何命令覆盖的全局视图补一条「打开」命令
+      _ensureGlobalViewCommands()
       loaded.set(manifest.id, {
         id: manifest.id,
         deactivate: () => {

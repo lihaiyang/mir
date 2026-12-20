@@ -109,7 +109,13 @@
     "unreadNotifications": "未读通知 {count} 个",
     "sessionUnread": "会话未读 {count} 轮",
     "homeProject": "主目录",
-    "mirWorkspace": "Mirai 工作区"
+    "mirWorkspace": "Mirai 工作区",
+    "tabProjects": "项目",
+    "tabPlugins": "插件",
+    "pluginSearchPlaceholder": "搜索插件",
+    "pluginSearchEmpty": "没有匹配的插件",
+    "allPinned": "全部已固定",
+    "noPlugins": "还没有安装插件"
   },
   "workspace": {
     "title": "工作区",
@@ -650,7 +656,9 @@
     "toggleFiles": "显示文件树",
     "toggleGit": "显示 Git 面板",
     "togglePanelIcons": "切换面板图标",
-    "resources": "打开进程与存储"
+    "resources": "打开进程与存储",
+    "openGlobalView": "打开插件面板：{name}",
+    "groupPlugins": "插件"
   },
   "quickOpen": {
     "placeholder": "按文件名搜索（支持 文件名:行号）...",

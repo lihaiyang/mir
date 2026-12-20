@@ -38,6 +38,14 @@ export interface GlobalViewRegistration {
 const _tabTypes = reactive(new Map<string, TabTypeRegistration>())
 const _rightPanels = reactive(new Map<string, RightPanelRegistration>())
 const _globalViews = reactive(new Map<string, GlobalViewRegistration>())
+/**
+ * 首次 `initRendererPlugins()` 是否已经跑完（插件注册表就绪信号）。
+ *
+ * 消费方：LeftPane 清理「已卸载 / 已禁用插件」残留的 pinnedPlugins 时必须等它变 true ——
+ * 插件是**异步**加载的，注册表就绪前 `globalViews` 为空，若此时按「当前注册 id」清理，
+ * 会把用户已固定但还没注册上来的插件 pin 全部误删。
+ */
+const _pluginsInitialized = ref(false)
 const _activeGlobalViewId = ref<string | null>(null)
 const _mountedGlobalViewIds = reactive(new Set<string>())
 const _globalViewRegisteredListeners = new Set<(id: string) => void>()
@@ -116,6 +124,16 @@ export function getGlobalView(id: string): GlobalViewRegistration | undefined {
 
 export function getAllGlobalViews(): GlobalViewRegistration[] {
   return Array.from(_globalViews.values()).sort((a, b) => (a.order ?? 100) - (b.order ?? 100))
+}
+
+/** 首次插件加载完成（loader.initRendererPlugins 结束时调用）。 */
+export function markRendererPluginsInitialized(): void {
+  _pluginsInitialized.value = true
+}
+
+/** 插件注册表是否已就绪（响应式：可在 watch / computed 里读）。 */
+export function areRendererPluginsInitialized(): boolean {
+  return _pluginsInitialized.value
 }
 
 export function getActiveGlobalViewId(): string | null {

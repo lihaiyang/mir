@@ -6,6 +6,7 @@ import { unwrapReactiveDeep } from '../utils/reactivePlain'
 import i18n from '../i18n'
 import { useTabStore } from './tabs'
 import { BROWSER_PANEL_ORDER_KEY } from './browser'
+import { normalizePinnedPluginIds, prunePinnedIds } from '../components/left/sidebarModel'
 import {
   normalizeRemoteBinding,
   remotePoolKey,
@@ -61,6 +62,10 @@ export const useProjectStore = defineStore('projects', () => {
   // `itemOrder` stays the full flat order (used for the unpinned list and for
   // workspace snapshots); pinned keys simply get rendered in a group above.
   const pinnedOrder = ref<string[]>([])
+  // 已固定的插件（global view id，固定顺序，新固定的在前）。
+  // 插件行不参与 itemOrder（它们由插件注册表按 order 排序），所以单独一份；
+  // 渲染时按 id 解析回 global view，失效 id（插件被卸载）静默跳过。
+  const pinnedPlugins = ref<string[]>([])
 
   const activeProject = computed(() =>
     projects.value.find(p => p.id === activeProjectId.value) ?? null
@@ -151,6 +156,8 @@ export const useProjectStore = defineStore('projects', () => {
         ...new Set(pinned.filter((k): k is string => typeof k === 'string'))
       ]
     }
+    // 插件固定列表：同 pinnedOrder 口径（只收字符串 + 去重 + 去空）
+    pinnedPlugins.value = normalizePinnedPluginIds(await window.electronAPI.storeGet('pinnedPlugins'))
     // The built-in browser panel used to sit in a fixed entry outside
     // itemOrder. It is a normal sortable row now: seed it once so existing
     // users still find it at the top. The flag keeps a later user-chosen
@@ -187,6 +194,48 @@ export const useProjectStore = defineStore('projects', () => {
 
   async function persistPinned() {
     await window.electronAPI.storeSet('pinnedOrder', toPlainObject(pinnedOrder.value))
+  }
+
+  async function persistPinnedPlugins() {
+    await window.electronAPI.storeSet('pinnedPlugins', toPlainObject(pinnedPlugins.value))
+  }
+
+  function isPluginPinned(id: string): boolean {
+    return pinnedPlugins.value.includes(id)
+  }
+
+  // 新固定的放到固定区最前（与 pinItem 的 unshift 语义一致）。
+  async function pinPlugin(id: string) {
+    if (!id || pinnedPlugins.value.includes(id)) return
+    pinnedPlugins.value.unshift(id)
+    await persistPinnedPlugins()
+  }
+
+  async function unpinPlugin(id: string) {
+    const idx = pinnedPlugins.value.indexOf(id)
+    if (idx === -1) return
+    pinnedPlugins.value.splice(idx, 1)
+    await persistPinnedPlugins()
+  }
+
+  async function togglePluginPin(id: string) {
+    if (isPluginPinned(id)) await unpinPlugin(id)
+    else await pinPlugin(id)
+  }
+
+  /**
+   * 清理失效的插件固定 id（插件被卸载 / 禁用后残留在 mir-state.json 的脏数据）。
+   * `knownIds` = 当前插件注册表里真实存在的 global view id。
+   *
+   * ⚠️ 调用方必须在**插件异步加载完成之后**（areRendererPluginsInitialized() === true）
+   * 才调用，否则空注册表会把用户已固定的插件全清掉。有变化才落盘。
+   */
+  async function prunePinnedPlugins(knownIds: readonly string[]): Promise<boolean> {
+    const next = prunePinnedIds(pinnedPlugins.value, knownIds)
+    if (next.length === pinnedPlugins.value.length) return false
+    pinnedPlugins.value = next
+    await persistPinnedPlugins()
+    return true
   }
 
   function isPinned(key: string): boolean {
@@ -460,10 +509,11 @@ export const useProjectStore = defineStore('projects', () => {
   }
 
   return {
-    projects, activeProjectId, activeProject, itemOrder, pinnedOrder,
-    load, persist, persistOrder, persistPinned, addProject, addRemoteProject, removeProject,
+    projects, activeProjectId, activeProject, itemOrder, pinnedOrder, pinnedPlugins,
+    load, persist, persistOrder, persistPinned, persistPinnedPlugins, addProject, addRemoteProject, removeProject,
     renameProject, ensureMirWorkspace, reorderItems, reorderItemsByKey, moveItem, addToOrder, removeFromOrder,
     isPinned, pinItem, unpinItem, togglePin, reorderPinnedByKey,
+    isPluginPinned, pinPlugin, unpinPlugin, togglePluginPin, prunePinnedPlugins,
     ensureAnchorRemote, resolveAnchorProjects,
     setActiveProject
   }

@@ -225,8 +225,52 @@ try {
   check('SiteIcon 遵守 siteIconMode=monogram（不联网）', /mode\.value !== 'favicon'/.test(siteIconVue))
 
   const leftPane = read('src/renderer/src/components/left/LeftPane.vue')
-  check('左栏 webpage/browser 行走 SiteIcon', /SiteIcon/.test(leftPane) && /isSiteRow/.test(leftPane))
-  check('左栏插件全局视图 emoji 套圆角底板', /isEmojiIcon/.test(leftPane) && /left-global-icon\.is-emoji/.test(leftPane))
+  const leftItemRow = read('src/renderer/src/components/left/LeftItemRow.vue')
+  /**
+   * 「行内真的用 <SiteIcon> 渲染网页/浏览器行」的判据（v0.3.160 起行模板在 LeftItemRow.vue）。
+   * 必须同时满足：① 真的 import 了 SiteIcon 组件；② 模板里有一个 <SiteIcon …> 标签，
+   * 且它带 `v-if="view.isSite"` 与 favicon 种子（不是只在注释里提一嘴）。
+   * 旧判据 /SiteIcon/.test(leftPane) 只靠注释就能通过 —— 注释先剥掉再判，且必须命中真实标签。
+   */
+  const rendersSiteIconRows = (src) => {
+    const code = src.replace(/<!--[\s\S]*?-->/g, '') // 注释不算命中
+    if (!/import\s+SiteIcon\s+from\s+['"]\.\.\/ui\/SiteIcon\.vue['"]/.test(code)) return false
+    const tag = /<SiteIcon\b[^>]*>/.exec(code)
+    if (!tag) return false
+    return /\sv-if="view\.isSite"/.test(tag[0]) && /:favicon="view\.siteFavicon"/.test(tag[0])
+  }
+  check(
+    '左栏 webpage/browser 行走 SiteIcon（LeftItemRow.vue 真实渲染：import + <SiteIcon v-if="view.isSite">）',
+    rendersSiteIconRows(leftItemRow),
+    'LeftItemRow.vue 必须 import SiteIcon 并在模板里以 v-if="view.isSite" 渲染'
+  )
+  check(
+    '反证：LeftPane.vue 里只提到 SiteIcon 的注释/函数名不算命中',
+    rendersSiteIconRows(leftPane) === false && /SiteIcon/.test(leftPane),
+    'LeftPane.vue 只剩注释与 isSiteRow() 判定，没有 <SiteIcon> 标签 —— 旧判据会靠注释通过'
+  )
+  check(
+    '反证（变异）：删掉 LeftItemRow 的 <SiteIcon> 标签后，同一条判据必须变红',
+    (() => {
+      const mutated = leftItemRow.replace(/<SiteIcon\b[^>]*\/>/, '')
+      return mutated !== leftItemRow && rendersSiteIconRows(mutated) === false
+    })(),
+    '变异未生效（模板形态已变）'
+  )
+  check(
+    'LeftItemRow 仍由 LeftPane 的 isSiteRow() 判定哪些行是网页/浏览器',
+    /isSite: isSiteRow\(item\)/.test(leftPane)
+  )
+  // v0.3.160 侧栏改版：插件行拆到 LeftPluginRow.vue，底板类名 left-global-icon → left-plugin-icon；
+  // LeftPane 仍负责判定（isEmojiIcon → view.isEmoji）。
+  const leftPluginRow = read('src/renderer/src/components/left/LeftPluginRow.vue')
+  check(
+    '左栏插件全局视图 emoji 套圆角底板',
+    /isEmojiIcon/.test(leftPane) &&
+      /isEmoji: isEmojiIcon\(gv\.icon\)/.test(leftPane) &&
+      /\.left-plugin-icon\.is-emoji/.test(leftPluginRow),
+    'emoji 底板规则应在 LeftPluginRow.vue 的 .left-plugin-icon.is-emoji'
+  )
 
   // 左栏底部「插件」入口（直达扩展管理）：
   // 按钮存在 + 用 plugin 图标 + 图标尺寸与设置按钮一致（16px），
