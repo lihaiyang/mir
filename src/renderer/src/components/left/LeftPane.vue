@@ -203,9 +203,13 @@
     </div>
 
     <div class="left-footer">
-      <!-- 底部动作组：插件（直达扩展管理）+ 设置，两者等宽共享剩余空间，
+      <!-- 底部动作组：设置 + 插件（直达扩展管理），两者等宽共享剩余空间，
            文字溢出走 ellipsis，保证最窄 180px 时两个按钮都还在、也不挤掉版本 pill。 -->
       <div class="left-footer-actions">
+        <button class="left-settings-btn" type="button" :title="$t('common.settings')" @click="openSettings()" :aria-label="$t('common.settings')">
+          <span class="left-settings-icon"><Icon name="settings" :size="16" /></span>
+          <span class="left-settings-label">{{ $t('common.settings') }}</span>
+        </button>
         <button
           class="left-plugins-btn"
           type="button"
@@ -215,10 +219,6 @@
         >
           <span class="left-plugins-icon"><Icon name="plugin" :size="16" /></span>
           <span class="left-plugins-label">{{ $t('plugins.title') }}</span>
-        </button>
-        <button class="left-settings-btn" type="button" :title="$t('common.settings')" @click="openSettings()" :aria-label="$t('common.settings')">
-          <span class="left-settings-icon"><Icon name="settings" :size="16" /></span>
-          <span class="left-settings-label">{{ $t('common.settings') }}</span>
         </button>
       </div>
       <button
