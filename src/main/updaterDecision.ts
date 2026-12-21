@@ -95,7 +95,7 @@ export function parseLatestTagFromAtomXml(xml: string, channel: ReleaseChannel):
 }
 
 export function pickNewestZipAssetFromHtml(html: string, arch?: string): string | null {
-  // <a href="/lihaiyang/mir/releases/download/dev-0.2.2/MIR-Dev-0.2.2-dev.1-arm64-mac.zip" ...>
+  // <a href="/mir-forge/mir/releases/download/dev-0.2.2/MIR-Dev-0.2.2-dev.1-arm64-mac.zip" ...>
   const names: string[] = []
   const re =
     /href="[^"]*\/releases\/download\/[^"]+\/(MIR(?:-Dev)?-[\d.]+(?:-dev\.\d+)?-(?:arm64|x64)-mac\.zip)"/g
@@ -113,6 +113,54 @@ export function pickNewestZipAssetFromHtml(html: string, arch?: string): string 
     if (best === null || isNewer(v, best.match(ZIP_ASSET_RE)?.[1] ?? '')) best = n
   }
   return best
+}
+
+/** GitHub Releases Atom feed（网页 feed，非 REST API）里的一条 release。 */
+export interface AtomReleaseEntry {
+  tag: string
+  name: string
+  channel: 'dev' | 'release'
+  publishedAt: string | null
+  url: string
+}
+
+function decodeAtomText(raw: string): string {
+  return raw
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, '&')
+    .trim()
+}
+
+/**
+ * 把 GitHub Releases 的 Atom feed 解析成 release 列表（保持 feed 原序，即最新在前）。
+ *
+ * atom 条目只有 id / updated / link / title，没有资产列表也没有 prerelease 标记，因此：
+ * - 通道按 tag 前缀判定（`dev-` → dev，其余 → release），与 mir_updater list_releases 既有语义一致；
+ * - 资产信息由调用方补空数组，不在这里臆造。
+ */
+export function parseReleasesFromAtomXml(xml: string, limit?: number): AtomReleaseEntry[] {
+  const entries = xml.split(/<entry>/).slice(1)
+  const out: AtomReleaseEntry[] = []
+  for (const entry of entries) {
+    const linkMatch = entry.match(/<link[^>]*href="([^"]*\/releases\/tag\/([^"]+))"/)
+    const idMatch = entry.match(/<id>[^<]*\/([^<\/]+)<\/id>/)
+    const tag = decodeAtomText(linkMatch?.[2] || idMatch?.[1] || '')
+    if (!tag) continue
+    const titleMatch = entry.match(/<title>([\s\S]*?)<\/title>/)
+    const updatedMatch = entry.match(/<updated>([^<]*)<\/updated>/)
+    out.push({
+      tag,
+      name: (titleMatch && decodeAtomText(titleMatch[1])) || tag,
+      channel: tag.startsWith('dev-') ? 'dev' : 'release',
+      publishedAt: updatedMatch ? decodeAtomText(updatedMatch[1]) : null,
+      url: linkMatch ? decodeAtomText(linkMatch[1]) : ''
+    })
+  }
+  return limit && limit > 0 ? out.slice(0, limit) : out
 }
 
 export type ZipAssetLookupResult =

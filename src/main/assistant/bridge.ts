@@ -80,6 +80,7 @@ import {
   checkForUpdateNow,
   getUpdaterInfo,
   hasPendingUpdate,
+  listReleasesFromAtom,
   openReleasesPage,
   restartApplication,
   setAutoUpdate
@@ -2092,28 +2093,17 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
           return okText({ opened: true })
         }
         if (action === 'list_releases') {
-          const res = await fetch('https://api.github.com/repos/lihaiyang/mir/releases?per_page=10', {
-            headers: { accept: 'application/vnd.github+json', 'user-agent': 'mir-assistant' }
-          })
-          if (!res.ok) return errText(`拉取 GitHub Releases 失败：HTTP ${res.status}`)
-          const list = (await res.json()) as Array<{
-            tag_name?: string
-            name?: string
-            prerelease?: boolean
-            published_at?: string
-            html_url?: string
-            assets?: Array<{ name?: string; browser_download_url?: string; size?: number }>
-          }>
-          return okText(
-            list.map((r) => ({
-              tag: r.tag_name,
-              name: r.name,
-              channel: r.prerelease || String(r.tag_name || '').startsWith('dev-') ? 'dev' : 'release',
-              publishedAt: r.published_at,
-              url: r.html_url,
-              assets: (r.assets ?? []).map((a) => ({ name: a.name, url: a.browser_download_url, size: a.size }))
-            }))
-          )
+          // 不再打 GitHub REST API：未鉴权只有 60 次/小时，实测会被耗尽返回 403。
+          // 改为解析 releases.atom（网页 feed，不带限流）+ 5 分钟内存缓存。
+          try {
+            const entries = await listReleasesFromAtom(10)
+            // atom feed 不包含资产列表，assets 固定为空数组以保持原有返回结构。
+            return okText(entries.map((r) => ({ ...r, assets: [] })))
+          } catch (err) {
+            return errText(
+              `拉取 GitHub Releases 失败：${err instanceof Error ? err.message : String(err)}`
+            )
+          }
         }
         return errText(`未知更新操作：${action}`)
       }

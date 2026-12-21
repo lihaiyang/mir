@@ -34,14 +34,22 @@ import {
 import {
   decideUpdateAvailability,
   parseLatestTagFromAtomXml,
+  parseReleasesFromAtomXml,
   pickNewestZipAssetFromHtml,
   resolveLatestRelease,
+  type AtomReleaseEntry,
   type LatestRelease,
   type ReleaseChannel,
   type ZipAssetLookupResult
 } from './updaterDecision'
 
-const REPO = 'lihaiyang/mir'
+const REPO = 'mir-forge/mir'
+/**
+ * 仓库已迁到 mir-forge，但旧 owner 路径在 GitHub 上仍会重定向到新仓。
+ * 只用于「元数据」请求（atom feed / expanded_assets）主源失败时兜底重试一次；
+ * 下载类 URL（热更新基址、资产 / blockmap）一律用主 REPO。
+ */
+const FALLBACK_REPO = 'lihaiyang/mir'
 const RELEASES_URL = `https://github.com/${REPO}/releases`
 /** 官网（GitHub Pages）：应用菜单「打开主页…」指向这里。 */
 const HOMEPAGE_URL = 'https://mir-forge.github.io'
@@ -294,14 +302,28 @@ async function fetchTextWithProxy(url: string, label: string, timeoutMs = META_T
   })
 }
 
+/**
+ * 按「主 REPO → 兜底 REPO」顺序拉取 GitHub 仓库元数据文本（atom feed / expanded_assets）。
+ * 主源成功即返回；主源失败时用 FALLBACK_REPO 再试一次，两个都失败则把兜底源的错误抛出。
+ */
+async function fetchRepoText(repoPath: string, label: string): Promise<string> {
+  try {
+    return await fetchTextWithProxy(`https://github.com/${REPO}/${repoPath}`, label, META_TIMEOUT_MS)
+  } catch (primaryErr) {
+    const msg = primaryErr instanceof Error ? primaryErr.message : String(primaryErr)
+    logToFile(`${label} primary repo ${REPO} failed (${msg}), retrying fallback repo ${FALLBACK_REPO}`)
+    return await fetchTextWithProxy(
+      `https://github.com/${FALLBACK_REPO}/${repoPath}`,
+      label,
+      META_TIMEOUT_MS
+    )
+  }
+}
+
 // Fetch the atom feed and find the newest release tag for the given channel.
 // Stable: first entry with tag 'vX.Y.Z'. Dev: first entry with 'dev-X.Y.Z'.
 async function fetchLatestTagFromAtom(channel: ReleaseChannel): Promise<string> {
-  const xml = await fetchTextWithProxy(
-    'https://github.com/' + REPO + '/releases.atom',
-    'atom feed HTTP',
-    META_TIMEOUT_MS
-  )
+  const xml = await fetchRepoText('releases.atom', 'atom feed HTTP')
   const tag = parseLatestTagFromAtomXml(xml, channel)
   if (!tag) {
     throw new Error('no ' + channel + ' release found in atom feed')
@@ -313,10 +335,9 @@ async function fetchLatestTagFromAtom(channel: ReleaseChannel): Promise<string> 
 // the newest mac zip asset for the given architecture. Distinguishes found / missing / failed.
 async function fetchZipAssetName(tag: string, arch: string): Promise<ZipAssetLookupResult> {
   try {
-    const html = await fetchTextWithProxy(
-      'https://github.com/' + REPO + '/releases/expanded_assets/' + encodeURIComponent(tag),
-      'release assets HTTP',
-      META_TIMEOUT_MS
+    const html = await fetchRepoText(
+      'releases/expanded_assets/' + encodeURIComponent(tag),
+      'release assets HTTP'
     )
     const best = pickNewestZipAssetFromHtml(html, arch)
     if (!best) {
@@ -338,6 +359,22 @@ async function fetchLatestRelease(localVersion: string): Promise<LatestRelease> 
     fetchZipAsset: (tag, arch) => fetchZipAssetName(tag, arch),
     log: logToFile
   })
+}
+
+// --- GitHub Releases 列表（供 Mirai 的 mir_updater list_releases 使用） ---
+// 走网页 atom feed 而不是 GitHub REST API：未鉴权 api.github.com 只有 60 次/小时，
+// 实测已被耗尽并返回 403。atom 只带最近十几条，够用；结果做 5 分钟内存缓存，
+// 避免对话里反复打网络。
+const RELEASES_LIST_CACHE_TTL_MS = 5 * 60 * 1000
+let _releasesListCache: { at: number; entries: AtomReleaseEntry[] } | null = null
+
+export async function listReleasesFromAtom(limit = 10): Promise<AtomReleaseEntry[]> {
+  const now = Date.now()
+  if (!_releasesListCache || now - _releasesListCache.at >= RELEASES_LIST_CACHE_TTL_MS) {
+    const xml = await fetchRepoText('releases.atom', 'atom feed HTTP')
+    _releasesListCache = { at: now, entries: parseReleasesFromAtomXml(xml) }
+  }
+  return _releasesListCache.entries.slice(0, limit)
 }
 
 async function downloadFile(
@@ -753,14 +790,27 @@ const rangeAgent = new https.Agent({
 // subsequent range requests can hit the CDN directly without re-paying
 // redirect latency. Resolved fresh per delta download so a stale/expired
 // CDN URL from an earlier update check is never reused.
-function resolveDownloadUrl(url: string): Promise<string> {
+// Follows the whole 3xx chain (≤ 5 hops), resolving relative Location against
+// the current URL and refusing non-https targets.
+function resolveDownloadUrl(url: string, hops = 0): Promise<string> {
   const { promise, resolve, reject } = Promise.withResolvers<string>()
+  if (hops > 5) {
+    reject(new Error('too many redirects'))
+    return promise
+  }
   const req = https.get(url, { headers: { 'User-Agent': UA } }, (res) => {
     const status = res.statusCode ?? 0
     const loc = res.headers.location
     res.resume()
-    if ((status === 301 || status === 302) && loc) {
-      resolve(loc)
+    if (isRedirectStatus(status) && loc) {
+      let nextUrl: string
+      try {
+        nextUrl = resolveHttpsRedirectUrl(loc, url)
+      } catch (err) {
+        reject(err instanceof Error ? err : new Error(String(err)))
+        return
+      }
+      resolveDownloadUrl(nextUrl, hops + 1).then(resolve, reject)
     } else if (status === 200) {
       resolve(url)
     } else {
@@ -770,6 +820,11 @@ function resolveDownloadUrl(url: string): Promise<string> {
   req.on('error', reject)
   req.setTimeout(15000, () => req.destroy(new Error('resolve timeout')))
   return promise
+}
+
+/** 3xx 重定向状态码（301/302/303/307/308），与 httpsGetText / downloadFileViaHttps 口径一致。 */
+function isRedirectStatus(status: number): boolean {
+  return status === 301 || status === 302 || status === 303 || status === 307 || status === 308
 }
 
 // Download a specific byte range from a URL. Uses net.fetch first so it
@@ -796,14 +851,35 @@ async function downloadRange(url: string, start: number, end: number): Promise<B
   return downloadRangeViaHttps(url, start, end)
 }
 
-function downloadRangeViaHttps(url: string, start: number, end: number): Promise<Buffer> {
+function downloadRangeViaHttps(url: string, start: number, end: number, redirects = 0): Promise<Buffer> {
   const { promise, resolve, reject } = Promise.withResolvers<Buffer>()
+  if (redirects > 5) {
+    reject(new Error('too many redirects'))
+    return promise
+  }
   const opts: https.RequestOptions = {
     headers: { 'User-Agent': UA, Range: `bytes=${start}-${end - 1}` },
     agent: rangeAgent
   }
   const req = https.get(url, opts, (res) => {
     const status = res.statusCode ?? 0
+    if (isRedirectStatus(status)) {
+      const loc = res.headers.location
+      res.resume()
+      if (!loc) {
+        reject(new Error('redirect without location'))
+        return
+      }
+      let nextUrl: string
+      try {
+        nextUrl = resolveHttpsRedirectUrl(loc, url)
+      } catch (err) {
+        reject(err instanceof Error ? err : new Error(String(err)))
+        return
+      }
+      downloadRangeViaHttps(nextUrl, start, end, redirects + 1).then(resolve, reject)
+      return
+    }
     if (status !== 206 && status !== 200) {
       res.resume()
       reject(new Error(`range request HTTP ${status}`))
