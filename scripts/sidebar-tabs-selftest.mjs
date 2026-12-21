@@ -16,10 +16,15 @@
  *   4. 持久化通道：projects store 里 pinnedPlugins 走 storeGet/storeSet（非 localStorage）
  *   5. 命令面板：loader.ts 给未被任何命令覆盖的全局视图自动补「打开插件面板」命令
  *   6. i18n：新增 key 在中英两份 locale 都存在
+ *   7. 固定区统一可拖拽顺序（项目 / 插件混排）：
+ *      - 纯函数：plugin:<id> key 口径 / 归一化 / 老数据迁移 / 末尾追加 / 取消固定 / 重排 / 失效清理
+ *      - 拖拽状态机（pinnedDrag.ts，fake DOM 运行时驱动）：指示线、跨组不重排、Mirai 落点只能首位
+ *      - 源码锚定：统一 v-for、Mirai 不可拖、插件行 draggable + 2px accent 指示线、store 统一顺序
+ *      - 变异自证：把老数据迁移的「追加到末尾」改成「插到最前」，断言必须变红
  */
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -51,6 +56,17 @@ const bundleToCjs = (rel, outName) => {
   execFileSync(
     join(root, 'node_modules/.bin/esbuild'),
     [join(root, rel), '--bundle', '--platform=node', '--format=cjs', `--outfile=${outFile}`],
+    { cwd: root, stdio: 'pipe' }
+  )
+  return outFile
+}
+
+/** 把任意绝对路径的 TS 文件用 esbuild 打成 cjs 后 require（变异自证用） */
+const bundleFileToCjs = (absFile, outName) => {
+  const outFile = join(work, outName)
+  execFileSync(
+    join(root, 'node_modules/.bin/esbuild'),
+    [absFile, '--bundle', '--platform=node', '--format=cjs', `--outfile=${outFile}`],
     { cwd: root, stdio: 'pipe' }
   )
   return outFile
@@ -405,6 +421,380 @@ try {
       ),
       '0 个插件时不得再显示「全部已固定」——必须区分 noPlugins'
     )
+  })
+
+  /* ─────────────── 7. 固定区统一可拖拽顺序（项目 / 插件混排） ─────────────── */
+  check('7a pluginOrderKey / pluginIdFromKey：plugin:<id> 口径往返一致', () => {
+    assert.equal(model.pluginOrderKey('mir-mail'), 'plugin:mir-mail')
+    assert.equal(model.isPluginOrderKey('plugin:mir-mail'), true)
+    assert.equal(model.isPluginOrderKey('project:p1'), false)
+    assert.equal(model.pluginIdFromKey('plugin:mir-mail'), 'mir-mail')
+    assert.equal(model.pluginIdFromKey('project:p1'), null)
+    assert.equal(model.pluginIdFromKey('plugin:   '), null)
+  })
+
+  check('7b normalizePinnedSidebarOrder：只收非空字符串 + 去重 + 保序', () => {
+    assert.deepEqual(model.normalizePinnedSidebarOrder(null), [])
+    assert.deepEqual(
+      model.normalizePinnedSidebarOrder(['project:p1', '  ', 42, 'plugin:a', 'project:p1', ' browser:b ', '']),
+      ['project:p1', 'plugin:a', 'browser:b']
+    )
+  })
+
+  check('7c 老数据迁移：pinnedOrder + pinnedPlugins → 统一顺序，项目段在前、插件段追加到末尾', () => {
+    // v0.3.160 的真实形态：项目/浏览器 key 在 pinnedOrder，插件 id 在 pinnedPlugins
+    assert.deepEqual(
+      model.migratePinnedSidebarOrder(['project:p1', 'browser:b1'], ['mir-mail', 'mir-todo']),
+      ['project:p1', 'browser:b1', 'plugin:mir-mail', 'plugin:mir-todo']
+    )
+    // 老用户只固定了插件（pinnedOrder 为空 / null）也不能丢
+    assert.deepEqual(model.migratePinnedSidebarOrder(null, ['mir-mail']), ['plugin:mir-mail'])
+    assert.deepEqual(model.migratePinnedSidebarOrder([], ['mir-rss']), ['plugin:mir-rss'])
+    // 没有插件固定 → 原样
+    assert.deepEqual(model.migratePinnedSidebarOrder(['project:p1'], null), ['project:p1'])
+    // 已经统一过的数据（含 plugin: key）原样返回：幂等，不会把已取消的插件重新加回来
+    const unified = ['plugin:mir-mail', 'project:p1', 'plugin:mir-todo']
+    assert.deepEqual(model.migratePinnedSidebarOrder(unified, ['mir-mail', 'mir-todo']), unified)
+    assert.deepEqual(model.migratePinnedSidebarOrder(['project:p1'], []), ['project:p1'])
+    // 不得原地改入参
+    const raw = ['project:p1']
+    model.migratePinnedSidebarOrder(raw, ['mir-mail'])
+    assert.deepEqual(raw, ['project:p1'])
+  })
+
+  check('7d appendPinnedOrderKey：新固定追加到末尾（Mirai 之后、最后一个固定项之后）', () => {
+    assert.deepEqual(model.appendPinnedOrderKey([], 'project:p1'), ['project:p1'])
+    assert.deepEqual(
+      model.appendPinnedOrderKey(['project:p1', 'plugin:mir-mail'], 'browser:b1'),
+      ['project:p1', 'plugin:mir-mail', 'browser:b1']
+    )
+    // 已存在 / 空 key → 原样（拷贝）
+    assert.deepEqual(model.appendPinnedOrderKey(['a'], 'a'), ['a'])
+    assert.deepEqual(model.appendPinnedOrderKey(['a'], ''), ['a'])
+    const src = ['a']
+    model.appendPinnedOrderKey(src, 'b')
+    assert.deepEqual(src, ['a'])
+  })
+
+  check('7e removePinnedOrderKey：取消固定后从顺序里移除，其余相对顺序不变', () => {
+    assert.deepEqual(
+      model.removePinnedOrderKey(['project:p1', 'plugin:mir-mail', 'browser:b1'], 'plugin:mir-mail'),
+      ['project:p1', 'browser:b1']
+    )
+    assert.deepEqual(model.removePinnedOrderKey(['a'], 'nope'), ['a'])
+  })
+
+  check('7f reorderPinnedOrder：项目与插件混排重排（向下落下方 / 向上落上方）', () => {
+    const mixed = ['project:p1', 'plugin:mir-mail', 'browser:b1']
+    // 插件向下拖到浏览器下方（与 drop-below 语义一致）
+    assert.deepEqual(model.reorderPinnedOrder(mixed, 'plugin:mir-mail', 'browser:b1'),
+      ['project:p1', 'browser:b1', 'plugin:mir-mail'])
+    // 浏览器向上拖到插件上方（与 drop-above 语义一致）
+    assert.deepEqual(model.reorderPinnedOrder(mixed, 'browser:b1', 'plugin:mir-mail'),
+      ['project:p1', 'browser:b1', 'plugin:mir-mail'])
+    // 插件拖到首位（Mirai 之后的第一位）
+    assert.deepEqual(model.reorderPinnedOrder(mixed, 'browser:b1', 'project:p1'),
+      ['browser:b1', 'project:p1', 'plugin:mir-mail'])
+    // 同 key / 不存在的 key → 原样
+    assert.deepEqual(model.reorderPinnedOrder(mixed, 'plugin:mir-mail', 'plugin:mir-mail'), mixed)
+    assert.deepEqual(model.reorderPinnedOrder(mixed, 'ghost', 'project:p1'), mixed)
+    assert.deepEqual(model.reorderPinnedOrder(mixed, 'project:p1', 'ghost'), mixed)
+    const src = [...mixed]
+    model.reorderPinnedOrder(src, 'browser:b1', 'project:p1')
+    assert.deepEqual(src, mixed, '不得原地改入参')
+  })
+
+  check('7g pluginIdsFromOrder：统一顺序的插件切片（保持顺序）', () => {
+    assert.deepEqual(
+      model.pluginIdsFromOrder(['plugin:mir-mail', 'project:p1', 'plugin:mir-todo', 'browser:b1']),
+      ['mir-mail', 'mir-todo']
+    )
+    assert.deepEqual(model.pluginIdsFromOrder(['project:p1']), [])
+  })
+
+  check('7h prunePinnedOrderKeys：只清失效插件 key，项目条目与存活插件顺序不被破坏', () => {
+    const order = ['project:p1', 'plugin:gone', 'plugin:mir-mail', 'browser:b1', 'plugin:mir-todo']
+    assert.deepEqual(
+      model.prunePinnedOrderKeys(order, ['mir-mail', 'mir-todo']),
+      ['project:p1', 'plugin:mir-mail', 'browser:b1', 'plugin:mir-todo']
+    )
+    // knownIds 是插件 id 集合：项目 / 网页 / 浏览器 key 一律不受影响
+    assert.deepEqual(model.prunePinnedOrderKeys(['project:p1', 'plugin:x'], []), ['project:p1'])
+    const src = [...order]
+    model.prunePinnedOrderKeys(src, [])
+    assert.deepEqual(src, order, '不得原地改入参')
+  })
+
+  check('7i Mirai 不可移动：它不在统一顺序列表里，落点只能落在第一位之后', () => {
+    // 任何重排 / 追加都不会凭空造出 Mirai 的 key，也不可能把它挤到后面
+    const order = ['project:p1', 'plugin:mir-mail']
+    assert.deepEqual(model.appendPinnedOrderKey(order, 'project:p2'),
+      ['project:p1', 'plugin:mir-mail', 'project:p2'])
+    assert.deepEqual(model.reorderPinnedOrder(order, 'plugin:mir-mail', 'project:p1'),
+      ['plugin:mir-mail', 'project:p1'])
+    // 重排不会增减条目（不会凭空造出 Mirai 的 key）
+    assert.equal(model.reorderPinnedOrder(order, 'plugin:mir-mail', 'project:p1').length, order.length)
+    assert.equal(model.removePinnedOrderKey(order, 'plugin:mir-mail').length, order.length - 1)
+    // 源码锚定：Mirai 行不可拖（无 draggable / 无 dragstart），只接受落点（且落到首位）
+    const miraiBlock = sliceBetween(paneSrc, 'class="left-remote-wrap"', '<!-- 已固定的项目')
+    assert.ok(miraiBlock && miraiBlock.length > 200, '未定位到 Mirai 行模板块')
+    assert.ok(!/\bdraggable\b/.test(miraiBlock), 'Mirai 行不得可拖')
+    assert.ok(!miraiBlock.includes('@dragstart'), 'Mirai 行不得有 dragstart')
+    assert.ok(miraiBlock.includes('pinnedDrag.dragOverMirai($event)'), 'Mirai 行必须接住 dragover（只能落到首位）')
+    assert.ok(miraiBlock.includes('pinnedDrag.dragDropMirai()'), 'Mirai 行必须接住 drop')
+    // Mirai 行排在固定区条目之前（Mirai 永远第一）
+    assert.ok(paneSrc.indexOf('class="left-remote-wrap"') < paneSrc.indexOf('v-for="entry in pinnedEntries"'),
+      'Mirai 行必须在固定区条目之前渲染')
+  })
+
+  check('7j 源码锚定：固定区统一 v-for（项目/插件混排）、插件行 draggable + 2px accent 指示线', () => {
+    const tpl = paneSrc.slice(0, paneSrc.indexOf('<script setup'))
+    assert.ok(tpl.includes('v-for="entry in pinnedEntries"'), '固定区必须是统一 v-for')
+    assert.ok(tpl.includes(':order-key="entry.key"'), '固定区行必须传 order-key（落到根节点 data-order-key）')
+    assert.ok(itemRowSrc.includes(':data-order-key="orderKey"'), '项目行根节点必须渲染 data-order-key')
+    assert.ok(pluginRowSrc.includes(':data-order-key="orderKey"'), '插件行根节点必须渲染 data-order-key')
+    assert.ok(tpl.includes(':draggable="true"'), '固定区的插件行必须可拖')
+    assert.ok(tpl.includes('pinnedDrag.dragStart($event, entry)'), '固定区项目行必须走统一拖拽状态机')
+    assert.ok(tpl.includes('pinnedDrag.dragStart($event, entry)') && tpl.split('pinnedDrag.dragDrop(entry)').length === 3,
+      '固定区两个分支（项目/插件）都要接 drop')
+    // 旧的硬编码分段渲染必须删干净（注意不要误伤 unpinnedRows / unpinnedPluginViews）
+    assert.ok(!/\bpinnedRows\b/.test(paneSrc), '不得残留 pinnedRows（硬编码项目段）')
+    assert.ok(!/\bpinnedPluginViews\b/.test(paneSrc), '不得残留 pinnedPluginViews（硬编码插件段）')
+    assert.ok(!paneSrc.includes('v-for="gv in pinnedPluginViews"'), '不得再分段渲染固定插件')
+
+    // 插件行：draggable 属性 + 拖拽中半透明 + 2px accent 指示线（绝对定位、不改行盒）
+    assert.ok(pluginRowSrc.includes(':draggable="draggable ? \'true\' : \'false\'"'), '插件行必须支持 draggable prop')
+    const src = cssBlock(pluginRowSrc, '.left-plugin-item.drag-source')
+    assert.ok(src && /opacity:\s*0\.4/.test(src), '插件行拖拽中必须半透明')
+    const indRule = sliceBetween(pluginRowSrc, '.left-plugin-item.drop-above::before,', '}')
+    assert.ok(indRule && /position:\s*absolute/.test(indRule), '插件行指示线必须绝对定位（不得改行盒导致抖动）')
+    assert.ok(indRule && /height:\s*2px/.test(indRule) && /background:\s*var\(--accent-strong\)/.test(indRule),
+      '插件行指示线必须 2px accent')
+    // 项目行与插件行的指示线位置一致（都贴行内上/下边，2px 全可见）
+    const itemInd = cssBlock(itemRowSrc, '.left-item.drop-above::before')
+    assert.ok(itemInd && /top:\s*0/.test(itemInd), '项目行指示线 top 必须为 0（2px 全可见）')
+    const pluginIndTop = cssBlock(pluginRowSrc, '.left-plugin-item.drop-above::before')
+    assert.ok(pluginIndTop && /top:\s*0/.test(pluginIndTop), '插件行指示线 top 必须为 0')
+  })
+
+  check('7k 源码锚定：store 走统一顺序（pluginOrderKey / 末尾追加 / 重排 / 失效清理 / 迁移）', () => {
+    assert.ok(storeSrc.includes('migratePinnedSidebarOrder('), 'load() 必须迁移老数据')
+    assert.ok(storeSrc.includes('pluginIdsFromOrder('), 'pinnedPlugins 必须由统一顺序派生')
+    assert.ok(storeSrc.includes('appendPinnedOrderKey(pinnedOrder.value, pluginOrderKey(id))'), 'pinPlugin 必须追加到末尾')
+    assert.ok(storeSrc.includes('appendPinnedOrderKey(pinnedOrder.value, key)'), 'pinItem 必须追加到末尾')
+    // pinItem / pinPlugin 函数体内不得再 unshift 到最前（browserPanel 老数据种子不属于这两者）
+    for (const [start, end, label] of [
+      ['async function pinItem(', '\n  }\n', 'pinItem'],
+      ['async function pinPlugin(', '\n  }\n', 'pinPlugin']
+    ]) {
+      const body = sliceBetween(storeSrc, start, end)
+      assert.ok(body, `未找到 ${label}`)
+      assert.ok(!body.includes('unshift('), `${label} 不得再 unshift 到最前`)
+    }
+    assert.ok(storeSrc.includes('removePinnedOrderKey('), '取消固定必须走 removePinnedOrderKey')
+    assert.ok(storeSrc.includes('reorderPinnedOrder(pinnedOrder.value, fromKey, toKey)'), 'reorderPinnedByKey 必须走纯函数')
+    assert.ok(storeSrc.includes('prunePinnedOrderKeys(pinnedOrder.value, knownIds)'), 'prune 必须同步清统一顺序里的失效 key')
+    // 迁移幂等：已经含 plugin: key 的旧数据不会重复追加
+    assert.deepEqual(model.migratePinnedSidebarOrder(['plugin:mir-mail'], ['mir-mail', 'mir-todo']), ['plugin:mir-mail'])
+  })
+
+  check('7l 拖拽状态机（pinnedDrag.ts，fake DOM）：指示线 / 跨组不重排 / Mirai 落点只能首位', () => {
+    // dragEnd 必须无差别清两类行的 drag-source（drop 后 fromGroup 已重置，
+    // 按它选选择器会让插件行的 opacity 0.4 残留）
+    const dragSrc = read('src/renderer/src/components/left/pinnedDrag.ts')
+    assert.ok(dragSrc.includes("'.left-item.drag-source, .left-plugin-item.drag-source'"),
+      'dragEnd 必须同时清项目行与插件行的 drag-source')
+    const drag = require(bundleToCjs('src/renderer/src/components/left/pinnedDrag.ts', 'pinnedDrag.cjs'))
+    const makeClassList = () => {
+      const set = new Set()
+      return {
+        add: (...c) => c.forEach((x) => set.add(x)),
+        remove: (...c) => c.forEach((x) => set.delete(x)),
+        toggle: (c, on) => { if (on) set.add(c); else set.delete(c) },
+        contains: (c) => set.has(c)
+      }
+    }
+    const makeEl = () => ({ classList: makeClassList(), contains: () => false })
+    const els = new Map()
+    for (const key of ['project:p1', 'plugin:mir-mail', 'browser:b1']) els.set(key, makeEl())
+    const body = makeEl()
+    const prevDoc = globalThis.document
+    globalThis.document = {
+      body,
+      querySelector: (sel) => {
+        const m = /data-order-key="(.+)"\]$/.exec(sel)
+        return m ? (els.get(m[1]) ?? null) : null
+      },
+      querySelectorAll: () => []
+    }
+    try {
+      let order = ['project:p1', 'plugin:mir-mail', 'browser:b1']
+      const pinnedCalls = []
+      const normalCalls = []
+      const ctl = drag.createPinnedDragController({
+        pinnedKeys: () => order,
+        reorderPinned: (f, t) => { pinnedCalls.push([f, t]); order = model.reorderPinnedOrder(order, f, t) },
+        reorderNormal: (f, t) => normalCalls.push([f, t])
+      })
+      const ev = (el) => ({
+        currentTarget: el,
+        relatedTarget: null,
+        prevented: false,
+        preventDefault() { this.prevented = true },
+        dataTransfer: { setData() {}, effectAllowed: '', dropEffect: '' }
+      })
+      const pluginEl = els.get('plugin:mir-mail')
+      const projectEl = els.get('project:p1')
+      const browserEl = els.get('browser:b1')
+
+      // 1) 拖起插件行 → body 打标 + 源行半透明
+      const startEv = ev(pluginEl)
+      ctl.dragStart(startEv, { key: 'plugin:mir-mail', idx: 1, group: 'pinned' })
+      assert.ok(body.classList.contains('mir-dragging'), 'dragStart 必须给 body 打 mir-dragging')
+      assert.ok(pluginEl.classList.contains('drag-source'), 'dragStart 必须给源行加 drag-source')
+
+      // 2) 悬停到上方项目行（1 > 0）→ 上方指示线；再悬停到下方浏览器行（1 < 2）→ 下方指示线
+      const overProject = ev(projectEl)
+      ctl.dragOver(overProject, { key: 'project:p1', idx: 0, group: 'pinned' })
+      assert.ok(overProject.prevented, 'dragOver 必须 preventDefault 接受 drop')
+      assert.ok(projectEl.classList.contains('drop-above'), '向上拖必须显示 drop-above')
+      assert.ok(!projectEl.classList.contains('drop-below'), '不应同时显示 drop-below')
+      ctl.dragOver(ev(browserEl), { key: 'browser:b1', idx: 2, group: 'pinned' })
+      assert.ok(browserEl.classList.contains('drop-below'), '向下拖必须显示 drop-below')
+      assert.ok(!projectEl.classList.contains('drop-above'), '换目标后旧指示线必须清掉')
+
+      // 3) 跨组（固定区 → 普通列表）不得重排、不得显示指示线
+      const overNormal = ev(projectEl)
+      ctl.dragOver(overNormal, { key: 'project:x', idx: 0, group: 'normal' })
+      assert.ok(!overNormal.prevented, '跨组 dragover 不得 preventDefault')
+      assert.ok(!browserEl.classList.contains('drop-below'), '跨组时必须清掉固定区指示线')
+      ctl.dragDrop({ key: 'project:x', idx: 0, group: 'normal' })
+      assert.equal(pinnedCalls.length, 0, '跨组 drop 不得重排固定区')
+      assert.equal(normalCalls.length, 0, '跨组 drop 不得重排普通列表')
+
+      // 4) 正常拖落：插件向下落到浏览器位置
+      ctl.dragStart(ev(pluginEl), { key: 'plugin:mir-mail', idx: 1, group: 'pinned' })
+      ctl.dragOver(ev(browserEl), { key: 'browser:b1', idx: 2, group: 'pinned' })
+      ctl.dragDrop({ key: 'browser:b1', idx: 2, group: 'pinned' })
+      assert.deepEqual(pinnedCalls.at(-1), ['plugin:mir-mail', 'browser:b1'])
+      assert.deepEqual(order, ['project:p1', 'browser:b1', 'plugin:mir-mail'])
+      assert.ok(!browserEl.classList.contains('drop-below'), 'drop 后必须清指示线')
+      ctl.dragEnd()
+      assert.ok(!body.classList.contains('mir-dragging'), 'dragEnd 必须清 body 标记')
+
+      // 5) 拖到 Mirai 上：指示线挂到第一个固定项、drop 只能落到第一位
+      ctl.dragStart(ev(pluginEl), { key: 'plugin:mir-mail', idx: 2, group: 'pinned' })
+      const miraiEv = ev(makeEl())
+      ctl.dragOverMirai(miraiEv)
+      assert.ok(miraiEv.prevented, 'Mirai dragover 必须 preventDefault')
+      assert.ok(projectEl.classList.contains('drop-above'), 'Mirai 落点指示线必须挂在第一个固定项上（Mirai 之后）')
+      ctl.dragDropMirai()
+      assert.deepEqual(pinnedCalls.at(-1), ['plugin:mir-mail', 'project:p1'])
+      assert.deepEqual(order, ['plugin:mir-mail', 'project:p1', 'browser:b1'])
+
+      // 6) 第一个固定项拖到 Mirai 上：没有落点（不能插到 Mirai 之前）
+      const callsBefore = pinnedCalls.length
+      ctl.dragStart(ev(pluginEl), { key: 'plugin:mir-mail', idx: 0, group: 'pinned' })
+      const miraiEv2 = ev(makeEl())
+      ctl.dragOverMirai(miraiEv2)
+      assert.ok(!miraiEv2.prevented, '拖动首位项时 Mirai 不得成为落点')
+      ctl.dragDropMirai()
+      assert.equal(pinnedCalls.length, callsBefore, '首位项拖到 Mirai 不得产生重排')
+      assert.deepEqual(order, ['plugin:mir-mail', 'project:p1', 'browser:b1'])
+
+      // 7) drop 丢失时 dragEnd 兜底用最后悬停行收尾
+      ctl.dragStart(ev(browserEl), { key: 'browser:b1', idx: 2, group: 'pinned' })
+      ctl.dragOver(ev(projectEl), { key: 'project:p1', idx: 1, group: 'pinned' })
+      ctl.dragEnd()
+      assert.deepEqual(pinnedCalls.at(-1), ['browser:b1', 'project:p1'])
+      assert.deepEqual(order, ['plugin:mir-mail', 'browser:b1', 'project:p1'])
+
+      // 8) 父级 onDrop（丢在空白处）置位后，dragEnd 不得兜底重排
+      const callsBefore2 = pinnedCalls.length
+      ctl.dragStart(ev(browserEl), { key: 'browser:b1', idx: 1, group: 'pinned' })
+      ctl.dragOver(ev(projectEl), { key: 'project:p1', idx: 2, group: 'pinned' })
+      ctl.markDropHandled()
+      ctl.dragEnd()
+      assert.equal(pinnedCalls.length, callsBefore2, 'markDropHandled 后 dragEnd 不得重排')
+    } finally {
+      if (prevDoc === undefined) delete globalThis.document
+      else globalThis.document = prevDoc
+    }
+  })
+
+  check('7m 变异自证：把老数据迁移的「追加到末尾」改成「插到最前」，7c 断言必须变红', () => {
+    const modelSrc = read('src/renderer/src/components/left/sidebarModel.ts')
+    const needle = '    const key = pluginOrderKey(id)\n    if (!out.includes(key)) out.push(key)'
+    assert.ok(modelSrc.includes(needle), '变异锚点已变（sidebarModel 迁移实现形态变了）')
+    const mutatedSrc = modelSrc.replace(needle, '    const key = pluginOrderKey(id)\n    if (!out.includes(key)) out.unshift(key)')
+    assert.notEqual(mutatedSrc, modelSrc, '变异未生效')
+    const mutatedFile = join(work, 'sidebarModel.mutated.ts')
+    writeFileSync(mutatedFile, mutatedSrc, 'utf8')
+    const mutated = require(bundleFileToCjs(mutatedFile, 'sidebarModel.mutated.cjs'))
+    const got = mutated.migratePinnedSidebarOrder(['project:p1', 'browser:b1'], ['mir-mail', 'mir-todo'])
+    assert.notDeepEqual(
+      got,
+      ['project:p1', 'browser:b1', 'plugin:mir-mail', 'plugin:mir-todo'],
+      '变异后仍命中 7c 的迁移断言（断言是空心的）'
+    )
+    // 正版必须仍通过同一断言
+    assert.deepEqual(model.migratePinnedSidebarOrder(['project:p1', 'browser:b1'], ['mir-mail', 'mir-todo']),
+      ['project:p1', 'browser:b1', 'plugin:mir-mail', 'plugin:mir-todo'])
+  })
+
+  /* ─────────────── 8. P2 收尾：镜像同步 + 未固定插件行不拦 drop ─────────────── */
+
+  /** reorderPinnedByKey 必须把 pinnedPlugins 镜像一起同步 + 落盘 */
+  const reorderSyncsMirror = (src) => {
+    const body = sliceBetween(src, 'async function reorderPinnedByKey(', '\n  }\n')
+    if (!body) return false
+    return body.includes('syncPinnedPluginsFromOrder()') && body.includes('await persistPinnedPlugins()')
+  }
+
+  check('8a reorderPinnedByKey 同步 pinnedPlugins 镜像并落盘（派生切片随重排更新）', () => {
+    assert.ok(reorderSyncsMirror(storeSrc), 'reorderPinnedByKey 必须调 syncPinnedPluginsFromOrder() + persistPinnedPlugins()')
+    const body = sliceBetween(storeSrc, 'async function reorderPinnedByKey(', '\n  }\n')
+    assert.ok(body.indexOf('syncPinnedPluginsFromOrder()') < body.indexOf('await persistPinnedPlugins()'),
+      '必须先同步镜像再落盘')
+    // 运行时：插件切片随统一顺序重排而变化（镜像 = pluginIdsFromOrder(pinnedOrder)）
+    const before = ['plugin:mir-mail', 'project:p1', 'plugin:mir-todo']
+    const after = model.reorderPinnedOrder(before, 'plugin:mir-todo', 'plugin:mir-mail')
+    assert.deepEqual(model.pluginIdsFromOrder(before), ['mir-mail', 'mir-todo'])
+    assert.deepEqual(model.pluginIdsFromOrder(after), ['mir-todo', 'mir-mail'])
+  })
+
+  check('8b 8a 反证：把 reorderPinnedByKey 里的镜像同步行删掉，同一判定必须变红', () => {
+    const mutated = storeSrc.replace(
+      '    syncPinnedPluginsFromOrder()\n    await persistPinned()\n    await persistPinnedPlugins()\n  }\n\n  async function addProject(',
+      '    await persistPinned()\n  }\n\n  async function addProject('
+    )
+    assert.notEqual(mutated, storeSrc, '变异未生效（reorderPinnedByKey 形态已变）')
+    assert.equal(reorderSyncsMirror(mutated), false, '删掉镜像同步后仍命中 8a 断言（断言是空心的）')
+  })
+
+  check('8c 未固定插件行（draggable=false）不得拦 drop：只有固定区行才 stopPropagation', () => {
+    // 根节点不得再无条件 @drop.stop
+    assert.ok(!/\@drop\.stop/.test(pluginRowSrc), 'LeftPluginRow 不得无条件 @drop.stop（会吞掉未固定行的 drop）')
+    const handler = sliceBetween(pluginRowSrc, 'function onDrop(e: DragEvent)', '\n}\n')
+    assert.ok(handler, '未找到 onDrop 处理器')
+    const guardIdx = handler.indexOf('if (!props.draggable) return')
+    const stopIdx = handler.indexOf('e.stopPropagation()')
+    const emitIdx = handler.indexOf("emit('drop', e)")
+    assert.ok(guardIdx > 0 && stopIdx > guardIdx && emitIdx > stopIdx,
+      '必须先判 !props.draggable 再 stopPropagation 再 emit drop（顺序反了会吞事件）')
+    assert.ok(pluginRowSrc.includes('@drop="onDrop"'), '根节点 @drop 必须走 onDrop 守卫')
+    // 固定区（LeftPane）仍传 draggable=true，插件 Tab 列表不传（= falsy → 不拦）
+    assert.ok(paneSrc.includes(':draggable="true"'), '固定区插件行必须 draggable=true')
+    const tabListBlock = sliceBetween(paneSrc, 'v-for="gv in unpinnedPluginViews"', '/>')
+    assert.ok(tabListBlock && !tabListBlock.includes(':draggable'), '插件 Tab 列表里的插件行不得 draggable')
+  })
+
+  check('8d 8c 反证：去掉 !props.draggable 守卫后，同一判定必须变红', () => {
+    const mutated = pluginRowSrc.replace('  if (!props.draggable) return\n', '')
+    assert.notEqual(mutated, pluginRowSrc, '变异未生效（onDrop 守卫形态已变）')
+    const handler = sliceBetween(mutated, 'function onDrop(e: DragEvent)', '\n}\n') || ''
+    const guardIdx = handler.indexOf('if (!props.draggable) return')
+    assert.equal(guardIdx, -1, '去掉守卫后仍能命中 8c 的守卫断言（断言是空心的）')
   })
 } finally {
   rmSync(work, { recursive: true, force: true })

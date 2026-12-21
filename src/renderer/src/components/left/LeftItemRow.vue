@@ -5,6 +5,7 @@
   <div
     class="left-item"
     :class="{ active: view.active, pinned: view.pinned, 'needs-auth': view.needsAuth }"
+    :data-order-key="orderKey"
     draggable="true"
     @click="$emit('activate')"
     @contextmenu="$emit('menu', $event)"
@@ -96,6 +97,9 @@ const props = defineProps<{
   view: LeftItemRowView
   editing: boolean
   editValue: string
+  /** 统一顺序里的 key（project:/webpage:/browser:）—— 落在根节点 data-order-key 上，
+      固定区的 Mirai 落点与指示线定位靠它（不依赖属性透传，避免多根节点丢失）。 */
+  orderKey?: string
 }>()
 
 defineEmits<{
@@ -172,8 +176,8 @@ watch(
   pointer-events: none;
   z-index: 2;
 }
-.left-item.drop-above::before { top: -1px; }
-.left-item.drop-below::before { bottom: -1px; }
+.left-item.drop-above::before { top: 0; }
+.left-item.drop-below::before { bottom: 0; }
 
 /* Pinned rows echo the fixed browser entry: accent icon, kept in the top group. */
 .left-item.pinned .item-icon { color: var(--accent-strong); }

@@ -6,7 +6,18 @@ import { unwrapReactiveDeep } from '../utils/reactivePlain'
 import i18n from '../i18n'
 import { useTabStore } from './tabs'
 import { BROWSER_PANEL_ORDER_KEY } from './browser'
-import { normalizePinnedPluginIds, prunePinnedIds } from '../components/left/sidebarModel'
+import {
+  normalizePinnedPluginIds,
+  prunePinnedIds,
+  appendPinnedOrderKey,
+  migratePinnedSidebarOrder,
+  normalizePinnedSidebarOrder,
+  pluginIdsFromOrder,
+  pluginOrderKey,
+  prunePinnedOrderKeys,
+  removePinnedOrderKey,
+  reorderPinnedOrder
+} from '../components/left/sidebarModel'
 import {
   normalizeRemoteBinding,
   remotePoolKey,
@@ -59,12 +70,14 @@ export const useProjectStore = defineStore('projects', () => {
   const activeProjectId = ref<string | null>(null)
   const itemOrder = ref<string[]>([])
   // Keys pinned to the top of the left pane, in their own display order.
+  // **统一顺序**：项目/网页/浏览器 key（project: / webpage: / browser:）与插件 key
+  // （plugin:<id>）混排在同一份列表里 —— 固定区可跨类型拖拽排序。
   // `itemOrder` stays the full flat order (used for the unpinned list and for
   // workspace snapshots); pinned keys simply get rendered in a group above.
   const pinnedOrder = ref<string[]>([])
-  // 已固定的插件（global view id，固定顺序，新固定的在前）。
-  // 插件行不参与 itemOrder（它们由插件注册表按 order 排序），所以单独一份；
-  // 渲染时按 id 解析回 global view，失效 id（插件被卸载）静默跳过。
+  // 已固定的插件（global view id）。插件行不参与 itemOrder，所以单独存一份；
+  // 它是 pinnedOrder 的插件切片（派生镜像，由 syncPinnedPluginsFromOrder 回写），
+  // 仍单独落盘 `pinnedPlugins` 以兼容旧版本读到的数据。
   const pinnedPlugins = ref<string[]>([])
 
   const activeProject = computed(() =>
@@ -150,14 +163,18 @@ export const useProjectStore = defineStore('projects', () => {
       // Migrate: populate itemOrder from existing projects
       itemOrder.value = projects.value.map(p => 'project:' + p.id)
     }
-    const pinned = await window.electronAPI.storeGet('pinnedOrder')
-    if (Array.isArray(pinned)) {
-      pinnedOrder.value = [
-        ...new Set(pinned.filter((k): k is string => typeof k === 'string'))
-      ]
+    // 固定区顺序：统一列表（项目/网页/浏览器 key + plugin:<id>）。
+    // 老版本把插件单独存在 pinnedPlugins —— migratePinnedSidebarOrder 会把它们
+    // 按原顺序追加到末尾（与老版本的「项目段 → 插件段」视觉顺序一致），幂等。
+    const rawPinned = await window.electronAPI.storeGet('pinnedOrder')
+    const legacyPinnedPlugins = normalizePinnedPluginIds(await window.electronAPI.storeGet('pinnedPlugins'))
+    const unifiedPinned = migratePinnedSidebarOrder(rawPinned, legacyPinnedPlugins)
+    pinnedOrder.value = unifiedPinned
+    pinnedPlugins.value = pluginIdsFromOrder(unifiedPinned)
+    // 迁移发生了（归一化 / 追加了老插件 key）才写回，避免每次启动都落盘
+    if (JSON.stringify(normalizePinnedSidebarOrder(rawPinned)) !== JSON.stringify(unifiedPinned)) {
+      await persistPinned()
     }
-    // 插件固定列表：同 pinnedOrder 口径（只收字符串 + 去重 + 去空）
-    pinnedPlugins.value = normalizePinnedPluginIds(await window.electronAPI.storeGet('pinnedPlugins'))
     // The built-in browser panel used to sit in a fixed entry outside
     // itemOrder. It is a normal sortable row now: seed it once so existing
     // users still find it at the top. The flag keeps a later user-chosen
@@ -200,21 +217,29 @@ export const useProjectStore = defineStore('projects', () => {
     await window.electronAPI.storeSet('pinnedPlugins', toPlainObject(pinnedPlugins.value))
   }
 
+  /** 统一顺序 → pinnedPlugins 派生镜像（只取 plugin: key，保持顺序）。 */
+  function syncPinnedPluginsFromOrder(): void {
+    pinnedPlugins.value = pluginIdsFromOrder(pinnedOrder.value)
+  }
+
   function isPluginPinned(id: string): boolean {
     return pinnedPlugins.value.includes(id)
   }
 
-  // 新固定的放到固定区最前（与 pinItem 的 unshift 语义一致）。
+  // 新固定一项：追加到固定区末尾（Mirai 之后、最后一个固定项之后）。
   async function pinPlugin(id: string) {
-    if (!id || pinnedPlugins.value.includes(id)) return
-    pinnedPlugins.value.unshift(id)
+    if (!id || isPluginPinned(id)) return
+    pinnedOrder.value = appendPinnedOrderKey(pinnedOrder.value, pluginOrderKey(id))
+    syncPinnedPluginsFromOrder()
+    await persistPinned()
     await persistPinnedPlugins()
   }
 
   async function unpinPlugin(id: string) {
-    const idx = pinnedPlugins.value.indexOf(id)
-    if (idx === -1) return
-    pinnedPlugins.value.splice(idx, 1)
+    if (!isPluginPinned(id)) return
+    pinnedOrder.value = removePinnedOrderKey(pinnedOrder.value, pluginOrderKey(id))
+    syncPinnedPluginsFromOrder()
+    await persistPinned()
     await persistPinnedPlugins()
   }
 
@@ -234,6 +259,9 @@ export const useProjectStore = defineStore('projects', () => {
     const next = prunePinnedIds(pinnedPlugins.value, knownIds)
     if (next.length === pinnedPlugins.value.length) return false
     pinnedPlugins.value = next
+    // 同步清掉统一顺序里的失效 plugin: key（其余 key 的相对顺序原样保留）
+    pinnedOrder.value = prunePinnedOrderKeys(pinnedOrder.value, knownIds)
+    await persistPinned()
     await persistPinnedPlugins()
     return true
   }
@@ -242,19 +270,18 @@ export const useProjectStore = defineStore('projects', () => {
     return pinnedOrder.value.includes(key)
   }
 
-  // Pin an existing item to the very top of the pinned group (above the
-  // browser panel too), matching the "固定到顶部" label. The item keeps its
-  // itemOrder slot, so unpinning restores its old position in the normal list.
+  // Pin an existing item to the end of the pinned group（Mirai 之后、最后一个
+  // 固定项之后）。The item keeps its itemOrder slot, so unpinning restores its
+  // old position in the normal list.
   async function pinItem(key: string) {
     if (!itemOrder.value.includes(key) || pinnedOrder.value.includes(key)) return
-    pinnedOrder.value.unshift(key)
+    pinnedOrder.value = appendPinnedOrderKey(pinnedOrder.value, key)
     await persistPinned()
   }
 
   async function unpinItem(key: string) {
-    const idx = pinnedOrder.value.indexOf(key)
-    if (idx === -1) return
-    pinnedOrder.value.splice(idx, 1)
+    if (!pinnedOrder.value.includes(key)) return
+    pinnedOrder.value = removePinnedOrderKey(pinnedOrder.value, key)
     await persistPinned()
   }
 
@@ -263,15 +290,16 @@ export const useProjectStore = defineStore('projects', () => {
     else await pinItem(key)
   }
 
-  // Reorder inside the pinned group. Both keys must be pinned.
+  // Reorder inside the pinned group（项目与插件混排的统一顺序）。Both keys must be pinned.
   async function reorderPinnedByKey(fromKey: string, toKey: string) {
-    if (fromKey === toKey) return
-    const from = pinnedOrder.value.indexOf(fromKey)
-    const to = pinnedOrder.value.indexOf(toKey)
-    if (from === -1 || to === -1) return
-    const [item] = pinnedOrder.value.splice(from, 1)
-    pinnedOrder.value.splice(to, 0, item)
+    const next = reorderPinnedOrder(pinnedOrder.value, fromKey, toKey)
+    if (next.length === pinnedOrder.value.length && next.every((k, i) => k === pinnedOrder.value[i])) return
+    pinnedOrder.value = next
+    // pinnedPlugins 是统一顺序的插件切片（派生镜像）：重排后必须同步 + 落盘，
+    // 否则镜像里插件顺序还是旧的（回退旧版本 / 其他读 pinnedPlugins 的地方会拿错顺序）。
+    syncPinnedPluginsFromOrder()
     await persistPinned()
+    await persistPinnedPlugins()
   }
 
   async function addProject(folderPath: string) {
@@ -514,6 +542,7 @@ export const useProjectStore = defineStore('projects', () => {
     renameProject, ensureMirWorkspace, reorderItems, reorderItemsByKey, moveItem, addToOrder, removeFromOrder,
     isPinned, pinItem, unpinItem, togglePin, reorderPinnedByKey,
     isPluginPinned, pinPlugin, unpinPlugin, togglePluginPin, prunePinnedPlugins,
+    syncPinnedPluginsFromOrder,
     ensureAnchorRemote, resolveAnchorProjects,
     setActiveProject
   }

@@ -28,6 +28,8 @@
       @click="openRemoteSession"
       @keydown.enter="openRemoteSession"
       @contextmenu="showMiraiMenu"
+      @dragover="pinnedDrag.dragOverMirai($event)"
+      @drop.stop="pinnedDrag.dragDropMirai()"
     >
       <span class="mir-avatar-wrap">
         <svg
@@ -83,38 +85,45 @@
       >{{ acpUnreadStore.labelOf(miraiUnreadCount) }}</span>
     </div>
 
-      <!-- 已固定的项目 / 网页 / 浏览器（pinnedOrder 顺序，组内仍可拖拽/右键排序） -->
-      <LeftItemRow
-        v-for="row in pinnedRows"
-        :key="row.item.orderKey"
-        :view="rowView(row.item)"
-        :editing="editing && editingId === row.item.orderKey"
-        :edit-value="editValue"
-        @activate="onItemClick(row.item)"
-        @menu="showItemMenu($event, row)"
-        @agent="startAgentForProject(row.item.data as Project)"
-        @pin="projectStore.togglePin(row.item.orderKey)"
-        @edit-start="startEdit(row.item)"
-        @edit-input="onEditInput"
-        @edit-commit="commitEdit"
-        @edit-cancel="cancelEdit"
-        @dragstart="dragStart($event, row)"
-        @dragover="dragOver($event, row)"
-        @dragleave="dragLeave($event)"
-        @drop="dragDrop(row)"
-        @dragend="dragEnd"
-      />
-
-      <!-- 已固定的插件（pinnedPlugins 顺序；失效 id 不解析、静默跳过） -->
-      <LeftPluginRow
-        v-for="gv in pinnedPluginViews"
-        :key="'plugin:' + gv.id"
-        :view="pluginView(gv)"
-        @activate="openGlobalView(gv.id)"
-        @menu="showPluginMenu($event, gv)"
-        @settings="gv.onSettings?.()"
-        @pin="projectStore.togglePluginPin(gv.id)"
-      />
+      <!-- 已固定的项目 / 插件（统一顺序 pinnedOrder：项目与插件混排，均可拖拽排序；
+           失效 key 不解析、静默跳过；Mirai 恒在第一位，不参与排序） -->
+      <template v-for="entry in pinnedEntries" :key="entry.key">
+        <LeftItemRow
+          v-if="entry.kind === 'item'"
+          :order-key="entry.key"
+          :view="rowView(pinnedEntryItem(entry))"
+          :editing="editing && editingId === entry.key"
+          :edit-value="editValue"
+          @activate="onItemClick(pinnedEntryItem(entry))"
+          @menu="showItemMenu($event, pinnedEntryRow(entry))"
+          @agent="startAgentForProject(pinnedEntryItem(entry).data as Project)"
+          @pin="projectStore.togglePin(entry.key)"
+          @edit-start="startEdit(pinnedEntryItem(entry))"
+          @edit-input="onEditInput"
+          @edit-commit="commitEdit"
+          @edit-cancel="cancelEdit"
+          @dragstart="pinnedDrag.dragStart($event, entry)"
+          @dragover="pinnedDrag.dragOver($event, entry)"
+          @dragleave="pinnedDrag.dragLeave($event)"
+          @drop="pinnedDrag.dragDrop(entry)"
+          @dragend="pinnedDrag.dragEnd()"
+        />
+        <LeftPluginRow
+          v-else
+          :order-key="entry.key"
+          :view="pluginView(pinnedEntryPlugin(entry))"
+          :draggable="true"
+          @activate="openGlobalView(pinnedEntryPlugin(entry).id)"
+          @menu="showPluginMenu($event, pinnedEntryPlugin(entry))"
+          @settings="pinnedEntryPlugin(entry).onSettings?.()"
+          @pin="projectStore.togglePluginPin(pinnedEntryPlugin(entry).id)"
+          @dragstart="pinnedDrag.dragStart($event, entry)"
+          @dragover="pinnedDrag.dragOver($event, entry)"
+          @dragleave="pinnedDrag.dragLeave($event)"
+          @drop="pinnedDrag.dragDrop(entry)"
+          @dragend="pinnedDrag.dragEnd()"
+        />
+      </template>
     </div>
 
     <!-- ── 项目 / 插件 Tab：纯文字（12px），选中 = 文字提亮 + 600 + 1.5px accent 下划线 ── -->
@@ -167,11 +176,11 @@
         @edit-input="onEditInput"
         @edit-commit="commitEdit"
         @edit-cancel="cancelEdit"
-        @dragstart="dragStart($event, row)"
-        @dragover="dragOver($event, row)"
-        @dragleave="dragLeave($event)"
-        @drop="dragDrop(row)"
-        @dragend="dragEnd"
+        @dragstart="pinnedDrag.dragStart($event, row)"
+        @dragover="pinnedDrag.dragOver($event, row)"
+        @dragleave="pinnedDrag.dragLeave($event)"
+        @drop="pinnedDrag.dragDrop(row)"
+        @dragend="pinnedDrag.dragEnd()"
       />
     </div>
 
@@ -410,12 +419,13 @@ import LeftItemRow from './LeftItemRow.vue'
 import LeftPluginRow from './LeftPluginRow.vue'
 import {
   SIDEBAR_TABS,
-  pinnedGlobalViews as pickPinnedGlobalViews,
+  pluginIdFromKey,
   unpinnedGlobalViews as pickUnpinnedGlobalViews,
   type LeftItemRowView,
   type LeftPluginRowView,
   type SidebarTab
 } from './sidebarModel'
+import { createPinnedDragController } from './pinnedDrag'
 
 const { t } = useI18n()
 
@@ -468,24 +478,22 @@ function openGlobalView(id: string): void {
 }
 
 /* ───────────────────────── 侧栏 Tab / 搜索 / 固定区 ─────────────────────────
-   固定区（.left-pinned）永远置顶、不分 Tab：Mirai（硬编码、不可取消）+
-   已固定的项目/网页/浏览器（projectStore.pinnedOrder）+ 已固定的插件
-   （projectStore.pinnedPlugins，持久化到 mir-state.json 的同名顶层 key）。
+   固定区（.left-pinned）永远置顶、不分 Tab：Mirai（硬编码、不可取消、恒在第一位）+
+   已固定的项目/网页/浏览器/插件 —— **统一一份顺序** projectStore.pinnedOrder
+   （项目侧 key 沿用 project:/webpage:/browser:，插件用 plugin:<id>，可混排拖拽）；
+   projectStore.pinnedPlugins 是同一份状态的插件切片（派生镜像，仍落盘保持兼容）。
    Tab 只影响固定区下面的列表。 */
 const sidebarTab = ref<SidebarTab>('projects')
 const pluginQuery = ref('')
-
-/** 固定区里的插件（按 pinnedPlugins 的固定顺序；失效 id 静默跳过）。 */
-const pinnedPluginViews = computed(() =>
-  pickPinnedGlobalViews(globalViews.value, projectStore.pinnedPlugins)
-)
 
 /** 插件 Tab 的列表：未固定 + 按 label / subtitle / id 实时过滤。 */
 const unpinnedPluginViews = computed(() =>
   pickUnpinnedGlobalViews(globalViews.value, projectStore.pinnedPlugins, pluginQuery.value)
 )
 
-function pluginView(gv: (typeof globalViews.value)[number]): LeftPluginRowView {
+type GlobalViewRow = (typeof globalViews.value)[number]
+
+function pluginView(gv: GlobalViewRow): LeftPluginRowView {
   const pinned = projectStore.isPluginPinned(gv.id)
   return {
     id: gv.id,
@@ -502,7 +510,7 @@ function pluginView(gv: (typeof globalViews.value)[number]): LeftPluginRowView {
   }
 }
 
-function showPluginMenu(e: MouseEvent, gv: (typeof globalViews.value)[number]): void {
+function showPluginMenu(e: MouseEvent, gv: GlobalViewRow): void {
   const pinned = projectStore.isPluginPinned(gv.id)
   const items: MenuItemDef[] = [
     { label: t('common.open'), icon: 'plugin', action: () => openGlobalView(gv.id) },
@@ -812,34 +820,66 @@ const orderedItems = computed<OrderedItem[]>(() => {
 type ItemGroup = 'pinned' | 'normal'
 
 interface DisplayItem {
+  key: string
   item: OrderedItem
   group: ItemGroup
   /** Position within its own group (pinned / normal), not in itemOrder. */
   idx: number
 }
 
-// Pinned items, in pin order. Stale keys (item removed from another store)
-// simply do not resolve and are skipped instead of breaking the list.
-const pinnedItems = computed<OrderedItem[]>(() => {
-  const byKey = new Map(orderedItems.value.map(item => [item.orderKey, item]))
-  return projectStore.pinnedOrder
-    .map(key => byKey.get(key))
-    .filter((item): item is OrderedItem => Boolean(item))
+/** 固定区的一个条目（统一顺序）：项目/网页/浏览器行 或 插件（全局视图）行。 */
+interface PinnedEntry {
+  key: string
+  kind: 'item' | 'plugin'
+  group: 'pinned'
+  /** Position within the pinned group（Mirai 不计入，恒在它们之前）。 */
+  idx: number
+  /** 仅 kind === 'item' 时有值 */
+  item?: OrderedItem
+  /** 仅 kind === 'plugin' 时有值 */
+  plugin?: GlobalViewRow
+}
+
+// 固定区：统一顺序（项目与插件混排）。失效 key（插件已卸载 / 条目已被删）
+// 不解析也不报错，静默跳过，不打断其余条目的顺序。
+const pinnedEntries = computed<PinnedEntry[]>(() => {
+  const itemByKey = new Map(orderedItems.value.map(item => [item.orderKey, item]))
+  const pluginById = new Map(globalViews.value.map(gv => [gv.id, gv]))
+  const out: PinnedEntry[] = []
+  for (const key of projectStore.pinnedOrder) {
+    const item = itemByKey.get(key)
+    if (item) {
+      out.push({ key, kind: 'item', group: 'pinned', idx: out.length, item })
+      continue
+    }
+    const pluginId = pluginIdFromKey(key)
+    if (!pluginId) continue
+    const gv = pluginById.get(pluginId)
+    if (gv) out.push({ key, kind: 'plugin', group: 'pinned', idx: out.length, plugin: gv })
+  }
+  return out
 })
+
+// 模板转用：PinnedEntry 的可选字段按 kind 才能确定，这里集中收口类型。
+function pinnedEntryItem(entry: PinnedEntry): OrderedItem {
+  return entry.item as OrderedItem
+}
+function pinnedEntryPlugin(entry: PinnedEntry): GlobalViewRow {
+  return entry.plugin as GlobalViewRow
+}
+function pinnedEntryRow(entry: PinnedEntry): DisplayItem {
+  return { key: entry.key, item: pinnedEntryItem(entry), group: 'pinned', idx: entry.idx }
+}
 
 // Everything else, keeping the flat itemOrder sorting.
 const unpinnedItems = computed<OrderedItem[]>(() =>
   orderedItems.value.filter(item => !projectStore.isPinned(item.orderKey))
 )
 
-// 固定区 / Tab 列表的两份渲染列表。Drag / move-up / move-down 仍用
-// `group` + `idx`，所以两个分组各自排序（固定区在 .left-pinned，普通列表在 .item-list）。
-const pinnedRows = computed<DisplayItem[]>(() =>
-  pinnedItems.value.map((item, idx) => ({ item, group: 'pinned' as const, idx }))
-)
-
+// 固定区 / Tab 列表的渲染列表。Drag / move-up / move-down 均用 `key` + `group` + `idx`，
+// 所以两个分组各自排序（固定区在 .left-pinned，普通列表在 .item-list）。
 const unpinnedRows = computed<DisplayItem[]>(() =>
-  unpinnedItems.value.map((item, idx) => ({ item, group: 'normal' as const, idx }))
+  unpinnedItems.value.map((item, idx) => ({ key: item.orderKey, item, group: 'normal' as const, idx }))
 )
 
 /**
@@ -1139,131 +1179,22 @@ function onItemClick(item: OrderedItem) {
 }
 
 // Drag reorder.
-// State is kept in plain locals (NOT reactive refs): mutating refs inside
-// dragStart/dragOver triggers Vue re-renders mid-DnD, which in Electron can
-// suppress the `drop` event so the reorder never happens.
-//
-// Robustness: the reorder is performed in `dragDrop` (the normal path) AND,
-// as a safety net, in `dragEnd`. `dragEnd` always fires on the drag *source*
-// even when `drop` never fires on the target (e.g. an embedded <webview>
-// swallowing the drag). We track the last hovered target during dragOver and
-// commit the move in dragEnd if no drop was handled. `dropHandled` is also set
-// by the parent onDrop so that dropping on empty space does not trigger the
-// fallback.
-let dragFromIdx = -1
-let dragFromKey = ''
-let dragFromGroup: ItemGroup | '' = ''
-let lastDropKey = ''
-let lastDropGroup: ItemGroup | '' = ''
-let lastDropTarget: HTMLElement | null = null
-let dropHandled = false
-
-function clearDropIndicator() {
-  if (lastDropTarget) {
-    lastDropTarget.classList.remove('drop-above', 'drop-below')
-    lastDropTarget = null
-  }
-}
-
-function dragStart(e: DragEvent, row: DisplayItem) {
-  if (e.dataTransfer) {
-    e.dataTransfer.effectAllowed = 'move'
-    // Non-empty payload: some Chromium builds won't initiate a usable drag
-    // session when the DataTransfer carries no data, which prevents drop.
-    e.dataTransfer.setData('text/plain', 'mir-reorder')
-  }
-  dragFromIdx = row.idx
-  dragFromKey = row.item.orderKey
-  dragFromGroup = row.group
-  lastDropKey = ''
-  lastDropGroup = ''
-  lastDropTarget = null
-  dropHandled = false
-  // Mark body as dragging so embedded <webview> elements become click-through,
-  // preventing them from stealing the host drag session.
-  document.body.classList.add('mir-dragging')
-  ;(e.currentTarget as HTMLElement).classList.add('drag-source')
-}
-
-function dragOver(e: DragEvent, row: DisplayItem) {
-  // Pinned and normal rows are two independent sortable groups. Pinning is an
-  // explicit action (pin button / context menu), so a drag started in one
-  // group never reorders or pins items in the other.
-  if (dragFromGroup !== row.group) {
-    lastDropKey = ''
-    lastDropGroup = ''
-    clearDropIndicator()
-    return
-  }
-  // Explicit preventDefault guarantees the target accepts the drop.
-  e.preventDefault()
-  if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'
-  const el = e.currentTarget as HTMLElement
-  lastDropKey = row.item.orderKey
-  lastDropGroup = row.group
-  if (lastDropTarget !== el) {
-    clearDropIndicator()
-    lastDropTarget = el
-  }
-  // Indicator mirrors the reorder semantics: dragging down (fromIdx < idx)
-  // inserts below the target; dragging up inserts above it.
-  const above = dragFromIdx > row.idx
-  el.classList.toggle('drop-above', above)
-  el.classList.toggle('drop-below', !above)
-}
-
-function dragLeave(e: DragEvent) {
-  // Don't clear when merely moving onto a child element of the same item.
-  const related = e.relatedTarget as Node | null
-  if (related && (e.currentTarget as HTMLElement).contains(related)) return
-  if (lastDropTarget === e.currentTarget) clearDropIndicator()
-}
-
-function dragDrop(row: DisplayItem) {
-  if (dragFromGroup === row.group && dragFromKey && dragFromKey !== row.item.orderKey) {
-    if (row.group === 'pinned') {
-      projectStore.reorderPinnedByKey(dragFromKey, row.item.orderKey)
-    } else {
-      projectStore.reorderItemsByKey(dragFromKey, row.item.orderKey)
-    }
-  }
-  dropHandled = true
-  dragFromIdx = -1
-  dragFromKey = ''
-  dragFromGroup = ''
-  clearDropIndicator()
-}
-
-function dragEnd() {
-  // Safety net: if `drop` never fired on a target (e.g. webview interference),
-  // complete the reorder here using the last hovered item in the same group.
-  if (
-    !dropHandled && dragFromKey && lastDropKey &&
-    dragFromKey !== lastDropKey && dragFromGroup === lastDropGroup
-  ) {
-    if (dragFromGroup === 'pinned') {
-      projectStore.reorderPinnedByKey(dragFromKey, lastDropKey)
-    } else {
-      projectStore.reorderItemsByKey(dragFromKey, lastDropKey)
-    }
-  }
-  dragFromIdx = -1
-  dragFromKey = ''
-  dragFromGroup = ''
-  lastDropKey = ''
-  lastDropGroup = ''
-  dropHandled = false
-  clearDropIndicator()
-  document.body.classList.remove('mir-dragging')
-  document.querySelectorAll('.left-item.drag-source').forEach(el => el.classList.remove('drag-source'))
-}
+// 状态机抽在 pinnedDrag.ts（内部用普通变量，不用 reactive ref：dragStart/dragOver
+// 里改 ref 会触发 Vue 重渲染，在 Electron 里会吞掉 drop 事件）。
+// 固定区是一个统一可拖拽组（项目与插件混排），普通列表是另一个组；两组互不相通，
+// 固定 / 取消固定只能由图钉按钮或右键菜单触发。
+const pinnedDrag = createPinnedDragController({
+  pinnedKeys: () => pinnedEntries.value.map((e) => e.key),
+  reorderPinned: (fromKey, toKey) => { void projectStore.reorderPinnedByKey(fromKey, toKey) },
+  reorderNormal: (fromKey, toKey) => { void projectStore.reorderItemsByKey(fromKey, toKey) }
+})
 
 // Drop: folder from OS, or browser tab from pane
 async function onDrop(e: DragEvent) {
   // A drop happened on the pane background (not on an item, whose @drop.stop
   // prevents this from firing). Mark it handled so dragEnd's fallback reorder
   // does not move the item to the last-hovered position.
-  dropHandled = true
+  pinnedDrag.markDropHandled()
   if (!e.dataTransfer) return
 
   // Try parsing as tab drag data first
@@ -1543,19 +1474,22 @@ async function confirmNewFolder() {
 // Context menu
 const removingItem = ref<{ type: string; id: string; title: string; hint: string } | null>(null)
 
-function groupList(group: ItemGroup): OrderedItem[] {
-  return group === 'pinned' ? pinnedItems.value : unpinnedItems.value
+// 分组内的 key 序列（固定区 = 项目/插件混排的统一顺序；普通列表 = unpinnedItems）
+function groupKeys(group: ItemGroup): string[] {
+  return group === 'pinned'
+    ? pinnedEntries.value.map(e => e.key)
+    : unpinnedItems.value.map(item => item.orderKey)
 }
 
 // Move one step up/down inside the row's own group. Pinned and normal items
 // use separate order arrays, so a move never crosses the pin boundary.
 function moveWithinGroup(row: DisplayItem, direction: -1 | 1) {
-  const target = groupList(row.group)[row.idx + direction]
-  if (!target) return
+  const targetKey = groupKeys(row.group)[row.idx + direction]
+  if (!targetKey) return
   if (row.group === 'pinned') {
-    projectStore.reorderPinnedByKey(row.item.orderKey, target.orderKey)
+    projectStore.reorderPinnedByKey(row.key, targetKey)
   } else {
-    projectStore.reorderItemsByKey(row.item.orderKey, target.orderKey)
+    projectStore.reorderItemsByKey(row.key, targetKey)
   }
 }
 
@@ -1590,7 +1524,7 @@ async function startAgentForProject(project: Project) {
 function showItemMenu(e: MouseEvent, row: DisplayItem) {
   const item = row.item
   onItemClick(item)
-  const groupSize = groupList(row.group).length
+  const groupSize = groupKeys(row.group).length
   if (isVirtualProject(item)) {
     // Mir 工作区：可固定/排序，但不可重命名、不可移除（照抄内置浏览器面板的分支）
     showMenu(e, [

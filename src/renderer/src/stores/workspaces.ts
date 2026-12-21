@@ -98,6 +98,8 @@ export const useWorkspaceStore = defineStore('workspaces', () => {
     projectStore.activeProjectId = s.activeProjectId
     projectStore.itemOrder = s.itemOrder
     projectStore.pinnedOrder = Array.isArray(s.pinnedOrder) ? [...s.pinnedOrder] : []
+    // pinnedPlugins 是统一顺序（pinnedOrder）的插件切片，恢复快照后必须同步回写
+    projectStore.syncPinnedPluginsFromOrder()
     // The browser panel is a sortable row but must always keep an order slot.
     // Snapshots taken before it became sortable have no pin state for it, so
     // fall back to the old behavior: pinned at the top.
@@ -110,6 +112,7 @@ export const useWorkspaceStore = defineStore('workspaces', () => {
     await projectStore.persist()
     await projectStore.persistOrder()
     await projectStore.persistPinned()
+    await projectStore.persistPinnedPlugins()
 
     tabStore.paneTrees = s.paneTrees
     tabStore.tabGroups = s.tabGroups

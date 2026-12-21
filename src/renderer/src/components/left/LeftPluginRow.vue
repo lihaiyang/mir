@@ -7,9 +7,16 @@
     role="button"
     tabindex="0"
     :title="view.label"
+    :data-order-key="orderKey"
+    :draggable="draggable ? 'true' : 'false'"
     @click="$emit('activate')"
     @keydown.enter="$emit('activate')"
     @contextmenu="$emit('menu', $event)"
+    @dragstart="$emit('dragstart', $event)"
+    @dragover="$emit('dragover', $event)"
+    @dragleave="$emit('dragleave', $event)"
+    @drop="onDrop"
+    @dragend="$emit('dragend')"
   >
     <span class="left-plugin-icon" :class="{ 'is-emoji': view.isEmoji }">
       <Icon :name="view.icon" :size="view.isEmoji ? 11 : 16" />
@@ -51,14 +58,36 @@
 import Icon from '../ui/Icon.vue'
 import type { LeftPluginRowView } from './sidebarModel'
 
-defineProps<{ view: LeftPluginRowView }>()
+const props = defineProps<{
+  view: LeftPluginRowView
+  /** 固定区行可拖（Tab 列表里的插件行不可拖） */
+  draggable?: boolean
+  /** 统一顺序里的 key（plugin:<id>）—— 落在根节点 data-order-key 上 */
+  orderKey?: string
+}>()
 
-defineEmits<{
+const emit = defineEmits<{
   (e: 'activate'): void
   (e: 'menu', event: MouseEvent): void
   (e: 'settings'): void
   (e: 'pin'): void
+  (e: 'dragstart', event: DragEvent): void
+  (e: 'dragover', event: DragEvent): void
+  (e: 'dragleave', event: DragEvent): void
+  (e: 'drop', event: DragEvent): void
+  (e: 'dragend'): void
 }>()
+
+/**
+ * 只有固定区（draggable=true）的行才接管 drop（阻止冒泡 → 重排固定区）。
+ * 插件 Tab 下方「未固定」的插件行没有 drop 监听，若也 stop 掉，OS 拖进来的文件 /
+ * 浏览器标签就冒泡不到 .left-pane-inner 的 onDrop，导入/添加功能会失效。
+ */
+function onDrop(e: DragEvent): void {
+  if (!props.draggable) return
+  e.stopPropagation()
+  emit('drop', e)
+}
 </script>
 
 <style scoped>
@@ -89,6 +118,23 @@ defineEmits<{
   border-radius: var(--radius-pill);
   background: var(--accent);
 }
+/* 拖拽中：半透明源行 + 落点处的 2px accent 插入指示线。
+   指示线绝对定位、不改变行盒 → 拖拽中零布局跳动。 */
+.left-plugin-item.drag-source { opacity: 0.4; }
+.left-plugin-item.drop-above::before,
+.left-plugin-item.drop-below::before {
+  content: '';
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  height: 2px;
+  background: var(--accent-strong);
+  border-radius: var(--radius-pill);
+  pointer-events: none;
+  z-index: 2;
+}
+.left-plugin-item.drop-above::before { top: 0; }
+.left-plugin-item.drop-below::before { bottom: 0; }
 
 .left-plugin-icon {
   width: 18px;

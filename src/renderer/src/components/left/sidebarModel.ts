@@ -143,3 +143,114 @@ export function togglePinnedId(pinnedIds: readonly string[], id: string): string
   next.splice(idx, 1)
   return next
 }
+
+/* ───────────── 固定区统一顺序（项目 / 网页 / 浏览器 / 插件混排） ─────────────
+   固定区的顺序只有一份持久化状态：projectStore.pinnedOrder（统一 key 列表）。
+   项目侧的 key 沿用既有前缀（project: / webpage: / browser:），插件用 `plugin:<id>`。
+   Mirai 不在这个列表里 —— 它恒在固定区第一位，因此天然不可拖、不可被挤出。 */
+
+/** 统一顺序里插件 key 的前缀。 */
+export const PLUGIN_ORDER_PREFIX = 'plugin:'
+
+export function pluginOrderKey(id: string): string {
+  return PLUGIN_ORDER_PREFIX + id
+}
+
+export function isPluginOrderKey(key: string): boolean {
+  return typeof key === 'string' && key.startsWith(PLUGIN_ORDER_PREFIX)
+}
+
+/** `plugin:<id>` → `<id>`；非插件 key 或空 id 返回 null。 */
+export function pluginIdFromKey(key: string): string | null {
+  if (!isPluginOrderKey(key)) return null
+  const id = key.slice(PLUGIN_ORDER_PREFIX.length).trim()
+  return id || null
+}
+
+/** 归一化统一固定顺序：只收非空字符串、去首尾空白、去重、保序。 */
+export function normalizePinnedSidebarOrder(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const entry of raw) {
+    if (typeof entry !== 'string') continue
+    const key = entry.trim()
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    out.push(key)
+  }
+  return out
+}
+
+/**
+ * 老数据迁移（v0.3.160 及更早）：
+ * 老版本把固定项拆成两份 —— `pinnedOrder`（项目/网页/浏览器 key）与
+ * `pinnedPlugins`（插件 id），渲染顺序固定是「项目段 → 插件段」。
+ * 所以当 rawOrder 里还没有任何 `plugin:` key 时，把老插件固定 id 按原顺序
+ * 追加到末尾，得到的统一顺序与老版本看到的视觉顺序完全一致；已经统一过的
+ * 数据（含 plugin: key）原样返回 —— 迁移幂等。
+ */
+export function migratePinnedSidebarOrder(rawOrder: unknown, legacyPluginIds: unknown): string[] {
+  const base = normalizePinnedSidebarOrder(rawOrder)
+  if (base.some(isPluginOrderKey)) return base
+  const out = [...base]
+  for (const id of normalizePinnedPluginIds(legacyPluginIds)) {
+    const key = pluginOrderKey(id)
+    if (!out.includes(key)) out.push(key)
+  }
+  return out
+}
+
+/** 从统一顺序里按顺序取出插件 id（pinnedPlugins 派生镜像用）。 */
+export function pluginIdsFromOrder(order: readonly string[]): string[] {
+  const out: string[] = []
+  for (const key of order) {
+    const id = pluginIdFromKey(key)
+    if (id) out.push(id)
+  }
+  return out
+}
+
+/**
+ * 新固定一项：追加到固定区末尾（Mirai 之后、最后一个固定项之后）。
+ * 已在列表里 → 原样返回（拷贝，不原地改入参）。
+ */
+export function appendPinnedOrderKey(order: readonly string[], key: string): string[] {
+  if (!key || order.includes(key)) return [...order]
+  return [...order, key]
+}
+
+/** 取消固定：从顺序里移除该项，其余条目的相对顺序不变。 */
+export function removePinnedOrderKey(order: readonly string[], key: string): string[] {
+  return order.filter((k) => k !== key)
+}
+
+/**
+ * 拖拽重排：把 fromKey 移到 toKey 所在位置。
+ * 语义与既有 reorderPinnedByKey 完全一致（先摘出 fromKey，再插到 toKey 原下标处）：
+ * 向下拖 → 落在目标下方；向上拖 → 落在目标上方。
+ * 任一 key 不存在 / 两者相同 → 原样返回（拷贝）。
+ */
+export function reorderPinnedOrder(order: readonly string[], fromKey: string, toKey: string): string[] {
+  const next = [...order]
+  if (fromKey === toKey) return next
+  const from = next.indexOf(fromKey)
+  const to = next.indexOf(toKey)
+  if (from === -1 || to === -1) return next
+  const [item] = next.splice(from, 1)
+  next.splice(to, 0, item)
+  return next
+}
+
+/**
+ * 清理失效插件 key（插件被卸载 / 禁用 / 未安装）：只动 `plugin:` key，
+ * 项目 / 网页 / 浏览器条目与存活插件的相对顺序完全不变。
+ * ⚠️ 调用方必须等插件注册表就绪后再调用（否则空注册表会清掉全部插件 key）。
+ */
+export function prunePinnedOrderKeys(order: readonly string[], knownPluginIds: Iterable<string>): string[] {
+  const known = new Set(knownPluginIds)
+  return order.filter((key) => {
+    const id = pluginIdFromKey(key)
+    return id === null || known.has(id)
+  })
+}
