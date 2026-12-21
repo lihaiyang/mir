@@ -706,6 +706,11 @@
     "title": "Plugins",
     "tabInstalled": "Installed",
     "tabMarket": "Market",
+    "view": {
+      "label": "Plugin view",
+      "card": "Cards",
+      "list": "List"
+    },
     "installFromFolder": "Install from Folder",
     "installFromGit": "Install from Git",
     "openFolder": "Open Folder",

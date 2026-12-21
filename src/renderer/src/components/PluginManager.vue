@@ -40,6 +40,22 @@
         <button class="pm-btn pm-btn-primary" @click="installFromDir" :aria-label="t('plugins.installFromFolder')">
           <Icon name="folder-plus" :size="13" /> {{ t('plugins.installFromFolder') }}
         </button>
+        <div class="pm-view-bar" role="group" :aria-label="t('plugins.view.label')">
+          <button
+            type="button"
+            class="pm-view-btn"
+            :class="{ active: viewMode === 'card' }"
+            :aria-pressed="viewMode === 'card'"
+            @click="setPluginsViewMode('card')"
+          >{{ t('plugins.view.card') }}</button>
+          <button
+            type="button"
+            class="pm-view-btn"
+            :class="{ active: viewMode === 'list' }"
+            :aria-pressed="viewMode === 'list'"
+            @click="setPluginsViewMode('list')"
+          >{{ t('plugins.view.list') }}</button>
+        </div>
         <button
           class="pm-btn"
           @click="activeTab === 'market' ? loadMarket(true) : reload()"
@@ -117,123 +133,126 @@
       <div v-if="plugins.length === 0" class="pm-empty">
         {{ t('plugins.noPlugins') }}
       </div>
-      <div
-        v-for="p in plugins"
-        :key="p.manifest.id"
-        class="pm-card-wrap"
-      >
-        <div class="pm-card" :class="{ disabled: !p.enabled }">
-          <div
-            v-if="p.themes && p.themes.length > 0"
-            class="pm-theme-thumb"
-            :style="{
-              background: p.themes[0].preview.bgSunken,
-              borderColor: p.themes[0].preview.border
-            }"
-          >
+      <div v-if="plugins.length > 0" class="pm-grid" :class="viewMode === 'list' ? 'is-list' : 'is-card'">
+        <div
+          v-for="p in plugins"
+          :key="p.manifest.id"
+          class="pm-card-wrap"
+          :class="{ 'is-expanded': expandedPluginVersions[p.manifest.id] }"
+        >
+          <div class="pm-card" :class="{ disabled: !p.enabled }">
             <div
-              class="pm-theme-thumb-sidebar"
+              v-if="p.themes && p.themes.length > 0"
+              class="pm-theme-thumb"
               :style="{
-                background: p.themes[0].preview.bgSecondary,
-                borderRightColor: p.themes[0].preview.border
+                background: p.themes[0].preview.bgSunken,
+                borderColor: p.themes[0].preview.border
               }"
             >
-              <span class="pm-tp-dot" :style="{ background: p.themes[0].preview.accent }" />
-              <span class="pm-tp-bar short" :style="{ background: p.themes[0].preview.text }" />
-              <span class="pm-tp-bar" :style="{ background: p.themes[0].preview.text }" />
-            </div>
-            <div class="pm-theme-thumb-editor" :style="{ background: p.themes[0].preview.bgPrimary }">
-              <span class="pm-tp-code" :style="{ background: p.themes[0].preview.syntax[0], width: '62%' }" />
-              <span class="pm-tp-code" :style="{ background: p.themes[0].preview.syntax[1], width: '80%' }" />
-              <span class="pm-tp-code" :style="{ background: p.themes[0].preview.syntax[2], width: '48%' }" />
-            </div>
-          </div>
-          <div class="pm-card-info">
-            <div class="pm-card-name">
-              {{ p.manifest.name }}
-              <span class="pm-card-version">v{{ p.manifest.version }}</span>
-              <span v-if="isInstalledThemePlugin(p)" class="pm-cap-badge">
-                {{ t('plugins.themeBadge') }}
-              </span>
-              <span v-if="isInstalledThemeActive(p)" class="pm-status-badge installed">
-                {{ t('plugins.themeInUse') }}
-              </span>
-            </div>
-            <div class="pm-card-id">
-              <span>{{ p.manifest.id }}</span>
-              <span v-if="p.source" class="pm-card-source"> · {{ formatPluginSource(p.source) }}</span>
-            </div>
-            <div v-if="installedUpgradeEntry(p)" class="pm-card-upgrade-hint">
-              {{ t('plugins.installed.upgradeBadge', { version: installedUpgradeEntry(p)?.version ?? '' }) }}
-            </div>
-            <div v-if="p.manifest.description" class="pm-card-desc">{{ p.manifest.description }}</div>
-            <div v-if="p.manifest.author" class="pm-card-author">by {{ p.manifest.author }}</div>
-          </div>
-          <div class="pm-card-actions">
-            <button
-              v-if="installedUpgradeEntry(p)"
-              class="pm-btn pm-btn-sm pm-btn-primary"
-              :disabled="Boolean(installStates[p.manifest.id])"
-              :title="t('plugins.installed.upgradeTo', { version: installedUpgradeEntry(p)?.version ?? '' })"
-              @click="upgradeInstalledPlugin(p, installedUpgradeEntry(p))"
-            >{{ installedUpgradeButtonLabel(p) }}</button>
-            <button
-              v-if="p.enabled && p.themes && p.themes.length > 0"
-              class="pm-btn pm-btn-sm"
-              :class="{ 'pm-btn-primary': !isInstalledThemeActive(p) }"
-              :disabled="isInstalledThemeActive(p)"
-              @click="applyInstalledPluginTheme(p)"
-            >
-              {{ isInstalledThemeActive(p) ? t('plugins.themeInUse') : t('plugins.applyTheme') }}
-            </button>
-            <button
-              class="pm-btn pm-btn-sm"
-              :class="{ 'pm-btn-primary': !p.enabled }"
-              @click="toggleEnabled(p)"
-            >{{ p.enabled ? t('plugins.disable') : t('plugins.enable') }}</button>
-            <button
-              class="pm-btn pm-btn-sm"
-              @click="togglePluginVersions(p.manifest.id)"
-            >{{ expandedPluginVersions[p.manifest.id] ? t('plugins.versions.hide') : t('plugins.versions.show', { count: p.versionCount ?? 0 }) }}</button>
-            <button
-              class="pm-btn pm-btn-sm pm-btn-danger"
-              @click="uninstall(p)"
-            >{{ t('plugins.uninstall') }}</button>
-          </div>
-        </div>
-
-        <div v-if="expandedPluginVersions[p.manifest.id]" class="pm-versions-drawer">
-          <div class="pm-versions-head">
-            <span class="pm-versions-title">{{ t('plugins.versions.title', { name: p.manifest.name }) }}</span>
-            <span class="pm-versions-current">{{ t('plugins.versions.current', { version: p.manifest.version }) }}</span>
-          </div>
-          <div v-if="loadingPluginVersions[p.manifest.id]" class="pm-versions-empty">{{ t('common.loading') }}</div>
-          <div v-else-if="(pluginVersionsMap[p.manifest.id] ?? []).length === 0" class="pm-versions-empty">
-            {{ t('plugins.versions.empty') }}
-          </div>
-          <div v-else class="pm-versions-list">
-            <div
-              v-for="ver in pluginVersionsMap[p.manifest.id]"
-              :key="ver.versionKey"
-              class="pm-version-row"
-            >
-              <div class="pm-version-meta">
-                <span class="pm-version-tag">v{{ ver.version }}</span>
-                <span class="pm-version-time">{{ formatIsoTime(ver.archivedAt) }}</span>
-                <span v-if="ver.reason" class="pm-version-reason">{{ formatPluginReason(ver.reason) }}</span>
-                <span v-if="ver.source" class="pm-version-source">{{ formatPluginSource(ver.source) }}</span>
+              <div
+                class="pm-theme-thumb-sidebar"
+                :style="{
+                  background: p.themes[0].preview.bgSecondary,
+                  borderRightColor: p.themes[0].preview.border
+                }"
+              >
+                <span class="pm-tp-dot" :style="{ background: p.themes[0].preview.accent }" />
+                <span class="pm-tp-bar short" :style="{ background: p.themes[0].preview.text }" />
+                <span class="pm-tp-bar" :style="{ background: p.themes[0].preview.text }" />
               </div>
-              <div class="pm-version-actions">
-                <button
-                  class="pm-btn pm-btn-sm pm-btn-primary"
-                  :disabled="switchingVersionKey === ver.versionKey"
-                  @click="switchPluginToVersion(p.manifest.id, ver)"
-                >{{ switchingVersionKey === ver.versionKey ? t('plugins.versions.switching') : t('plugins.versions.switch') }}</button>
-                <button
-                  class="pm-btn pm-btn-sm pm-btn-danger"
-                  :disabled="switchingVersionKey === ver.versionKey"
-                  @click="removePluginVersion(p.manifest.id, ver)"
-                >{{ t('common.delete') }}</button>
+              <div class="pm-theme-thumb-editor" :style="{ background: p.themes[0].preview.bgPrimary }">
+                <span class="pm-tp-code" :style="{ background: p.themes[0].preview.syntax[0], width: '62%' }" />
+                <span class="pm-tp-code" :style="{ background: p.themes[0].preview.syntax[1], width: '80%' }" />
+                <span class="pm-tp-code" :style="{ background: p.themes[0].preview.syntax[2], width: '48%' }" />
+              </div>
+            </div>
+            <div class="pm-card-info">
+              <div class="pm-card-name">
+                {{ p.manifest.name }}
+                <span class="pm-card-version">v{{ p.manifest.version }}</span>
+                <span v-if="isInstalledThemePlugin(p)" class="pm-cap-badge">
+                  {{ t('plugins.themeBadge') }}
+                </span>
+                <span v-if="isInstalledThemeActive(p)" class="pm-status-badge installed">
+                  {{ t('plugins.themeInUse') }}
+                </span>
+              </div>
+              <div class="pm-card-id">
+                <span>{{ p.manifest.id }}</span>
+                <span v-if="p.source" class="pm-card-source"> · {{ formatPluginSource(p.source) }}</span>
+              </div>
+              <div v-if="installedUpgradeEntry(p)" class="pm-card-upgrade-hint">
+                {{ t('plugins.installed.upgradeBadge', { version: installedUpgradeEntry(p)?.version ?? '' }) }}
+              </div>
+              <div v-if="p.manifest.description" class="pm-card-desc">{{ p.manifest.description }}</div>
+              <div v-if="p.manifest.author" class="pm-card-author">by {{ p.manifest.author }}</div>
+            </div>
+            <div class="pm-card-actions">
+              <button
+                v-if="installedUpgradeEntry(p)"
+                class="pm-btn pm-btn-sm pm-btn-primary"
+                :disabled="Boolean(installStates[p.manifest.id])"
+                :title="t('plugins.installed.upgradeTo', { version: installedUpgradeEntry(p)?.version ?? '' })"
+                @click="upgradeInstalledPlugin(p, installedUpgradeEntry(p))"
+              >{{ installedUpgradeButtonLabel(p) }}</button>
+              <button
+                v-if="p.enabled && p.themes && p.themes.length > 0"
+                class="pm-btn pm-btn-sm"
+                :class="{ 'pm-btn-primary': !isInstalledThemeActive(p) }"
+                :disabled="isInstalledThemeActive(p)"
+                @click="applyInstalledPluginTheme(p)"
+              >
+                {{ isInstalledThemeActive(p) ? t('plugins.themeInUse') : t('plugins.applyTheme') }}
+              </button>
+              <button
+                class="pm-btn pm-btn-sm"
+                :class="{ 'pm-btn-primary': !p.enabled }"
+                @click="toggleEnabled(p)"
+              >{{ p.enabled ? t('plugins.disable') : t('plugins.enable') }}</button>
+              <button
+                class="pm-btn pm-btn-sm"
+                @click="togglePluginVersions(p.manifest.id)"
+              >{{ expandedPluginVersions[p.manifest.id] ? t('plugins.versions.hide') : t('plugins.versions.show', { count: p.versionCount ?? 0 }) }}</button>
+              <button
+                class="pm-btn pm-btn-sm pm-btn-danger"
+                @click="uninstall(p)"
+              >{{ t('plugins.uninstall') }}</button>
+            </div>
+          </div>
+
+          <div v-if="expandedPluginVersions[p.manifest.id]" class="pm-versions-drawer">
+            <div class="pm-versions-head">
+              <span class="pm-versions-title">{{ t('plugins.versions.title', { name: p.manifest.name }) }}</span>
+              <span class="pm-versions-current">{{ t('plugins.versions.current', { version: p.manifest.version }) }}</span>
+            </div>
+            <div v-if="loadingPluginVersions[p.manifest.id]" class="pm-versions-empty">{{ t('common.loading') }}</div>
+            <div v-else-if="(pluginVersionsMap[p.manifest.id] ?? []).length === 0" class="pm-versions-empty">
+              {{ t('plugins.versions.empty') }}
+            </div>
+            <div v-else class="pm-versions-list">
+              <div
+                v-for="ver in pluginVersionsMap[p.manifest.id]"
+                :key="ver.versionKey"
+                class="pm-version-row"
+              >
+                <div class="pm-version-meta">
+                  <span class="pm-version-tag">v{{ ver.version }}</span>
+                  <span class="pm-version-time">{{ formatIsoTime(ver.archivedAt) }}</span>
+                  <span v-if="ver.reason" class="pm-version-reason">{{ formatPluginReason(ver.reason) }}</span>
+                  <span v-if="ver.source" class="pm-version-source">{{ formatPluginSource(ver.source) }}</span>
+                </div>
+                <div class="pm-version-actions">
+                  <button
+                    class="pm-btn pm-btn-sm pm-btn-primary"
+                    :disabled="switchingVersionKey === ver.versionKey"
+                    @click="switchPluginToVersion(p.manifest.id, ver)"
+                  >{{ switchingVersionKey === ver.versionKey ? t('plugins.versions.switching') : t('plugins.versions.switch') }}</button>
+                  <button
+                    class="pm-btn pm-btn-sm pm-btn-danger"
+                    :disabled="switchingVersionKey === ver.versionKey"
+                    @click="removePluginVersion(p.manifest.id, ver)"
+                  >{{ t('common.delete') }}</button>
+                </div>
               </div>
             </div>
           </div>
@@ -462,167 +481,169 @@
         </button>
       </div>
 
-      <div
-        v-for="entry in filteredMarketEntries"
-        :key="entry.id"
-        class="pm-card"
-      >
+      <div v-else class="pm-grid" :class="viewMode === 'list' ? 'is-list' : 'is-card'">
         <div
-          v-if="entry.themePreview"
-          class="pm-theme-thumb"
-          :style="{
-            background: entry.themePreview.bgSunken,
-            borderColor: entry.themePreview.border
-          }"
+          v-for="entry in filteredMarketEntries"
+          :key="entry.id"
+          class="pm-card"
         >
           <div
-            class="pm-theme-thumb-sidebar"
+            v-if="entry.themePreview"
+            class="pm-theme-thumb"
             :style="{
-              background: entry.themePreview.bgSecondary,
-              borderRightColor: entry.themePreview.border
+              background: entry.themePreview.bgSunken,
+              borderColor: entry.themePreview.border
             }"
           >
-            <span class="pm-tp-dot" :style="{ background: entry.themePreview.accent }" />
-            <span class="pm-tp-bar short" :style="{ background: entry.themePreview.text }" />
-            <span class="pm-tp-bar" :style="{ background: entry.themePreview.text }" />
-          </div>
-          <div class="pm-theme-thumb-editor" :style="{ background: entry.themePreview.bgPrimary }">
-            <span class="pm-tp-code" :style="{ background: entry.themePreview.syntax[0], width: '62%' }" />
-            <span class="pm-tp-code" :style="{ background: entry.themePreview.syntax[1], width: '80%' }" />
-            <span class="pm-tp-code" :style="{ background: entry.themePreview.syntax[2], width: '48%' }" />
-          </div>
-        </div>
-
-        <div class="pm-card-info">
-          <div class="pm-card-name">
-            <span>{{ entry.name }}</span>
-            <span class="pm-card-version">v{{ entry.version }}</span>
-            <span v-if="entry.intranetOnly" class="pm-status-badge intranet">
-              {{ t('plugins.market.intranetTag') }}
-            </span>
-            <span v-if="isMarketThemeActive(entry)" class="pm-status-badge installed">
-              {{ t('plugins.themeInUse') }}
-            </span>
-            <span v-else-if="entry.installed && !entry.updateAvailable" class="pm-status-badge installed">
-              {{ t('plugins.market.installed') }}
-            </span>
-            <span v-else-if="entry.updateAvailable" class="pm-status-badge update">
-              {{ t('plugins.market.updateBadge', { version: entry.installedVersion }) }}
-            </span>
-          </div>
-          <div class="pm-card-id">
-            <span>{{ entry.id }}</span>
-            <span v-if="entry.sourceName" class="pm-card-source"> · {{ entry.sourceName }}</span>
-          </div>
-          <div v-if="entry.description" class="pm-card-desc">{{ entry.description }}</div>
-          <div class="pm-card-meta-row">
-            <span v-if="entry.author" class="pm-card-author">by {{ entry.author }}</span>
-            <a
-              v-if="entry.homepage"
-              href="#"
-              class="pm-card-link"
-              @click.prevent="openHomepage(entry.homepage)"
+            <div
+              class="pm-theme-thumb-sidebar"
+              :style="{
+                background: entry.themePreview.bgSecondary,
+                borderRightColor: entry.themePreview.border
+              }"
             >
-              <Icon name="external-link" :size="11" /> {{ t('plugins.market.homepage') }}
-            </a>
+              <span class="pm-tp-dot" :style="{ background: entry.themePreview.accent }" />
+              <span class="pm-tp-bar short" :style="{ background: entry.themePreview.text }" />
+              <span class="pm-tp-bar" :style="{ background: entry.themePreview.text }" />
+            </div>
+            <div class="pm-theme-thumb-editor" :style="{ background: entry.themePreview.bgPrimary }">
+              <span class="pm-tp-code" :style="{ background: entry.themePreview.syntax[0], width: '62%' }" />
+              <span class="pm-tp-code" :style="{ background: entry.themePreview.syntax[1], width: '80%' }" />
+              <span class="pm-tp-code" :style="{ background: entry.themePreview.syntax[2], width: '48%' }" />
+            </div>
           </div>
-          <div v-if="(entry.capabilities && entry.capabilities.length) || (entry.tags && entry.tags.length)" class="pm-card-badges">
-            <span v-for="cap in entry.capabilities ?? []" :key="'cap-' + cap" class="pm-cap-badge">
-              {{ capabilityLabel(cap) }}
-            </span>
-            <span v-for="tag in entry.tags ?? []" :key="'tag-' + tag" class="pm-tag-badge">
-              #{{ tag }}
-            </span>
-          </div>
-        </div>
 
-        <div class="pm-card-actions">
-          <template v-if="entry.intranetOnly && !entry.installed">
+          <div class="pm-card-info">
+            <div class="pm-card-name">
+              <span>{{ entry.name }}</span>
+              <span class="pm-card-version">v{{ entry.version }}</span>
+              <span v-if="entry.intranetOnly" class="pm-status-badge intranet">
+                {{ t('plugins.market.intranetTag') }}
+              </span>
+              <span v-if="isMarketThemeActive(entry)" class="pm-status-badge installed">
+                {{ t('plugins.themeInUse') }}
+              </span>
+              <span v-else-if="entry.installed && !entry.updateAvailable" class="pm-status-badge installed">
+                {{ t('plugins.market.installed') }}
+              </span>
+              <span v-else-if="entry.updateAvailable" class="pm-status-badge update">
+                {{ t('plugins.market.updateBadge', { version: entry.installedVersion }) }}
+              </span>
+            </div>
+            <div class="pm-card-id">
+              <span>{{ entry.id }}</span>
+              <span v-if="entry.sourceName" class="pm-card-source"> · {{ entry.sourceName }}</span>
+            </div>
+            <div v-if="entry.description" class="pm-card-desc">{{ entry.description }}</div>
+            <div class="pm-card-meta-row">
+              <span v-if="entry.author" class="pm-card-author">by {{ entry.author }}</span>
+              <a
+                v-if="entry.homepage"
+                href="#"
+                class="pm-card-link"
+                @click.prevent="openHomepage(entry.homepage)"
+              >
+                <Icon name="external-link" :size="11" /> {{ t('plugins.market.homepage') }}
+              </a>
+            </div>
+            <div v-if="(entry.capabilities && entry.capabilities.length) || (entry.tags && entry.tags.length)" class="pm-card-badges">
+              <span v-for="cap in entry.capabilities ?? []" :key="'cap-' + cap" class="pm-cap-badge">
+                {{ capabilityLabel(cap) }}
+              </span>
+              <span v-for="tag in entry.tags ?? []" :key="'tag-' + tag" class="pm-tag-badge">
+                #{{ tag }}
+              </span>
+            </div>
+          </div>
+
+          <div class="pm-card-actions">
+            <template v-if="entry.intranetOnly && !entry.installed">
+              <button
+                class="pm-btn pm-btn-sm pm-btn-primary"
+                @click="openCustomGitForEntry(entry)"
+              >
+                {{ t('plugins.market.installWithCustomUrl') }}
+              </button>
+              <button
+                class="pm-btn pm-btn-sm"
+                :disabled="isEntryInstallBusy(entry.id)"
+                @click="installMarketPlugin(entry)"
+              >
+                {{ entryInstallLabel(entry, 'install') }}
+              </button>
+            </template>
             <button
+              v-else-if="!entry.installed"
               class="pm-btn pm-btn-sm pm-btn-primary"
-              @click="openCustomGitForEntry(entry)"
-            >
-              {{ t('plugins.market.installWithCustomUrl') }}
-            </button>
-            <button
-              class="pm-btn pm-btn-sm"
               :disabled="isEntryInstallBusy(entry.id)"
               @click="installMarketPlugin(entry)"
             >
               {{ entryInstallLabel(entry, 'install') }}
             </button>
-          </template>
-          <button
-            v-else-if="!entry.installed"
-            class="pm-btn pm-btn-sm pm-btn-primary"
-            :disabled="isEntryInstallBusy(entry.id)"
-            @click="installMarketPlugin(entry)"
-          >
-            {{ entryInstallLabel(entry, 'install') }}
-          </button>
-          <template v-else-if="isMarketThemeEntry(entry)">
-            <button
-              class="pm-btn pm-btn-sm"
-              :class="{ 'pm-btn-primary': !isMarketThemeActive(entry) }"
-              :disabled="isMarketThemeActive(entry)"
-              @click="applyMarketTheme(entry)"
-            >
-              {{ isMarketThemeActive(entry) ? t('plugins.themeInUse') : t('plugins.applyTheme') }}
-            </button>
-            <button
-              v-if="entry.updateAvailable"
-              class="pm-btn pm-btn-sm"
-              :disabled="isEntryInstallBusy(entry.id)"
-              @click="installMarketPlugin(entry)"
-            >
-              {{ entryInstallLabel(entry, 'update') }}
-            </button>
-            <button
-              class="pm-btn pm-btn-sm pm-btn-danger"
-              @click="uninstallMarketTheme(entry)"
-            >
-              {{ t('plugins.uninstall') }}
-            </button>
-          </template>
-          <template v-else-if="entry.updateAvailable">
-            <button
-              class="pm-btn pm-btn-sm pm-btn-primary"
-              :disabled="isEntryInstallBusy(entry.id)"
-              @click="installMarketPlugin(entry)"
-            >
-              {{ entryInstallLabel(entry, 'update') }}
-            </button>
-            <button
-              v-if="entry.intranetOnly"
-              class="pm-btn pm-btn-sm"
-              @click="openCustomGitForEntry(entry)"
-            >
-              {{ t('plugins.market.installWithCustomUrl') }}
-            </button>
-          </template>
-          <template v-else>
-            <button
-              class="pm-btn pm-btn-sm"
-              @click="activeTab = 'installed'"
-            >
-              {{ t('plugins.market.manageInstalled') }}
-            </button>
-            <button
-              v-if="entry.intranetOnly"
-              class="pm-btn pm-btn-sm"
-              @click="openCustomGitForEntry(entry)"
-            >
-              {{ t('plugins.market.installWithCustomUrl') }}
-            </button>
-            <button
-              v-else
-              class="pm-btn pm-btn-sm"
-              :disabled="isEntryInstallBusy(entry.id)"
-              @click="installMarketPlugin(entry)"
-            >
-              {{ entryInstallLabel(entry, 'reinstall') }}
-            </button>
-          </template>
+            <template v-else-if="isMarketThemeEntry(entry)">
+              <button
+                class="pm-btn pm-btn-sm"
+                :class="{ 'pm-btn-primary': !isMarketThemeActive(entry) }"
+                :disabled="isMarketThemeActive(entry)"
+                @click="applyMarketTheme(entry)"
+              >
+                {{ isMarketThemeActive(entry) ? t('plugins.themeInUse') : t('plugins.applyTheme') }}
+              </button>
+              <button
+                v-if="entry.updateAvailable"
+                class="pm-btn pm-btn-sm"
+                :disabled="isEntryInstallBusy(entry.id)"
+                @click="installMarketPlugin(entry)"
+              >
+                {{ entryInstallLabel(entry, 'update') }}
+              </button>
+              <button
+                class="pm-btn pm-btn-sm pm-btn-danger"
+                @click="uninstallMarketTheme(entry)"
+              >
+                {{ t('plugins.uninstall') }}
+              </button>
+            </template>
+            <template v-else-if="entry.updateAvailable">
+              <button
+                class="pm-btn pm-btn-sm pm-btn-primary"
+                :disabled="isEntryInstallBusy(entry.id)"
+                @click="installMarketPlugin(entry)"
+              >
+                {{ entryInstallLabel(entry, 'update') }}
+              </button>
+              <button
+                v-if="entry.intranetOnly"
+                class="pm-btn pm-btn-sm"
+                @click="openCustomGitForEntry(entry)"
+              >
+                {{ t('plugins.market.installWithCustomUrl') }}
+              </button>
+            </template>
+            <template v-else>
+              <button
+                class="pm-btn pm-btn-sm"
+                @click="activeTab = 'installed'"
+              >
+                {{ t('plugins.market.manageInstalled') }}
+              </button>
+              <button
+                v-if="entry.intranetOnly"
+                class="pm-btn pm-btn-sm"
+                @click="openCustomGitForEntry(entry)"
+              >
+                {{ t('plugins.market.installWithCustomUrl') }}
+              </button>
+              <button
+                v-else
+                class="pm-btn pm-btn-sm"
+                :disabled="isEntryInstallBusy(entry.id)"
+                @click="installMarketPlugin(entry)"
+              >
+                {{ entryInstallLabel(entry, 'reinstall') }}
+              </button>
+            </template>
+          </div>
         </div>
       </div>
     </template>
@@ -675,6 +696,30 @@ const pluginVersionsMap = ref<Record<string, PluginVersionEntry[]>>({})
 const switchingVersionKey = ref<string | null>(null)
 
 const activeTab = ref<PluginManagerTab>(normalizeTab(props.initialTab))
+
+// 视图模式（卡片 / 列表）：默认卡片，用户选择持久化到 localStorage（仓内约定 key 前缀 mir:）。
+type PluginsViewMode = 'card' | 'list'
+const PLUGINS_VIEW_STORAGE_KEY = 'mir:plugin-manager-view'
+const viewMode = ref<PluginsViewMode>(readPluginsViewMode())
+
+function readPluginsViewMode(): PluginsViewMode {
+  try {
+    const saved = window.localStorage.getItem(PLUGINS_VIEW_STORAGE_KEY)
+    if (saved === 'card' || saved === 'list') return saved
+  } catch {
+    // localStorage 不可用（隐私模式 / 无权限）时回落默认卡片视图
+  }
+  return 'card'
+}
+
+function setPluginsViewMode(mode: PluginsViewMode) {
+  viewMode.value = mode
+  try {
+    window.localStorage.setItem(PLUGINS_VIEW_STORAGE_KEY, mode)
+  } catch {
+    // 持久化失败不影响本次切换
+  }
+}
 const plugins = ref<PluginEntry[]>([])
 const pluginsDir = ref('')
 const installMsg = ref<{ success: boolean; text: string } | null>(null)
@@ -2007,4 +2052,54 @@ onUnmounted(() => {
 .pm-input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
 .pm-modal-status { font-size: var(--text-sm); color: var(--text-secondary); }
 .pm-modal-actions { display: flex; justify-content: flex-end; gap: 10px; }
+
+/* View mode toggle (cards / list) */
+.pm-view-bar { display: flex; align-items: center; gap: 2px; }
+.pm-view-btn {
+  border: none;
+  background: none;
+  cursor: pointer;
+  padding: 4px 6px;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  border-radius: var(--radius-sm);
+}
+.pm-view-btn:hover { color: var(--text-primary); }
+.pm-view-btn.active { color: var(--text-accent); font-weight: 600; }
+
+.pm-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px;
+  min-width: 0;
+}
+.pm-grid.is-list {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.pm-grid.is-card .pm-card-wrap { height: 100%; min-width: 0; }
+.pm-grid.is-card .pm-card {
+  flex-direction: column;
+  align-items: stretch;
+  height: 100%;
+}
+.pm-grid.is-card .pm-card-actions {
+  flex-direction: row;
+  flex-wrap: wrap;
+}
+.pm-grid.is-card .pm-theme-thumb { max-width: 100%; }
+.pm-grid.is-card .pm-card-desc {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.pm-grid.is-card .pm-card-id {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pm-grid.is-card .pm-card-name { min-width: 0; }
+.pm-grid.is-card .pm-card-wrap.is-expanded { grid-column: 1 / -1; }
 </style>
