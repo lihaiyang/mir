@@ -87,9 +87,9 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/lihaiyang/mir.git"
+    "url": "https://github.com/mir-forge/mir.git"
   },
-  "homepage": "https://github.com/lihaiyang/mir",
+  "homepage": "https://github.com/mir-forge/mir",
   "devDependencies": {
     "@agentclientprotocol/sdk": "^0.21.1",
     "@types/iconv-lite": "^0.0.1",

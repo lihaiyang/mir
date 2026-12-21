@@ -52,9 +52,10 @@ import { getCurrentProxyConfig } from './proxy'
 
 const execAsync = promisify(execFile)
 
-export const DEFAULT_MARKET_URL = 'https://raw.githubusercontent.com/lihaiyang/mir-market/main/market.json'
-const LEGACY_DEFAULT_MARKET_URLS = new Set([
+export const DEFAULT_MARKET_URL = 'https://raw.githubusercontent.com/mir-forge/mir-market/main/market.json'
+export const LEGACY_DEFAULT_MARKET_URLS = new Set([
   'https://raw.githubusercontent.com/lihaiyang/mir-plugins/main/market.json',
+  'https://raw.githubusercontent.com/lihaiyang/mir-market/main/market.json',
   'builtin://default'
 ])
 const STORE_KEY = 'pluginMarketSources'
