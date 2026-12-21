@@ -43,6 +43,8 @@ import {
 
 const REPO = 'lihaiyang/mir'
 const RELEASES_URL = `https://github.com/${REPO}/releases`
+/** 官网（GitHub Pages）：应用菜单「打开主页…」指向这里。 */
+const HOMEPAGE_URL = 'https://mir-forge.github.io'
 const CHECK_INTERVAL = 60 * 60 * 1000
 const INITIAL_DELAY = 10 * 1000
 const UA = 'mir-updater'
@@ -1842,6 +1844,10 @@ export async function checkForUpdateNow(manual = false): Promise<void> {
 
 export function openReleasesPage(): void {
   void shell.openExternal(RELEASES_URL)
+}
+
+export function openHomepage(): void {
+  void shell.openExternal(HOMEPAGE_URL)
 }
 
 // Find the real installed location by walking up from the running exe path

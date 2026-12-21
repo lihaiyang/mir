@@ -9,7 +9,7 @@ export interface MacAppMenuTemplateOptions {
   updaterLabel: string
   updaterEnabled: boolean
   onCheckForUpdates: () => void
-  onOpenReleases: () => void
+  onOpenHomepage: () => void
   onRestart: () => void
 }
 
@@ -102,8 +102,9 @@ export function buildMacAppMenuTemplate(options: MacAppMenuTemplateOptions): Men
           click: options.onCheckForUpdates
         },
         {
-          label: isEn ? 'Open Download Page…' : '打开下载页面…',
-          click: options.onOpenReleases
+          id: 'open-homepage',
+          label: isEn ? 'Open Homepage…' : '打开主页…',
+          click: options.onOpenHomepage
         },
         { type: 'separator' },
         {

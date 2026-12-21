@@ -10,7 +10,7 @@ import { getHotRuntimeInfo, getMirVersion } from './hotRuntime'
 import { getStore } from './store'
 import {
   checkForUpdateNow,
-  openReleasesPage,
+  openHomepage,
   restartApplication,
   type UpdaterEvent
 } from './updater'
@@ -63,8 +63,8 @@ function buildAppMenu(): void {
     onCheckForUpdates: () => {
       checkForUpdateNow(true).catch(() => {})
     },
-    onOpenReleases: () => {
-      openReleasesPage()
+    onOpenHomepage: () => {
+      openHomepage()
     },
     onRestart: () => {
       restartApplication()

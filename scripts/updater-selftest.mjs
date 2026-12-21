@@ -362,7 +362,7 @@ try {
       updaterLabel: zhUpdater.label,
       updaterEnabled: zhUpdater.enabled,
       onCheckForUpdates: () => {},
-      onOpenReleases: () => {},
+      onOpenHomepage: () => {},
       onRestart: () => {}
     })
     const enTemplate = buildMacAppMenuTemplate({
@@ -371,7 +371,7 @@ try {
       updaterLabel: enUpdater.label,
       updaterEnabled: enUpdater.enabled,
       onCheckForUpdates: () => {},
-      onOpenReleases: () => {},
+      onOpenHomepage: () => {},
       onRestart: () => {}
     })
 
@@ -395,9 +395,9 @@ try {
     check(
       '7d 中文模式全部为汉字标签，英文模式对应英文标签',
       zhSub.map((i) => i.type || i.label).join('|') ===
-        '关于 MIR|separator|检查更新… (v0.3.90) ✓|打开下载页面…|separator|重启|退出 MIR' &&
+        '关于 MIR|separator|检查更新… (v0.3.90) ✓|打开主页…|separator|重启|退出 MIR' &&
         enSub.map((i) => i.type || i.label).join('|') ===
-          'About MIR|separator|Check for Updates… (v0.3.90) ✓|Open Download Page…|separator|Restart|Quit MIR',
+          'About MIR|separator|Check for Updates… (v0.3.90) ✓|Open Homepage…|separator|Restart|Quit MIR',
       JSON.stringify({
         zh: zhSub.map((i) => i.type || i.label),
         en: enSub.map((i) => i.type || i.label)
@@ -485,6 +485,27 @@ try {
         "{ role: 'paste', label: '粘贴', enabled: params.editFlags.canPaste }",
         "{ role: 'selectAll', label: '全选', enabled: params.editFlags.canSelectAll }"
       ].every((s) => mainIndexSrc.includes(s))
+    )
+
+    const zhHomeItem = zhSub.find((i) => i.id === 'open-homepage')
+    const enHomeItem = enSub.find((i) => i.id === 'open-homepage')
+    check(
+      '7k 应用菜单「打开主页…」项带 id=open-homepage，点击走 openHomepage() 打开 https://mir-forge.github.io（RELEASES_URL 仍保留给更新器 / mir_updater open_releases）',
+      zhHomeItem?.label === '打开主页…' &&
+        enHomeItem?.label === 'Open Homepage…' &&
+        typeof zhHomeItem?.click === 'function' &&
+        !zhSub.some((i) => i.label === '打开下载页面…') &&
+        updaterSrc.includes("const HOMEPAGE_URL = 'https://mir-forge.github.io'") &&
+        updaterSrc.includes('export function openHomepage(): void {\n  void shell.openExternal(HOMEPAGE_URL)\n}') &&
+        updaterSrc.includes('export function openReleasesPage(): void {\n  void shell.openExternal(RELEASES_URL)\n}') &&
+        /onOpenHomepage:\s*\(\)\s*=>\s*\{\s*openHomepage\(\)/.test(appMenuSrc) &&
+        !appMenuSrc.includes('openReleasesPage'),
+      JSON.stringify({
+        zhLabel: zhHomeItem?.label,
+        enLabel: enHomeItem?.label,
+        hasHomepageConst: updaterSrc.includes("const HOMEPAGE_URL = 'https://mir-forge.github.io'"),
+        appMenuWired: /onOpenHomepage:\s*\(\)\s*=>\s*\{\s*openHomepage\(\)/.test(appMenuSrc)
+      })
     )
   }
 
