@@ -1024,6 +1024,7 @@ async function run() {
     sortResolvedWakeEntries,
     pumpOutboxEntries,
     getWakePriority,
+    isUrgentWakeKind,
     OUTBOX_WAKE_BATCH_MAX_SIZE
   } = outboxBatchMod
 
@@ -2247,7 +2248,9 @@ async function run() {
     retryBackoffMs,
     RECOVERY_BACKOFF_MS,
     RECOVERY_MAX_ATTEMPTS,
-    isSupersedableBlockedTask
+    isSupersedableBlockedTask,
+    isSystemAutoBlockedTask,
+    SYSTEM_ENV_BLOCK_CODES
   } = recoveryMod
   const shutdownStateMod = await import(
     pathToFileURL(bundle('src/main/assistant/shutdownState.ts', 'shutdownState.mjs')).href
@@ -3212,6 +3215,307 @@ async function run() {
   assert(
     getWakePriority({ kind: 'assistant_wake', payload: { kind: 'auto_retry' } }) === 26,
     '15.6 auto_retry wake priority should be 26 (between dispatch_failed=30 and watchdog_alert=20)'
+  )
+  // 15.6b 系统环境阻塞自动解除的唤醒：与 worker_idle(60) 同级偏上（58，< worker_idle），且不是紧急告警
+  assert(
+    getWakePriority({ kind: 'assistant_wake', payload: { kind: 'system_unblocked' } }) === 58,
+    `15.6b system_unblocked wake priority should be 58, got ${getWakePriority({ kind: 'assistant_wake', payload: { kind: 'system_unblocked' } })}`
+  )
+  assert(
+    isUrgentWakeKind('system_unblocked') === false,
+    '15.6b system_unblocked must not be treated as an urgent wake kind'
+  )
+
+  // ------------------------------------------------------------------
+  // 15.7 系统自动写入的环境阻塞，随 Worker 恢复执行自动解除
+  //   （方案 B：prompt-start 自动恢复；方案 A：mir_agent_monitor retry_now 复用同一 helper）
+  // ------------------------------------------------------------------
+  const { restoreSystemBlockedTaskOnTurnStart, SYSTEM_UNBLOCK_REASON } = coordinatorMod
+  const { canTransitionTask } = taskStoreMod
+
+  // 15.7a 契约锁定：blocked → working 直接转仍然非法（既定约定，恢复必须走两步）
+  assert(
+    canTransitionTask('blocked', 'working') === false,
+    '15.7a blocked→working must stay illegal — restore must go blocked→open→working'
+  )
+  assert(
+    SYSTEM_ENV_BLOCK_CODES.includes('dispatch_failed') &&
+      SYSTEM_ENV_BLOCK_CODES.includes('dispatch_unconfirmed') &&
+      SYSTEM_ENV_BLOCK_CODES.includes('session_removed') &&
+      !SYSTEM_ENV_BLOCK_CODES.includes('recovery_exhausted'),
+    `15.7a SYSTEM_ENV_BLOCK_CODES must whitelist system codes and never include recovery_exhausted, got ${JSON.stringify(SYSTEM_ENV_BLOCK_CODES)}`
+  )
+
+  // 15.7b 纯函数判定：正例 + 负例集（一件不改）
+  const autoBlockedFixture = (over = {}) => ({
+    status: 'blocked',
+    waitingOn: 'environment',
+    attention: null,
+    failure: { code: 'dispatch_failed', message: '派发执行异常：模型调用失败：402 Payment Required', at: 1_000 },
+    history: [
+      { at: 900, from: 'open', to: 'working', actor: 'assistant', reason: 'dispatched to worker' },
+      { at: 1_000, from: 'working', to: 'blocked', actor: 'system', reason: '派发执行异常' }
+    ],
+    dependsOn: [],
+    readyAt: null,
+    ...over
+  })
+  assert(
+    isSystemAutoBlockedTask(autoBlockedFixture()) === true,
+    '15.7b system auto-blocked fixture must be recognized as system auto-blocked'
+  )
+  const autoBlockedNegatives = [
+    { label: "waitingOn='user'", fixture: autoBlockedFixture({ waitingOn: 'user' }) },
+    {
+      label: "waitingOn='approval' + attention",
+      fixture: autoBlockedFixture({
+        waitingOn: 'approval',
+        attention: { kind: 'approval', question: '请求操作权限：bash', askedAt: 1_000 }
+      })
+    },
+    {
+      label: 'attention !== null',
+      fixture: autoBlockedFixture({
+        attention: { kind: 'question', question: '要不要继续？', askedAt: 1_000 }
+      })
+    },
+    { label: 'failure === null', fixture: autoBlockedFixture({ failure: null }) },
+    {
+      label: "failure.code='recovery_exhausted'",
+      fixture: autoBlockedFixture({
+        waitingOn: 'user',
+        failure: { code: 'recovery_exhausted', message: 'automatic recovery limit reached', at: 1_000 }
+      })
+    },
+    {
+      label: 'history 末条 actor=assistant',
+      fixture: autoBlockedFixture({
+        history: [
+          { at: 900, from: 'open', to: 'working', actor: 'assistant' },
+          { at: 1_000, from: 'working', to: 'blocked', actor: 'assistant', reason: 'mir_task 手动置阻塞' }
+        ]
+      })
+    },
+    {
+      label: 'history 末条 actor=user',
+      fixture: autoBlockedFixture({
+        history: [
+          { at: 900, from: 'open', to: 'working', actor: 'assistant' },
+          { at: 1_000, from: 'working', to: 'blocked', actor: 'user', reason: '用户手动置阻塞' }
+        ]
+      })
+    },
+    { label: "status='paused'", fixture: autoBlockedFixture({ status: 'paused' }) },
+    { label: "status='working'", fixture: autoBlockedFixture({ status: 'working' }) },
+    { label: '带未就绪 dependsOn', fixture: autoBlockedFixture({ dependsOn: ['task-upstream'] }) }
+  ]
+  for (const item of autoBlockedNegatives) {
+    assert(
+      isSystemAutoBlockedTask(item.fixture) === false,
+      `15.7b ${item.label} must NOT be treated as system auto-blocked`
+    )
+  }
+
+  // 15.7c 真实路径：handleDispatchFailure 写出的 402 blocked → 恢复后字段全对齐
+  const unblockDir = join(workDir, 'system-unblock-state')
+  const unblockStore = new TaskStore(unblockDir)
+  const unblockOutbox = new AssistantOutbox(unblockDir, () => 10_000)
+  const unblockTask = unblockStore.createTask({
+    goal: '15.7 系统环境阻塞随 Worker 恢复自动解除',
+    stage: 'implement',
+    executorCwd: '/Users/x/proj'
+  })
+  unblockStore.transitionTask(unblockTask.taskId, 'working', {
+    actor: 'assistant',
+    waitingOn: 'worker',
+    executorSessionId: 'sess-unblock',
+    attempt: { count: 1, lastRequestId: 'req_unblock', startedAt: 1_000, confirmedAt: null }
+  })
+  const blockedVerdict = handleDispatchFailure({
+    taskId: unblockTask.taskId,
+    requestId: 'req_unblock',
+    sessionId: 'sess-unblock',
+    message: '模型调用失败：402 Payment Required',
+    store: unblockStore,
+    outbox: unblockOutbox,
+    pump: () => {},
+    now: 2_000,
+    shuttingDown: false
+  })
+  assert(blockedVerdict === 'blocked', `15.7c dispatch failure must block the task, got ${blockedVerdict}`)
+  const blockedBefore = unblockStore.getTask(unblockTask.taskId)
+  assert(
+    blockedBefore.status === 'blocked' &&
+      blockedBefore.waitingOn === 'environment' &&
+      blockedBefore.failure?.code === 'dispatch_failed' &&
+      blockedBefore.blockedReason.includes('派发执行异常'),
+    `15.7c dispatch_failed blocked shape mismatch: ${JSON.stringify({ status: blockedBefore.status, waitingOn: blockedBefore.waitingOn, failure: blockedBefore.failure })}
+`
+  )
+  assert(
+    isSystemAutoBlockedTask(blockedBefore) === true,
+    '15.7c handleDispatchFailure output must be recognized as system auto-blocked'
+  )
+  // recoveryCount 预设为 1，恢复后必须保持（不得被自动恢复洗白重试预算）
+  unblockStore.bumpRecovery(unblockTask.taskId)
+  const restoreDeps = { store: unblockStore, outbox: unblockOutbox, pump: () => {} }
+  const restoreOutcome = restoreSystemBlockedTaskOnTurnStart('sess-unblock', undefined, restoreDeps)
+  assert(
+    restoreOutcome && restoreOutcome.restored === true && restoreOutcome.taskId === unblockTask.taskId && restoreOutcome.status === 'working',
+    `15.7c restore outcome must report restored working, got ${JSON.stringify(restoreOutcome)}`
+  )
+  const restoredTask = unblockStore.getTask(unblockTask.taskId)
+  assert(restoredTask.status === 'working', `15.7c restored status must be working, got ${restoredTask.status}`)
+  assert(restoredTask.waitingOn === 'worker', `15.7c restored waitingOn must be worker, got ${restoredTask.waitingOn}`)
+  assert(restoredTask.failure === null, `15.7c restored failure must be null, got ${JSON.stringify(restoredTask.failure)}`)
+  assert(restoredTask.blockedReason === '', `15.7c restored blockedReason must be '', got ${restoredTask.blockedReason}`)
+  assert(restoredTask.attention === null, `15.7c restored attention must be null, got ${JSON.stringify(restoredTask.attention)}`)
+  assert(
+    restoredTask.recoveryCount === 1,
+    `15.7c recoveryCount must be preserved across auto-unblock, got ${restoredTask.recoveryCount}`
+  )
+  const unblockTail = restoredTask.history.slice(-2)
+  assert(
+    unblockTail[0].from === 'blocked' &&
+      unblockTail[0].to === 'open' &&
+      unblockTail[0].actor === 'system' &&
+      unblockTail[0].reason === SYSTEM_UNBLOCK_REASON,
+    `15.7c history[-2] must be blocked→open (system), got ${JSON.stringify(unblockTail[0])}`
+  )
+  assert(
+    unblockTail[1].from === 'open' &&
+      unblockTail[1].to === 'working' &&
+      unblockTail[1].actor === 'system' &&
+      unblockTail[1].reason === SYSTEM_UNBLOCK_REASON,
+    `15.7c history[-1] must be open→working (system), got ${JSON.stringify(unblockTail[1])}`
+  )
+  const unblockWakes = unblockOutbox.all().filter((e) => e.payload?.kind === 'system_unblocked')
+  assert(
+    unblockWakes.length === 1 &&
+      unblockWakes[0].payload.taskId === unblockTask.taskId &&
+      String(unblockWakes[0].payload.text).includes('自动解除'),
+    `15.7c auto-unblock must enqueue exactly one system_unblocked wake, got ${JSON.stringify(unblockWakes)}`
+  )
+  // 幂等：prompt-start 与 retry_now 两个入口先后命中同一任务，第二次不得再改历史
+  const historyLenAfterRestore = restoredTask.history.length
+  const secondOutcome = restoreSystemBlockedTaskOnTurnStart('sess-unblock', unblockTask.taskId, restoreDeps)
+  assert(
+    secondOutcome && secondOutcome.restored === true && secondOutcome.status === 'working',
+    `15.7c second call must report already-restored working (idempotent), got ${JSON.stringify(secondOutcome)}`
+  )
+  assert(
+    unblockStore.getTask(unblockTask.taskId).history.length === historyLenAfterRestore,
+    '15.7c second call must not add history entries'
+  )
+  assert(
+    unblockOutbox.all().filter((e) => e.payload?.kind === 'system_unblocked').length === 1,
+    '15.7c second call must not enqueue another system_unblocked wake'
+  )
+
+  // 15.7d 负例：人工 blocked / 待用户拍板（attention）走同一 helper → revision 不变
+  const keepStore = new TaskStore(join(workDir, 'system-unblock-negative'))
+  const keepOutbox = new AssistantOutbox(join(workDir, 'system-unblock-negative'), () => 10_000)
+  const keepDeps = { store: keepStore, outbox: keepOutbox, pump: () => {} }
+  const manualTask = keepStore.createTask({
+    goal: '15.7d 人工阻塞不得被自动恢复',
+    stage: 'implement',
+    executorCwd: '/Users/x/proj'
+  })
+  keepStore.transitionTask(manualTask.taskId, 'working', {
+    actor: 'assistant',
+    waitingOn: 'worker',
+    executorSessionId: 'sess-manual-block',
+    attempt: { count: 1, lastRequestId: 'req_manual', startedAt: 1_000, confirmedAt: null }
+  })
+  keepStore.transitionTask(manualTask.taskId, 'blocked', {
+    actor: 'assistant',
+    waitingOn: 'user',
+    blockedReason: '需要用户拍板是否继续',
+    attention: { kind: 'decision', question: '是否继续？', askedAt: 2_000 }
+  })
+  const manualRevision = keepStore.getTask(manualTask.taskId).revision
+  const manualOutcome = restoreSystemBlockedTaskOnTurnStart('sess-manual-block', manualTask.taskId, keepDeps)
+  assert(
+    manualOutcome && manualOutcome.restored === false && manualOutcome.status === 'blocked',
+    `15.7d manual/attention blocked task must not be restored, got ${JSON.stringify(manualOutcome)}`
+  )
+  assert(
+    keepStore.getTask(manualTask.taskId).revision === manualRevision,
+    `15.7d manual blocked task revision must stay ${manualRevision}, got ${keepStore.getTask(manualTask.taskId).revision}`
+  )
+  assert(
+    keepOutbox.all().filter((e) => e.payload?.kind === 'system_unblocked').length === 0,
+    '15.7d manual blocked task must not enqueue a system_unblocked wake'
+  )
+
+  // 15.7e 负例：等待审批（approval + attention）同样不是系统环境阻塞
+  const approvalTask = keepStore.createTask({
+    goal: '15.7e 等待审批不得被自动恢复',
+    stage: 'implement',
+    executorCwd: '/Users/x/proj'
+  })
+  keepStore.transitionTask(approvalTask.taskId, 'working', {
+    actor: 'assistant',
+    waitingOn: 'worker',
+    executorSessionId: 'sess-approval-block',
+    attempt: { count: 1, lastRequestId: 'req_approval', startedAt: 1_000, confirmedAt: null }
+  })
+  keepStore.transitionTask(approvalTask.taskId, 'blocked', {
+    actor: 'system',
+    waitingOn: 'approval',
+    blockedReason: 'Worker 请求操作权限：bash',
+    attention: { kind: 'approval', question: 'Worker 请求操作权限：bash', askedAt: 2_000, ref: 'req_perm_1' }
+  })
+  const approvalRevision = keepStore.getTask(approvalTask.taskId).revision
+  const approvalOutcome = restoreSystemBlockedTaskOnTurnStart('sess-approval-block', approvalTask.taskId, keepDeps)
+  assert(
+    approvalOutcome && approvalOutcome.restored === false && approvalOutcome.status === 'blocked',
+    `15.7e approval-blocked task must not be restored, got ${JSON.stringify(approvalOutcome)}`
+  )
+  assert(
+    keepStore.getTask(approvalTask.taskId).revision === approvalRevision,
+    '15.7e approval-blocked task revision must stay unchanged'
+  )
+
+  // 15.7f 无绑定会话 / 空 sessionId：安全返回 null，不抛错
+  assert(
+    restoreSystemBlockedTaskOnTurnStart('sess-not-bound-anywhere', undefined, keepDeps) === null,
+    '15.7f unknown session must return null'
+  )
+  assert(
+    restoreSystemBlockedTaskOnTurnStart('', undefined, keepDeps) === null,
+    '15.7f empty sessionId must return null'
+  )
+
+  // 15.7g 源码静态守卫：prompt-start 分支确实调了恢复 helper；bridge 的 retry_now 复用同一 helper（不复制逻辑）
+  const promptStartIdx = exitGuardSrc.indexOf("if (event.type === 'prompt-start')")
+  const promptEndIdx = exitGuardSrc.indexOf("if (event.type === 'prompt-end')")
+  const promptStartBlock = exitGuardSrc.slice(promptStartIdx, promptEndIdx)
+  assert(
+    promptStartIdx > 0 &&
+      promptStartBlock.includes('restoreSystemBlockedTaskOnTurnStart(event.sessionId, event.taskId)'),
+    '15.7g prompt-start branch must call restoreSystemBlockedTaskOnTurnStart(sessionId, taskId)'
+  )
+  const confirmIdx = promptStartBlock.indexOf('s.confirmDispatchTurnStart(event.sessionId)')
+  const restoreCallIdx = promptStartBlock.indexOf('restoreSystemBlockedTaskOnTurnStart(')
+  assert(
+    confirmIdx >= 0 && restoreCallIdx > confirmIdx,
+    '15.7g restore must run after confirmDispatchTurnStart inside prompt-start'
+  )
+  const bridgeSrcForRetry = readFileSync(join(root, 'src/main/assistant/bridge.ts'), 'utf8')
+  const retryNowIdx = bridgeSrcForRetry.indexOf("if (action === 'retry_now')")
+  const retryNowBlock = bridgeSrcForRetry.slice(retryNowIdx, retryNowIdx + 1_400)
+  assert(
+    retryNowIdx > 0 && retryNowBlock.includes('restoreSystemBlockedTaskOnTurnStart('),
+    '15.7g bridge retry_now branch must reuse restoreSystemBlockedTaskOnTurnStart (shared helper)'
+  )
+  assert(
+    retryNowBlock.includes('taskRestored') && retryNowBlock.includes('taskId:'),
+    '15.7g bridge retry_now result must expose taskId / taskRestored'
+  )
+  assert(
+    !/transitionTask\(/.test(retryNowBlock),
+    '15.7g bridge must not duplicate task state transitions (no transitionTask in retry_now branch)'
   )
 
   // 16. 子步骤排序（shared/assistantTasks.ts 纯函数）+ rollup.activeSessions 排序断言

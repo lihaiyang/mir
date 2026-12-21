@@ -50,7 +50,13 @@ import {
 import { AssistantOutbox, OUTBOX_TICK_MS, type OutboxEntry } from './outbox'
 import { pumpOutboxEntries } from './outboxBatch'
 import { MiraiIngressService } from './ingress'
-import { decideBlockedRecovery, classifyDispatchFailure, isSupersedableBlockedTask, type BlockedRecoveryDecision } from './recovery'
+import {
+  decideBlockedRecovery,
+  classifyDispatchFailure,
+  isSupersedableBlockedTask,
+  isSystemAutoBlockedTask,
+  type BlockedRecoveryDecision
+} from './recovery'
 import { getShutdownReason, isShuttingDown, readShutdownRecord } from './shutdownState'
 import { isTerminalStatus, MAX_RECOVERY_ATTEMPTS, TaskStore, TaskStoreError } from './taskStore'
 import { forgetReclaimedTask, reclaimWebTabsForTask } from './webTabReclaim'
@@ -637,6 +643,146 @@ function startupReconcile(): void {
 }
 
 /* -------------------------------------------------------------------------- */
+/* 系统环境阻塞的自动解除（Worker 恢复执行时）                                 */
+/* -------------------------------------------------------------------------- */
+
+/** 自动解除系统环境阻塞时写入 history 的统一 reason（同时用作幂等识别标记）。 */
+export const SYSTEM_UNBLOCK_REASON = 'Worker 已恢复执行，自动解除系统环境阻塞'
+
+export interface SystemBlockedRestoreOutcome {
+  taskId: string
+  /** 账本最终是否已处于恢复后的 working（本次完成恢复，或刚被同源的 prompt-start 恢复过） */
+  restored: boolean
+  /** 调用结束时的任务状态（未命中 / 未恢复时为原状态） */
+  status: AssistantTaskStatus
+  reason: string
+}
+
+export interface RestoreSystemBlockedDeps {
+  store?: TaskStore
+  outbox?: AssistantOutbox
+  /** Outbox 泵送入口（自测可注入空实现） */
+  pump?: (reason: string) => void
+}
+
+/**
+ * 该任务是否「刚刚」被本函数自动解除过系统环境阻塞。
+ *
+ * 为什么需要：`prompt-start`（方案 B）与 `mir_agent_monitor(retry_now)`（方案 A）两个入口
+ * 会先后命中同一个任务——`retrySessionNow` 里的 `startRun` 是 `void` 发起，可能在 bridge 拿到
+ * 返回值之前就已经发出 `prompt-start` 并把任务恢复完了。靠这个判据让第二个入口如实回报
+ * 「账本已是 working」，而不是谎报「没恢复」。
+ */
+function wasJustAutoUnblocked(task: AssistantTask): boolean {
+  if (task.status !== 'working') return false
+  const h = task.history
+  if (h.length < 2) return false
+  const last = h[h.length - 1]
+  const prev = h[h.length - 2]
+  return (
+    prev.from === 'blocked' &&
+    prev.to === 'open' &&
+    prev.actor === 'system' &&
+    prev.reason === SYSTEM_UNBLOCK_REASON &&
+    last.from === 'open' &&
+    last.to === 'working' &&
+    last.actor === 'system' &&
+    last.reason === SYSTEM_UNBLOCK_REASON
+  )
+}
+
+/**
+ * Worker 恢复执行时自动解除「系统自动写入的环境阻塞」。
+ *
+ * 背景：派发失败（如模型 API 402）会由 `handleDispatchFailure` 把任务写成
+ * `blocked(waitingOn='environment', failure.code='dispatch_failed')`，而后续用户/助手
+ * 用 `mir_agent_monitor(retry_now)` 重启会话、或直接在 Worker 会话里续话让它重新跑起来后，
+ * 账本仍停在 blocked，面板一直挂「已阻塞」，且 `prompt-end` 只扫 `working` 任务导致
+ * `worker_idle` 唤醒与 `lastTurn` 也丢了。本函数在 Worker 轮次真正开始（`prompt-start`）
+ * 或 `retry_now` 重启成功时把这条过期的系统阻塞解除。
+ *
+ * 硬约束：
+ * - 只动 `isSystemAutoBlockedTask` 认定的系统环境阻塞；人工 blocked / 待用户拍板（attention）/
+ *   等待审批 / recovery_exhausted 一律不改状态；
+ * - **不改状态机**：`TASK_TRANSITIONS.blocked` 里没有 `working`（既定约定，见 `retryBlockedTask` 注释），
+ *   必须走两步 `blocked → open → working`；`failure` / `blockedReason` / `attention` 的清零由
+ *   `taskStore.transitionTask` 自己完成（离开 blocked 清 failure、非 blocked 清 reason/attention）。
+ * - 幂等：同一条任务重复调用不会重复流转（第二次命中 `wasJustAutoUnblocked`）。
+ */
+export function restoreSystemBlockedTaskOnTurnStart(
+  sessionId: string,
+  taskIdHint?: string,
+  deps: RestoreSystemBlockedDeps = {}
+): SystemBlockedRestoreOutcome | null {
+  const s = deps.store ?? ensureTaskCoordinator().store
+  const o = deps.outbox ?? ensureTaskCoordinator().outbox
+  const pump = deps.pump ?? ((reason: string) => void pumpOutbox(reason))
+  const sid = sessionId?.trim() || ''
+  if (!sid) return null
+
+  const hint = taskIdHint?.trim() || ''
+  const hinted = hint ? s.getTask(hint) : undefined
+  const task =
+    hinted && hinted.executorSessionId === sid
+      ? hinted
+      : s.activeTasks().find((t) => t.executorSessionId === sid)
+  if (!task) return null
+
+  if (isSystemAutoBlockedTask(task)) {
+    const taskId = task.taskId
+    // 注意：getTask 返回的是 store 内部对象，transitionTask 会就地改它（blockedReason 会被清空），
+    // 所以入队文案需要的旧原因必须先快照。
+    const prevBlockedReason = task.blockedReason || task.failure?.message || '派发执行异常'
+    try {
+      // 状态机没有 blocked → working 这条边：必须先回 open（同时清掉 failure / blockedReason）
+      s.transitionTask(taskId, 'open', { actor: 'system', reason: SYSTEM_UNBLOCK_REASON })
+      s.transitionTask(taskId, 'working', {
+        actor: 'system',
+        waitingOn: 'worker',
+        reason: SYSTEM_UNBLOCK_REASON
+      })
+    } catch {
+      const after = s.getTask(taskId)
+      return {
+        taskId,
+        restored: false,
+        status: after?.status ?? task.status,
+        reason: '自动解除系统阻塞失败（并发修改或状态机拒绝）'
+      }
+    }
+    const after = s.getTask(taskId) ?? task
+    o.enqueue({
+      kind: 'assistant_wake',
+      dedupeKey: `system_unblocked:${taskId}:${after.revision}`,
+      payload: {
+        kind: 'system_unblocked',
+        taskId,
+        workerSessionId: sid,
+        text: [
+          '[系统环境阻塞已自动解除]',
+          `任务 ${taskId}（${after.goal}）此前因派发/环境异常被系统标为 blocked（原因：${prevBlockedReason}），`,
+          `现已随 Worker 会话 ${sid} 恢复执行自动从 blocked 回到 working。`,
+          '请继续按原计划跟进该任务的产出（无需再手动改状态）。'
+        ].join('')
+      }
+    })
+    void pump('system-unblocked')
+    return { taskId, restored: true, status: after.status, reason: '已自动解除系统环境阻塞，任务回到 working' }
+  }
+
+  if (wasJustAutoUnblocked(task)) {
+    return { taskId: task.taskId, restored: true, status: task.status, reason: '已由本轮 prompt-start 自动恢复' }
+  }
+
+  return {
+    taskId: task.taskId,
+    restored: false,
+    status: task.status,
+    reason: '非系统自动阻塞（人工阻塞 / 待用户拍板 / 等待审批 / 带未就绪依赖），不改状态'
+  }
+}
+
+/* -------------------------------------------------------------------------- */
 /* ACP 事件响应                                                               */
 /* -------------------------------------------------------------------------- */
 
@@ -659,6 +805,11 @@ async function onAcpEvent(event: AcpEvent): Promise<void> {
     if (event.sessionId !== assistantId) {
       workerReplyBuffer.set(event.sessionId, '')
       s.confirmDispatchTurnStart(event.sessionId)
+      // Worker 轮次真正开始（首次派发 / retry_now 重启 / 用户在 Worker 会话里续话）：
+      // 若该任务此前被**系统**写成 blocked(environment)，此时它的阻塞原因已经过期，自动解除。
+      // 顺序很重要：先恢复成 working，后面 prompt-end 的 workingTasks 过滤才会命中，
+      // worker_idle 唤醒与 lastTurn 才写得进去。
+      restoreSystemBlockedTaskOnTurnStart(event.sessionId, event.taskId)
     }
     return
   }

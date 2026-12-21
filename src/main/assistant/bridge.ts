@@ -132,6 +132,7 @@ import {
   initTaskCoordinator,
   listTasksForMcp,
   performUiTaskAction,
+  restoreSystemBlockedTaskOnTurnStart,
   shutdownTaskCoordinator
 } from './taskCoordinator'
 import { sliceAgentConversationMessages, type ReadAgentPaginationOptions } from './readAgentSpill'
@@ -2327,7 +2328,22 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
         const sessionId = strArg(args, 'sessionId')
         if (!sessionId) return errText(`action=${action} 需要传 sessionId`)
         if (action === 'retry_now') {
-          return okText(await retrySessionNow(sessionId))
+          const res = await retrySessionNow(sessionId)
+          // 重启成功后把账本拉回来：派发失败（如模型 API 402）时任务被系统写成
+          // blocked(environment)，retry 后没人改它，面板会一直挂「已阻塞」。
+          // 复用 taskCoordinator 里的同一个 helper（不在这里复制恢复逻辑）：
+          // 它只动 isSystemAutoBlockedTask 认定的系统阻塞，人工 / 待拍板 / 审批阻塞绝不碰；
+          // 且与 prompt-start 入口幂等（先到的那个入口完成恢复，后到的如实回报 working）。
+          if (res.ok && (res.action === 'restarted' || res.action === 'skipped_wait')) {
+            const restored = restoreSystemBlockedTaskOnTurnStart(sessionId)
+            return okText({
+              ...res,
+              taskId: restored?.taskId ?? null,
+              taskRestored: restored?.restored === true,
+              ...(restored ? { taskStatus: restored.status } : {})
+            })
+          }
+          return okText(res)
         }
         if (action === 'cancel') {
           await cancelAcpPrompt(sessionId)

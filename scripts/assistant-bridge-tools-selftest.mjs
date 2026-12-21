@@ -868,6 +868,55 @@ console.log('\n================ 12. 记忆分层：mir_memory_compact / 额度�
     (await callTool('assistant-main', 'mir_memory_compact', {})).isError === true)
 }
 
+console.log('\n================ 13. mir_agent_monitor retry_now：账本恢复联动 ================')
+{
+  /* 13.1 主会话必须保留 retry_now（它是对 402 / Worker 异常等卡点的人工干预入口） */
+  const monitorMain = mainByName.get('mir_agent_monitor')
+  const monitorEnum = monitorMain.inputSchema.properties.action.enum
+  console.log(`mir_agent_monitor 主会话 action enum = ${JSON.stringify(monitorEnum)}`)
+  check(
+    'mir_agent_monitor 主会话保留 list / retry_now / cancel',
+    monitorEnum.includes('list') && monitorEnum.includes('retry_now') && monitorEnum.includes('cancel'),
+    JSON.stringify(monitorEnum)
+  )
+
+  /* 13.2 缺 sessionId → 参数守卫报错（不是策略拒绝） */
+  const noSid = (await callTool('assistant-main', 'mir_agent_monitor', { action: 'retry_now' })) ?? {}
+  const noSidText = String(noSid.text ?? '')
+  console.log(`      -> ${noSidText.slice(0, 160).replace(/\n/g, ' ')}`)
+  check('retry_now 缺 sessionId 返回参数错误', noSidText.includes('需要传 sessionId'), noSidText.slice(0, 200))
+  check('retry_now 未被主会话策略拦截', !noSidText.includes(POLICY_MARK), noSidText.slice(0, 200))
+
+  /* 13.3 不存在的会话：走到 retrySessionNow 并被拒（不得谎报 restarted） */
+  const missing = (await callTool('assistant-main', 'mir_agent_monitor', {
+    action: 'retry_now',
+    sessionId: 'selftest-no-such-session'
+  })) ?? {}
+  const missingText = String(missing.text ?? missing.error ?? '')
+  console.log(`      -> ${missingText.slice(0, 180).replace(/\n/g, ' ')}`)
+  check(
+    'retry_now 对不存在的会话不得返回 restarted / 不得被策略拦截',
+    !/restarted/.test(missingText) && !missingText.includes(POLICY_MARK),
+    missingText.slice(0, 240)
+  )
+  check(
+    'retry_now 对不存在的会话报会话不存在（走到了 retrySessionNow）',
+    /会话不存在|未处于等待重试或异常状态/.test(missingText),
+    missingText.slice(0, 240)
+  )
+
+  /* 13.4 静态守卫：retry_now 分支复用 taskCoordinator 的共享 helper，并在返回体里追回任务信息 */
+  const retryIdx = src.indexOf("if (action === 'retry_now')")
+  const retryBlock = src.slice(retryIdx, retryIdx + 1_400)
+  check('retry_now 分支复用 restoreSystemBlockedTaskOnTurnStart（不复制恢复逻辑）',
+    retryIdx > 0 && retryBlock.includes('restoreSystemBlockedTaskOnTurnStart('))
+  check('retry_now 返回体含 taskId / taskRestored',
+    retryBlock.includes('taskId: restored') && retryBlock.includes('taskRestored'))
+  check('retry_now 分支不自己写任务状态（无 transitionTask 调用）', !/transitionTask\(/.test(retryBlock))
+  check('retry_now 只在 restarted / skipped_wait 时才去恢复任务',
+    retryBlock.includes("res.action === 'restarted'") && retryBlock.includes("res.action === 'skipped_wait'"))
+}
+
 rendererMod.disposeAssistantBridge()
 
 console.log(`\n================ 结果: ${pass} PASS / ${fail} FAIL ================`)

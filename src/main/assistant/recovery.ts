@@ -247,3 +247,64 @@ export function isSupersedableBlockedTask(
   if (!sid) return true
   return !isSessionLive(sid)
 }
+
+/* -------------------------------------------------------------------------- */
+/* 系统自动环境阻塞的识别（供「Worker 恢复执行时自动解除阻塞」使用）            */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * **系统自动写入**的环境阻塞失败码白名单（唯一由 `taskCoordinator` 的系统路径落账的码）。
+ *
+ * 为什么用白名单而不是黑名单：`failure.code` 是「这条阻塞是谁写的」最可靠的单一判据——
+ * 系统 4 处阻塞（`handleDispatchFailure` / `reconcileDispatchConfirmations` /
+ * `handleWorkerSessionRemoved` / 重派失败回写）都会带码；而人工 / 助手阻塞
+ * （`mir_task transition(status='blocked')` 不传 `failure`）落账为 `failure === null`。
+ *
+ * 注意：`recovery_exhausted` **绝不在白名单内**——它本就是「自动重试已耗尽、等待用户拍板」，
+ * 不能被自动恢复（其 `waitingOn` 也已是 `user`，两道判据都拦住）。
+ */
+export const SYSTEM_ENV_BLOCK_CODES: readonly string[] = [
+  'dispatch_failed',
+  'dispatch_unconfirmed',
+  'session_removed',
+  'agent_disconnected',
+  'acp_connection_closed',
+  'worker_process_exit'
+]
+
+/** `isSystemAutoBlockedTask` 需要的最小字段集（`AssistantTask` / `AssistantTaskView` 均可赋值）。 */
+export type SystemAutoBlockedTaskInput = Pick<
+  AssistantTask,
+  'status' | 'waitingOn' | 'attention' | 'failure' | 'history' | 'dependsOn' | 'readyAt'
+>
+
+/**
+ * 纯函数：这条 `blocked` 任务是不是「系统自动写入的环境阻塞」（可以随 Worker 恢复执行自动解除）。
+ *
+ * 必须**同时**满足 6 条，任一条不满足都视为人工 / 待拍板阻塞，绝不自动改状态：
+ * 1. `status === 'blocked'`；
+ * 2. `waitingOn === 'environment'` —— 系统自动阻塞唯一使用的 waitingOn 取值
+ *    （人工阻塞缺省落 `user`，权限审批落 `approval`）；
+ * 3. `attention === null` —— 带卡点提问 / 审批 / 决策的任务在等用户拍板，绝不能替用户放行；
+ * 4. `failure.code ∈ SYSTEM_ENV_BLOCK_CODES` —— 只有系统路径会写这些码（人工阻塞 `failure === null`）；
+ * 5. `history` 末条 `to === 'blocked' && actor === 'system'` —— 双保险，防止有人手改账本
+ *    或未来新增的助手侧路径把 `waitingOn` 写成 `environment`（`history` 不裁剪，可放心当判据）；
+ * 6. 没有未就绪的前置依赖：`dependsOn` 为空。
+ *    理由：`transitionTask(to='blocked')` 会把 `readyAt` 清空（`taskStore.ts` 里 `to !== 'open'` 分支），
+ *    因此从本任务字段**无法**区分「依赖已就绪」与「依赖未就绪」；而恢复的第一步 `blocked → open`
+ *    会重新跑 `applyDependencyGate`，依赖未就绪时任务会被压回 `waitingOn='dependency'`，
+ *    紧接着的 `open → working` 会写出一个语义自相矛盾的 working 状态。
+ *    带依赖的任务保守留给主会话 / 用户处理（不自动恢复）。
+ */
+export function isSystemAutoBlockedTask(task: SystemAutoBlockedTaskInput): boolean {
+  if (task.status !== 'blocked') return false
+  if (task.waitingOn !== 'environment') return false
+  if (task.attention !== null && task.attention !== undefined) return false
+  const code = task.failure?.code ?? ''
+  if (!SYSTEM_ENV_BLOCK_CODES.includes(code)) return false
+  const history = Array.isArray(task.history) ? task.history : []
+  const last = history.length > 0 ? history[history.length - 1] : null
+  if (!last || last.to !== 'blocked' || last.actor !== 'system') return false
+  if (Array.isArray(task.dependsOn) && task.dependsOn.length > 0) return false
+  return true
+}
