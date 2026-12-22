@@ -726,6 +726,13 @@
     "enable": "Enable",
     "disable": "Disable",
     "uninstall": "Uninstall",
+    "reloadOne": {
+      "label": "Reload",
+      "busy": "Reloading…",
+      "done": "Reloaded: {id}",
+      "failed": "Reload failed: {error}",
+      "failedRolledBack": "Reload failed, rolled back to v{version}: {error}"
+    },
     "uninstallConfirm": "Uninstall \"{name}\"? This deletes the plugin folder.",
     "restartHint": "Changes take effect after restarting the app.",
     "installedNotice": "Installed: {id}. Restart to activate.",

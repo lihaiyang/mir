@@ -86,7 +86,8 @@ import {
   syncPluginMcpConfig,
   listPluginVersions,
   switchPluginVersion,
-  deletePluginVersion
+  deletePluginVersion,
+  reloadPlugin
 } from './plugins'
 import { getMarketSources, saveMarketSources, resetMarketSources, listMarketPlugins, installFromMarket } from './pluginMarket'
 import type { PluginMarketEntry, PluginMarketSource } from '../shared/plugins'
@@ -480,6 +481,7 @@ export function setupIpcHandlers(): void {
   ipcMain.handle('plugin:delete-version', (_e, pluginId: string, versionKey: string) =>
     deletePluginVersion(pluginId, versionKey)
   )
+  ipcMain.handle('plugin:reload', async (_e, pluginId: string) => reloadPlugin(pluginId))
 
   // --- Plugin Market ---
   ipcMain.handle('plugins:marketList', (_e, options?: { forceRefresh?: boolean; query?: string; tag?: string }) =>

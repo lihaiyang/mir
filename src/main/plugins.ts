@@ -22,6 +22,7 @@ import type {
   PluginInstallSourceInfo,
   PluginManifest,
   PluginMcpServerDeclaration,
+  PluginReloadResult,
   PluginThemePreview,
   PluginVersionEntry
 } from '../shared/plugins'
@@ -138,16 +139,53 @@ export interface MainPluginContext {
     warn: (...args: unknown[]) => void
     error: (...args: unknown[]) => void
   }
+  /** 插件 id（新增字段，老插件零改动） */
+  pluginId: string
+  /** 插件版本（来自 plugin.json，可能为空串） */
+  version: string
+  /** ctx 是否已被 teardown 销毁；销毁后 ipc 注册抛错、notify no-op、assistant/browser 失败返回 */
+  isDisposed: () => boolean
+  /** teardown 时 abort，可传给 fetch / addEventListener 自动解绑 */
+  signal: AbortSignal
+  /** 自动登记的定时器：teardown 时统一清理 */
+  timers: {
+    setTimeout: (fn: () => void, ms?: number) => NodeJS.Timeout
+    clearTimeout: (h: NodeJS.Timeout) => void
+    setInterval: (fn: () => void, ms?: number) => NodeJS.Timeout
+    clearInterval: (h: NodeJS.Timeout) => void
+  }
 }
 
-const loadedPlugins: Map<
-  string,
-  {
-    deactivate?: () => void | Promise<void>
-    disposables: Array<() => void | Promise<void>>
-    channels: string[]
-  }
-> = new Map()
+export type MainPluginModuleExports = {
+  activate?: (ctx: MainPluginContext) => unknown
+  deactivate?: (ctx: MainPluginContext) => unknown
+}
+
+interface LoadedPluginRecord {
+  deactivate?: () => void | Promise<void>
+  disposables: Array<() => void | Promise<void>>
+  channels: string[]
+  /** 模块 namespace 的 activate/deactivate 导出（回滚时用同一份内存模块重新激活） */
+  moduleExports?: MainPluginModuleExports
+  manifest: PluginManifest
+  dir: string
+  version: string
+  /** 本次加载使用的 query-bust URL（诊断用） */
+  importUrl: string
+  /** 该插件累计热重载次数（用于泄漏提示） */
+  reloadCount: number
+  ctx?: MainPluginContext
+  timerHandles?: Set<NodeJS.Timeout>
+  abortController?: AbortController
+  markDisposed?: () => void
+}
+
+const loadedPlugins: Map<string, LoadedPluginRecord> = new Map()
+
+/** query-bust 自增序号：即使版本号不变，每次 reload 也一定得到新的模块 URL */
+let pluginReloadSeq = 0
+/** 单插件热重载次数超过该值时给出「建议重启释放旧模块」告警 */
+const PLUGIN_RELOAD_WARN_THRESHOLD = 20
 
 // Shared module key lists, populated by the renderer via IPC before any plugin loads.
 // The renderer owns the actual Vue/Pinia/vue-i18n instances (globalThis.__MIR_SHARED__);
@@ -213,14 +251,44 @@ export function withPluginStateLock<T>(fn: () => T | Promise<T>): Promise<T> {
  */
 const installingPluginIds = new Set<string>()
 
+/**
+ * per-plugin 在途操作锁：install / uninstall / enable / disable / reload / switch-version
+ * 共用同一把锁，同一插件同时只允许一个操作；进行中再次触发返回 busy。
+ */
+const pluginOps = new Map<string, string>()
+
+function pluginBusyReason(pluginId: string): string | null {
+  return pluginOps.get(pluginId) ?? null
+}
+
+function beginPluginOp(pluginId: string, op: string): boolean {
+  if (pluginOps.has(pluginId)) return false
+  pluginOps.set(pluginId, op)
+  return true
+}
+
+function endPluginOp(pluginId: string, op?: string): void {
+  if (op && pluginOps.get(pluginId) !== op) return
+  pluginOps.delete(pluginId)
+}
+
+function pluginBusyError(pluginId: string): string {
+  const busy = pluginBusyReason(pluginId)
+  return busy
+    ? `Plugin "${pluginId}" is busy (${busy})`
+    : `Plugin "${pluginId}" is busy`
+}
+
 function beginPluginInstall(pluginId: string): boolean {
   if (installingPluginIds.has(pluginId)) return false
+  if (!beginPluginOp(pluginId, 'install')) return false
   installingPluginIds.add(pluginId)
   return true
 }
 
 function endPluginInstall(pluginId: string): void {
   installingPluginIds.delete(pluginId)
+  endPluginOp(pluginId, 'install')
 }
 
 export function discoverPlugins(): PluginRecord[] {
@@ -394,6 +462,9 @@ export async function switchPluginVersion(
   if (!existsSync(manifestPath)) {
     return { success: false, error: 'Archived version is missing plugin.json' }
   }
+  if (!beginPluginOp(pluginId, 'switch-version')) {
+    return { success: false, error: pluginBusyError(pluginId) }
+  }
 
   try {
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf-8')) as PluginManifest
@@ -451,6 +522,8 @@ export async function switchPluginVersion(
     return { success: true, pluginId, version: manifest.version }
   } catch (e: any) {
     return { success: false, error: e?.message ? String(e.message) : String(e) }
+  } finally {
+    endPluginOp(pluginId, 'switch-version')
   }
 }
 
@@ -596,31 +669,88 @@ function broadcastPluginToast(text: string, type: 'info' | 'success' | 'error' =
 
 export function createMainContext(
   pluginId: string,
-  pluginDir: string
+  pluginDir: string,
+  options?: { version?: string }
 ): {
   ctx: MainPluginContext
   channels: string[]
   disposables: Array<() => void | Promise<void>>
+  timerHandles: Set<NodeJS.Timeout>
+  abortController: AbortController
+  markDisposed: () => void
 } {
   const store = getStore()
   const log = (...args: unknown[]) => console.log(`[plugin:${pluginId}]`, ...args)
   const channels: string[] = []
   const disposables: Array<() => void | Promise<void>> = []
+  const timerHandles = new Set<NodeJS.Timeout>()
+  const abortController = new AbortController()
+  let disposed = false
+  const markDisposed = () => {
+    disposed = true
+  }
+  const assertNotDisposed = (action: string) => {
+    if (disposed) throw new Error(`[plugin:${pluginId}] ctx is disposed; cannot ${action}`)
+  }
   const pluginRequire = createRequire(join(pluginDir, 'package.json'))
   return {
     ctx: {
+      pluginId,
+      version: options?.version ?? '',
+      isDisposed: () => disposed,
+      signal: abortController.signal,
+      timers: {
+        setTimeout(fn: () => void, ms?: number) {
+          if (disposed) return undefined as unknown as NodeJS.Timeout
+          const handle = setTimeout(() => {
+            timerHandles.delete(handle)
+            try {
+              fn()
+            } catch (e) {
+              console.error(`[plugin:${pluginId}] timer callback threw:`, e)
+            }
+          }, ms)
+          timerHandles.add(handle)
+          return handle
+        },
+        clearTimeout(handle: NodeJS.Timeout) {
+          if (!handle) return
+          timerHandles.delete(handle)
+          clearTimeout(handle)
+        },
+        setInterval(fn: () => void, ms?: number) {
+          if (disposed) return undefined as unknown as NodeJS.Timeout
+          const handle = setInterval(() => {
+            try {
+              fn()
+            } catch (e) {
+              console.error(`[plugin:${pluginId}] timer callback threw:`, e)
+            }
+          }, ms)
+          timerHandles.add(handle)
+          return handle
+        },
+        clearInterval(handle: NodeJS.Timeout) {
+          if (!handle) return
+          timerHandles.delete(handle)
+          clearInterval(handle)
+        }
+      },
       ipc: {
         registerHandler(channel: string, fn: (...args: any[]) => any) {
+          assertNotDisposed('registerHandler')
           const full = `plugin:${pluginId}:${channel}`
           ipcMain.handle(full, (_e, ...args) => fn(...args))
           channels.push(full)
         },
         registerOn(channel: string, fn: (...args: any[]) => void) {
+          assertNotDisposed('registerOn')
           const full = `plugin:${pluginId}:${channel}`
           ipcMain.on(full, (_e, ...args) => fn(...args))
           channels.push(full)
         },
         send(channel: string, ...args: unknown[]) {
+          if (disposed) return
           const full = `plugin:${pluginId}:${channel}`
           for (const win of BrowserWindow.getAllWindows()) {
             if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
@@ -664,6 +794,9 @@ export function createMainContext(
       },
       assistant: {
         async dispatchBackground(params: PluginBackgroundDispatchParams): Promise<PluginBackgroundDispatchResult> {
+          if (disposed) {
+            return { ok: false, error: 'plugin disposed' }
+          }
           try {
             const goal = typeof params?.goal === 'string' ? params.goal.trim() : ''
             const prompt = typeof params?.prompt === 'string' ? params.prompt.trim() : ''
@@ -704,6 +837,9 @@ export function createMainContext(
           }
         },
         async emitEvent(event: PluginAssistantEmitEventInput): Promise<MiraiIngressResult> {
+          if (disposed) {
+            return { ok: false, accepted: false, decision: 'invalid', error: 'plugin disposed' }
+          }
           try {
             return await ingestExternalEvent({
               ...(event && typeof event === 'object' ? event : {}),
@@ -720,6 +856,9 @@ export function createMainContext(
           }
         },
         async notify(text: string, opts?: PluginAssistantNotifyOptions): Promise<MiraiIngressResult> {
+          if (disposed) {
+            return { ok: false, accepted: false, decision: 'invalid', error: 'plugin disposed' }
+          }
           const clean = typeof text === 'string' ? text.trim() : ''
           if (!clean) {
             return {
@@ -749,6 +888,7 @@ export function createMainContext(
       },
       browser: {
         async listTargets(opts?: { includeForeign?: boolean }) {
+          if (disposed) throw new Error('plugin disposed')
           // 归属硬隔离：默认只列 Mirai 自己打开的标签（origin='assistant'），
           // 用户自己的浏览器标签 / 浏览器项目 / 独立网页 / 预览页一律不列。
           return listBrowserTargets({ includeForeign: opts?.includeForeign === true }).map((t) => ({
@@ -763,6 +903,7 @@ export function createMainContext(
           }))
         },
         async evalTarget(targetId: number, code: string, opts?: { includeForeign?: boolean }) {
+          if (disposed) throw new Error('plugin disposed')
           if (typeof targetId !== 'number' || !Number.isInteger(targetId) || targetId <= 0) {
             throw new Error('targetId 必须为正整数')
           }
@@ -787,9 +928,11 @@ export function createMainContext(
         }
       },
       notify: (text: string, type: 'info' | 'success' | 'error' = 'info') => {
+        if (disposed) return
         broadcastPluginToast(text, type)
       },
       onDispose: (fn: () => void | Promise<void>) => {
+        if (disposed) return
         if (typeof fn === 'function') {
           disposables.push(fn)
         }
@@ -804,13 +947,65 @@ export function createMainContext(
       }
     },
     channels,
-    disposables
+    disposables,
+    timerHandles,
+    abortController,
+    markDisposed
+  }
+}
+
+/**
+ * 回收一个主进程 ctx 的全部资源（不含 deactivate）：
+ * 顺序：disposables 逆序（LIFO）→ 清 timers → abort signal + 置 disposed → 移除 IPC handler / listener。
+ */
+async function cleanupMainContextParts(
+  pluginId: string,
+  parts: {
+    channels: string[]
+    disposables: Array<() => void | Promise<void>>
+    timerHandles?: Set<NodeJS.Timeout>
+    abortController?: AbortController
+    markDisposed?: () => void
+  }
+): Promise<void> {
+  for (let i = parts.disposables.length - 1; i >= 0; i--) {
+    const dispose = parts.disposables[i]
+    try {
+      await dispose()
+    } catch (e) {
+      console.error(`[plugins] onDispose() threw for ${pluginId}:`, e)
+    }
+  }
+  if (parts.timerHandles) {
+    for (const handle of parts.timerHandles) {
+      try {
+        clearTimeout(handle)
+        clearInterval(handle)
+      } catch {
+        /* ignore */
+      }
+    }
+    parts.timerHandles.clear()
+  }
+  try {
+    parts.abortController?.abort()
+  } catch {
+    /* ignore */
+  }
+  try {
+    parts.markDisposed?.()
+  } catch {
+    /* ignore */
+  }
+  for (const ch of parts.channels) {
+    try { ipcMain.removeHandler(ch) } catch { /* not a handler */ }
+    try { ipcMain.removeAllListeners(ch) } catch { /* no listeners */ }
   }
 }
 
 // Tear down a loaded main-process plugin: run its deactivate hook, run all
-// registered onDispose callbacks, remove all its IPC handlers/listeners and
-// drop it from the registry.
+// registered onDispose callbacks (LIFO), clear timers, abort signal / mark ctx
+// disposed, remove all its IPC handlers/listeners and drop it from the registry.
 async function teardownPlugin(pluginId: string): Promise<void> {
   const rec = loadedPlugins.get(pluginId)
   if (!rec) return
@@ -819,46 +1014,367 @@ async function teardownPlugin(pluginId: string): Promise<void> {
   } catch (e) {
     console.error(`[plugins] deactivate() threw for ${pluginId}:`, e)
   }
-  for (const dispose of rec.disposables) {
-    try {
-      await dispose()
-    } catch (e) {
-      console.error(`[plugins] onDispose() threw for ${pluginId}:`, e)
-    }
-  }
-  for (const ch of rec.channels) {
-    try { ipcMain.removeHandler(ch) } catch { /* not a handler */ }
-    try { ipcMain.removeAllListeners(ch) } catch { /* no listeners */ }
-  }
+  await cleanupMainContextParts(pluginId, rec)
   loadedPlugins.delete(pluginId)
   console.log(`[plugins] Unloaded main entry: ${pluginId}`)
+}
+
+/**
+ * 清掉插件目录下（非 node_modules）的 CJS require 缓存，让插件自带的 CJS 模块在 reload 时重新执行。
+ */
+function purgePluginRequireCache(pluginDir: string): void {
+  try {
+    const req = createRequire(join(pluginDir, 'package.json')) as NodeRequire & {
+      cache?: Record<string, unknown>
+    }
+    const cache = req.cache
+    if (!cache) return
+    const root = resolve(pluginDir)
+    const prefix = root.endsWith('/') || root.endsWith('\\') ? root : `${root}${process.platform === 'win32' ? '\\' : '/'}`
+    for (const key of Object.keys(cache)) {
+      if (!key.startsWith(prefix)) continue
+      if (/[\\/]node_modules[\\/]/.test(key)) continue
+      try {
+        delete cache[key]
+      } catch {
+        /* ignore */
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * 加载并激活插件主进程入口（不写 loadedPlugins）。
+ * 失败时（activate 抛错）会把已注册的 channels / disposables / timers / signal 全部回收，
+ * 不留任何 handler 在 ipcMain 里（修复：旧实现 activate 抛错时 channels 丢失导致残留 handler）。
+ */
+async function loadMainEntry(
+  record: PluginRecord,
+  options: { reloadCount?: number } = {}
+): Promise<LoadedPluginRecord | null> {
+  const pluginId = record.manifest.id
+  if (!record.manifest.mainMain) return null
+  const entryPath = join(record.dir, record.manifest.mainMain)
+  const baseUrl = pathToFileURL(entryPath).href
+  const entryUrl = `${baseUrl}?v=${encodeURIComponent(record.manifest.version)}&r=${++pluginReloadSeq}&t=${Date.now()}`
+  const mod = await import(entryUrl)
+  const exportsObj = (typeof mod.activate === 'function' ? mod : mod.default) as
+    | MainPluginModuleExports
+    | undefined
+  if (!exportsObj || typeof exportsObj.activate !== 'function') return null
+  const parts = createMainContext(pluginId, record.dir, { version: record.manifest.version })
+  try {
+    await exportsObj.activate(parts.ctx)
+  } catch (err) {
+    // activate 半途抛错：把已注册的 handler / listener / dispose / timer 全部回收后再抛
+    await cleanupMainContextParts(pluginId, parts)
+    throw err
+  }
+  return {
+    deactivate:
+      typeof exportsObj.deactivate === 'function'
+        ? async () => {
+            await exportsObj.deactivate!(parts.ctx)
+          }
+        : undefined,
+    disposables: parts.disposables,
+    channels: parts.channels,
+    timerHandles: parts.timerHandles,
+    abortController: parts.abortController,
+    markDisposed: parts.markDisposed,
+    ctx: parts.ctx,
+    moduleExports: exportsObj,
+    manifest: record.manifest,
+    dir: record.dir,
+    version: record.manifest.version,
+    importUrl: entryUrl,
+    reloadCount: options.reloadCount ?? 0
+  }
 }
 
 // Activate a plugin's main entry (used at startup and when re-enabling at
 // runtime without a restart). No-op if already loaded.
 async function activatePluginMain(record: PluginRecord): Promise<void> {
-  if (!record.manifest.mainMain || loadedPlugins.has(record.manifest.id)) return
-  const entryPath = join(record.dir, record.manifest.mainMain)
-  const baseUrl = pathToFileURL(entryPath).href
-  const entryUrl = `${baseUrl}?v=${encodeURIComponent(record.manifest.version)}&t=${Date.now()}`
-  const mod = await import(entryUrl)
-  const exportsObj = (typeof mod.activate === 'function' ? mod : mod.default) as
-    | { activate?: (ctx: MainPluginContext) => unknown; deactivate?: (ctx: MainPluginContext) => unknown }
-    | undefined
-  if (!exportsObj || typeof exportsObj.activate !== 'function') return
-  const { ctx, channels, disposables } = createMainContext(record.manifest.id, record.dir)
-  await exportsObj.activate(ctx)
-  loadedPlugins.set(record.manifest.id, {
+  const pluginId = record.manifest.id
+  if (!record.manifest.mainMain || loadedPlugins.has(pluginId)) return
+  const loaded = await loadMainEntry(record)
+  if (!loaded) return
+  loadedPlugins.set(pluginId, loaded)
+  console.log(`[plugins] Loaded main entry: ${pluginId}`)
+}
+
+/**
+ * R1 回滚：用上一版的 moduleExports（仍在内存中的旧模块 namespace）+ 新 ctx 重新激活。
+ * 旧 channels 已在 teardown 中 removeHandler，所以重新注册不会撞 handler。
+ * 若旧实例本来注册过 channel（expectedChannels > 0）但重新激活后一个也没注册上，判定 R1 失败。
+ */
+async function reactivatePreviousModule(
+  prev: LoadedPluginRecord,
+  expectedChannels: number
+): Promise<LoadedPluginRecord | null> {
+  const exportsObj = prev.moduleExports
+  if (!exportsObj || typeof exportsObj.activate !== 'function') return null
+  const pluginId = prev.manifest.id
+  const parts = createMainContext(pluginId, prev.dir, { version: prev.manifest.version })
+  try {
+    await exportsObj.activate(parts.ctx)
+  } catch (err) {
+    await cleanupMainContextParts(pluginId, parts)
+    throw err
+  }
+  if (expectedChannels > 0 && parts.channels.length === 0) {
+    await cleanupMainContextParts(pluginId, parts)
+    return null
+  }
+  return {
     deactivate:
       typeof exportsObj.deactivate === 'function'
         ? async () => {
-            await exportsObj.deactivate!(ctx)
+            await exportsObj.deactivate!(parts.ctx)
           }
         : undefined,
-    disposables,
-    channels
-  })
-  console.log(`[plugins] Loaded main entry: ${record.manifest.id}`)
+    disposables: parts.disposables,
+    channels: parts.channels,
+    timerHandles: parts.timerHandles,
+    abortController: parts.abortController,
+    markDisposed: parts.markDisposed,
+    ctx: parts.ctx,
+    moduleExports: exportsObj,
+    manifest: prev.manifest,
+    dir: prev.dir,
+    version: prev.version,
+    importUrl: prev.importUrl,
+    reloadCount: prev.reloadCount
+  }
+}
+
+/**
+ * R2 回滚：把 `.versions/<pluginId>/<versionKey>` 快照复制回 active 目录（**不删除快照**）。
+ * 与 switchPluginVersion 的「切换并删快照」不同，这里用于失败恢复，保留快照便于再次重试/排查。
+ */
+function restoreArchivedVersionToActive(
+  pluginId: string,
+  versionKey: string
+): { success: boolean; manifest?: PluginManifest; error?: string } {
+  if (!pluginId || !versionKey || versionKey.includes('/') || versionKey.includes('\\') || versionKey.includes('..')) {
+    return { success: false, error: 'Invalid pluginId or versionKey' }
+  }
+  const snapshotDir = join(getPluginVersionsRoot(pluginId), versionKey)
+  if (!existsSync(snapshotDir)) {
+    return { success: false, error: `Archived version "${versionKey}" not found` }
+  }
+  const manifestPath = join(snapshotDir, 'plugin.json')
+  if (!existsSync(manifestPath)) {
+    return { success: false, error: 'Archived version is missing plugin.json' }
+  }
+  let manifest: PluginManifest
+  try {
+    manifest = JSON.parse(readFileSync(manifestPath, 'utf-8')) as PluginManifest
+  } catch (e: any) {
+    return { success: false, error: e?.message ? String(e.message) : String(e) }
+  }
+  const activeDir = join(getPluginsDir(), pluginId)
+  try {
+    if (existsSync(activeDir)) {
+      archiveCurrentPluginVersion(pluginId, activeDir, 'reload-failed')
+    }
+    mkdirSync(getPluginsDir(), { recursive: true })
+    cpSync(snapshotDir, activeDir, { recursive: true })
+    const activeMetaFile = join(activeDir, VERSION_META_FILE)
+    if (existsSync(activeMetaFile)) rmSync(activeMetaFile, { force: true })
+    return { success: true, manifest }
+  } catch (e: any) {
+    return { success: false, error: e?.message ? String(e.message) : String(e) }
+  }
+}
+
+/**
+ * 单插件热 reload：不重启应用，重新读 plugin.json、teardown 旧实例、重新 import 并激活。
+ *
+ * 失败回滚三级：
+ *   R1 内存重激活（旧 moduleExports + 新 ctx，校验旧 channels 是否重新注册上）
+ *   R2 `.versions` 快照恢复（复制不删除快照）
+ *   R3 降级卸载（rendererAction: 'unload'，应用本体不受影响）
+ *
+ * 全程 try/catch，永不 throw。
+ */
+export async function reloadPlugin(pluginId: string): Promise<PluginReloadResult> {
+  const warnings: string[] = []
+  const cleanId = typeof pluginId === 'string' ? pluginId.trim() : ''
+  if (!cleanId || cleanId.includes('/') || cleanId.includes('\\') || cleanId.includes('..')) {
+    return { success: false, pluginId: cleanId, error: 'Invalid pluginId' }
+  }
+  if (!beginPluginOp(cleanId, 'reload')) {
+    return { success: false, pluginId: cleanId, error: pluginBusyError(cleanId) }
+  }
+  const startedAt = Date.now()
+  try {
+    // 1. 读盘发现 + manifest 校验（不合法时不动现有实例）
+    const record = discoverPlugins().find((r) => r.manifest.id === cleanId)
+    if (!record) {
+      return { success: false, pluginId: cleanId, error: `Plugin "${cleanId}" not found or plugin.json is invalid` }
+    }
+    if (record.manifest.mainMain) {
+      const root = resolve(record.dir)
+      const rootPrefix = root.endsWith('/') || root.endsWith('\\') ? root : `${root}${process.platform === 'win32' ? '\\' : '/'}`
+      const entryPath = resolve(root, record.manifest.mainMain)
+      if (entryPath !== root && !entryPath.startsWith(rootPrefix)) {
+        return { success: false, pluginId: cleanId, error: `mainMain path escapes plugin dir: ${record.manifest.mainMain}` }
+      }
+      try {
+        const src = readFileSync(entryPath, 'utf-8')
+        if (/\bfrom\s*['"]\.\.?\//.test(src) || /\bimport\s*\(\s*['"]\.\.?\//.test(src)) {
+          warnings.push('mainMain entry imports relative sub-modules; sub-modules stay cached across reloads (bundle the main entry into a single file).')
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+
+    // 2. 未启用：只刷新配置 + 通知渲染层
+    if (!record.enabled) {
+      syncPluginMcpConfig()
+      notifyPluginsChanged({ action: 'reload', pluginId: cleanId, rendererAction: 'reload', ok: true })
+      return {
+        success: true,
+        pluginId: cleanId,
+        version: record.manifest.version,
+        reloadedMain: false,
+        ...(warnings.length ? { warnings } : {})
+      }
+    }
+
+    // 3. 保存 prev（用于回滚）
+    const prev = loadedPlugins.get(cleanId)
+    const prevChannelCount = prev?.channels.length ?? 0
+    const prevReloadCount = prev?.reloadCount ?? 0
+
+    // 4. teardown 旧实例
+    await teardownPlugin(cleanId)
+    // 5. 清 CJS require 缓存
+    purgePluginRequireCache(record.dir)
+
+    // 6. 加载新实例（query-bust URL：?v=&r=&t=）
+    let activated = false
+    let failure: string | null = null
+    if (record.manifest.mainMain) {
+      try {
+        const loaded = await loadMainEntry(record, { reloadCount: prevReloadCount + 1 })
+        if (loaded) {
+          loadedPlugins.set(cleanId, loaded)
+          activated = true
+          if (loaded.reloadCount > PLUGIN_RELOAD_WARN_THRESHOLD) {
+            warnings.push(`Plugin "${cleanId}" has been hot-reloaded ${loaded.reloadCount} times; restart MIR to release old module instances.`)
+          }
+        }
+      } catch (e) {
+        failure = e instanceof Error ? e.message : String(e)
+        console.error(`[plugins] Failed to reload ${cleanId}:`, e)
+      }
+    }
+
+    if (failure === null) {
+      syncPluginMcpConfig()
+      notifyPluginsChanged({ action: 'reload', pluginId: cleanId, rendererAction: 'reload', ok: true })
+      return {
+        success: true,
+        pluginId: cleanId,
+        version: record.manifest.version,
+        reloadedMain: activated,
+        ...(warnings.length ? { warnings } : {})
+      }
+    }
+
+    // 7. 失败回滚
+    const errors: string[] = [`reload failed: ${failure}`]
+
+    // R1 内存回滚
+    if (prev?.moduleExports?.activate) {
+      try {
+        const restored = await reactivatePreviousModule(prev, prevChannelCount)
+        if (restored) {
+          loadedPlugins.set(cleanId, restored)
+          syncPluginMcpConfig()
+          notifyPluginsChanged({ action: 'reload', pluginId: cleanId, rendererAction: 'reload', ok: false })
+          console.warn(`[plugins] Reload ${cleanId} failed, rolled back in memory to v${prev.version}: ${failure}`)
+          return {
+            success: false,
+            pluginId: cleanId,
+            version: record.manifest.version,
+            reloadedMain: false,
+            rolledBack: true,
+            rolledBackTo: prev.version,
+            ...(warnings.length ? { warnings } : {}),
+            error: `${errors[0]} (rolled back to v${prev.version})`
+          }
+        }
+        errors.push('memory rollback failed: previous module did not re-register its handlers')
+      } catch (e) {
+        errors.push(`memory rollback threw: ${e instanceof Error ? e.message : String(e)}`)
+      }
+    } else {
+      errors.push('memory rollback skipped: no previous module instance')
+    }
+
+    // R2 文件级回滚（.versions 最新快照，复制不删除）
+    const snapshot = listPluginVersions(cleanId)[0]
+    if (snapshot) {
+      const restore = restoreArchivedVersionToActive(cleanId, snapshot.versionKey)
+      if (restore.success && restore.manifest) {
+        try {
+          const activeDir = join(getPluginsDir(), cleanId)
+          await prepareInstalledPlugin(activeDir, restore.manifest)
+          const restoredRecord = discoverPlugins().find((r) => r.manifest.id === cleanId)
+          if (restoredRecord) {
+            const loaded = await loadMainEntry(restoredRecord, { reloadCount: prevReloadCount + 1 })
+            if (loaded) loadedPlugins.set(cleanId, loaded)
+          }
+          syncPluginMcpConfig()
+          notifyPluginsChanged({ action: 'reload', pluginId: cleanId, rendererAction: 'reload', ok: false })
+          console.warn(`[plugins] Reload ${cleanId} failed, restored archived v${snapshot.version}: ${failure}`)
+          return {
+            success: false,
+            pluginId: cleanId,
+            version: restore.manifest.version,
+            reloadedMain: Boolean(loadedPlugins.get(cleanId)),
+            rolledBack: true,
+            rolledBackTo: snapshot.version,
+            ...(warnings.length ? { warnings } : {}),
+            error: `${errors[0]} (restored archived v${snapshot.version})`
+          }
+        } catch (e) {
+          errors.push(`archived rollback activation failed: ${e instanceof Error ? e.message : String(e)}`)
+        }
+      } else {
+        errors.push(`archived rollback failed: ${restore.error ?? 'unknown'}`)
+      }
+    } else {
+      errors.push('archived rollback skipped: no .versions snapshot')
+    }
+
+    // R3 降级卸载
+    syncPluginMcpConfig()
+    notifyPluginsChanged({ action: 'reload', pluginId: cleanId, rendererAction: 'unload', ok: false })
+    console.error(`[plugins] Reload ${cleanId} failed and could not roll back: ${errors.join('; ')}`)
+    return {
+      success: false,
+      pluginId: cleanId,
+      version: record.manifest.version,
+      reloadedMain: false,
+      rolledBack: false,
+      ...(warnings.length ? { warnings } : {}),
+      error: errors.join('; ')
+    }
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    console.error(`[plugins] reloadPlugin(${cleanId}) unexpected error:`, e)
+    return { success: false, pluginId: cleanId, error: msg, ...(warnings.length ? { warnings } : {}) }
+  } finally {
+    endPluginOp(cleanId, 'reload')
+    console.log(`[plugins] reload ${cleanId} finished in ${Date.now() - startedAt}ms`)
+  }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1279,28 +1795,37 @@ export function listPluginsForRenderer(): Array<{
 }
 
 export async function setPluginEnabled(pluginId: string, enabled: boolean): Promise<void> {
-  await withPluginStateLock(() => {
-    const state = readPluginState()
-    if (!state[pluginId]) state[pluginId] = {}
-    state[pluginId].enabled = enabled
-    getStore().set('plugins', state)
-    syncPluginMcpConfig()
-  })
-  if (!enabled) {
-    // Unload the main-process side immediately so its IPC handlers and module
-    // closures don't stay resident (and callable) after disabling.
-    await teardownPlugin(pluginId)
-  } else {
-    const record = discoverPlugins().find((r) => r.manifest.id === pluginId)
-    if (record) {
-      try {
-        await activatePluginMain(record)
-      } catch (e) {
-        console.error(`[plugins] Failed to re-enable ${pluginId}:`, e)
+  const op = enabled ? 'enable' : 'disable'
+  if (!beginPluginOp(pluginId, op)) {
+    console.warn(`[plugins] Skip ${op} ${pluginId}: ${pluginBusyError(pluginId)}`)
+    return
+  }
+  try {
+    await withPluginStateLock(() => {
+      const state = readPluginState()
+      if (!state[pluginId]) state[pluginId] = {}
+      state[pluginId].enabled = enabled
+      getStore().set('plugins', state)
+      syncPluginMcpConfig()
+    })
+    if (!enabled) {
+      // Unload the main-process side immediately so its IPC handlers and module
+      // closures don't stay resident (and callable) after disabling.
+      await teardownPlugin(pluginId)
+    } else {
+      const record = discoverPlugins().find((r) => r.manifest.id === pluginId)
+      if (record) {
+        try {
+          await activatePluginMain(record)
+        } catch (e) {
+          console.error(`[plugins] Failed to re-enable ${pluginId}:`, e)
+        }
       }
     }
+    notifyPluginsChanged({ action: enabled ? 'enable' : 'disable', pluginId })
+  } finally {
+    endPluginOp(pluginId, op)
   }
-  notifyPluginsChanged({ action: enabled ? 'enable' : 'disable', pluginId })
 }
 
 function findPackageJsonDeps(pkg: Record<string, unknown>, includeDev: boolean): boolean {
@@ -1393,7 +1918,11 @@ export async function installPluginFromDir(
   }
   if (!manifest.id) return { success: false, error: 'plugin.json missing "id" field' }
   if (!beginPluginInstall(manifest.id)) {
-    return { success: false, error: `Plugin "${manifest.id}" is already being installed` }
+    const busy = pluginBusyReason(manifest.id)
+    return {
+      success: false,
+      error: busy && busy !== 'install' ? `Plugin "${manifest.id}" is busy (${busy})` : `Plugin "${manifest.id}" is already being installed`
+    }
   }
   try {
     const pluginsDir = getPluginsDir()
@@ -1453,11 +1982,13 @@ export async function uninstallPlugin(pluginId: string): Promise<{ success: bool
   const records = discoverPlugins()
   const record = records.find((r) => r.manifest.id === pluginId)
   if (!record) return { success: false, error: 'Plugin not found' }
-
-  // Tear down the main-process side BEFORE removing files.
-  await teardownPlugin(pluginId)
+  if (!beginPluginOp(pluginId, 'uninstall')) {
+    return { success: false, error: pluginBusyError(pluginId) }
+  }
 
   try {
+    // Tear down the main-process side BEFORE removing files.
+    await teardownPlugin(pluginId)
     rmSync(record.dir, { recursive: true, force: true })
     // Remove from state
     await withPluginStateLock(() => {
@@ -1470,6 +2001,8 @@ export async function uninstallPlugin(pluginId: string): Promise<{ success: bool
     return { success: true }
   } catch (e) {
     return { success: false, error: String(e) }
+  } finally {
+    endPluginOp(pluginId, 'uninstall')
   }
 }
 
@@ -1830,7 +2363,11 @@ export async function installPluginFromGit(
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf-8')) as PluginManifest
     if (!manifest.id) return { success: false, error: 'plugin.json missing "id" field' }
     if (!beginPluginInstall(manifest.id)) {
-      return { success: false, error: `Plugin "${manifest.id}" is already being installed` }
+      const busy = pluginBusyReason(manifest.id)
+      return {
+        success: false,
+        error: busy && busy !== 'install' ? `Plugin "${manifest.id}" is busy (${busy})` : `Plugin "${manifest.id}" is already being installed`
+      }
     }
     installingId = manifest.id
 

@@ -263,7 +263,10 @@ onMounted(async () => {
   unsubs.push(
     window.electronAPI.onPluginChanged((payload) => {
       if (!payload?.pluginId) return
-      if (payload.action === 'install' || payload.action === 'enable' || payload.action === 'switch-version') {
+      if (payload.action === 'reload') {
+        if (payload.rendererAction === 'unload') unloadRendererPlugin(payload.pluginId)
+        else void reloadRendererPlugin(payload.pluginId)
+      } else if (payload.action === 'install' || payload.action === 'enable' || payload.action === 'switch-version') {
         void reloadRendererPlugin(payload.pluginId)
       } else if (payload.action === 'uninstall' || payload.action === 'disable') {
         unloadRendererPlugin(payload.pluginId)
