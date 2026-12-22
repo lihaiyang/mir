@@ -57,6 +57,7 @@
     "pty-spawn:selftest": "node scripts/pty-spawn-selftest.mjs",
     "pty-spawn:selftest-mutation": "node scripts/pty-spawn-selftest-mutation.mjs",
     "acp-turn-timer:selftest": "node scripts/acp-turn-timer-selftest.mjs",
+    "acp-autoscroll:selftest": "node scripts/acp-autoscroll-selftest.mjs",
     "perf-quickwin-renderer:selftest": "node scripts/perf-quickwin-renderer-selftest.mjs",
     "acp-chatstore:selftest": "node scripts/acp-chatstore-selftest.mjs",
     "usage-dashboard:selftest": "node scripts/usage-dashboard-selftest.mjs",

@@ -398,6 +398,14 @@ import { decideSessionPick, shouldReuseChatTab, shouldShowWorkspaceToolbar } fro
 import { planChatRebind } from '../../utils/acpSessionLiveness'
 import { useWorkspaceSessionSidebar, type WorkspaceSessionSidebarScope } from '../../composables/useWorkspaceSessionSidebar'
 import { startDragShield } from '../../utils/dragShield'
+import {
+  createAutoScrollState,
+  isStickToBottom,
+  reduceAutoScroll,
+  shouldAutoFollow,
+  type AutoScrollEvent,
+  type AutoScrollState
+} from '../../utils/chatAutoScroll'
 import { useAcpStore, type ChatItem, type NoticeChatItem } from '../../stores/acp'
 import { useAcpUnreadStore } from '../../stores/acpUnread'
 import { useLayoutStore } from '../../stores/layout'
@@ -433,15 +441,34 @@ const remoteStore = useRemoteStore()
 const browserStore = useBrowserStore()
 const webPageStore = useWebPageStore()
 
-/** Only stick to the bottom while the user is within this distance of it. */
-const STICK_THRESHOLD_PX = 80
 /** 默认只渲染尾部最近 50 个展示块，点击「加载更早消息」按步长向前展开。 */
 const HISTORY_WINDOW_STEP = 50
 
 const rootEl = ref<HTMLElement | null>(null)
 const listEl = ref<HTMLElement | null>(null)
-const stick = ref(true)
-const showJump = ref(false)
+/**
+ * 自动跟随状态机（纯函数在 utils/chatAutoScroll.ts，可单测）。
+ * 「以用户操作为优先」：用户上滚意图立即脱离跟随，程序化写入的 scroll 事件不反改状态。
+ */
+const scrollState = ref<AutoScrollState>(createAutoScrollState())
+/** 未读清零沿用的「在看底部」口径（距底 < 80px，与改造前 stick 一致） */
+const stick = computed(() => isStickToBottom(scrollState.value))
+const showJump = computed(() => scrollState.value.showJump)
+
+function nowMs(): number {
+  return typeof performance !== 'undefined' ? performance.now() : Date.now()
+}
+
+function dispatchScroll(event: AutoScrollEvent): 'none' | 'scroll' {
+  const { state, action } = reduceAutoScroll(scrollState.value, event)
+  if (state !== scrollState.value) scrollState.value = state
+  return action
+}
+
+/** 即将写 scrollTop：先置程序化窗口，随后自触发的 scroll 事件不会改动跟随状态 */
+function markProgrammaticWrite(toBottom: boolean): void {
+  dispatchScroll({ type: 'programmaticWrite', now: nowMs(), toBottom })
+}
 const visibleBlockCount = ref(HISTORY_WINDOW_STEP)
 const creating = ref(false)
 const createError = ref('')
@@ -955,7 +982,10 @@ function restoreScrollAnchor(anchor: ScrollAnchor): void {
   const container = listEl.value
   if (!container) return
   const delta = container.scrollHeight - anchor.height
-  if (delta > 0) container.scrollTop = anchor.top + delta
+  if (delta <= 0) return
+  // 补偿写入也是程序化滚动：不置窗口会被 onScroll 当成用户滚动，反改跟随状态
+  markProgrammaticWrite(false)
+  container.scrollTop = anchor.top + delta
 }
 
 function endHistoryExpansion(): void {
@@ -1050,6 +1080,7 @@ function toggleStepGroup(key: string): void {
       const containerRect = container.getBoundingClientRect()
       const elRect = el.getBoundingClientRect()
       if (elRect.top < containerRect.top) {
+        markProgrammaticWrite(false)
         container.scrollTop += elRect.top - containerRect.top - 8
       }
     })
@@ -1296,11 +1327,11 @@ watch(
 )
 
 watch(scrollSignal, () => {
-  if (stick.value) scrollToBottom()
+  maybeFollow()
 })
 
 watch(loading, (value) => {
-  if (!value && stick.value) scrollToBottom()
+  if (!value) maybeFollow()
 })
 
 watch(
@@ -1316,8 +1347,7 @@ watch(
       }
     }
     viewEnteredAt.value = Date.now()
-    stick.value = true
-    showJump.value = false
+    dispatchScroll({ type: 'sessionSwitch', now: nowMs() })
     visibleBlockCount.value = HISTORY_WINDOW_STEP
     // 后台调度轮次默认折叠：切换会话时清掉上一个会话的展开状态，避免新会话里意外展开
     stepGroupExpanded.value = {}
@@ -1329,8 +1359,7 @@ watch(
 watch(session, (next, prev) => {
   if (!prev && next) {
     viewEnteredAt.value = Date.now()
-    stick.value = true
-    showJump.value = false
+    dispatchScroll({ type: 'sessionSwitch', now: nowMs() })
     scrollToBottom(true)
   }
 })
@@ -1367,7 +1396,8 @@ let wasViewVisible = isViewVisible.value
 
 function onViewBecomeVisible(): void {
   viewEnteredAt.value = Date.now()
-  if (stick.value) scrollToBottom(true)
+  // 视图从 display:none 恢复时布局要一帧才稳，沿用 rAF 兜底（仅在跟随中才会真的写）
+  maybeFollow(true)
 }
 
 function handleVisibilityChange(visible: boolean): void {
@@ -1422,11 +1452,27 @@ let scrollFrame = 0
 let scrollBottomFrame = 0
 
 function followContentGrowth(): void {
-  if (expandingHistory || !stick.value || scrollFrame !== 0) return
+  if (scrollFrame !== 0) return
+  if (!shouldAutoFollow(scrollState.value, nowMs(), expandingHistory)) return
   scrollFrame = requestAnimationFrame(() => {
     scrollFrame = 0
-    if (!expandingHistory && stick.value) scrollToBottom()
+    // rAF 回调里重新读一次条件：这一帧内用户可能已经滚轮/触摸（autoFollow 已置 false）
+    if (!shouldAutoFollow(scrollState.value, nowMs(), expandingHistory)) return
+    scrollToBottom()
   })
+}
+
+/* 用户意图监听（passive，绝不 preventDefault）：以用户的操作为优先 */
+function onListWheel(event: WheelEvent): void {
+  if (event.deltaY < 0) dispatchScroll({ type: 'userWheelUp', now: nowMs() })
+}
+
+function onListTouchMove(): void {
+  dispatchScroll({ type: 'userTouchDrag', now: nowMs() })
+}
+
+function onListPointerDown(): void {
+  dispatchScroll({ type: 'userPointerDrag', now: nowMs() })
 }
 
 watch(
@@ -1435,8 +1481,15 @@ watch(
     if (!el) return
     const observer = new MutationObserver(followContentGrowth)
     observer.observe(el, { childList: true, characterData: true, subtree: true })
+    // 绑定在 listEl 上而不是 onMounted：listEl 在 v-if="session" 里，挂载瞬间可能还是 null
+    el.addEventListener('wheel', onListWheel, { passive: true })
+    el.addEventListener('touchmove', onListTouchMove, { passive: true })
+    el.addEventListener('pointerdown', onListPointerDown, { passive: true })
     onCleanup(() => {
       observer.disconnect()
+      el.removeEventListener('wheel', onListWheel)
+      el.removeEventListener('touchmove', onListTouchMove)
+      el.removeEventListener('pointerdown', onListPointerDown)
     })
   },
   { flush: 'post' }
@@ -1501,30 +1554,40 @@ onActivated(() => {
 function scrollToBottom(withRafFallback = false): void {
   void nextTick(() => {
     const el = listEl.value
-    if (!el || !stick.value) return
+    if (!el || !scrollState.value.autoFollow) return
+    markProgrammaticWrite(true)
     el.scrollTop = el.scrollHeight
     if (!withRafFallback) return
     if (scrollBottomFrame !== 0) cancelAnimationFrame(scrollBottomFrame)
     scrollBottomFrame = requestAnimationFrame(() => {
       scrollBottomFrame = 0
       const current = listEl.value
-      if (!current || !stick.value) return
+      if (!current || !scrollState.value.autoFollow) return
+      markProgrammaticWrite(true)
       current.scrollTop = current.scrollHeight
     })
   })
+}
+
+/**
+ * 所有「内容增长 → 要不要跟」路径的唯一入口：
+ * 只有 `autoFollow && !expandingHistory && now > userIntentUntil` 才滚，否则完全不碰 scrollTop。
+ */
+function maybeFollow(withRafFallback = false): void {
+  const action = dispatchScroll({ type: 'contentGrow', now: nowMs(), expandingHistory })
+  if (action === 'scroll') scrollToBottom(withRafFallback)
 }
 
 function onScroll(): void {
   const el = listEl.value
   if (!el) return
   const distance = el.scrollHeight - el.scrollTop - el.clientHeight
-  stick.value = distance < STICK_THRESHOLD_PX
-  showJump.value = !stick.value
+  // 程序化写入自触发的 scroll 在 reducer 里被直接忽略（不改 autoFollow / showJump）
+  dispatchScroll({ type: 'scroll', now: nowMs(), distance })
 }
 
 function jumpToLatest(): void {
-  stick.value = true
-  showJump.value = false
+  dispatchScroll({ type: 'clickJumpLatest', now: nowMs() })
   scrollToBottom()
 }
 
@@ -1540,8 +1603,7 @@ function onSend(payload: {
 }): void {
   const current = session.value
   if (!current || (!payload.text && payload.images.length === 0)) return
-  stick.value = true
-  showJump.value = false
+  dispatchScroll({ type: 'sendOwnMessage', now: nowMs() })
   acpStore
     .sendPrompt(current.sessionId, payload.text, [], payload.images, payload.mode)
     .catch(() => undefined)
