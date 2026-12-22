@@ -4,7 +4,7 @@
  * 由 src/main/ipc.ts 在 setupIpcHandlers() 末尾调用 registerAcpIpc()，
  * 由 src/main/index.ts 在 app.on('before-quit') 调用 shutdownAcp()。
  */
-import { BrowserWindow, ipcMain } from 'electron'
+import { app, BrowserWindow, ipcMain } from 'electron'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type {
@@ -57,8 +57,16 @@ import {
   loadChatItems,
   loadChatItemsWindow,
   saveChatItems,
-  searchChatItems
+  searchChatItems,
+  setChatStoreHooks
 } from './chatStore'
+import {
+  closeTranscriptIndex,
+  initTranscriptIndex,
+  notifyTranscriptChanged,
+  notifyTranscriptDeleted,
+  scheduleTranscriptBackfill
+} from './transcriptIndex'
 import { clearTokenStats, flushTokenStats, getTokenStatsSummary } from './tokenStats'
 import {
   clearUsageLedger,
@@ -125,6 +133,7 @@ import {
 // 存量 acp-chats 旧格式（.json → .jsonl）后台迁移入口：由 src/main/index.ts 在窗口创建完成后调用
 // （内部自带 20s 延迟 + 单飞 + 节流，避开首屏恢复）。这里只是转出去，不改变 ACP 的任何行为。
 export { startChatStoreMigration } from './chatStore'
+export { getTranscriptIndexStatus } from './transcriptIndex'
 
 let registered = false
 let disposeMonitorListener: (() => void) | null = null
@@ -293,6 +302,17 @@ export function registerAcpIpc(): void {
     task: getTaskGoalLabel
   })
   initUsageLedger()
+
+  // 会话记录（acp-chats/*.jsonl）SQLite 全文索引：
+  // - 写路径钩子（去抖 + 异步）保持索引与落盘同步；
+  // - 后台低优先级回填存量（延后启动 + 按时间预算切片，不阻塞启动）；
+  // - 索引不可用 / 损坏 / 禁用（MIR_TRANSCRIPT_INDEX=0）时查询自动回退文件扫描。
+  initTranscriptIndex({ chatsDir: join(app.getPath('userData'), 'acp-chats') })
+  setChatStoreHooks({
+    onSaved: notifyTranscriptChanged,
+    onDeleted: notifyTranscriptDeleted
+  })
+  scheduleTranscriptBackfill()
 
   /* ---------------------------- 配置 / 状态 ---------------------------- */
 
@@ -730,5 +750,6 @@ export function shutdownAcp(): void {
   setUsageSessionMetaResolver(null)
   setUsageTaskResolver(null)
   setUsageLabelResolvers({ session: null, task: null })
+  closeTranscriptIndex()
   shutdownAcpState()
 }

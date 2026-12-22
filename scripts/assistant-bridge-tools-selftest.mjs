@@ -47,10 +47,12 @@ const coreMemoryFile = join(fakeHome, '.mir', 'assistant-memory.md')
 const stubPath = join(work, 'stub-electron.cjs')
 writeFileSync(
   stubPath,
-  `const { mkdtempSync } = require('node:fs')
-const { tmpdir } = require('node:os')
+  `const { mkdirSync } = require('node:fs')
 const { join } = require('node:path')
-const userData = mkdtempSync(join(tmpdir(), 'mir-bridge-stub-'))
+// 固定路径（不能用 mkdtempSync）：stub 会被 esbuild 内联进 bundle 再执行一次，
+// 测试侧与 bundle 内必须是同一个 userData 目录。
+const userData = ${JSON.stringify(join(work, 'stub-user-data'))}
+mkdirSync(userData, { recursive: true })
 const app = {
   getName: () => 'mir-selftest',
   getVersion: () => '0.0.0-selftest',
@@ -180,7 +182,7 @@ console.log('\n================ 3. 主会话：白名单内可见且可调用 ==
 const mustBeVisible = [
   'mir_app_info', 'mir_architecture', 'mir_docs', 'mir_settings_get', 'mir_get_state',
   'mir_get_editor_context', 'mir_open_file', 'mir_open_diff', 'mir_open_web', 'mir_terminal_list',
-  'mir_list_agents', 'mir_acp_history', 'mir_agent_monitor', 'mir_read_agent',
+  'mir_list_agents', 'mir_acp_history', 'mir_history_search', 'mir_history_read', 'mir_agent_monitor', 'mir_read_agent',
   'mir_task', 'mir_task_dispatch', 'mir_remember', 'mir_recall', 'mir_forget',
   'mir_memory_archive', 'mir_notify', 'mir_browser_targets', 'mir_browser_read',
   'mir_worktree', 'mir_acp_permissions', 'mir_schedule', 'mir_updater', 'mir_remote_control', 'mir_window'
@@ -216,6 +218,168 @@ for (const n of ['mir_settings_get', 'mir_get_state', 'mir_get_editor_context', 
   const r = await callTool('assistant-main', 'mir_window', { action: 'status' })
   check('主会话 /call mir_window action=status 通过白名单准入（未被策略拦截）', !String(r.text).includes(POLICY_MARK), String(r.text).slice(0, 200))
   console.log(`      -> ${String(r.text).slice(0, 110).replace(/\n/g, ' ')}`)
+}
+/* 历史检索工具：无索引/无会话时也必须「通过白名单准入且不报策略拒绝」 */
+for (const [n, args] of [
+  ['mir_history_search', { query: 'x', scope: 'all' }],
+  ['mir_history_read', { sessionId: 'selftest-nonexistent-session' }]
+]) {
+  const r = await callTool('assistant-main', n, args)
+  check(
+    `主会话 /call ${n} 通过白名单准入并正常执行`,
+    !r.isError && !String(r.text).includes(POLICY_MARK),
+    String(r.text).slice(0, 200)
+  )
+  console.log(`      -> ${String(r.text).slice(0, 110).replace(/\n/g, ' ')}`)
+}
+
+/* mir_history_read 输出预算：最终序列化 JSON 必须 ≤ MCP 垫片 20k 硬截断线（否则被腰斩成非法 JSON） */
+{
+  const stubChatsDir = join(work, 'stub-user-data', 'acp-chats')
+  mkdirSync(stubChatsDir, { recursive: true })
+  const budgetSessionId = 'selftest-budget-session'
+  const hugeText = `BUDGET_HEAD_${'x'.repeat(40000)}_BUDGET_TAIL`
+  const budgetItems = Array.from({ length: 8 }, (_, i) => ({
+    kind: i % 2 === 0 ? 'user' : 'agent',
+    id: `b${i + 1}`,
+    at: i + 1,
+    text: hugeText
+  }))
+  const budgetLines = budgetItems.map((item) => JSON.stringify(item))
+  const budgetItemsBytes = budgetLines.reduce((sum, line) => sum + Buffer.byteLength(line) + 1, 0)
+  const budgetWidth = 2048
+  const budgetMeta = JSON.stringify({
+    $mir: 'acp-chat',
+    v: 1,
+    sessionId: budgetSessionId,
+    agentId: 'mir-harness',
+    agentName: 'MIR Harness',
+    createdAt: 1,
+    updatedAt: 1,
+    itemCount: budgetItems.length,
+    sizeAtMeta: budgetWidth + budgetItemsBytes,
+    completeness: { messageCount: 8, toolCount: 0, totalChars: hugeText.length * 8 },
+    instanceId: 'selftest',
+    instancePid: 1
+  })
+  const budgetHead = Buffer.alloc(budgetWidth, 0x20)
+  budgetHead.write(budgetMeta, 0, Buffer.byteLength(budgetMeta), 'utf8')
+  budgetHead[budgetWidth - 1] = 0x0a
+  writeFileSync(
+    join(stubChatsDir, `${budgetSessionId}.jsonl`),
+    Buffer.concat([budgetHead, Buffer.from(budgetLines.map((line) => `${line}\n`).join(''), 'utf8')])
+  )
+  const r = await callTool('assistant-main', 'mir_history_read', {
+    sessionId: budgetSessionId,
+    limit: 8,
+    maxChars: 20000
+  })
+  const text = String(r.text ?? '')
+  check('mir_history_read 序列化结果 ≤ 20k（不被 MCP 垫片腰斩）', !r.isError && text.length <= 20_000, `len=${text.length}`)
+  let parsed = null
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    parsed = null
+  }
+  check(
+    'mir_history_read 结果仍是合法 JSON 且 pagination 完整',
+    Boolean(parsed && parsed.pagination && Array.isArray(parsed.messages)),
+    `head=${text.slice(0, 120)}`
+  )
+  check(
+    'mir_history_read 超大正文被收敛并标记截断（budgetClipped + truncated + originalChars）',
+    Boolean(
+      parsed &&
+        parsed.budgetClipped === true &&
+        parsed.messages?.length === 8 &&
+        parsed.messages.every((m) => m.truncated === true && typeof m.originalChars === 'number' && m.originalChars > 40_000)
+    ),
+    `clipped=${parsed?.budgetClipped} msgs=${parsed?.messages?.length} original=${parsed?.messages?.[0]?.originalChars}`
+  )
+  console.log(`      -> len=${text.length} clipped=${Boolean(parsed?.budgetClipped)}`)
+}
+
+/* mir_history_read 区间读取（fromIndex/toIndex）也必须在输出预算内：
+   toIndex 会覆盖 limit，若预算循环只缩 limit 则区间读取永远不收敛（200 条区间 → 74k 字符 → 被 MCP 垫片腰斩成非法 JSON） */
+{
+  const stubChatsDir = join(work, 'stub-user-data', 'acp-chats')
+  mkdirSync(stubChatsDir, { recursive: true })
+  const rangeSessionId = 'selftest-range-session'
+  const rangeText = 'R'.repeat(1200)
+  const rangeItems = Array.from({ length: 200 }, (_, i) => ({
+    kind: i % 2 === 0 ? 'user' : 'agent',
+    id: `r${i + 1}`,
+    at: i + 1,
+    text: `${rangeText}#${i}`
+  }))
+  const rangeLines = rangeItems.map((item) => JSON.stringify(item))
+  const rangeItemsBytes = rangeLines.reduce((sum, line) => sum + Buffer.byteLength(line) + 1, 0)
+  const rangeWidth = 2048
+  const rangeMeta = JSON.stringify({
+    $mir: 'acp-chat',
+    v: 1,
+    sessionId: rangeSessionId,
+    agentId: 'mir-harness',
+    agentName: 'MIR Harness',
+    createdAt: 1,
+    updatedAt: 1,
+    itemCount: rangeItems.length,
+    sizeAtMeta: rangeWidth + rangeItemsBytes,
+    completeness: { messageCount: rangeItems.length, toolCount: 0, totalChars: rangeText.length * rangeItems.length },
+    instanceId: 'selftest',
+    instancePid: 1
+  })
+  const rangeHead = Buffer.alloc(rangeWidth, 0x20)
+  rangeHead.write(rangeMeta, 0, Buffer.byteLength(rangeMeta), 'utf8')
+  rangeHead[rangeWidth - 1] = 0x0a
+  writeFileSync(
+    join(stubChatsDir, `${rangeSessionId}.jsonl`),
+    Buffer.concat([rangeHead, Buffer.from(rangeLines.map((line) => `${line}\n`).join(''), 'utf8')])
+  )
+  for (const toIndex of [80, 200]) {
+    const r = await callTool('assistant-main', 'mir_history_read', {
+      sessionId: rangeSessionId,
+      fromIndex: 0,
+      toIndex
+    })
+    const text = String(r.text ?? '')
+    let parsedRange = null
+    try {
+      parsedRange = JSON.parse(text)
+    } catch {
+      parsedRange = null
+    }
+    const pg = parsedRange?.pagination
+    check(
+      `mir_history_read 区间 fromIndex=0,toIndex=${toIndex} 序列化结果 ≤ 20k（不被 MCP 垫片腰斩）`,
+      !r.isError && text.length <= 20_000,
+      `len=${text.length}`
+    )
+    check(
+      `mir_history_read 区间 fromIndex=0,toIndex=${toIndex} 仍是合法 JSON 且 pagination 完整（含 nextFromIndex）`,
+      Boolean(
+        parsedRange &&
+          pg &&
+          pg.totalMessages === 200 &&
+          pg.startIndex === 0 &&
+          typeof pg.endIndex === 'number' &&
+          pg.endIndex > 0 &&
+          pg.hasMoreOlder === false &&
+          pg.nextBeforeIndex === null &&
+          typeof pg.nextFromIndex === 'number' &&
+          Array.isArray(parsedRange.messages) &&
+          parsedRange.messages.length === pg.endIndex - pg.startIndex
+      ),
+      `pg=${JSON.stringify(pg)} msgs=${parsedRange?.messages?.length} head=${text.slice(0, 120)}`
+    )
+    check(
+      `mir_history_read 区间 fromIndex=0,toIndex=${toIndex} 被预算收敛并标记 budgetClipped`,
+      Boolean(parsedRange && parsedRange.budgetClipped === true && pg.endIndex < toIndex),
+      `clipped=${parsedRange?.budgetClipped} endIndex=${pg?.endIndex} toIndex=${toIndex} len=${text.length}`
+    )
+    console.log(`      -> toIndex=${toIndex} len=${text.length} endIndex=${pg?.endIndex} nextFromIndex=${pg?.nextFromIndex}`)
+  }
 }
 
 console.log('\n================ 4. 主会话：action 细粒度收窄 ================')

@@ -214,7 +214,8 @@ function testReadAgentSpill(sliceAgentConversationMessages) {
       startIndex: 3,
       endIndex: 6,
       hasMoreOlder: true,
-      nextBeforeIndex: 3
+      nextBeforeIndex: 3,
+      nextFromIndex: null
     },
     'default slice should take last 3 messages with pagination meta'
   )
@@ -241,7 +242,8 @@ function testReadAgentSpill(sliceAgentConversationMessages) {
       startIndex: 1,
       endIndex: 3,
       hasMoreOlder: true,
-      nextBeforeIndex: 1
+      nextBeforeIndex: 1,
+      nextFromIndex: 3
     },
     'beforeIndex=3 with limit=2 should return [1, 3)'
   )
@@ -264,7 +266,8 @@ function testReadAgentSpill(sliceAgentConversationMessages) {
       startIndex: 0,
       endIndex: 1,
       hasMoreOlder: false,
-      nextBeforeIndex: null
+      nextBeforeIndex: null,
+      nextFromIndex: 1
     },
     'oldest page should clamp startIndex=0 and set hasMoreOlder=false, nextBeforeIndex=null'
   )
@@ -286,7 +289,8 @@ function testReadAgentSpill(sliceAgentConversationMessages) {
       startIndex: 3,
       endIndex: 4,
       hasMoreOlder: true,
-      nextBeforeIndex: 3
+      nextBeforeIndex: 3,
+      nextFromIndex: 4
     },
     'messageIndex=3 should return exact single-item slice [3, 4)'
   )
@@ -294,7 +298,29 @@ function testReadAgentSpill(sliceAgentConversationMessages) {
   assert(zoomed.messages[0].truncated === undefined, 'zoomed message with larger maxChars should not be truncated')
   assert(zoomed.messages[0].text.length === 1200, 'zoomed message should return full 1200 chars')
 
-  // 5) 越界 messageIndex 返回空数组且不崩溃
+  // 5) 区间读取 fromIndex/toIndex + nextFromIndex 向后续读
+  const range = sliceAgentConversationMessages(rawItems, { fromIndex: 1, toIndex: 3, maxChars: 300 })
+  assertDeepEqual(
+    range.pagination,
+    {
+      totalMessages: 6,
+      startIndex: 1,
+      endIndex: 3,
+      hasMoreOlder: true,
+      nextBeforeIndex: 1,
+      nextFromIndex: 3
+    },
+    'fromIndex=1,toIndex=3 should return [1, 3) with nextFromIndex=3'
+  )
+  assertDeepEqual(
+    range.messages.map((m) => m.index),
+    [1, 2],
+    'range slice should carry indices [1, 2]'
+  )
+  const rangeTail = sliceAgentConversationMessages(rawItems, { fromIndex: 1, toIndex: 6, maxChars: 300 })
+  assert(rangeTail.pagination.nextFromIndex === null, 'range reaching the end should set nextFromIndex=null')
+
+  // 6) 越界 messageIndex 返回空数组且不崩溃
   const outOfRange = sliceAgentConversationMessages(rawItems, { messageIndex: 99 })
   assert(outOfRange.messages.length === 0, 'out-of-range messageIndex should return empty messages')
   assert(outOfRange.pagination.totalMessages === 6, 'out-of-range pagination should still report totalMessages')

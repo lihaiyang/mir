@@ -3,8 +3,9 @@
  *
  * 抽离为无 Electron 依赖的独立模块，便于：
  * 1. `bridge.ts` 处理 `mir_read_agent` 时调用；
- * 2. 单测直接导入验证 `beforeIndex`、`messageIndex`、截断 spill 元信息与 `refs.linkedTaskIds`。
+ * 2. 单测直接导入验证 `beforeIndex`、`messageIndex`、`fromIndex/toIndex`、截断 spill 元信息与 `refs.linkedTaskIds`。
  */
+import { extractItemText } from '../acp/transcriptFormat'
 
 export const READ_AGENT_DEFAULT_LIMIT = 20
 export const READ_AGENT_MIN_LIMIT = 1
@@ -20,6 +21,8 @@ export interface ReadAgentRawItem {
   toolCall?: {
     title?: string
     status?: string
+    /** tool 正文（`[{type:'content',content:{type:'text',text}}]`），由 extractItemText 兜底提取 */
+    content?: unknown
   }
 }
 
@@ -28,6 +31,10 @@ export interface ReadAgentPaginationOptions {
   maxChars?: number
   beforeIndex?: number
   messageIndex?: number
+  /** 区间读取起点（0-based，含）；与 toIndex 配合，优先于 beforeIndex / 默认尾部窗口 */
+  fromIndex?: number
+  /** 区间读取终点（0-based，不含）；缺省为 fromIndex + limit */
+  toIndex?: number
 }
 
 export interface ReadAgentMessageView {
@@ -47,7 +54,10 @@ export interface ReadAgentPaginationMeta {
   startIndex: number
   endIndex: number
   hasMoreOlder: boolean
+  /** 向前（更旧）续读的索引上界；startIndex=0 时为 null */
   nextBeforeIndex: number | null
+  /** 向后（更新 / 区间续读）的索引起点；endIndex=totalMessages 时为 null */
+  nextFromIndex: number | null
 }
 
 export interface ReadAgentSpillSliceResult {
@@ -94,6 +104,15 @@ export function sliceAgentConversationMessages(
       startIndex = Math.max(0, Math.min(totalMessages, idx))
       endIndex = startIndex
     }
+  } else if (options.fromIndex !== undefined && Number.isFinite(options.fromIndex)) {
+    // 区间读取：fromIndex 起（含），到 toIndex（不含）或 fromIndex + limit
+    const from = Math.max(0, Math.min(totalMessages, Math.floor(options.fromIndex)))
+    const rawTo =
+      options.toIndex !== undefined && Number.isFinite(options.toIndex)
+        ? Math.floor(options.toIndex)
+        : from + effectiveLimit
+    startIndex = from
+    endIndex = Math.max(from, Math.min(totalMessages, rawTo))
   } else if (options.beforeIndex !== undefined && Number.isFinite(options.beforeIndex)) {
     const upper = Math.max(0, Math.min(totalMessages, Math.floor(options.beforeIndex)))
     startIndex = Math.max(0, upper - effectiveLimit)
@@ -106,15 +125,17 @@ export function sliceAgentConversationMessages(
   const messages: ReadAgentMessageView[] = []
   for (let i = startIndex; i < endIndex; i++) {
     const item = filtered[i]
-    const textFields = item.text
-      ? item.text.length > effectiveMaxChars
+    // tool 消息的正文在 toolCall.content（不在 item.text），统一走 extractItemText 兜底
+    const fullText = item.text || extractItemText(item)
+    const textFields = fullText
+      ? fullText.length > effectiveMaxChars
         ? {
-            text: item.text.slice(0, effectiveMaxChars),
+            text: fullText.slice(0, effectiveMaxChars),
             truncated: true as const,
-            originalChars: item.text.length,
-            totalChars: item.text.length
+            originalChars: fullText.length,
+            totalChars: fullText.length
           }
-        : { text: item.text }
+        : { text: fullText }
       : {}
     messages.push({
       index: i,
@@ -133,7 +154,9 @@ export function sliceAgentConversationMessages(
       startIndex,
       endIndex,
       hasMoreOlder,
-      nextBeforeIndex: hasMoreOlder ? startIndex : null
+      nextBeforeIndex: hasMoreOlder ? startIndex : null,
+      // 区间 / 分页向前续读：还有更靠后的消息时给出下一起点
+      nextFromIndex: endIndex < totalMessages ? endIndex : null
     },
     messages
   }

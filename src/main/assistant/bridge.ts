@@ -28,6 +28,8 @@ import type { ScheduleCreateInput, ScheduleKind, ScheduleUpdateInput } from '../
 import { parseNaturalSchedule } from '../../shared/scheduleNaturalLanguage'
 import { getAcpConfig } from '../acp/config'
 import { loadChatItems } from '../acp/chatStore'
+import { inferSessionRole, listHistory } from '../acp/history'
+import { getTranscriptIndexStatus, searchTranscriptSessions } from '../acp/transcriptIndex'
 import { addAcpEventListener } from '../acp/events'
 import { readHarnessConfig } from '../acp/harnessConfig'
 import { classifyPermissionRisk, getPendingPermissions, respondPermission as settlePermission } from '../acp/handlers/permission'
@@ -136,7 +138,13 @@ import {
   restoreSystemBlockedTaskOnTurnStart,
   shutdownTaskCoordinator
 } from './taskCoordinator'
-import { sliceAgentConversationMessages, type ReadAgentPaginationOptions } from './readAgentSpill'
+import {
+  clampReadAgentLimit,
+  clampReadAgentMaxChars,
+  sliceAgentConversationMessages,
+  type ReadAgentPaginationOptions
+} from './readAgentSpill'
+import { stripCallerSessionId } from '../../agent/historyArgs'
 import { TASK_KINDS, TASK_STAGES, TASK_STATUSES, TaskStoreError } from './taskStore'
 import { createManagedWorktree, listManagedWorktrees, removeManagedWorktree } from './worktree'
 import {
@@ -193,6 +201,8 @@ const MAIN_ALLOWED_TOOLS = new Set([
   // ACP 只读查询 + Worker 编排（调研 / 设计 / 派发 / 验收）
   'mir_list_agents',
   'mir_acp_history',
+  'mir_history_search',
+  'mir_history_read',
   'mir_agent_monitor',
   'mir_read_agent',
   'mir_task',
@@ -1088,7 +1098,7 @@ function buildTools(): ToolDescriptor[] {
   {
     name: 'mir_acp_history',
     description:
-      '查询与全文检索历史 ACP 会话（主会话 / 支线会话 / Worker 会话），支持按关键词（匹配标题、首条提问、cwd、sessionId 与对话正文）、role、archived、cwd、时间范围筛选及分页。建议先用 mir_acp_history 按 query/role/archived 搜索定位 sessionId，再调用 mir_read_agent(sessionId) 精读完整历史对话。',
+      '查询与全文检索历史 ACP 会话（主会话 / 支线会话 / Worker 会话），支持按关键词（匹配标题、首条提问、cwd、sessionId 与对话正文）、role、archived、cwd、时间范围筛选及分页。建议先用 mir_acp_history 按 query/role/archived 搜索定位 sessionId，再调用 mir_read_agent(sessionId) 精读完整历史对话。（对话正文检索优先走本地 SQLite 全文索引，未就绪/不可用时自动回退文件扫描。）',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1304,7 +1314,7 @@ function buildTools(): ToolDescriptor[] {
   {
     name: 'mir_read_agent',
     description:
-      '只读查看任意 ACP 会话（含已关闭/冷会话的持久化记录）最近消息、运行状态（prompting）、挂起权限及关联任务引用（refs.linkedTaskIds），支持 Inline & Spill 分页续读（beforeIndex 向前翻页、messageIndex 精确放大截断消息），绝不唤醒冷会话。',
+      '只读查看任意 ACP 会话（含已关闭/冷会话的持久化记录）最近消息、运行状态（prompting）、挂起权限及关联任务引用（refs.linkedTaskIds），支持 Inline & Spill 分页续读（beforeIndex 向前翻页、messageIndex 精确放大截断消息，pagination.nextBeforeIndex / nextFromIndex 分别给出向前与向后续读起点），绝不唤醒冷会话。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1321,6 +1331,67 @@ function buildTools(): ToolDescriptor[] {
         }
       },
       required: ['sessionId']
+    }
+  },
+
+  {
+    name: 'mir_history_search',
+    description:
+      '检索 MIR 会话的原始历史消息（含 compaction / handoff 之前的全部内容；来源 acp-chats 全文索引，可跨会话）。' +
+      '默认只搜「当前会话」；需要找别的会话时传 sessionId 或 scope="all"（可配 role/archived/cwd/since/until）。' +
+      '命中返回会话 id、消息 index（可直接交给 mir_history_read 的 messageIndex/beforeIndex 精读）、kind、时间与片段。' +
+      '**先 search 再 read**：本工具只返回片段（每条 ≤240 字符，总量会截断），要看完整内容请用 mir_history_read。' +
+      '读取的是 MIR 本地会话记录（与远程容器无关）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: '关键词（子串、大小写不敏感，CJK / 英文均支持）' },
+        regex: { type: 'boolean', description: '可选：按正则检索（仅单会话、扫描文件、较慢；默认 false）' },
+        sessionId: { type: 'string', description: '可选：目标会话 id；缺省=当前会话（scope="all" 时忽略）' },
+        scope: {
+          type: 'string',
+          enum: ['session', 'all'],
+          description: '可选：session=仅当前/指定会话（默认）；all=跨会话（同 mir_acp_history 的过滤语义）'
+        },
+        kinds: {
+          type: 'array',
+          items: { type: 'string', enum: ['user', 'agent', 'tool'] },
+          description: '可选：消息类型过滤，默认 user+agent+tool'
+        },
+        role: { type: 'string', enum: ['all', 'assistant-main', 'assistant-branch', 'worker'] },
+        archived: { type: 'string', enum: ['all', 'active', 'archived'] },
+        cwd: { type: 'string', description: '可选：工作目录子串过滤（仅 scope="all"）' },
+        since: { type: 'number', description: '可选：会话 lastActiveAt 下界（毫秒时间戳，含）' },
+        until: { type: 'number', description: '可选：会话 lastActiveAt 上界（毫秒时间戳，含）' },
+        limit: { type: 'number', description: '可选：最多命中条数，默认 20，上限 50' }
+      },
+      required: ['query']
+    }
+  },
+  {
+    name: 'mir_history_read',
+    description:
+      '读取会话原始历史消息的完整正文（含 compaction / handoff 之前的内容），带 Inline & Spill 分页。' +
+      '缺省读「当前会话」最近若干条；可用 mir_history_search 返回的 index 作为 messageIndex 精确放大单条，' +
+      '或 beforeIndex 向前翻页、fromIndex/toIndex 读区间。单条正文超过 maxChars 会被截断并返回 originalChars（可提高 maxChars 重读该条）。' +
+      '为不超过输出上限，结果超长时会自动收敛条数/单条字符/区间跳度（fromIndex+toIndex 时跳度会被减半）并返回 budgetClipped=true' +
+      '（此时按 pagination 续读：nextBeforeIndex 向前、nextFromIndex 向后 / 区间续读）。' +
+      '读取的是 MIR 本地会话记录（与远程容器无关）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string', description: '可选：目标会话 id；缺省=当前会话' },
+        limit: { type: 'number', description: '可选：返回条数，默认 8，范围 1-40' },
+        maxChars: { type: 'number', description: '可选：单条消息最大返回字符数，默认 2000，范围 200-12000' },
+        beforeIndex: { type: 'number', description: '可选：0-based 消息索引上界，向前翻页取 [max(0, beforeIndex - limit), beforeIndex)' },
+        messageIndex: { type: 'number', description: '可选：指定单条消息的 0-based 索引精确放大读取' },
+        fromIndex: { type: 'number', description: '可选：区间读取起点（0-based，含）' },
+        toIndex: {
+          type: 'number',
+          description:
+            '可选：区间读取终点（0-based，不含）；缺省为 fromIndex + limit。区间过大时会被预算收敛（budgetClipped=true），按 pagination.nextFromIndex 续读'
+        }
+      }
     }
   },
 
@@ -1864,17 +1935,20 @@ function findLinkedTaskIdsForSession(sessionId: string): string[] {
   }
 }
 
-function readAgentConversationWithSpill(sessionId: string, options: ReadAgentPaginationOptions = {}) {
+function readAgentConversationWithSpill(
+  sessionId: string,
+  options: ReadAgentPaginationOptions = {},
+  budget?: { maxOutputChars: number; extra?: Record<string, unknown> }
+) {
   const detail = getSessionDetail(sessionId)
   const persisted = loadChatItems(sessionId)
   const rawItems = persisted?.items ?? []
-  const { pagination, messages } = sliceAgentConversationMessages(rawItems, options)
 
   const pendingPermissions = getPendingPermissions()
     .filter((p) => p.sessionId === sessionId)
     .map((p) => ({ requestId: p.requestId, title: p.toolCall.title, kind: p.toolCall.kind }))
 
-  return {
+  const envelope = {
     sessionId,
     live: Boolean(detail && detail.status === 'active'),
     status: detail?.status ?? (persisted ? 'persisted_only' : 'unknown'),
@@ -1883,12 +1957,250 @@ function readAgentConversationWithSpill(sessionId: string, options: ReadAgentPag
     cwd: detail?.cwd ?? persisted?.cwd,
     pendingPermissions,
     messageCount: rawItems.length,
-    pagination,
     refs: {
       linkedTaskIds: findLinkedTaskIdsForSession(sessionId)
     },
-    messages
+    ...(budget?.extra ?? {})
   }
+
+  if (!budget) {
+    const { pagination, messages } = sliceAgentConversationMessages(rawItems, options)
+    return { ...envelope, pagination, messages }
+  }
+
+  // 输出预算按「最终序列化后的 JSON 长度」算（含信封 / pagination / 转义），
+  // 而不是只算正文：MCP 垫片在 20k 字符处硬截断，超了会变成非法 JSON、连 pagination 都拿不到。
+  const build = (opts: ReadAgentPaginationOptions, clipped: boolean) => {
+    const { pagination, messages } = sliceAgentConversationMessages(rawItems, opts)
+    return { ...envelope, ...(clipped ? { budgetClipped: true } : {}), pagination, messages }
+  }
+  const fits = (payload: unknown): boolean => JSON.stringify(payload, null, 2).length <= budget.maxOutputChars
+
+  let limit = clampReadAgentLimit(options.limit)
+  let maxChars = clampReadAgentMaxChars(options.maxChars)
+  // 区间读取：fromIndex + toIndex 时 toIndex 会覆盖 limit，所以收缩 limit 是无效参数，
+  // 必须同时收缩区间跳度（toIndex），否则 200 条区间读取永远进不了预算。
+  const rangeFrom =
+    options.fromIndex !== undefined && Number.isFinite(options.fromIndex)
+      ? Math.max(0, Math.floor(options.fromIndex))
+      : undefined
+  let rangeSpan =
+    rangeFrom !== undefined && options.toIndex !== undefined && Number.isFinite(options.toIndex)
+      ? Math.max(0, Math.floor(options.toIndex) - rangeFrom)
+      : undefined
+  const withSpan = (span: number | undefined): ReadAgentPaginationOptions =>
+    span !== undefined ? { ...options, fromIndex: rangeFrom, toIndex: rangeFrom! + span } : options
+
+  let clipped = false
+  let payload: Record<string, unknown> = build({ ...withSpan(rangeSpan), limit, maxChars }, false)
+  for (let guard = 0; guard < 32 && !fits(payload); guard += 1) {
+    clipped = true
+    if (maxChars > 400) {
+      maxChars = Math.max(400, Math.floor(maxChars / 2))
+    } else if (rangeSpan !== undefined && rangeSpan > 1) {
+      // 区间读取：先把区间跳度减半（保留单条字符数，比丢消息更有信息量）
+      rangeSpan = Math.max(1, Math.floor(rangeSpan / 2))
+    } else if (limit > 1) {
+      limit = Math.max(1, Math.floor(limit / 2))
+    } else if (maxChars > 200) {
+      maxChars = 200
+    } else {
+      break
+    }
+    payload = build({ ...withSpan(rangeSpan), limit, maxChars }, true)
+  }
+  if (clipped && !fits(payload)) {
+    // 兜底：单条 + 最小 maxChars 仍超限（极端信封）时收到 200 字符再测一次
+    payload = build({ ...withSpan(rangeSpan === undefined ? undefined : Math.min(rangeSpan, 1)), limit: 1, maxChars: 200 }, true)
+  }
+  if (!fits(payload)) {
+    // 硬兜底：任何入参都不能突破输出预算（超过 MCP 垫片 20k 硬截断会变非法 JSON、丢 pagination）。
+    // 从尾部逐条裁剪 messages，并同步修正 pagination.endIndex / nextFromIndex。
+    const base = payload as {
+      messages: Array<{ index: number }>
+      pagination: { startIndex: number; endIndex: number; totalMessages: number; nextFromIndex: number | null }
+      budgetClipped?: true
+    }
+    const trimmed = [...base.messages]
+    let candidate: Record<string, unknown> = { ...base, budgetClipped: true }
+    while (trimmed.length > 0 && !fits(candidate)) {
+      trimmed.pop()
+      const nextEnd = trimmed.length > 0 ? trimmed[trimmed.length - 1].index + 1 : base.pagination.startIndex
+      candidate = {
+        ...base,
+        budgetClipped: true,
+        messages: trimmed,
+        pagination: {
+          ...base.pagination,
+          endIndex: nextEnd,
+          nextFromIndex: nextEnd < base.pagination.totalMessages ? nextEnd : null
+        }
+      }
+    }
+    payload = candidate
+  }
+  return payload
+}
+
+/* -------------------------------------------------------------------------- */
+/* 历史检索工具（mir_history_search / mir_history_read）                        */
+/* -------------------------------------------------------------------------- */
+
+const HISTORY_SEARCH_DEFAULT_LIMIT = 20
+const HISTORY_SEARCH_MAX_LIMIT = 50
+const HISTORY_SEARCH_MAX_OUTPUT_CHARS = 12_000
+const HISTORY_SCOPE_ALL_MAX_SESSIONS = 200
+const HISTORY_READ_DEFAULT_LIMIT = 8
+const HISTORY_READ_MAX_LIMIT = 40
+const HISTORY_READ_DEFAULT_MAX_CHARS = 2000
+const HISTORY_READ_MAX_CHARS = 12_000
+const HISTORY_READ_BUDGET_CHARS = 24_000
+/** 序列化后的总 JSON 长度上限（留 5k 余量给 MCP 垫片的 20k 硬截断线） */
+const HISTORY_READ_MAX_OUTPUT_CHARS = 15_000
+
+type HistoryKind = 'user' | 'agent' | 'tool'
+const HISTORY_ALL_KINDS: readonly HistoryKind[] = ['user', 'agent', 'tool']
+
+function parseHistoryKinds(args: Record<string, unknown>): HistoryKind[] {
+  const raw = args.kinds
+  if (!Array.isArray(raw)) return [...HISTORY_ALL_KINDS]
+  const picked = raw.filter((v): v is HistoryKind => v === 'user' || v === 'agent' || v === 'tool')
+  return picked.length > 0 ? [...new Set(picked)] : [...HISTORY_ALL_KINDS]
+}
+
+/** 把搜索结果裁剪到 HISTORY_SEARCH_MAX_OUTPUT_CHARS 以内（低于 MCP 层 20k 截断线） */
+function clipHistorySearchResult(result: Record<string, unknown>): Record<string, unknown> {
+  const hits = Array.isArray(result.hits) ? [...(result.hits as Array<Record<string, unknown>>)] : []
+  const fits = (list: unknown[]): boolean =>
+    JSON.stringify({ ...result, hits: list, returned: list.length }).length <= HISTORY_SEARCH_MAX_OUTPUT_CHARS
+  let clipped = false
+  while (hits.length > 1 && !fits(hits)) {
+    hits.pop()
+    clipped = true
+  }
+  if (!fits(hits) && hits.length === 1) {
+    const only = hits[0]
+    const snippet = typeof only.snippet === 'string' ? only.snippet : ''
+    if (snippet.length > 120) {
+      only.snippet = `${snippet.slice(0, 120)}…`
+      clipped = true
+    }
+  }
+  return {
+    ...result,
+    hits,
+    returned: hits.length,
+    ...(clipped ? { truncated: true } : {})
+  }
+}
+
+async function runHistorySearch(args: Record<string, unknown>, callerSessionId: string): Promise<{ text: string; isError?: boolean }> {
+  const query = typeof args.query === 'string' ? args.query : ''
+  if (!query.trim()) return errText('缺少 query')
+  const regex = boolArg(args, 'regex') === true
+  const scopeRaw = strArg(args, 'scope')
+  const scope: 'session' | 'all' = scopeRaw === 'all' ? 'all' : 'session'
+  if (regex) {
+    try {
+      new RegExp(query, 'i')
+    } catch (err) {
+      return errText(`正则表达式无效：${err instanceof Error ? err.message : String(err)}`)
+    }
+    if (scope === 'all') return errText('regex 检索仅支持单会话（scope="session"）')
+  }
+  const explicitSessionId = strArg(args, 'sessionId')
+  const targetSessionId = explicitSessionId || callerSessionId
+
+  let sessionIds: string[]
+  if (scope === 'session') {
+    if (!targetSessionId) return errText('缺少 sessionId（且无法确定当前会话）')
+    sessionIds = [targetSessionId]
+  } else {
+    const roleRaw = strArg(args, 'role')
+    const role =
+      roleRaw === 'assistant-main' || roleRaw === 'assistant-branch' || roleRaw === 'worker' || roleRaw === 'all'
+        ? roleRaw
+        : 'all'
+    const archivedRaw = strArg(args, 'archived')
+    const archived =
+      archivedRaw === 'active' || archivedRaw === 'archived' || archivedRaw === 'all' ? archivedRaw : 'all'
+    const cwdFilter = strArg(args, 'cwd').toLowerCase()
+    const since = numArg(args, 'since')
+    const until = numArg(args, 'until')
+    sessionIds = listHistory()
+      .filter((entry) => {
+        const entryRole = entry.role ?? inferSessionRole(entry.agentId, entry.cwd)
+        if (role !== 'all' && entryRole !== role) return false
+        const isArchived = Boolean(entry.archived)
+        if (archived === 'active' && isArchived) return false
+        if (archived === 'archived' && !isArchived) return false
+        if (cwdFilter && !(entry.cwd || '').toLowerCase().includes(cwdFilter)) return false
+        if (since !== undefined && entry.lastActiveAt < since) return false
+        if (until !== undefined && entry.lastActiveAt > until) return false
+        return true
+      })
+      .sort((a, b) => b.lastActiveAt - a.lastActiveAt)
+      .map((entry) => entry.sessionId)
+      .slice(0, HISTORY_SCOPE_ALL_MAX_SESSIONS)
+  }
+
+  const limit = Math.max(
+    1,
+    Math.min(HISTORY_SEARCH_MAX_LIMIT, Math.floor(numArg(args, 'limit') ?? HISTORY_SEARCH_DEFAULT_LIMIT))
+  )
+  const kinds = parseHistoryKinds(args)
+  const res = await searchTranscriptSessions(sessionIds, query, {
+    kinds,
+    limit,
+    regex,
+    ...(regex ? { maxBytes: 64 * 1024 * 1024, timeBudgetMs: 2000 } : {})
+  })
+  const indexStatus = getTranscriptIndexStatus()
+  const payload = clipHistorySearchResult({
+    scope,
+    ...(scope === 'session' ? { sessionId: targetSessionId } : {}),
+    query,
+    total: res.total,
+    returned: res.matches.length,
+    truncated: res.truncated,
+    hits: res.matches,
+    index: {
+      used: res.used,
+      ...(indexStatus.state !== 'ready' ? { state: indexStatus.state } : {}),
+      ...(res.pendingSessions > 0 ? { pendingSessions: res.pendingSessions } : {})
+    }
+  })
+  return okText(payload)
+}
+
+function runHistoryRead(args: Record<string, unknown>, callerSessionId: string): { text: string; isError?: boolean } {
+  const explicitSessionId = strArg(args, 'sessionId')
+  const sessionId = explicitSessionId || callerSessionId
+  if (!sessionId) return errText('缺少 sessionId（且无法确定当前会话）')
+  const limit = Math.max(
+    1,
+    Math.min(HISTORY_READ_MAX_LIMIT, Math.floor(numArg(args, 'limit') ?? HISTORY_READ_DEFAULT_LIMIT))
+  )
+  let maxChars = Math.max(
+    200,
+    Math.min(HISTORY_READ_MAX_CHARS, Math.floor(numArg(args, 'maxChars') ?? HISTORY_READ_DEFAULT_MAX_CHARS))
+  )
+  if (limit * maxChars > HISTORY_READ_BUDGET_CHARS) {
+    maxChars = Math.max(200, Math.floor(HISTORY_READ_BUDGET_CHARS / limit))
+  }
+  const result = readAgentConversationWithSpill(
+    sessionId,
+    {
+      limit,
+      maxChars,
+      beforeIndex: numArg(args, 'beforeIndex'),
+      messageIndex: numArg(args, 'messageIndex'),
+      fromIndex: numArg(args, 'fromIndex'),
+      toIndex: numArg(args, 'toIndex')
+    },
+    { maxOutputChars: HISTORY_READ_MAX_OUTPUT_CHARS, extra: { source: 'transcript' } }
+  )
+  return okText(result)
 }
 
 let restartScheduled = false
@@ -1998,7 +2310,11 @@ async function resolveMemoryScope(args: Record<string, unknown>): Promise<Memory
   }
 }
 
-async function executeTool(name: string, args: Record<string, unknown>): Promise<{ text: string; isError?: boolean }> {
+async function executeTool(
+  name: string,
+  args: Record<string, unknown>,
+  callerSessionId = ''
+): Promise<{ text: string; isError?: boolean }> {
   try {
     switch (name) {
       // 1. 应用信息、设置、剪贴板、系统调用
@@ -2640,9 +2956,17 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
             limit: numArg(args, 'limit'),
             maxChars: numArg(args, 'maxChars'),
             beforeIndex: numArg(args, 'beforeIndex'),
-            messageIndex: numArg(args, 'messageIndex')
+            messageIndex: numArg(args, 'messageIndex'),
+            fromIndex: numArg(args, 'fromIndex'),
+            toIndex: numArg(args, 'toIndex')
           })
         )
+      }
+      case 'mir_history_search': {
+        return await runHistorySearch(args, callerSessionId)
+      }
+      case 'mir_history_read': {
+        return runHistoryRead(args, callerSessionId)
       }
 
       // 5. 长期记忆
@@ -3372,7 +3696,9 @@ export async function ensureAssistantBridge(): Promise<void> {
             }
           }
           const effectiveArgs = applyRoleArgOverrides(toolName, callArgs, callerRole)
-          const result = await executeTool(toolName, effectiveArgs)
+          // 剥掉 agent 侧注入的调用者会话 id（模型不可见；只作为「默认目标会话」）
+          const stripped = stripCallerSessionId(effectiveArgs)
+          const result = await executeTool(toolName, stripped.args, stripped.callerSessionId)
           res.writeHead(200, { 'content-type': 'application/json' })
           res.end(JSON.stringify({ ok: true, data: result }))
         } catch (err) {

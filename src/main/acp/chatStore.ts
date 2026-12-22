@@ -966,6 +966,39 @@ function warnForeignWriter(sessionId: string): void {
   console.warn(`[chatStore] skip save, another MIR instance is writing session ${sessionId}`)
 }
 
+/* -------------------------------------------------------------------------- */
+/* 写路径钩子（供全文索引等旁路订阅，默认 no-op；不引入任何新依赖）               */
+/* -------------------------------------------------------------------------- */
+
+export interface ChatStoreHooks {
+  /** 落盘成功（或跳过写入）之后调用；旁路只应做去抖排队，不要同步做重活 */
+  onSaved?: (sessionId: string) => void
+  /** 会话记录被删除之后调用 */
+  onDeleted?: (sessionId: string) => void
+}
+
+let chatStoreHooks: ChatStoreHooks = {}
+
+export function setChatStoreHooks(hooks: ChatStoreHooks): void {
+  chatStoreHooks = { ...hooks }
+}
+
+function notifyChatStoreSaved(sessionId: string): void {
+  try {
+    chatStoreHooks.onSaved?.(sessionId)
+  } catch {
+    // 旁路异常不影响主流程
+  }
+}
+
+function notifyChatStoreDeleted(sessionId: string): void {
+  try {
+    chatStoreHooks.onDeleted?.(sessionId)
+  } catch {
+    // 旁路异常不影响主流程
+  }
+}
+
 /**
  * 保存一个会话快照。
  *
@@ -974,6 +1007,22 @@ function warnForeignWriter(sessionId: string): void {
  * 表示 `items` 已包含完整历史（整份覆盖语义）。
  */
 export function saveChatItems(payload: {
+  sessionId: string
+  agentId: string
+  agentName: string
+  title?: string
+  cwd?: string
+  items: AcpPersistedChatItem[]
+  usage?: AcpUsageState
+  metrics?: AcpSessionMetrics
+  preserveHeadCount?: number
+}): void {
+  saveChatItemsInternal(payload)
+  // 写路径钩子：全文索引等旁路在这里排队（去抖 + 异步），不阻塞本次保存
+  notifyChatStoreSaved(payload.sessionId)
+}
+
+function saveChatItemsInternal(payload: {
   sessionId: string
   agentId: string
   agentName: string
@@ -1596,6 +1645,7 @@ export function deleteChatItems(sessionId: string): void {
     }
   }
   invalidateChatIndex(sessionId)
+  notifyChatStoreDeleted(sessionId)
 }
 
 /* -------------------------------------------------------------------------- */

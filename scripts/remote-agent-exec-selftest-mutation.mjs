@@ -63,6 +63,8 @@ const SRC_FILES = [
   'src/agent/toolAllowance.ts',
   'src/agent/agent.ts',
   'src/agent/piEngine.ts',
+  'src/agent/historyArgs.ts',
+  'src/agent/handoffTool.ts',
   'src/agent/mcp.ts',
   'src/agent/pluginContext.ts',
   'src/agent/types.ts',
