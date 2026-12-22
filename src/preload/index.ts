@@ -9,6 +9,7 @@ import type {
   PluginMarketEntry,
   PluginMarketListResult,
   PluginMarketSource,
+  PluginReloadResult,
   PluginVersionEntry
 } from '@shared/plugins'
 import type { DocumentPreviewResult } from '@shared/docPreview'
@@ -374,6 +375,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('plugin:switch-version', pluginId, versionKey),
   pluginDeleteVersion: (pluginId: string, versionKey: string): Promise<{ success: boolean; error?: string }> =>
     ipcRenderer.invoke('plugin:delete-version', pluginId, versionKey),
+  pluginReload: (pluginId: string): Promise<PluginReloadResult> =>
+    ipcRenderer.invoke('plugin:reload', pluginId),
   pluginMarketList: (options?: { forceRefresh?: boolean; query?: string; tag?: string }): Promise<PluginMarketListResult> =>
     ipcRenderer.invoke('plugins:marketList', options),
   pluginMarketSourcesGet: (): Promise<PluginMarketSource[]> =>

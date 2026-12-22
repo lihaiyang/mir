@@ -726,6 +726,13 @@
     "enable": "启用",
     "disable": "禁用",
     "uninstall": "卸载",
+    "reloadOne": {
+      "label": "重新加载",
+      "busy": "加载中…",
+      "done": "已重新加载：{id}",
+      "failed": "重新加载失败：{error}",
+      "failedRolledBack": "重新加载失败，已回滚到 v{version}：{error}"
+    },
     "uninstallConfirm": "卸载「{name}」？将删除插件文件夹。",
     "restartHint": "更改需重启应用后生效。",
     "installedNotice": "已安装：{id}。重启后生效。",
@@ -736,6 +743,7 @@
     },
     "manage": "插件：管理",
     "reloaded": "已重新加载插件",
+    "reloadSomeFailed": "有 {count} 个插件重新加载失败：{detail}",
     "themeBadge": "主题",
     "applyTheme": "启用主题",
     "themeInUse": "当前使用中",

@@ -214,6 +214,12 @@
                 @click="togglePluginVersions(p.manifest.id)"
               >{{ expandedPluginVersions[p.manifest.id] ? t('plugins.versions.hide') : t('plugins.versions.show', { count: p.versionCount ?? 0 }) }}</button>
               <button
+                v-if="p.enabled"
+                class="pm-btn pm-btn-sm"
+                :disabled="Boolean(reloadStates[p.manifest.id])"
+                @click="reloadOne(p)"
+              >{{ reloadStates[p.manifest.id] ? t('plugins.reloadOne.busy') : t('plugins.reloadOne.label') }}</button>
+              <button
                 class="pm-btn pm-btn-sm pm-btn-danger"
                 @click="uninstall(p)"
               >{{ t('plugins.uninstall') }}</button>
@@ -1297,6 +1303,37 @@ async function toggleEnabled(p: PluginEntry) {
   if (marketLoaded.value) await loadMarket(false)
 }
 
+// per-plugin 热重载：不重启应用，重新读 plugin.json 并重建主进程/渲染层贡献。
+const reloadStates = ref<Record<string, boolean>>({})
+
+async function reloadOne(p: PluginEntry) {
+  const id = p.manifest.id
+  if (reloadStates.value[id]) return
+  reloadStates.value[id] = true
+  try {
+    const res = await window.electronAPI.pluginReload(id)
+    if (res?.success) {
+      showFeedback(true, t('plugins.reloadOne.done', { id }))
+    } else if (res?.rolledBack) {
+      showFeedback(
+        false,
+        t('plugins.reloadOne.failedRolledBack', {
+          version: res.rolledBackTo ?? '',
+          error: res.error || 'Reload failed'
+        })
+      )
+    } else {
+      showFeedback(false, t('plugins.reloadOne.failed', { error: res?.error || 'Reload failed' }))
+    }
+    await load()
+    if (marketLoaded.value) await loadMarket(false)
+  } catch (err: any) {
+    showFeedback(false, t('plugins.reloadOne.failed', { error: err?.message ? String(err.message) : String(err || 'Reload failed') }))
+  } finally {
+    reloadStates.value[id] = false
+  }
+}
+
 function openFolder() {
   if (pluginsDir.value) {
     window.electronAPI.openPath(pluginsDir.value)
@@ -1369,14 +1406,22 @@ function installFromGit() {
 }
 
 async function reload() {
-  for (const p of plugins.value) {
-    if (p.enabled) {
-      await window.electronAPI.pluginDisable(p.manifest.id)
-      await window.electronAPI.pluginEnable(p.manifest.id)
+  const targets = plugins.value.filter((p) => p.enabled)
+  const failures: string[] = []
+  for (const p of targets) {
+    try {
+      const res = await window.electronAPI.pluginReload(p.manifest.id)
+      if (!res?.success) failures.push(`${p.manifest.id}: ${res?.error || 'failed'}`)
+    } catch (err: any) {
+      failures.push(`${p.manifest.id}: ${err?.message ? String(err.message) : String(err)}`)
     }
   }
   await load()
-  showFeedback(true, t('plugins.reloaded', 'Plugins reloaded'))
+  if (failures.length > 0) {
+    showFeedback(false, t('plugins.reloadSomeFailed', { count: failures.length, detail: failures.join('; ') }))
+  } else {
+    showFeedback(true, t('plugins.reloaded', 'Plugins reloaded'))
+  }
 }
 
 onMounted(() => {

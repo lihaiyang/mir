@@ -235,6 +235,7 @@ interface ElectronAPI {
   pluginVersions: (pluginId: string) => Promise<import('@shared/plugins').PluginVersionEntry[]>
   pluginSwitchVersion: (pluginId: string, versionKey: string) => Promise<{ success: boolean; error?: string; pluginId?: string; version?: string }>
   pluginDeleteVersion: (pluginId: string, versionKey: string) => Promise<{ success: boolean; error?: string }>
+  pluginReload: (pluginId: string) => Promise<import('@shared/plugins').PluginReloadResult>
   pluginMarketList: (options?: { forceRefresh?: boolean; query?: string; tag?: string }) => Promise<import('@shared/plugins').PluginMarketListResult>
   pluginMarketSourcesGet: () => Promise<import('@shared/plugins').PluginMarketSource[]>
   pluginMarketSourcesSave: (sources: import('@shared/plugins').PluginMarketSource[]) => Promise<import('@shared/plugins').PluginMarketSource[]>

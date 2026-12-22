@@ -234,11 +234,31 @@ export interface PluginInstallSourceInfo {
   marketUrl?: string
 }
 
-export type PluginChangeAction = 'install' | 'uninstall' | 'enable' | 'disable' | 'switch-version'
+export type PluginChangeAction = 'install' | 'uninstall' | 'enable' | 'disable' | 'switch-version' | 'reload'
 
 export interface PluginChangedPayload {
   action: PluginChangeAction
   pluginId: string
+  /** 仅 action === 'reload' 时给出：渲染层应重载该插件的渲染入口（reload）还是仅卸载（unload，主进程回滚失败降级时） */
+  rendererAction?: 'reload' | 'unload'
+  /** 仅 action === 'reload' 时给出：本次热重载主流程是否成功（false 表示已回滚或降级卸载） */
+  ok?: boolean
+}
+
+/** 单插件热重载结果（`plugin:reload` IPC / `reloadPlugin()` 返回值，永不 throw） */
+export interface PluginReloadResult {
+  success: boolean
+  pluginId: string
+  version?: string
+  /** 主进程入口是否成功重新激活（无 mainMain 入口的插件为 false） */
+  reloadedMain?: boolean
+  /** 是否触发了回滚（内存重激活或 .versions 快照恢复） */
+  rolledBack?: boolean
+  /** 回滚到的版本号 */
+  rolledBackTo?: string
+  /** 非致命告警（如 mainMain 含相对子模块导入、热重载次数过多） */
+  warnings?: string[]
+  error?: string
 }
 
 export interface PluginVersionEntry {
