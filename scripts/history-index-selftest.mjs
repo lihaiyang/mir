@@ -455,6 +455,10 @@ async function main() {
     eq(all.pagination.totalMessages, 4, 'totalMessages')
     const range = sliceAgentConversationMessages(persisted.items, { fromIndex: 1, toIndex: 3 })
     eq(range.messages.map((m) => m.index), [1, 2], 'range indexes')
+    eq(range.pagination.nextBeforeIndex, 1, 'range nextBeforeIndex')
+    eq(range.pagination.nextFromIndex, 3, 'range nextFromIndex (继续向后读的起点)')
+    const rangeTail = sliceAgentConversationMessages(persisted.items, { fromIndex: 1, toIndex: 4 })
+    eq(rangeTail.pagination.nextFromIndex, null, '读到底时 nextFromIndex 为 null')
     const fromLimit = sliceAgentConversationMessages(persisted.items, { fromIndex: 2, limit: 5 })
     eq(fromLimit.messages.map((m) => m.index), [2, 3], 'fromIndex + limit')
     const legacyDefault = sliceAgentConversationMessages(persisted.items, { limit: 2 })
@@ -624,8 +628,15 @@ async function main() {
     const map = await searchChatContentsMapIndexed('CAPTOKEN', ['a-capped', 'z-capped'], searchChatContentsMap)
     assert(map.has('a-capped'), 'a-capped found')
     assert(map.has('z-capped'), 'z-capped found (capped 时回退扫描，不漏检)')
-    const res = await searchTranscriptSessions(['a-capped', 'z-capped'], 'CAPTOKEN', { limit: 5 })
+    const res = await searchTranscriptSessions(['a-capped', 'z-capped'], 'CAPTOKEN', { limit: 50 })
     assert(res.matches.length > 0, 'searchTranscriptSessions still returns hits')
+    // a-capped 自身就有 4200 条命中，会填满任何 limit（matches 全局切片），
+    // 所以验证「z-capped 未被漏检」要把 z-capped 排在扫描顺序前面（回退扫描按传入顺序遍历）
+    const resTail = await searchTranscriptSessions(['z-capped', 'a-capped'], 'CAPTOKEN', { limit: 5 })
+    assert(
+      resTail.matches.some((m) => m.sessionId === 'z-capped'),
+      `z-capped in matches: ${JSON.stringify(resTail.matches.map((m) => m.sessionId))}`
+    )
   })
 
   console.log('\n[T15] 运行期 FTS 报错 → 回退扫描（不静默漏检）')

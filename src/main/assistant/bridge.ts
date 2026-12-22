@@ -1314,7 +1314,7 @@ function buildTools(): ToolDescriptor[] {
   {
     name: 'mir_read_agent',
     description:
-      '只读查看任意 ACP 会话（含已关闭/冷会话的持久化记录）最近消息、运行状态（prompting）、挂起权限及关联任务引用（refs.linkedTaskIds），支持 Inline & Spill 分页续读（beforeIndex 向前翻页、messageIndex 精确放大截断消息），绝不唤醒冷会话。',
+      '只读查看任意 ACP 会话（含已关闭/冷会话的持久化记录）最近消息、运行状态（prompting）、挂起权限及关联任务引用（refs.linkedTaskIds），支持 Inline & Spill 分页续读（beforeIndex 向前翻页、messageIndex 精确放大截断消息，pagination.nextBeforeIndex / nextFromIndex 分别给出向前与向后续读起点），绝不唤醒冷会话。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1374,18 +1374,23 @@ function buildTools(): ToolDescriptor[] {
       '读取会话原始历史消息的完整正文（含 compaction / handoff 之前的内容），带 Inline & Spill 分页。' +
       '缺省读「当前会话」最近若干条；可用 mir_history_search 返回的 index 作为 messageIndex 精确放大单条，' +
       '或 beforeIndex 向前翻页、fromIndex/toIndex 读区间。单条正文超过 maxChars 会被截断并返回 originalChars（可提高 maxChars 重读该条）。' +
-      '为不超过输出上限，结果超长时会自动收敛条数/单条字符并返回 budgetClipped=true（此时按 pagination 续读）。' +
+      '为不超过输出上限，结果超长时会自动收敛条数/单条字符/区间跳度（fromIndex+toIndex 时跳度会被减半）并返回 budgetClipped=true' +
+      '（此时按 pagination 续读：nextBeforeIndex 向前、nextFromIndex 向后 / 区间续读）。' +
       '读取的是 MIR 本地会话记录（与远程容器无关）。',
     inputSchema: {
       type: 'object',
       properties: {
         sessionId: { type: 'string', description: '可选：目标会话 id；缺省=当前会话' },
         limit: { type: 'number', description: '可选：返回条数，默认 8，范围 1-40' },
-        maxChars: { type: 'number', description: '可选：单条消息最大返回字符数，默认 2000，范围 200-20000' },
+        maxChars: { type: 'number', description: '可选：单条消息最大返回字符数，默认 2000，范围 200-12000' },
         beforeIndex: { type: 'number', description: '可选：0-based 消息索引上界，向前翻页取 [max(0, beforeIndex - limit), beforeIndex)' },
         messageIndex: { type: 'number', description: '可选：指定单条消息的 0-based 索引精确放大读取' },
         fromIndex: { type: 'number', description: '可选：区间读取起点（0-based，含）' },
-        toIndex: { type: 'number', description: '可选：区间读取终点（0-based，不含）；缺省为 fromIndex + limit' }
+        toIndex: {
+          type: 'number',
+          description:
+            '可选：区间读取终点（0-based，不含）；缺省为 fromIndex + limit。区间过大时会被预算收敛（budgetClipped=true），按 pagination.nextFromIndex 续读'
+        }
       }
     }
   },
@@ -1973,12 +1978,28 @@ function readAgentConversationWithSpill(
 
   let limit = clampReadAgentLimit(options.limit)
   let maxChars = clampReadAgentMaxChars(options.maxChars)
+  // 区间读取：fromIndex + toIndex 时 toIndex 会覆盖 limit，所以收缩 limit 是无效参数，
+  // 必须同时收缩区间跳度（toIndex），否则 200 条区间读取永远进不了预算。
+  const rangeFrom =
+    options.fromIndex !== undefined && Number.isFinite(options.fromIndex)
+      ? Math.max(0, Math.floor(options.fromIndex))
+      : undefined
+  let rangeSpan =
+    rangeFrom !== undefined && options.toIndex !== undefined && Number.isFinite(options.toIndex)
+      ? Math.max(0, Math.floor(options.toIndex) - rangeFrom)
+      : undefined
+  const withSpan = (span: number | undefined): ReadAgentPaginationOptions =>
+    span !== undefined ? { ...options, fromIndex: rangeFrom, toIndex: rangeFrom! + span } : options
+
   let clipped = false
-  let payload = build({ ...options, limit, maxChars }, false)
-  for (let guard = 0; guard < 16 && !fits(payload); guard += 1) {
+  let payload: Record<string, unknown> = build({ ...withSpan(rangeSpan), limit, maxChars }, false)
+  for (let guard = 0; guard < 32 && !fits(payload); guard += 1) {
     clipped = true
     if (maxChars > 400) {
-      maxChars = Math.max(200, Math.floor(maxChars / 2))
+      maxChars = Math.max(400, Math.floor(maxChars / 2))
+    } else if (rangeSpan !== undefined && rangeSpan > 1) {
+      // 区间读取：先把区间跳度减半（保留单条字符数，比丢消息更有信息量）
+      rangeSpan = Math.max(1, Math.floor(rangeSpan / 2))
     } else if (limit > 1) {
       limit = Math.max(1, Math.floor(limit / 2))
     } else if (maxChars > 200) {
@@ -1986,11 +2007,37 @@ function readAgentConversationWithSpill(
     } else {
       break
     }
-    payload = build({ ...options, limit, maxChars }, true)
+    payload = build({ ...withSpan(rangeSpan), limit, maxChars }, true)
   }
   if (clipped && !fits(payload)) {
     // 兜底：单条 + 最小 maxChars 仍超限（极端信封）时收到 200 字符再测一次
-    payload = build({ ...options, limit: 1, maxChars: 200 }, true)
+    payload = build({ ...withSpan(rangeSpan === undefined ? undefined : Math.min(rangeSpan, 1)), limit: 1, maxChars: 200 }, true)
+  }
+  if (!fits(payload)) {
+    // 硬兜底：任何入参都不能突破输出预算（超过 MCP 垫片 20k 硬截断会变非法 JSON、丢 pagination）。
+    // 从尾部逐条裁剪 messages，并同步修正 pagination.endIndex / nextFromIndex。
+    const base = payload as {
+      messages: Array<{ index: number }>
+      pagination: { startIndex: number; endIndex: number; totalMessages: number; nextFromIndex: number | null }
+      budgetClipped?: true
+    }
+    const trimmed = [...base.messages]
+    let candidate: Record<string, unknown> = { ...base, budgetClipped: true }
+    while (trimmed.length > 0 && !fits(candidate)) {
+      trimmed.pop()
+      const nextEnd = trimmed.length > 0 ? trimmed[trimmed.length - 1].index + 1 : base.pagination.startIndex
+      candidate = {
+        ...base,
+        budgetClipped: true,
+        messages: trimmed,
+        pagination: {
+          ...base.pagination,
+          endIndex: nextEnd,
+          nextFromIndex: nextEnd < base.pagination.totalMessages ? nextEnd : null
+        }
+      }
+    }
+    payload = candidate
   }
   return payload
 }

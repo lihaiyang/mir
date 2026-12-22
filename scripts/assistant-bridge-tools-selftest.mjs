@@ -300,6 +300,88 @@ for (const [n, args] of [
   console.log(`      -> len=${text.length} clipped=${Boolean(parsed?.budgetClipped)}`)
 }
 
+/* mir_history_read 区间读取（fromIndex/toIndex）也必须在输出预算内：
+   toIndex 会覆盖 limit，若预算循环只缩 limit 则区间读取永远不收敛（200 条区间 → 74k 字符 → 被 MCP 垫片腰斩成非法 JSON） */
+{
+  const stubChatsDir = join(work, 'stub-user-data', 'acp-chats')
+  mkdirSync(stubChatsDir, { recursive: true })
+  const rangeSessionId = 'selftest-range-session'
+  const rangeText = 'R'.repeat(1200)
+  const rangeItems = Array.from({ length: 200 }, (_, i) => ({
+    kind: i % 2 === 0 ? 'user' : 'agent',
+    id: `r${i + 1}`,
+    at: i + 1,
+    text: `${rangeText}#${i}`
+  }))
+  const rangeLines = rangeItems.map((item) => JSON.stringify(item))
+  const rangeItemsBytes = rangeLines.reduce((sum, line) => sum + Buffer.byteLength(line) + 1, 0)
+  const rangeWidth = 2048
+  const rangeMeta = JSON.stringify({
+    $mir: 'acp-chat',
+    v: 1,
+    sessionId: rangeSessionId,
+    agentId: 'mir-harness',
+    agentName: 'MIR Harness',
+    createdAt: 1,
+    updatedAt: 1,
+    itemCount: rangeItems.length,
+    sizeAtMeta: rangeWidth + rangeItemsBytes,
+    completeness: { messageCount: rangeItems.length, toolCount: 0, totalChars: rangeText.length * rangeItems.length },
+    instanceId: 'selftest',
+    instancePid: 1
+  })
+  const rangeHead = Buffer.alloc(rangeWidth, 0x20)
+  rangeHead.write(rangeMeta, 0, Buffer.byteLength(rangeMeta), 'utf8')
+  rangeHead[rangeWidth - 1] = 0x0a
+  writeFileSync(
+    join(stubChatsDir, `${rangeSessionId}.jsonl`),
+    Buffer.concat([rangeHead, Buffer.from(rangeLines.map((line) => `${line}\n`).join(''), 'utf8')])
+  )
+  for (const toIndex of [80, 200]) {
+    const r = await callTool('assistant-main', 'mir_history_read', {
+      sessionId: rangeSessionId,
+      fromIndex: 0,
+      toIndex
+    })
+    const text = String(r.text ?? '')
+    let parsedRange = null
+    try {
+      parsedRange = JSON.parse(text)
+    } catch {
+      parsedRange = null
+    }
+    const pg = parsedRange?.pagination
+    check(
+      `mir_history_read 区间 fromIndex=0,toIndex=${toIndex} 序列化结果 ≤ 20k（不被 MCP 垫片腰斩）`,
+      !r.isError && text.length <= 20_000,
+      `len=${text.length}`
+    )
+    check(
+      `mir_history_read 区间 fromIndex=0,toIndex=${toIndex} 仍是合法 JSON 且 pagination 完整（含 nextFromIndex）`,
+      Boolean(
+        parsedRange &&
+          pg &&
+          pg.totalMessages === 200 &&
+          pg.startIndex === 0 &&
+          typeof pg.endIndex === 'number' &&
+          pg.endIndex > 0 &&
+          pg.hasMoreOlder === false &&
+          pg.nextBeforeIndex === null &&
+          typeof pg.nextFromIndex === 'number' &&
+          Array.isArray(parsedRange.messages) &&
+          parsedRange.messages.length === pg.endIndex - pg.startIndex
+      ),
+      `pg=${JSON.stringify(pg)} msgs=${parsedRange?.messages?.length} head=${text.slice(0, 120)}`
+    )
+    check(
+      `mir_history_read 区间 fromIndex=0,toIndex=${toIndex} 被预算收敛并标记 budgetClipped`,
+      Boolean(parsedRange && parsedRange.budgetClipped === true && pg.endIndex < toIndex),
+      `clipped=${parsedRange?.budgetClipped} endIndex=${pg?.endIndex} toIndex=${toIndex} len=${text.length}`
+    )
+    console.log(`      -> toIndex=${toIndex} len=${text.length} endIndex=${pg?.endIndex} nextFromIndex=${pg?.nextFromIndex}`)
+  }
+}
+
 console.log('\n================ 4. 主会话：action 细粒度收窄 ================')
 const mainByName = new Map(mainTools.map((t) => [t.name, t]))
 /* mir_worktree 的 action 三个全部保留（编排必需），其风险由 MAIN_ARG_OVERRIDES 的 force=false 收口 */

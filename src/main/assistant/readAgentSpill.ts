@@ -54,7 +54,10 @@ export interface ReadAgentPaginationMeta {
   startIndex: number
   endIndex: number
   hasMoreOlder: boolean
+  /** 向前（更旧）续读的索引上界；startIndex=0 时为 null */
   nextBeforeIndex: number | null
+  /** 向后（更新 / 区间续读）的索引起点；endIndex=totalMessages 时为 null */
+  nextFromIndex: number | null
 }
 
 export interface ReadAgentSpillSliceResult {
@@ -151,7 +154,9 @@ export function sliceAgentConversationMessages(
       startIndex,
       endIndex,
       hasMoreOlder,
-      nextBeforeIndex: hasMoreOlder ? startIndex : null
+      nextBeforeIndex: hasMoreOlder ? startIndex : null,
+      // 区间 / 分页向前续读：还有更靠后的消息时给出下一起点
+      nextFromIndex: endIndex < totalMessages ? endIndex : null
     },
     messages
   }
