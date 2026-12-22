@@ -2354,7 +2354,7 @@ async function executeTool(name: string, args: Record<string, unknown>): Promise
               enabled: true,
               builtin: true,
               engine: 'builtin',
-              engineDetail: 'pi-coding-agent (@mariozechner/pi-coding-agent)'
+              engineDetail: 'pi-coding-agent (@earendil-works/pi-coding-agent)'
             },
             ...cfg.agents.map((a) => ({
               id: a.id,

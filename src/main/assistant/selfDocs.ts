@@ -25,12 +25,12 @@ const SECTIONS: Record<Exclude<ArchitectureTopic, 'all'>, { title: string; summa
       '- 主进程 (src/main/): 负责窗口管理、electron-store 状态持久化 (mir-state)、node-pty 终端、simple-git、文件搜索、插件/油猴脚本、自动更新、ACP 会话管理、Remote 网关与 MirControlBridge。',
       '- Preload (src/preload/index.ts): 通过 contextBridge 向渲染器暴露安全的 window.electronAPI，webview.ts 负责内嵌网页的油猴脚本注入与状态同步。',
       '- 渲染进程 (src/renderer/src/): Vue 3 + Pinia + Monaco Editor + xterm.js + vue-i18n，围绕 LeftPane（项目/Mirai/独立网页/浏览器）、CenterPane（多窗格 Split Tree + KeepAlive Tab）、RightPane（文件树/Git/搜索/ACP）组织。',
-      '- 独立子进程: src/agent/index.ts (out/main/agent/index.js) 是基于 Pi Coding Agent (@mariozechner/pi-coding-agent) 内核的 MIR Harness，与 src/assistant-mcp/index.ts 均通过 ELECTRON_RUN_AS_NODE=1 启动，不引入 electron 依赖。'
+      '- 独立子进程: src/agent/index.ts (out/main/agent/index.js) 是基于 Pi Coding Agent (@earendil-works/pi-coding-agent) 内核的 MIR Harness，与 src/assistant-mcp/index.ts 均通过 ELECTRON_RUN_AS_NODE=1 启动，不引入 electron 依赖。'
     ].join('\n')
   },
   'pi-harness': {
     title: 'MIR Harness（Pi Coding Agent 内核）',
-    summary: '以 @mariozechner/pi-coding-agent 为底层执行引擎，保留 ACP 外壳与 MCP 注入',
+    summary: '以 @earendil-works/pi-coding-agent 为底层执行引擎，保留 ACP 外壳与 MCP 注入',
     details: [
       '- 核心模块: src/agent/piEngine.ts（封装 createAgentSession、SessionManager、AuthStorage、ModelRegistry、DefaultResourceLoader）与 src/agent/agent.ts（ACP 协议适配）。',
       '- 配置桥接: 读取 ~/.mir-harness/config.json（apiBase/apiKey/model/models/approvalMode），动态注册为 Pi 的 mir-harness OpenAI-compatible Provider，同时兼容 ~/.pi/agent/auth.json 与 models.json。',

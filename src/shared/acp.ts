@@ -654,7 +654,7 @@ export function getBuiltinHarnessAgent(): AcpAgentConfig {
     args: ['{{APP_PATH}}/out/main/agent/index.js'],
     env: { ELECTRON_RUN_AS_NODE: '1' },
     description:
-      'MIR 内置 Agent（基于 @mariozechner/pi-coding-agent 内核），支持任意 OpenAI 兼容接口与 Pi 原生工具链',
+      'MIR 内置 Agent（基于 @earendil-works/pi-coding-agent 内核），支持任意 OpenAI 兼容接口与 Pi 原生工具链',
     enabled: true,
     builtin: true
   }
