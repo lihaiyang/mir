@@ -1108,11 +1108,13 @@ async function activatePluginMain(record: PluginRecord): Promise<void> {
 /**
  * R1 回滚：用上一版的 moduleExports（仍在内存中的旧模块 namespace）+ 新 ctx 重新激活。
  * 旧 channels 已在 teardown 中 removeHandler，所以重新注册不会撞 handler。
- * 若旧实例本来注册过 channel（expectedChannels > 0）但重新激活后一个也没注册上，判定 R1 失败。
+ * 若旧实例本来注册过 channel（expectedChannels 非空）但重新激活后一个也没注册上，判定 R1 失败；
+ * 若只恢复了部分 channel（部分丢失），仍算 R1 成功，但往 warnings 里写一条提示（避免误判）。
  */
 async function reactivatePreviousModule(
   prev: LoadedPluginRecord,
-  expectedChannels: number
+  expectedChannels: string[],
+  warnings: string[]
 ): Promise<LoadedPluginRecord | null> {
   const exportsObj = prev.moduleExports
   if (!exportsObj || typeof exportsObj.activate !== 'function') return null
@@ -1124,9 +1126,18 @@ async function reactivatePreviousModule(
     await cleanupMainContextParts(pluginId, parts)
     throw err
   }
-  if (expectedChannels > 0 && parts.channels.length === 0) {
+  if (expectedChannels.length > 0 && parts.channels.length === 0) {
     await cleanupMainContextParts(pluginId, parts)
     return null
+  }
+  if (expectedChannels.length > 0) {
+    const restored = new Set(parts.channels)
+    const missing = expectedChannels.filter((ch) => !restored.has(ch))
+    if (missing.length > 0) {
+      warnings.push(
+        `memory rollback restored ${expectedChannels.length - missing.length}/${expectedChannels.length} IPC channels; missing: ${missing.join(', ')}`
+      )
+    }
   }
   return {
     deactivate:
@@ -1191,6 +1202,26 @@ function restoreArchivedVersionToActive(
 }
 
 /**
+ * 同步 store 里插件版本（（reload 成功 / R2 快照恢复后）；必要时刷新 installedAt。
+ * 注：syncPluginMcpConfig() 刻意留在 withPluginStateLock 之外（与安装/切换路径一致）；
+ * 本轮不收紧锁边界（评审 N3 后半暂缓）。
+ */
+async function persistPluginStateVersion(
+  pluginId: string,
+  version: string,
+  touchInstalledAt: boolean
+): Promise<void> {
+  await withPluginStateLock(() => {
+    const state = readPluginState()
+    if (!state[pluginId]) state[pluginId] = {}
+    state[pluginId].version = version
+    if (touchInstalledAt) state[pluginId].installedAt = new Date().toISOString()
+    getStore().set('plugins', state)
+  })
+  syncPluginMcpConfig()
+}
+
+/**
  * 单插件热 reload：不重启应用，重新读 plugin.json、teardown 旧实例、重新 import 并激活。
  *
  * 失败回滚三级：
@@ -1225,7 +1256,12 @@ export async function reloadPlugin(pluginId: string): Promise<PluginReloadResult
       }
       try {
         const src = readFileSync(entryPath, 'utf-8')
-        if (/\bfrom\s*['"]\.\.?\//.test(src) || /\bimport\s*\(\s*['"]\.\.?\//.test(src)) {
+        if (
+          /\bfrom\s*['"]\.\.?\//.test(src) ||
+          /\bimport\s*\(\s*['"]\.\.?\//.test(src) ||
+          /\bimport\s+['"]\.\.?\//.test(src) ||
+          /\brequire\s*\(\s*['"]\.\.?\//.test(src)
+        ) {
           warnings.push('mainMain entry imports relative sub-modules; sub-modules stay cached across reloads (bundle the main entry into a single file).')
         }
       } catch {
@@ -1248,7 +1284,7 @@ export async function reloadPlugin(pluginId: string): Promise<PluginReloadResult
 
     // 3. 保存 prev（用于回滚）
     const prev = loadedPlugins.get(cleanId)
-    const prevChannelCount = prev?.channels.length ?? 0
+    const prevChannels = prev ? [...prev.channels] : []
     const prevReloadCount = prev?.reloadCount ?? 0
 
     // 4. teardown 旧实例
@@ -1268,6 +1304,10 @@ export async function reloadPlugin(pluginId: string): Promise<PluginReloadResult
           if (loaded.reloadCount > PLUGIN_RELOAD_WARN_THRESHOLD) {
             warnings.push(`Plugin "${cleanId}" has been hot-reloaded ${loaded.reloadCount} times; restart MIR to release old module instances.`)
           }
+        } else {
+          // M1：reload 路径下 mainMain 存在但无可调用的 activate 导出，按失败处理并进入回滚链
+          // （启动路径 initMainPlugins / activatePluginMain 仍保持「无 activate 视为无主入口」的既有语义）。
+          failure = `main entry "${record.manifest.mainMain}" exported no activate()`
         }
       } catch (e) {
         failure = e instanceof Error ? e.message : String(e)
@@ -1276,7 +1316,12 @@ export async function reloadPlugin(pluginId: string): Promise<PluginReloadResult
     }
 
     if (failure === null) {
-      syncPluginMcpConfig()
+      try {
+        await persistPluginStateVersion(cleanId, record.manifest.version, false)
+      } catch (e) {
+        warnings.push(`failed to persist plugin version: ${e instanceof Error ? e.message : String(e)}`)
+        try { syncPluginMcpConfig() } catch { /* ignore */ }
+      }
       notifyPluginsChanged({ action: 'reload', pluginId: cleanId, rendererAction: 'reload', ok: true })
       return {
         success: true,
@@ -1293,7 +1338,7 @@ export async function reloadPlugin(pluginId: string): Promise<PluginReloadResult
     // R1 内存回滚
     if (prev?.moduleExports?.activate) {
       try {
-        const restored = await reactivatePreviousModule(prev, prevChannelCount)
+        const restored = await reactivatePreviousModule(prev, prevChannels, warnings)
         if (restored) {
           loadedPlugins.set(cleanId, restored)
           syncPluginMcpConfig()
@@ -1331,7 +1376,12 @@ export async function reloadPlugin(pluginId: string): Promise<PluginReloadResult
             const loaded = await loadMainEntry(restoredRecord, { reloadCount: prevReloadCount + 1 })
             if (loaded) loadedPlugins.set(cleanId, loaded)
           }
-          syncPluginMcpConfig()
+          try {
+            await persistPluginStateVersion(cleanId, restore.manifest.version, true)
+          } catch (e) {
+            warnings.push(`failed to persist restored plugin version: ${e instanceof Error ? e.message : String(e)}`)
+            try { syncPluginMcpConfig() } catch { /* ignore */ }
+          }
           notifyPluginsChanged({ action: 'reload', pluginId: cleanId, rendererAction: 'reload', ok: false })
           console.warn(`[plugins] Reload ${cleanId} failed, restored archived v${snapshot.version}: ${failure}`)
           return {

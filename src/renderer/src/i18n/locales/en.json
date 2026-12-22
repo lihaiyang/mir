@@ -743,6 +743,7 @@
     },
     "manage": "Plugins: Manage",
     "reloaded": "Plugins reloaded",
+    "reloadSomeFailed": "{count} plugin(s) failed to reload: {detail}",
     "themeBadge": "Theme",
     "applyTheme": "Apply Theme",
     "themeInUse": "In Use",

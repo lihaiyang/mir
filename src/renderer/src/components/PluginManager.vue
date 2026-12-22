@@ -214,6 +214,7 @@
                 @click="togglePluginVersions(p.manifest.id)"
               >{{ expandedPluginVersions[p.manifest.id] ? t('plugins.versions.hide') : t('plugins.versions.show', { count: p.versionCount ?? 0 }) }}</button>
               <button
+                v-if="p.enabled"
                 class="pm-btn pm-btn-sm"
                 :disabled="Boolean(reloadStates[p.manifest.id])"
                 @click="reloadOne(p)"
@@ -1326,6 +1327,8 @@ async function reloadOne(p: PluginEntry) {
     }
     await load()
     if (marketLoaded.value) await loadMarket(false)
+  } catch (err: any) {
+    showFeedback(false, t('plugins.reloadOne.failed', { error: err?.message ? String(err.message) : String(err || 'Reload failed') }))
   } finally {
     reloadStates.value[id] = false
   }
@@ -1403,13 +1406,22 @@ function installFromGit() {
 }
 
 async function reload() {
-  for (const p of plugins.value) {
-    if (p.enabled) {
-      await window.electronAPI.pluginReload(p.manifest.id)
+  const targets = plugins.value.filter((p) => p.enabled)
+  const failures: string[] = []
+  for (const p of targets) {
+    try {
+      const res = await window.electronAPI.pluginReload(p.manifest.id)
+      if (!res?.success) failures.push(`${p.manifest.id}: ${res?.error || 'failed'}`)
+    } catch (err: any) {
+      failures.push(`${p.manifest.id}: ${err?.message ? String(err.message) : String(err)}`)
     }
   }
   await load()
-  showFeedback(true, t('plugins.reloaded', 'Plugins reloaded'))
+  if (failures.length > 0) {
+    showFeedback(false, t('plugins.reloadSomeFailed', { count: failures.length, detail: failures.join('; ') }))
+  } else {
+    showFeedback(true, t('plugins.reloaded', 'Plugins reloaded'))
+  }
 }
 
 onMounted(() => {

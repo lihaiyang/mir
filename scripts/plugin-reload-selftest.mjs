@@ -124,7 +124,10 @@ function bundlePlugins({ tag, mutate }) {
   const tsPath = join(work, `plugins-${tag}.ts`)
   writeFileSync(tsPath, rewritten)
   const entryPath = join(work, `entry-${tag}.ts`)
-  writeFileSync(entryPath, `export * from ${JSON.stringify(tsPath)}\n`)
+  writeFileSync(
+    entryPath,
+    `export * from ${JSON.stringify(tsPath)}\nexport { getStore } from ${JSON.stringify(join(root, 'src/main/store.ts'))}\n`
+  )
   const outFile = join(work, `bundle-${tag}.cjs`)
   execFileSync(
     esbuild,
@@ -260,7 +263,27 @@ async function runSourceAnchors() {
   check('1l PluginManager.vue 未新增 isEntryInstallBusy(entry.id) 字面量（保住 install-queue 1b 的 5 处断言）', (managerVue.match(/:disabled="isEntryInstallBusy\(entry\.id\)"/g) || []).length === 5)
   check('1m i18n 双语齐平（plugins.reloadOne.*）', Boolean(en.plugins?.reloadOne?.label && en.plugins?.reloadOne?.done && zh.plugins?.reloadOne?.label && zh.plugins?.reloadOne?.done))
   check('1n package.json 有 plugin-reload:selftest script', typeof pkg.scripts['plugin-reload:selftest'] === 'string')
-  check('1o 保住 install-queue 1g/1e 锚定：beginPluginInstall 调用 2 处、withPluginStateLock >= 5', (pluginsSrc.match(/if \(!beginPluginInstall\(manifest\.id\)\)/g) || []).length === 2 && (pluginsSrc.match(/await withPluginStateLock\(/g) || []).length >= 5)
+  check(
+    '1o 保住 install-queue 1g/1e 锚定：beginPluginInstall 调用 2 处、withPluginStateLock >= 5',
+    (pluginsSrc.match(/if \(!beginPluginInstall\(manifest\.id\)\)/g) || []).length === 2 &&
+      (pluginsSrc.match(/await withPluginStateLock\(/g) || []).length >= 5
+  )
+  check(
+    '1p M1：reload 路径下 mainMain 无可调用 activate 按失败处理（进入回滚链）',
+    pluginsSrc.includes('failure = `main entry "${record.manifest.mainMain}" exported no activate()`') &&
+      /else \{\s*\n\s*\/\/ M1：/.test(pluginsSrc)
+  )
+  const hasLiteral = (lit) => pluginsSrc.includes(lit)
+  check(
+    '1q N6：相对子模块 warning 覆盖 from / import() / side-effect import / require()',
+    hasLiteral(String.raw`/\bfrom\s*['"]\.\.?\//.test(src)`) &&
+      hasLiteral(String.raw`/\bimport\s*\(\s*['"]\.\.?\//.test(src)`) &&
+      hasLiteral(String.raw`/\bimport\s+['"]\.\.?\//.test(src)`) &&
+      hasLiteral(String.raw`/\brequire\s*\(\s*['"]\.\.?\//.test(src)`)
+  )
+  check('1r N2：R1 部分 channel 丢失写入 warnings（restored x/y IPC channels; missing）', pluginsSrc.includes('IPC channels; missing: '))
+  check('1s N3：reload 成功 / R2 恢复后同步 store version（persistPluginStateVersion）', pluginsSrc.includes('async function persistPluginStateVersion(') && (pluginsSrc.match(/await persistPluginStateVersion\(/g) || []).length >= 2)
+  check('1t N4/N5：PluginManager reloadOne 有 catch；全局 reload 汇总失败；按钮对 disabled 隐藏', managerVue.includes("t('plugins.reloadOne.failed'") && (managerVue.match(/catch \(err: any\)/g) || []).length >= 1 && managerVue.includes('reloadSomeFailed') && /v-if="p\.enabled"[\s\S]{0,200}reloadOne\(p\)/.test(managerVue))
 }
 
 /* -------------------------------------------------------------------------- */
@@ -297,6 +320,8 @@ async function runBaseline() {
   const res = await mod.reloadPlugin(id)
 
   check('2a-4 reload 成功且结果对象字段齐全', res.success === true && res.pluginId === id && res.version === '1.1.0' && res.reloadedMain === true && res.rolledBack === undefined, JSON.stringify(res))
+  const storedAfterReload = mod.getStore().get('plugins')?.[id]
+  check('2a-4b N3：reload 成功把 version 写回 store', storedAfterReload?.version === '1.1.0', JSON.stringify(storedAfterReload))
   check('2a-5 reload 后新 handler 生效（ping → v2）', invoke(stub, ping) === 'v2', invoke(stub, ping))
   const newHandler = stub.handlers.get(ping)
   check('2a-6 handler 已替换（旧 handler 不再响应）', newHandler !== oldHandler)
@@ -401,6 +426,8 @@ async function runBaseline() {
   check('2i-3 R1 失败后走 R2 快照恢复：rolledBackTo = 1.0.0', r2res.success === false && r2res.rolledBack === true && r2res.rolledBackTo === '1.0.0', JSON.stringify(r2res))
   check('2i-4 R2 恢复后 handler 返回快照版本（r2-v1）', invoke(stub, r2ping) === 'r2-v1', invoke(stub, r2ping))
   check('2i-5 R2 恢复后 loadedPlugins 含 r2', mod.getLoadedPlugins().includes(r2id))
+  const storedR2 = mod.getStore().get('plugins')?.[r2id]
+  check('2i-6 N3：R2 恢复后把 version/installedAt 同步回 store', storedR2?.version === '1.0.0' && typeof storedR2?.installedAt === 'string', JSON.stringify(storedR2))
 
   /* ---- 2j createMainContext 新字段 / timers 登记 ---- */
   const ctxDir = join(work, 'ctx-dir')
@@ -412,6 +439,80 @@ async function runBaseline() {
   check('2j-2 ctx.timers 登记句柄', parts.timerHandles.has(h))
   parts.ctx.timers.clearTimeout(h)
   check('2j-3 ctx.timers.clearTimeout 注销句柄', !parts.timerHandles.has(h))
+
+  /* ---- 2k M1：新版入口不导出 activate → 按失败处理并回滚到旧实例 ---- */
+  const noactId = 'com.test.noact'
+  const noactPing = `plugin:${noactId}:ping`
+  writePlugin(env.ud, noactId, { version: '1.0.0', body: bodyV('noact-v1') })
+  await mod.initMainPlugins()
+  check('2k-1 noact 初始加载（noact-v1）', invoke(stub, noactPing) === 'noact-v1')
+  writePlugin(env.ud, noactId, {
+    version: '2.0.0',
+    body: "export const activate = 'not-a-function'\nexport function notActivate() {}\n"
+  })
+  const noactRes = await mod.reloadPlugin(noactId)
+  check(
+    '2k-2 新版无 activate 导出 → success:false + rolledBack:true + rolledBackTo 旧版',
+    noactRes.success === false && noactRes.rolledBack === true && noactRes.rolledBackTo === '1.0.0' && /exported no activate\(\)/.test(noactRes.error || ''),
+    JSON.stringify(noactRes)
+  )
+  check('2k-3 回滚后旧 handler 恢复（ping → noact-v1）', invoke(stub, noactPing) === 'noact-v1', invoke(stub, noactPing))
+  check('2k-4 回滚后 loadedPlugins 含 noact', mod.getLoadedPlugins().includes(noactId))
+
+  /* ---- 2l N2：R1 部分 channel 丢失 → 仍算回滚成功但写 warning ---- */
+  const partialId = 'com.test.partial'
+  const partialPing = `plugin:${partialId}:ping`
+  const partialPing2 = `plugin:${partialId}:ping2`
+  const bodyPartial = [
+    'let activations = 0',
+    'export async function activate(ctx) {',
+    '  activations += 1',
+    "  ctx.ipc.registerHandler('ping', () => 'partial')",
+    "  if (activations === 1) ctx.ipc.registerHandler('ping2', () => 'two')",
+    '}',
+    'export async function deactivate() {}',
+    ''
+  ].join('\n')
+  writePlugin(env.ud, partialId, { version: '1.0.0', body: bodyPartial })
+  await mod.initMainPlugins()
+  check('2l-1 partial 初始加载（ping + ping2）', invoke(stub, partialPing) === 'partial' && invoke(stub, partialPing2) === 'two')
+  writePlugin(env.ud, partialId, { version: '2.0.0', body: bodyHalfThrow('partial-v2') })
+  const partialRes = await mod.reloadPlugin(partialId)
+  check(
+    '2l-2 R1 部分 channel 恢复：rolledBack:true 且 warnings 记录缺失',
+    partialRes.success === false &&
+      partialRes.rolledBack === true &&
+      Array.isArray(partialRes.warnings) &&
+      partialRes.warnings.some((w) => w.includes('restored 1/2 IPC channels') && w.includes(partialPing2)),
+    JSON.stringify(partialRes)
+  )
+  check('2l-3 恢复的 ping handler 可用', invoke(stub, partialPing) === 'partial')
+
+  /* ---- 2m N6：相对子模块 warning（side-effect import / CJS require） ---- */
+  const relImportId = 'com.test.relimport'
+  const relImportDir = writePlugin(env.ud, relImportId, {
+    version: '1.0.0',
+    body: "import './side.js'\nexport async function activate(ctx) { ctx.ipc.registerHandler('ping', () => 'relimport') }\n"
+  })
+  writeFileSync(join(relImportDir, 'side.js'), 'export const SIDE = 1\n')
+  const relRequireId = 'com.test.relrequire'
+  writePlugin(env.ud, relRequireId, {
+    version: '1.0.0',
+    body: "export async function activate(ctx) { ctx.ipc.registerHandler('ping', () => 'relrequire') }\n// require('./helper.cjs')\n"
+  })
+  await mod.initMainPlugins()
+  const relImportRes = await mod.reloadPlugin(relImportId)
+  check(
+    '2m-1 side-effect import 触发相对子模块 warning',
+    relImportRes.success === true && Array.isArray(relImportRes.warnings) && relImportRes.warnings.some((w) => w.includes('relative sub-modules')),
+    JSON.stringify(relImportRes)
+  )
+  const relRequireRes = await mod.reloadPlugin(relRequireId)
+  check(
+    '2m-2 CJS require 触发相对子模块 warning',
+    relRequireRes.success === true && Array.isArray(relRequireRes.warnings) && relRequireRes.warnings.some((w) => w.includes('relative sub-modules')),
+    JSON.stringify(relRequireRes)
+  )
 }
 
 /* -------------------------------------------------------------------------- */

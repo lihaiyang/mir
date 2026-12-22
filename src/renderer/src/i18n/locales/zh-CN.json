@@ -743,6 +743,7 @@
     },
     "manage": "插件：管理",
     "reloaded": "已重新加载插件",
+    "reloadSomeFailed": "有 {count} 个插件重新加载失败：{detail}",
     "themeBadge": "主题",
     "applyTheme": "启用主题",
     "themeInUse": "当前使用中",
