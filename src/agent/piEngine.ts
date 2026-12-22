@@ -23,6 +23,8 @@ import { resolveHarnessModel } from '../shared/harness'
 import type { SessionMcpRegistry } from './mcp'
 import { loadPluginSkillPaths } from './pluginContext'
 import { createHostTools, remoteSessionPromptSection } from './hostTools'
+import { injectCallerSessionId } from './historyArgs'
+import { createHandoffTool, type HandoffToolOptions } from './handoffTool'
 import { createRemoteGrepToolDefinition } from './remoteGrep'
 import { createRemoteOperations, type RemoteExecRegistry, type RemoteRpc } from './remoteOps'
 import type { ChatImage, ChatMessage } from './types'
@@ -328,6 +330,10 @@ export interface BuildCustomToolsOptions {
   sessionRole: 'assistant-main' | 'assistant-branch' | 'worker'
   checkPermission: (toolName: string, args: Record<string, unknown>) => Promise<void>
   remote?: RemoteToolContext | null
+  /** 当前 ACP 会话 id：注入给 mir_history_search / mir_history_read 作为「默认目标会话」 */
+  sessionId?: string
+  /** mir_handoff 的登记回调（deferred：只登记，回合末生效） */
+  handoff?: HandoffToolOptions
 }
 
 /**
@@ -336,10 +342,13 @@ export interface BuildCustomToolsOptions {
  * 单独导出是为了能被 selftest 直接断言：远程会话里确实没注册本地版 read/grep/find/ls/edit/write/bash。
  */
 export function buildCustomTools(options: BuildCustomToolsOptions): ToolDefinition[] {
-  const { pi, cwd, mcp, sessionRole, checkPermission, remote } = options
+  const { pi, cwd, mcp, sessionRole, checkPermission, remote, sessionId, handoff } = options
   const isMainAssistant = sessionRole === 'assistant-main'
+  const mcpTools = buildMcpCustomTools(mcp, { sessionId })
+  // 上下文交接（handoff）是会话管理能力，主会话与分支/Worker 都需要
+  const handoffTools: ToolDefinition[] = handoff ? [createHandoffTool(handoff)] : []
   // 主会话（assistant-main）物理剥离所有工程执行/仓库读取工具，仅保留 MCP 编排与控制桥工具。
-  if (isMainAssistant) return [...buildMcpCustomTools(mcp)]
+  if (isMainAssistant) return [...mcpTools, ...handoffTools]
 
   if (remote) {
     const ops = createRemoteOperations({
@@ -372,7 +381,8 @@ export function buildCustomTools(options: BuildCustomToolsOptions): ToolDefiniti
         wrapWithPermission: (def) =>
           wrapWithPermission(def, checkPermission) as unknown as typeof def
       }),
-      ...buildMcpCustomTools(mcp)
+      ...mcpTools,
+      ...handoffTools
     ]
   }
 
@@ -385,11 +395,16 @@ export function buildCustomTools(options: BuildCustomToolsOptions): ToolDefiniti
     wrapWithPermission(pi.createEditToolDefinition(cwd), checkPermission),
     wrapWithPermission(pi.createWriteToolDefinition(cwd), checkPermission),
     wrapWithPermission(pi.createBashToolDefinition(cwd), checkPermission),
-    ...buildMcpCustomTools(mcp)
+    ...mcpTools,
+    ...handoffTools
   ]
 }
 
-function buildMcpCustomTools(mcp: SessionMcpRegistry): ToolDefinition[] {
+function buildMcpCustomTools(
+  mcp: SessionMcpRegistry,
+  options: { sessionId?: string } = {}
+): ToolDefinition[] {
+  const callerSessionId = typeof options.sessionId === 'string' ? options.sessionId : ''
   return mcp.getSpecs().map((spec) => ({
     name: spec.name,
     label: spec.name,
@@ -397,7 +412,12 @@ function buildMcpCustomTools(mcp: SessionMcpRegistry): ToolDefinition[] {
     promptSnippet: spec.description,
     parameters: spec.parameters as unknown as ToolDefinition['parameters'],
     async execute(toolCallId: string, params: unknown, signal: AbortSignal | undefined) {
-      const args = (params && typeof params === 'object' ? params : {}) as Record<string, unknown>
+      // 给历史检索类桥工具注入「调用者会话 id」（模型不可见；主进程侧会立即剥离）
+      const args = injectCallerSessionId(
+        spec.name,
+        (params && typeof params === 'object' ? params : {}) as Record<string, unknown>,
+        callerSessionId
+      )
       const def = mcp.findTool(spec.name)
       if (!def) {
         return {
@@ -488,16 +508,23 @@ export class PiSessionEngine {
    */
   private remoteTools: RemoteToolContext | null = null
 
+  private readonly sessionId: string
+  private readonly handoff: HandoffToolOptions | undefined
+
   constructor(params: {
     cwd: string
     mcp: SessionMcpRegistry
     sessionRole?: 'assistant-main' | 'assistant-branch' | 'worker'
     callbacks: PiEngineCallbacks
+    sessionId?: string
+    handoff?: HandoffToolOptions
   }) {
     this.cwd = params.cwd
     this.mcp = params.mcp
     this.sessionRole = params.sessionRole ?? 'assistant-branch'
     this.callbacks = params.callbacks
+    this.sessionId = params.sessionId ?? ''
+    this.handoff = params.handoff
   }
 
   /**
@@ -708,7 +735,9 @@ export class PiSessionEngine {
       mcp: this.mcp,
       sessionRole: this.sessionRole,
       checkPermission: this.callbacks.checkPermission,
-      remote: this.remoteTools
+      remote: this.remoteTools,
+      sessionId: this.sessionId,
+      handoff: this.handoff
     })
 
     const { session } = await pi.createAgentSession({

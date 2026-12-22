@@ -56,6 +56,7 @@ import { getEnabledPluginMcpServers } from '../plugins'
 import { buildAugmentedPathEnv, getShellPath } from '../../shared/commandPath'
 import { recordTokenUsage } from './tokenStats'
 import { deleteChatItems, hasNonEmptyChatSnapshot, searchChatContentsMap } from './chatStore'
+import { searchChatContentsMapIndexed } from './transcriptIndex'
 import { inferSessionRole, listHistory, patchHistory, reconcile, removeHistory, upsertHistory } from './history'
 import {
   generateSessionTitleWithLlm,
@@ -2800,11 +2801,9 @@ export async function queryHistory(opts: AcpHistoryQueryOptions = {}): Promise<A
     }
   }
 
-  // 有关键词时：先异步扫描候选会话的持久化对话正文（异步 + 有界并发，不再同步阻塞主线程），再与元数据匹配合并
-  const contentMatches = await searchChatContentsMap(
-    q,
-    candidates.map((c) => c.sessionId)
-  )
+  // 有关键词时：优先走 SQLite 全文索引（命中回读校验）；索引未就绪 / 不可用 / 查询不可表达时
+  // 回退旧的文件扫描（searchChatContentsMap），排序与分页语义完全不变。
+  const contentMatches = await searchChatContentsMapIndexed(q, candidates.map((c) => c.sessionId), searchChatContentsMap)
 
   const matched: AcpHistoryQueryItem[] = []
   for (const entry of candidates) {

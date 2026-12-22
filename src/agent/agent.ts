@@ -70,6 +70,12 @@ import { remoteExecRegistry, type RemoteRpc } from './remoteOps'
 import { allowanceKeyForTool } from './toolAllowance'
 import { REMOTE_PUSH, readMirSessionMeta } from '../shared/remoteAgent'
 import { remoteSessionPromptSection } from './hostTools'
+import {
+  buildHandoffPlan,
+  HANDOFF_HISTORY_HINT,
+  type HandoffAcceptResult,
+  type HandoffRequest
+} from './handoffTool'
 import { buildProjectContext } from './projectContext'
 import {
   memoryArchiveIndexSection,
@@ -87,6 +93,7 @@ import type {
   ChatImage,
   ChatMessage,
   ChatToolCall,
+  HandoffRecord,
   HarnessMode,
   LlmRequest,
   PersistedSession,
@@ -153,6 +160,7 @@ function remoteBindingFromMeta(
 const AVAILABLE_COMMANDS: AvailableCommand[] = [
   { name: 'clear', description: '清空当前会话上下文（保留会话 id 与标题）' },
   { name: 'compact', description: '压缩较早的对话上下文为摘要，释放上下文窗口' },
+  { name: 'handoff', description: '开新上下文但保留同一会话记录（可附交接说明：/handoff <note>）' },
   { name: 'status', description: '查看当前模型、推理强度、模式与历史条数' }
 ]
 
@@ -325,6 +333,13 @@ interface HarnessSession {
   openToolCalls: Map<string, PersistedToolCall>
   /** 上一次因为工具收尾而落盘的时间戳（节流用） */
   lastToolPersistAt: number
+  /**
+   * 已登记的上下文交接（mir_handoff 工具调用 / /handoff 命令）：
+   * 在**本轮结束后**统一生效（工具执行期间 reset 内核会话会 dispose 正在使用的 AgentSession）。
+   */
+  pendingHandoff?: { note: string; reason?: string; requestedAt: number }
+  /** 上下文交接历史（只增不改，随 PersistedSession 落盘） */
+  handoffs?: HandoffRecord[]
 }
 
 /** 客户端声明的 fs 能力（决定文件读写走 ACP 还是本地 node:fs） */
@@ -335,7 +350,7 @@ interface ClientFileCapabilities {
 
 type ParsedArguments = { ok: true; args: Record<string, unknown> } | { ok: false; error: string }
 
-type SlashCommand = 'clear' | 'compact' | 'status'
+type SlashCommand = 'clear' | 'compact' | 'handoff' | 'status'
 
 /* --------------------------------- 工具函数 ------------------------------- */
 
@@ -424,7 +439,7 @@ function parsePrompt(blocks: ContentBlock[] | null | undefined): { text: string;
 function slashCommandOf(text: string): SlashCommand | undefined {
   const match = /^\s*\/([a-z][\w-]*)/i.exec(text)
   const name = match?.[1]?.toLowerCase()
-  if (name === 'clear' || name === 'compact' || name === 'status') return name
+  if (name === 'clear' || name === 'compact' || name === 'handoff' || name === 'status') return name
   return undefined
 }
 
@@ -631,6 +646,7 @@ export class HarnessAgent implements Agent {
       toolHistory: [],
       openToolCalls: new Map<string, PersistedToolCall>(),
       lastToolPersistAt: 0,
+      handoffs: [],
       mcp: new SessionMcpRegistry(),
       sessionRole: extractMirSessionRole(params.mcpServers)
     }
@@ -1005,6 +1021,7 @@ export class HarnessAgent implements Agent {
     const command = promptText ? slashCommandOf(promptText) : undefined
     if (command === 'clear') return this.clearContext(session)
     if (command === 'compact') return this.compactContext(session)
+    if (command === 'handoff') return this.handoffCommand(session, promptText)
     if (command === 'status') return this.reportStatus(session)
 
     // 每轮都重新读配置：设置里刚改的 API Key / 模型地址立刻生效
@@ -1084,6 +1101,7 @@ export class HarnessAgent implements Agent {
 
       if (result.cancelled || signal.aborted) {
         this.closeDanglingToolCalls(session)
+        session.pendingHandoff = undefined
         this.recordAssistant(session, result.text, result.reasoning)
         this.recordPreemptNotice(session)
         return await this.finishCancelled(session)
@@ -1128,6 +1146,12 @@ export class HarnessAgent implements Agent {
         ...(turnUsage.lastStep ? { lastStep: turnUsage.lastStep } : {})
       }
       session.updatedAt = turnEndedAt
+      // 本轮登记了 handoff：在回合结束后统一生效（工具执行期间不能 reset 正在使用的内核会话）
+      if (session.pendingHandoff) {
+        const pending = session.pendingHandoff
+        session.pendingHandoff = undefined
+        await this.applyHandoff(session, pending)
+      }
       await this.persist(session)
       await this.emitUsage(session, config)
       return {
@@ -1161,6 +1185,87 @@ export class HarnessAgent implements Agent {
   }
 
   /* ------------------------------ prompt 子流程 --------------------------- */
+
+  /**
+   * 登记一次上下文交接（mir_handoff 工具调用）：只登记、不在工具执行期间动内核会话，
+   * 由本轮结束后统一 `applyHandoff()` 生效。
+   */
+  private registerHandoff(session: HarnessSession, request: HandoffRequest): HandoffAcceptResult {
+    session.pendingHandoff = {
+      note: request.note,
+      ...(request.reason ? { reason: request.reason } : {}),
+      requestedAt: Date.now()
+    }
+    return {
+      accepted: true,
+      message:
+        '已登记上下文交接（handoff）：本轮结束后将重置上下文（会话 id、标题与完整历史记录都保留），' +
+        '旧消息仍可用 mir_history_search / mir_history_read 检索。本轮剩余输出请写清交接说明或直接收尾。'
+    }
+  }
+
+  /**
+   * 应用一次上下文交接：丢弃 Pi 内核会话（inMemory）+ 用交接说明重新播种外层 messages。
+   * 不改变 sessionId / 标题 / 落盘的会话记录（acp-chats 仍保留全部历史）。
+   */
+  private async applyHandoff(
+    session: HarnessSession,
+    pending: { note: string; reason?: string; requestedAt?: number }
+  ): Promise<void> {
+    const plan = buildHandoffPlan(session.messages, pending.note, pending.reason)
+    const droppedMessages = plan.droppedMessages
+    try {
+      await session.pi?.reset()
+    } catch (error) {
+      log(`session ${session.sessionId} handoff reset 失败: ${describeError(error)}`)
+    }
+    session.messages = plan.messages as ChatMessage[]
+    session.contextTokens = 0
+    const handoffs = session.handoffs ?? []
+    handoffs.push({
+      at: Date.now(),
+      note: pending.note,
+      ...(pending.reason ? { reason: pending.reason } : {}),
+      droppedMessages
+    })
+    session.handoffs = handoffs
+    session.updatedAt = Date.now()
+    const seq = handoffs.length
+    log(`session ${session.sessionId} 已交接上下文（handoff #${seq}，丢弃 ${droppedMessages} 条消息）`)
+    await this.emitQuiet(session, {
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: `【上下文交接 · handoff #${seq}】\n${pending.note}` }
+    })
+  }
+
+  /** 斜杠命令 /handoff [note]：立即开新上下文但保留同一会话记录 */
+  private async handoffCommand(session: HarnessSession, rawText: string): Promise<PromptResponse> {
+    const noteArg = rawText.replace(/^\s*\/handoff\b/i, '').trim()
+    const note = noteArg || this.buildAutoHandoffNote(session)
+    await this.applyHandoff(session, {
+      note,
+      reason: noteArg ? 'user-command' : 'user-command-auto'
+    })
+    await this.persist(session)
+    await this.emitQuiet(session, {
+      sessionUpdate: 'agent_message_chunk',
+      content: {
+        type: 'text',
+        text: `上下文已交接（保留会话 ${session.sessionId} 与全部历史记录，旧消息可用 mir_history_search 检索）。`
+      }
+    })
+    return { stopReason: 'end_turn' }
+  }
+
+  private buildAutoHandoffNote(session: HarnessSession): string {
+    const lines = session.messages
+      .filter((m) => (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content.trim())
+      .slice(-6)
+      .map((m) => `- [${m.role}] ${m.content.replace(/\s+/g, ' ').trim().slice(0, 200)}`)
+    return lines.length > 0
+      ? `（用户手动 /handoff，未提供交接说明，以下为最近消息摘要）\n${lines.join('\n')}`
+      : '（用户手动 /handoff：开启新上下文，保留同一会话记录）'
+  }
 
   /** 斜杠命令 /clear：只清上下文，会话 id、标题、磁盘文件都保留 */
   private async clearContext(session: HarnessSession): Promise<PromptResponse> {
@@ -1202,7 +1307,7 @@ export class HarnessAgent implements Agent {
     const droppedCount = session.messages.length - kept.length
     const summaryEntry: ChatMessage = {
       role: 'user',
-      content: `【早期对话摘要（已压缩早期上下文）】\n${cleanSummary}`
+      content: `【早期对话摘要（已压缩早期上下文）】\n${cleanSummary}\n\n${HANDOFF_HISTORY_HINT}`
     }
     session.messages = [summaryEntry, ...kept]
     session.toolHistory = session.toolHistory
@@ -1601,6 +1706,7 @@ export class HarnessAgent implements Agent {
     }
     if (session.title) record.title = session.title
     if (session.toolHistory.length > 0) record.toolHistory = session.toolHistory
+    if (session.handoffs && session.handoffs.length > 0) record.handoffs = session.handoffs
     const stats = session.sessionStats
     if (
       session.usage.inputTokens > 0 ||
@@ -1727,6 +1833,7 @@ export class HarnessAgent implements Agent {
       toolHistory: persisted.toolHistory ? [...persisted.toolHistory] : [],
       openToolCalls: new Map<string, PersistedToolCall>(),
       lastToolPersistAt: 0,
+      handoffs: Array.isArray(persisted.handoffs) ? [...persisted.handoffs] : [],
       mcp: new SessionMcpRegistry()
     }
   }
@@ -2155,6 +2262,10 @@ export class HarnessAgent implements Agent {
         cwd: session.cwd,
         mcp: session.mcp,
         sessionRole: session.sessionRole ?? 'assistant-branch',
+        sessionId: session.sessionId,
+        handoff: {
+          onHandoff: (request: HandoffRequest): HandoffAcceptResult => this.registerHandoff(session, request)
+        },
         callbacks: {
           onTextDelta: (text) => {
             const messageId = session.turnContext?.messageId

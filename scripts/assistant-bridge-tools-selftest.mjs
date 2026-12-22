@@ -180,7 +180,7 @@ console.log('\n================ 3. 主会话：白名单内可见且可调用 ==
 const mustBeVisible = [
   'mir_app_info', 'mir_architecture', 'mir_docs', 'mir_settings_get', 'mir_get_state',
   'mir_get_editor_context', 'mir_open_file', 'mir_open_diff', 'mir_open_web', 'mir_terminal_list',
-  'mir_list_agents', 'mir_acp_history', 'mir_agent_monitor', 'mir_read_agent',
+  'mir_list_agents', 'mir_acp_history', 'mir_history_search', 'mir_history_read', 'mir_agent_monitor', 'mir_read_agent',
   'mir_task', 'mir_task_dispatch', 'mir_remember', 'mir_recall', 'mir_forget',
   'mir_memory_archive', 'mir_notify', 'mir_browser_targets', 'mir_browser_read',
   'mir_worktree', 'mir_acp_permissions', 'mir_schedule', 'mir_updater', 'mir_remote_control', 'mir_window'
@@ -215,6 +215,19 @@ for (const n of ['mir_settings_get', 'mir_get_state', 'mir_get_editor_context', 
 {
   const r = await callTool('assistant-main', 'mir_window', { action: 'status' })
   check('主会话 /call mir_window action=status 通过白名单准入（未被策略拦截）', !String(r.text).includes(POLICY_MARK), String(r.text).slice(0, 200))
+  console.log(`      -> ${String(r.text).slice(0, 110).replace(/\n/g, ' ')}`)
+}
+/* 历史检索工具：无索引/无会话时也必须「通过白名单准入且不报策略拒绝」 */
+for (const [n, args] of [
+  ['mir_history_search', { query: 'x', scope: 'all' }],
+  ['mir_history_read', { sessionId: 'selftest-nonexistent-session' }]
+]) {
+  const r = await callTool('assistant-main', n, args)
+  check(
+    `主会话 /call ${n} 通过白名单准入并正常执行`,
+    !r.isError && !String(r.text).includes(POLICY_MARK),
+    String(r.text).slice(0, 200)
+  )
   console.log(`      -> ${String(r.text).slice(0, 110).replace(/\n/g, ' ')}`)
 }
 

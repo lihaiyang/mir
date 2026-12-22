@@ -186,6 +186,15 @@ export interface PersistedToolCall {
 }
 
 /** 落盘的一条会话（agent 自己的会话历史，用于 list / load 回放） */
+/** 一次上下文交接（handoff）的记录（只增不改；旧版本读会忽略该字段，向后兼容） */
+export interface HandoffRecord {
+  at: number
+  note: string
+  reason?: string
+  /** 交接时丢弃的消息条数（诊断用） */
+  droppedMessages: number
+}
+
 export interface PersistedSession {
   sessionId: string
   cwd: string
@@ -195,6 +204,8 @@ export interface PersistedSession {
   messages: ChatMessage[]
   /** 工具调用卡片历史（Pi 内核的 tool 调用不进 messages，单独存一份供回放） */
   toolHistory?: PersistedToolCall[]
+  /** 上下文交接历史（可选字段：旧会话文件没有它，恢复时按空数组处理） */
+  handoffs?: HandoffRecord[]
   config: SessionConfigValues
   /** 历史累计与最近上下文占用（恢复会话时同步给前端） */
   usage?: {
