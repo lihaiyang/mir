@@ -20,6 +20,7 @@ import type {
   ChatMessage,
   ChatRole,
   ChatToolCall,
+  HandoffRecord,
   HarnessMode,
   PersistedSession,
   PersistedSessionSummary,
@@ -286,6 +287,25 @@ function normalizeConfig(raw: unknown): SessionConfigValues | null {
   return { model, thoughtLevel, mode }
 }
 
+/**
+ * 上下文交接记录（handoffs）：字段白名单归一化。
+ * 旧会话文件没有这个字段 → 返回空数组；坏条目逐条跳过，绝不因它判整份会话损坏。
+ */
+function normalizeHandoffs(raw: unknown): HandoffRecord[] {
+  if (!Array.isArray(raw)) return []
+  const out: HandoffRecord[] = []
+  for (const item of raw) {
+    if (!isRecord(item)) continue
+    const note = typeof item.note === 'string' ? item.note : ''
+    if (!note.trim()) continue
+    const at = isFiniteNumber(item.at) ? item.at : 0
+    const droppedMessages = isFiniteNonNegativeNumber(item.droppedMessages) ? Math.round(item.droppedMessages) : 0
+    const reason = typeof item.reason === 'string' && item.reason.trim() ? item.reason.trim() : undefined
+    out.push({ at, note, ...(reason ? { reason } : {}), droppedMessages })
+  }
+  return out
+}
+
 /** 顶层字段（sessionId / cwd / 时间戳 / messages / config）不全就直接判为损坏 */
 function normalizeSession(raw: unknown): PersistedSession | null {
   if (!isRecord(raw)) return null
@@ -313,6 +333,8 @@ function normalizeSession(raw: unknown): PersistedSession | null {
   }
   const toolHistory = normalizeToolHistory(raw.toolHistory)
   if (toolHistory.length > 0) session.toolHistory = toolHistory
+  const handoffs = normalizeHandoffs(raw.handoffs)
+  if (handoffs.length > 0) session.handoffs = handoffs
   if (isRecord(raw.usage)) {
     const inputTokens = isFiniteNonNegativeNumber(raw.usage.inputTokens) ? Math.round(raw.usage.inputTokens) : 0
     const outputTokens = isFiniteNonNegativeNumber(raw.usage.outputTokens) ? Math.round(raw.usage.outputTokens) : 0

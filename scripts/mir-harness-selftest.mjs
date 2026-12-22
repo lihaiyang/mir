@@ -128,18 +128,28 @@ async function waitFor(predicate, timeoutMs = 3000, intervalMs = 10) {
  * 按请求里「最后一条 user 消息」的关键词选剧本。
  * 注意 tool 的第二轮：messages 里会出现 role:'tool'，此时一律走 followup。
  */
+function userTextOf(message) {
+  return typeof message?.content === 'string'
+    ? message.content
+    : Array.isArray(message?.content)
+      ? message.content.map((part) => part?.text ?? '').join(' ')
+      : ''
+}
+
 function pickScenario(messages) {
   const users = messages.filter((message) => message && message.role === 'user')
   const lastUser = users[users.length - 1]
-  const text =
-    typeof lastUser?.content === 'string'
-      ? lastUser.content
-      : Array.isArray(lastUser?.content)
-        ? lastUser.content.map((part) => part?.text ?? '').join(' ')
-        : ''
+  const text = userTextOf(lastUser)
+  const allUserText = users.map(userTextOf).join('\n')
 
   const lastMessage = messages[messages.length - 1]
-  if (lastMessage && lastMessage.role === 'tool') return 'tool-followup'
+  if (lastMessage && lastMessage.role === 'tool') {
+    // handoff 失败路径：工具调用后让 followup 请求 400（不可重试）→ 本轮失败 → pendingHandoff 必须被清理
+    if (/handoff-fail/i.test(allUserText)) return 'fail-400'
+    return 'tool-followup'
+  }
+  if (/\bhandoff-test\b/i.test(text)) return 'handoff-first'
+  if (/\bhandoff-fail\b/i.test(text)) return 'handoff-first'
   if (
     /context summarization assistant/i.test(String(messages[0]?.content ?? '')) ||
     /<conversation>[\s\S]*<\/conversation>/i.test(text)
@@ -223,6 +233,24 @@ async function playToolFirst(writer) {
   await writer.frame(chunkFrame({}, 'tool_calls'))
 }
 
+/** handoff 剧本第一轮：调用 mir_handoff 工具（note 里带可断言的标记） */
+async function playHandoffFirst(writer) {
+  await writer.frame(chunkFrame({ role: 'assistant' }))
+  await writer.frame(
+    chunkFrame({
+      tool_calls: [{ index: 0, id: 'call_handoff_1', type: 'function', function: { name: 'mir_handoff', arguments: '' } }]
+    })
+  )
+  await writer.frame(
+    chunkFrame({
+      tool_calls: [
+        { index: 0, function: { arguments: '{"note":"HANDOFF_NOTE_XYZ 交接说明：目标 A / 下一步 B","reason":"selftest"}' } }
+      ]
+    })
+  )
+  await writer.frame(chunkFrame({}, 'tool_calls'))
+}
+
 /** 工具剧本第二轮：看到 role:'tool' 后给出最终文本 */
 async function playToolFollowup(writer) {
   await writer.frame(chunkFrame({ content: 'done' }))
@@ -295,9 +323,11 @@ async function startFakeLlmServer() {
     requests.push({ scenario, body: payload, at: Date.now() })
     if (VERBOSE) process.stderr.write(`[fake-llm] ${scenario} model=${payload?.model}\n`)
 
-    if (scenario === 'authfail') {
-      response.writeHead(401, { 'Content-Type': 'application/json' })
-      response.end(JSON.stringify({ error: { message: 'Invalid API key provided', type: 'authentication_error' } }))
+    if (scenario === 'authfail' || scenario === 'fail-400') {
+      const status = scenario === 'authfail' ? 401 : 400
+      const message = scenario === 'authfail' ? 'Invalid API key provided' : 'Bad request mock'
+      response.writeHead(status, { 'Content-Type': 'application/json' })
+      response.end(JSON.stringify({ error: { message, type: scenario === 'authfail' ? 'authentication_error' : 'invalid_request_error' } }))
       return
     }
 
@@ -315,6 +345,7 @@ async function startFakeLlmServer() {
       else if (scenario === 'max-tokens') await playMaxTokens(writer)
       else if (scenario === 'compact-trigger') await playCompactTrigger(writer)
       else if (scenario === 'compact-summary') await playCompactSummary(writer)
+      else if (scenario === 'handoff-first') await playHandoffFirst(writer)
       else await playDefault(writer)
     } catch {
       // 客户端取消 / 断开是预期路径，安静收尾
@@ -943,6 +974,111 @@ async function main() {
         afterCompactUsage.used < 690_000 &&
         (afterCompactUsage?._meta?.totalTokens ?? 0) > beforeCompactTotal,
       `beforeTotal=${beforeCompactTotal}, after=${JSON.stringify(afterCompactUsage)}`
+    )
+
+    /* --------------------- 11. handoff 交接上下文 ------------------- */
+    section('11. handoff：交接说明进入下一轮上下文 + 失败路径不生效')
+    agent.client.reset()
+    const handoffTurn = await withTimeout(
+      agent.connection.prompt({ sessionId, prompt: [{ type: 'text', text: 'please handoff-test now' }] }),
+      25_000,
+      'prompt(handoff-test)'
+    )
+    checkEqual('handoff 轮 stopReason "end_turn"', handoffTurn?.stopReason, 'end_turn')
+    check(
+      '假服务收到 mir_handoff 工具调用剧本',
+      fakeLlm.requests.some((entry) => entry.scenario === 'handoff-first'),
+      `scenarios=${JSON.stringify(fakeLlm.requests.map((entry) => entry.scenario))}`
+    )
+    const sessionFile = join(homeDir, '.mir-harness', 'sessions', `${sessionId}.json`)
+    let persistedAfterHandoff = null
+    try {
+      persistedAfterHandoff = JSON.parse(readFileSync(sessionFile, 'utf8'))
+    } catch {
+      persistedAfterHandoff = null
+    }
+    check(
+      'handoff 记录落盘到 session 文件（handoffs[] + 交接种子消息）',
+      Boolean(
+        persistedAfterHandoff &&
+          Array.isArray(persistedAfterHandoff.handoffs) &&
+          persistedAfterHandoff.handoffs.length === 1 &&
+          persistedAfterHandoff.handoffs[0].note.includes('HANDOFF_NOTE_XYZ') &&
+          persistedAfterHandoff.handoffs[0].droppedMessages > 0 &&
+          persistedAfterHandoff.messages.length === 1 &&
+          String(persistedAfterHandoff.messages[0].content).includes('HANDOFF_NOTE_XYZ')
+      ),
+      `handoffs=${JSON.stringify(persistedAfterHandoff?.handoffs)} msgs=${persistedAfterHandoff?.messages?.length}`
+    )
+
+    // 下一轮：内核上下文必须真的含交接 note（applyHandoff 里 seedEngineHistory 生效）
+    agent.client.reset()
+    const postIdx = fakeLlm.requests.length
+    const postHandoff = await withTimeout(
+      agent.connection.prompt({ sessionId, prompt: [{ type: 'text', text: 'post-handoff-check' }] }),
+      20_000,
+      'prompt(post-handoff-check)'
+    )
+    checkEqual('handoff 后下一轮正常 end_turn', postHandoff?.stopReason, 'end_turn')
+    const postReq = fakeLlm.requests.slice(postIdx).find((entry) => entry.scenario === 'default')
+    const postBody = JSON.stringify(postReq?.body?.messages ?? [])
+    check(
+      'handoff 后下一轮模型上下文含交接 note（内核重新播种生效）',
+      postBody.includes('HANDOFF_NOTE_XYZ'),
+      `body=${postBody.slice(0, 400)}`
+    )
+    check(
+      'handoff 后下一轮模型上下文不再包含交接前的旧消息',
+      !postBody.includes('please handoff-test now'),
+      `body=${postBody.slice(0, 400)}`
+    )
+
+    // 失败路径：handoff 工具调用后 followup 400 → 本轮失败 → pendingHandoff 必须被清理
+    agent.client.reset()
+    let failError = null
+    try {
+      await withTimeout(
+        agent.connection.prompt({ sessionId, prompt: [{ type: 'text', text: 'please handoff-fail now' }] }),
+        20_000,
+        'prompt(handoff-fail)'
+      )
+    } catch (error) {
+      failError = error
+    }
+    check('handoff-fail 轮按预期失败（400 不可重试）', failError !== null, 'expected prompt error')
+    const failIdx = fakeLlm.requests.length
+    const afterFail = await withTimeout(
+      agent.connection.prompt({ sessionId, prompt: [{ type: 'text', text: 'after-fail-check' }] }),
+      20_000,
+      'prompt(after-fail-check)'
+    )
+    checkEqual('失败后下一轮仍正常 end_turn', afterFail?.stopReason, 'end_turn')
+    const afterFailReq = fakeLlm.requests.slice(failIdx).find((entry) => entry.scenario === 'default')
+    const afterFailBody = JSON.stringify(afterFailReq?.body?.messages ?? [])
+    // 注：此前那次成功交接的种子消息本来就在会话历史里；若 pendingHandoff 没被清理，
+    // 这一轮成功收尾会再次 applyHandoff（handoffs 变 2 条、上下文被重置成只剩新种子）。
+    // 因此判据是：种子消息数量不增加（仍 1 个）+ 失败轮的提问仍在上下文里 + handoffs 未新增。
+    const seedCount = afterFailBody.split('上一段上下文已结束').length - 1
+    check(
+      '异常路径 pendingHandoff 被清理：未再次交接（种子消息仍只有 1 个、失败轮提问仍在上下文）',
+      seedCount === 1 && afterFailBody.includes('please handoff-fail now'),
+      `seedCount=${seedCount} body=${afterFailBody.slice(0, 400)}`
+    )
+    let persistedAfterFail = null
+    try {
+      persistedAfterFail = JSON.parse(readFileSync(sessionFile, 'utf8'))
+    } catch {
+      persistedAfterFail = null
+    }
+    check(
+      '异常路径 pendingHandoff 被清理：handoffs 记录未新增（仍只有 1 条）',
+      Boolean(persistedAfterFail && Array.isArray(persistedAfterFail.handoffs) && persistedAfterFail.handoffs.length === 1),
+      `handoffs=${JSON.stringify(persistedAfterFail?.handoffs)}`
+    )
+    check(
+      '异常路径后旧上下文仍在（含本轮新消息）',
+      afterFailBody.includes('after-fail-check'),
+      `body=${afterFailBody.slice(0, 400)}`
     )
   } catch (error) {
     fail('自测流程未中断', `${describeError(error)}\n${error instanceof Error ? (error.stack ?? '') : ''}`)

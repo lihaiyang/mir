@@ -138,7 +138,12 @@ import {
   restoreSystemBlockedTaskOnTurnStart,
   shutdownTaskCoordinator
 } from './taskCoordinator'
-import { sliceAgentConversationMessages, type ReadAgentPaginationOptions } from './readAgentSpill'
+import {
+  clampReadAgentLimit,
+  clampReadAgentMaxChars,
+  sliceAgentConversationMessages,
+  type ReadAgentPaginationOptions
+} from './readAgentSpill'
 import { stripCallerSessionId } from '../../agent/historyArgs'
 import { TASK_KINDS, TASK_STAGES, TASK_STATUSES, TaskStoreError } from './taskStore'
 import { createManagedWorktree, listManagedWorktrees, removeManagedWorktree } from './worktree'
@@ -1369,6 +1374,7 @@ function buildTools(): ToolDescriptor[] {
       '读取会话原始历史消息的完整正文（含 compaction / handoff 之前的内容），带 Inline & Spill 分页。' +
       '缺省读「当前会话」最近若干条；可用 mir_history_search 返回的 index 作为 messageIndex 精确放大单条，' +
       '或 beforeIndex 向前翻页、fromIndex/toIndex 读区间。单条正文超过 maxChars 会被截断并返回 originalChars（可提高 maxChars 重读该条）。' +
+      '为不超过输出上限，结果超长时会自动收敛条数/单条字符并返回 budgetClipped=true（此时按 pagination 续读）。' +
       '读取的是 MIR 本地会话记录（与远程容器无关）。',
     inputSchema: {
       type: 'object',
@@ -1924,17 +1930,20 @@ function findLinkedTaskIdsForSession(sessionId: string): string[] {
   }
 }
 
-function readAgentConversationWithSpill(sessionId: string, options: ReadAgentPaginationOptions = {}) {
+function readAgentConversationWithSpill(
+  sessionId: string,
+  options: ReadAgentPaginationOptions = {},
+  budget?: { maxOutputChars: number; extra?: Record<string, unknown> }
+) {
   const detail = getSessionDetail(sessionId)
   const persisted = loadChatItems(sessionId)
   const rawItems = persisted?.items ?? []
-  const { pagination, messages } = sliceAgentConversationMessages(rawItems, options)
 
   const pendingPermissions = getPendingPermissions()
     .filter((p) => p.sessionId === sessionId)
     .map((p) => ({ requestId: p.requestId, title: p.toolCall.title, kind: p.toolCall.kind }))
 
-  return {
+  const envelope = {
     sessionId,
     live: Boolean(detail && detail.status === 'active'),
     status: detail?.status ?? (persisted ? 'persisted_only' : 'unknown'),
@@ -1943,12 +1952,47 @@ function readAgentConversationWithSpill(sessionId: string, options: ReadAgentPag
     cwd: detail?.cwd ?? persisted?.cwd,
     pendingPermissions,
     messageCount: rawItems.length,
-    pagination,
     refs: {
       linkedTaskIds: findLinkedTaskIdsForSession(sessionId)
     },
-    messages
+    ...(budget?.extra ?? {})
   }
+
+  if (!budget) {
+    const { pagination, messages } = sliceAgentConversationMessages(rawItems, options)
+    return { ...envelope, pagination, messages }
+  }
+
+  // 输出预算按「最终序列化后的 JSON 长度」算（含信封 / pagination / 转义），
+  // 而不是只算正文：MCP 垫片在 20k 字符处硬截断，超了会变成非法 JSON、连 pagination 都拿不到。
+  const build = (opts: ReadAgentPaginationOptions, clipped: boolean) => {
+    const { pagination, messages } = sliceAgentConversationMessages(rawItems, opts)
+    return { ...envelope, ...(clipped ? { budgetClipped: true } : {}), pagination, messages }
+  }
+  const fits = (payload: unknown): boolean => JSON.stringify(payload, null, 2).length <= budget.maxOutputChars
+
+  let limit = clampReadAgentLimit(options.limit)
+  let maxChars = clampReadAgentMaxChars(options.maxChars)
+  let clipped = false
+  let payload = build({ ...options, limit, maxChars }, false)
+  for (let guard = 0; guard < 16 && !fits(payload); guard += 1) {
+    clipped = true
+    if (maxChars > 400) {
+      maxChars = Math.max(200, Math.floor(maxChars / 2))
+    } else if (limit > 1) {
+      limit = Math.max(1, Math.floor(limit / 2))
+    } else if (maxChars > 200) {
+      maxChars = 200
+    } else {
+      break
+    }
+    payload = build({ ...options, limit, maxChars }, true)
+  }
+  if (clipped && !fits(payload)) {
+    // 兜底：单条 + 最小 maxChars 仍超限（极端信封）时收到 200 字符再测一次
+    payload = build({ ...options, limit: 1, maxChars: 200 }, true)
+  }
+  return payload
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1962,8 +2006,10 @@ const HISTORY_SCOPE_ALL_MAX_SESSIONS = 200
 const HISTORY_READ_DEFAULT_LIMIT = 8
 const HISTORY_READ_MAX_LIMIT = 40
 const HISTORY_READ_DEFAULT_MAX_CHARS = 2000
-const HISTORY_READ_MAX_CHARS = 20_000
+const HISTORY_READ_MAX_CHARS = 12_000
 const HISTORY_READ_BUDGET_CHARS = 24_000
+/** 序列化后的总 JSON 长度上限（留 5k 余量给 MCP 垫片的 20k 硬截断线） */
+const HISTORY_READ_MAX_OUTPUT_CHARS = 15_000
 
 type HistoryKind = 'user' | 'agent' | 'tool'
 const HISTORY_ALL_KINDS: readonly HistoryKind[] = ['user', 'agent', 'tool']
@@ -2095,15 +2141,19 @@ function runHistoryRead(args: Record<string, unknown>, callerSessionId: string):
   if (limit * maxChars > HISTORY_READ_BUDGET_CHARS) {
     maxChars = Math.max(200, Math.floor(HISTORY_READ_BUDGET_CHARS / limit))
   }
-  const result = readAgentConversationWithSpill(sessionId, {
-    limit,
-    maxChars,
-    beforeIndex: numArg(args, 'beforeIndex'),
-    messageIndex: numArg(args, 'messageIndex'),
-    fromIndex: numArg(args, 'fromIndex'),
-    toIndex: numArg(args, 'toIndex')
-  })
-  return okText({ ...result, source: 'transcript' })
+  const result = readAgentConversationWithSpill(
+    sessionId,
+    {
+      limit,
+      maxChars,
+      beforeIndex: numArg(args, 'beforeIndex'),
+      messageIndex: numArg(args, 'messageIndex'),
+      fromIndex: numArg(args, 'fromIndex'),
+      toIndex: numArg(args, 'toIndex')
+    },
+    { maxOutputChars: HISTORY_READ_MAX_OUTPUT_CHARS, extra: { source: 'transcript' } }
+  )
+  return okText(result)
 }
 
 let restartScheduled = false

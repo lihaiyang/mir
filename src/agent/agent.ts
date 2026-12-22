@@ -1101,7 +1101,6 @@ export class HarnessAgent implements Agent {
 
       if (result.cancelled || signal.aborted) {
         this.closeDanglingToolCalls(session)
-        session.pendingHandoff = undefined
         this.recordAssistant(session, result.text, result.reasoning)
         this.recordPreemptNotice(session)
         return await this.finishCancelled(session)
@@ -1181,6 +1180,9 @@ export class HarnessAgent implements Agent {
       throw new RequestError(INTERNAL_ERROR_CODE, `模型调用失败：${describeError(error)}`)
     } finally {
       if (session.abort === controller) session.abort = null
+      // 异常 / 取消路径也必须清理待生效交接：否则后续某个无关成功回合会突然生效、
+      // 把上下文清掉（handoff 只在「正常收尾」时由上面的分支应用一次）。
+      session.pendingHandoff = undefined
     }
   }
 
@@ -1221,6 +1223,9 @@ export class HarnessAgent implements Agent {
     }
     session.messages = plan.messages as ChatMessage[]
     session.contextTokens = 0
+    // 关键：reset() 已清空内核会话与其 pendingHistory，必须把交接种子重新播种给内核，
+    // 否则下一轮是空内核会话（模型看不到交接 note，handoff 退化成 /clear）。
+    this.seedEngineHistory(session)
     const handoffs = session.handoffs ?? []
     handoffs.push({
       at: Date.now(),

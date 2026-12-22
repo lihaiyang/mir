@@ -700,7 +700,9 @@ async function runIndexBatches(
           carry = Buffer.alloc(0)
         }
         if (readPos >= fileSize) {
-          finished = carry.length === 0
+          // 尾部残留未换行的半行（崩溃残留 / 正在写）：完整行都已处理完 → 视为完成，
+          // 水位停在半行起点（offset 不前进），后续追加补全后仍能增量补上。
+          finished = true
           break
         }
         if (Date.now() - startedAt >= maxMs || bytesProcessed >= maxBytes) break
@@ -777,7 +779,8 @@ async function runIndexBatches(
       }
 
       if (readPos >= fileSize) {
-        if (carry.length === 0) finished = true
+        // 文件读完：剩余 carry 里若还有完整行（预算用尽时才会出现），留给下次；否则算完成
+        if (carry.indexOf(0x0a) < 0) finished = true
         break
       }
       if (budgetHit || Date.now() - startedAt >= maxMs || bytesProcessed >= maxBytes) break
@@ -787,6 +790,10 @@ async function runIndexBatches(
   }
 
   if (finished) {
+    // 收尾统一写一次进度：尾部半行时 offset 不变，但 file_size / file_mtime_ms 必须同步，
+    // 否则 ensureFreshForQuery 会一直判定「不新鲜」→ 永远走扫描回退。
+    const tailHash = readTailHashSync(filePath, offset)
+    s.updateProgress.run(offset, fileSize, fileMtimeMs, tailHash, msgIndex, lineCount, Date.now(), sessionId)
     if (skippedOversize) {
       s.setBuildState.run('ready', 'oversize line skipped', Date.now(), sessionId)
     } else {
@@ -1285,10 +1292,11 @@ function queryFtsCandidates(
   ftsQuery: string,
   sessionIds: string[],
   kinds: ReadonlyArray<IndexedKind>
-): { rows: FtsCandidateRow[]; capped: boolean } {
-  if (!db) return { rows: [], capped: false }
+): { rows: FtsCandidateRow[]; capped: boolean; failedSessions: string[] } {
+  if (!db) return { rows: [], capped: false, failedSessions: [] }
   const conn = db
   const rows: FtsCandidateRow[] = []
+  const failedSessions: string[] = []
   let capped = false
   for (let i = 0; i < sessionIds.length; i += IN_CHUNK_SIZE) {
     const chunk = sessionIds.slice(i, i + IN_CHUNK_SIZE)
@@ -1314,11 +1322,14 @@ function queryFtsCandidates(
       } else {
         rows.push(...got)
       }
-    } catch {
-      /* 单个 chunk 查询失败不影响其它 chunk */
+    } catch (err) {
+      // 运行期 FTS 报错（索引损坏 / SQL 失败）：绝不静默返回空候选（那会被当成「无命中」），
+      // 记录错误并把该 chunk 的会话标记为失败 → 调用方回退文件扫描。
+      lastErrorState = err instanceof Error ? err.message : String(err)
+      failedSessions.push(...chunk)
     }
   }
-  return { rows, capped }
+  return { rows, capped, failedSessions }
 }
 
 interface ScanOptions {
@@ -1640,16 +1651,36 @@ export async function searchTranscriptSessions(
     }
   }
 
-  const { rows, capped } = ftsSessions.length > 0 ? queryFtsCandidates(ftsQuery, ftsSessions, [...kinds]) : { rows: [], capped: false }
+  const ftsQueryResult =
+    ftsSessions.length > 0
+      ? queryFtsCandidates(ftsQuery, ftsSessions, [...kinds])
+      : { rows: [], capped: false, failedSessions: [] }
+  const { rows, capped, failedSessions } = ftsQueryResult
+  // 两种退化都必须退回文件扫描，绝不静默漏检：
+  // 1) 运行期 FTS 报错（failedSessions）；
+  // 2) 候选被 LIMIT 截断（capped：高频词下按 session_id 字母序截断会漏掉后面的会话）。
+  const failedSet = new Set(failedSessions)
+  const degraded = capped ? [...ftsSessions] : ftsSessions.filter((id) => failedSet.has(id))
+  if (degraded.length > 0) {
+    for (const id of degraded) {
+      filePaths.delete(id)
+      scanIds.push(id)
+      pendingSessions += 1
+    }
+    const remaining = ftsSessions.filter((id) => !degraded.includes(id))
+    ftsSessions.length = 0
+    ftsSessions.push(...remaining)
+  }
+  const usableRows = ftsSessions.length > 0 ? rows.filter((r) => ftsSessions.includes(r.session_id)) : []
   // 按传入 sessionIds 的顺序 + 会话内 msg_index 排序
   const order = new Map(ids.map((id, i) => [id, i]))
-  rows.sort((a, b) => {
+  usableRows.sort((a, b) => {
     const ao = order.get(a.session_id) ?? 1e9
     const bo = order.get(b.session_id) ?? 1e9
     if (ao !== bo) return ao - bo
     return a.msg_index - b.msg_index
   })
-  const verified = await verifyCandidates(rows, filePaths, q, q.length)
+  const verified = usableRows.length > 0 ? await verifyCandidates(usableRows, filePaths, q, q.length) : []
 
   let scanResult: TranscriptSearchResult | null = null
   if (scanIds.length > 0) {
@@ -1727,12 +1758,28 @@ export async function searchChatContentsMapIndexed(
   }
 
   if (ftsSessions.length > 0) {
-    const { rows } = queryFtsCandidates(ftsQuery, ftsSessions, ['user', 'agent'])
-    const verified = await verifyCandidates(rows, filePaths, q, q.length)
-    for (const hit of verified) {
-      if (out.has(hit.sessionId)) continue
-      const row = getSessionRow(hit.sessionId)
-      out.set(hit.sessionId, { snippet: hit.snippet, updatedAt: row?.indexed_at ?? Date.now() })
+    const { rows, capped, failedSessions } = queryFtsCandidates(ftsQuery, ftsSessions, ['user', 'agent'])
+    // 运行期 FTS 报错 或 候选被 LIMIT 截断（按 session_id 字母序截断会漏后面的会话）→
+    // 相关会话退回旧的文件扫描（fallback），保证与旧实现一致的「不漏检」。
+    const failedSet = new Set(failedSessions)
+    const degraded = capped ? [...ftsSessions] : ftsSessions.filter((id) => failedSet.has(id))
+    for (const id of degraded) {
+      filePaths.delete(id)
+      others.push(id)
+    }
+    const remaining = capped ? [] : ftsSessions.filter((id) => !degraded.includes(id))
+    if (remaining.length > 0) {
+      const verified = await verifyCandidates(
+        rows.filter((r) => remaining.includes(r.session_id)),
+        filePaths,
+        q,
+        q.length
+      )
+      for (const hit of verified) {
+        if (out.has(hit.sessionId)) continue
+        const row = getSessionRow(hit.sessionId)
+        out.set(hit.sessionId, { snippet: hit.snippet, updatedAt: row?.indexed_at ?? Date.now() })
+      }
     }
   }
   if (others.length > 0) {

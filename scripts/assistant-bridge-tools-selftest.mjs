@@ -47,10 +47,12 @@ const coreMemoryFile = join(fakeHome, '.mir', 'assistant-memory.md')
 const stubPath = join(work, 'stub-electron.cjs')
 writeFileSync(
   stubPath,
-  `const { mkdtempSync } = require('node:fs')
-const { tmpdir } = require('node:os')
+  `const { mkdirSync } = require('node:fs')
 const { join } = require('node:path')
-const userData = mkdtempSync(join(tmpdir(), 'mir-bridge-stub-'))
+// 固定路径（不能用 mkdtempSync）：stub 会被 esbuild 内联进 bundle 再执行一次，
+// 测试侧与 bundle 内必须是同一个 userData 目录。
+const userData = ${JSON.stringify(join(work, 'stub-user-data'))}
+mkdirSync(userData, { recursive: true })
 const app = {
   getName: () => 'mir-selftest',
   getVersion: () => '0.0.0-selftest',
@@ -229,6 +231,73 @@ for (const [n, args] of [
     String(r.text).slice(0, 200)
   )
   console.log(`      -> ${String(r.text).slice(0, 110).replace(/\n/g, ' ')}`)
+}
+
+/* mir_history_read 输出预算：最终序列化 JSON 必须 ≤ MCP 垫片 20k 硬截断线（否则被腰斩成非法 JSON） */
+{
+  const stubChatsDir = join(work, 'stub-user-data', 'acp-chats')
+  mkdirSync(stubChatsDir, { recursive: true })
+  const budgetSessionId = 'selftest-budget-session'
+  const hugeText = `BUDGET_HEAD_${'x'.repeat(40000)}_BUDGET_TAIL`
+  const budgetItems = Array.from({ length: 8 }, (_, i) => ({
+    kind: i % 2 === 0 ? 'user' : 'agent',
+    id: `b${i + 1}`,
+    at: i + 1,
+    text: hugeText
+  }))
+  const budgetLines = budgetItems.map((item) => JSON.stringify(item))
+  const budgetItemsBytes = budgetLines.reduce((sum, line) => sum + Buffer.byteLength(line) + 1, 0)
+  const budgetWidth = 2048
+  const budgetMeta = JSON.stringify({
+    $mir: 'acp-chat',
+    v: 1,
+    sessionId: budgetSessionId,
+    agentId: 'mir-harness',
+    agentName: 'MIR Harness',
+    createdAt: 1,
+    updatedAt: 1,
+    itemCount: budgetItems.length,
+    sizeAtMeta: budgetWidth + budgetItemsBytes,
+    completeness: { messageCount: 8, toolCount: 0, totalChars: hugeText.length * 8 },
+    instanceId: 'selftest',
+    instancePid: 1
+  })
+  const budgetHead = Buffer.alloc(budgetWidth, 0x20)
+  budgetHead.write(budgetMeta, 0, Buffer.byteLength(budgetMeta), 'utf8')
+  budgetHead[budgetWidth - 1] = 0x0a
+  writeFileSync(
+    join(stubChatsDir, `${budgetSessionId}.jsonl`),
+    Buffer.concat([budgetHead, Buffer.from(budgetLines.map((line) => `${line}\n`).join(''), 'utf8')])
+  )
+  const r = await callTool('assistant-main', 'mir_history_read', {
+    sessionId: budgetSessionId,
+    limit: 8,
+    maxChars: 20000
+  })
+  const text = String(r.text ?? '')
+  check('mir_history_read 序列化结果 ≤ 20k（不被 MCP 垫片腰斩）', !r.isError && text.length <= 20_000, `len=${text.length}`)
+  let parsed = null
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    parsed = null
+  }
+  check(
+    'mir_history_read 结果仍是合法 JSON 且 pagination 完整',
+    Boolean(parsed && parsed.pagination && Array.isArray(parsed.messages)),
+    `head=${text.slice(0, 120)}`
+  )
+  check(
+    'mir_history_read 超大正文被收敛并标记截断（budgetClipped + truncated + originalChars）',
+    Boolean(
+      parsed &&
+        parsed.budgetClipped === true &&
+        parsed.messages?.length === 8 &&
+        parsed.messages.every((m) => m.truncated === true && typeof m.originalChars === 'number' && m.originalChars > 40_000)
+    ),
+    `clipped=${parsed?.budgetClipped} msgs=${parsed?.messages?.length} original=${parsed?.messages?.[0]?.originalChars}`
+  )
+  console.log(`      -> len=${text.length} clipped=${Boolean(parsed?.budgetClipped)}`)
 }
 
 console.log('\n================ 4. 主会话：action 细粒度收窄 ================')

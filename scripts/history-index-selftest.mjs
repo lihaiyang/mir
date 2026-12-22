@@ -14,6 +14,10 @@
  *   T9  readAgentSpill：fromIndex/toIndex 新分支 + tool 正文兜底（不动旧分支语义）
  *   T10 injectCallerSessionId / stripCallerSessionId 纯函数
  *   T11 mir_handoff：normalizeHandoffInput / buildHandoffSeed / buildHandoffPlan / createHandoffTool 登记
+ *   T12 sessions.normalizeSession：handoffs 落盘→读回往返（字段白名单不再丢字段）
+ *   T13 尾部永久半行：完整行处理完即置 build_state=ready（水位停在半行起点），后续追加仍能增量补上
+ *   T14 FTS 候选被 LIMIT 截断（capped）→ 相关会话回退扫描，字母序靠后的会话不漏检
+ *   T15 运行期 FTS 报错（索引表被删）→ 不静默返回空候选，回退文件扫描仍能命中
  *
  * 运行：node scripts/history-index-selftest.mjs（无需先 build；纯 Node，node:sqlite 内置）
  */
@@ -31,7 +35,13 @@ const esbuild = join(repoRoot, 'node_modules', '.bin', 'esbuild')
 const work = mkdtempSync(join(tmpdir(), 'mir-history-index-selftest-'))
 const userData = join(work, 'userData')
 const chatsDir = join(userData, 'acp-chats')
+const dbPath = join(userData, 'acp-chats-index', 'transcript.db')
 mkdirSync(chatsDir, { recursive: true })
+// sessions.ts 按 homedir() 落盘：必须隔离到临时目录，绝不读写用户真实会话
+const fakeHome = join(work, 'home')
+mkdirSync(fakeHome, { recursive: true })
+process.env.HOME = fakeHome
+process.env.USERPROFILE = fakeHome
 
 let checks = 0
 let failures = 0
@@ -205,6 +215,18 @@ const chatStoreMod = bundle('src/main/acp/chatStore.ts', join(work, 'chatStore.c
 const spillMod = bundle('src/main/assistant/readAgentSpill.ts', join(work, 'spill.cjs'))
 const historyArgsMod = bundle('src/agent/historyArgs.ts', join(work, 'historyArgs.cjs'))
 const handoffMod = bundle('src/agent/handoffTool.ts', join(work, 'handoffTool.cjs'))
+const sessionsMod = bundle('src/agent/sessions.ts', join(work, 'sessions.cjs'))
+const { DatabaseSync } = require('node:sqlite')
+const { writePersistedSession, readPersistedSession } = sessionsMod
+
+function readSessionRow(sessionId) {
+  const conn = new DatabaseSync(dbPath)
+  try {
+    return conn.prepare('SELECT * FROM sessions WHERE session_id = ?').get(sessionId) ?? null
+  } finally {
+    conn.close()
+  }
+}
 
 const {
   initTranscriptIndex,
@@ -252,7 +274,7 @@ async function main() {
   })
 
   console.log('\n[T2] 建索引 + 检索')
-  const status0 = initTranscriptIndex({ chatsDir, dbPath: join(userData, 'acp-chats-index', 'transcript.db') })
+  const status0 = initTranscriptIndex({ chatsDir, dbPath })
   await check('init 返回 idle 状态', () => {
     eq(status0.state, 'idle', 'state')
     eq(status0.schemaVersion, 1, 'schema')
@@ -400,7 +422,7 @@ async function main() {
   console.log('\n[T8] 回退 / 容错')
   await check('禁用开关 MIR_TRANSCRIPT_INDEX=0 → 状态 disabled，查询回退扫描', async () => {
     process.env.MIR_TRANSCRIPT_INDEX = '0'
-    const st = initTranscriptIndex({ chatsDir, dbPath: join(userData, 'acp-chats-index', 'transcript.db') })
+    const st = initTranscriptIndex({ chatsDir, dbPath })
     eq(st.state, 'disabled', 'state')
     const res = await searchTranscriptSessions(['s3'], '缓存')
     eq(res.used, 'scan', 'used scan')
@@ -410,14 +432,13 @@ async function main() {
     delete process.env.MIR_TRANSCRIPT_INDEX
   })
   await check('纯标点 query 无法用 FTS 表达 → 自动回退扫描', async () => {
-    initTranscriptIndex({ chatsDir, dbPath: join(userData, 'acp-chats-index', 'transcript.db') })
+    initTranscriptIndex({ chatsDir, dbPath })
     await indexSessionNow('s3')
     const res = await searchTranscriptSessions(['s3'], '！！')
     eq(res.used, 'scan', 'used scan')
   })
   await check('库文件损坏 → init 改名 .corrupt-* 并重建', async () => {
     closeTranscriptIndex()
-    const dbPath = join(userData, 'acp-chats-index', 'transcript.db')
     writeFileSync(dbPath, 'this is not a sqlite database at all')
     const st = initTranscriptIndex({ chatsDir, dbPath })
     assert(st.state === 'idle' || st.state === 'ready', `state=${st.state}`)
@@ -505,6 +526,123 @@ async function main() {
     const good = await tool.execute('c2', { note: '交接说明 A' })
     assert(!good.isError, 'accepted')
     assert(String(good.content?.[0]?.text ?? '').includes('pending:交接说明 A'), 'callback result')
+  })
+
+  console.log('\n[T12] sessions.normalizeSession：handoffs 往返')
+  await check('writePersistedSession → readPersistedSession 保留 handoffs', () => {
+    const sid = '11111111-1111-4111-8111-111111111111'
+    writePersistedSession({
+      sessionId: sid,
+      cwd: '/tmp/mir-handoff-selftest',
+      createdAt: 100,
+      updatedAt: 200,
+      messages: [{ role: 'user', content: '交接种子' }],
+      config: { model: 'm', thoughtLevel: 'max', mode: 'workspace' },
+      handoffs: [
+        { at: 150, note: '交接说明 A', reason: 'phase-change', droppedMessages: 7 },
+        { at: 180, note: '交接说明 B', droppedMessages: 2 }
+      ]
+    })
+    const back = readPersistedSession(sid)
+    assert(back, 'read back')
+    assert(Array.isArray(back.handoffs), 'handoffs kept')
+    eq(back.handoffs.length, 2, 'two handoffs')
+    eq(back.handoffs[0], { at: 150, note: '交接说明 A', reason: 'phase-change', droppedMessages: 7 }, 'first')
+    eq(back.handoffs[1], { at: 180, note: '交接说明 B', droppedMessages: 2 }, 'second')
+  })
+  await check('旧会话（无 handoffs 字段 / 坏条目）不判损坏且逐条过滤', () => {
+    const sid2 = '22222222-2222-4222-8222-222222222222'
+    writePersistedSession({
+      sessionId: sid2,
+      cwd: '/tmp/mir-handoff-selftest',
+      createdAt: 100,
+      updatedAt: 200,
+      messages: [],
+      config: { model: 'm', thoughtLevel: 'max', mode: 'workspace' }
+    })
+    const back = readPersistedSession(sid2)
+    assert(back, 'read old session')
+    assert(back.handoffs === undefined, 'no handoffs field for old session')
+    // 手工塞坏条目：只保留合法条目
+    const sid3 = '33333333-3333-4333-8333-333333333333'
+    writePersistedSession({
+      sessionId: sid3,
+      cwd: '/tmp/mir-handoff-selftest',
+      createdAt: 100,
+      updatedAt: 200,
+      messages: [],
+      config: { model: 'm', thoughtLevel: 'max', mode: 'workspace' },
+      handoffs: [{ note: '' }, { at: 1, note: 'OK', droppedMessages: -5 }, 'garbage']
+    })
+    const back3 = readPersistedSession(sid3)
+    assert(back3 && Array.isArray(back3.handoffs), 'filtered handoffs kept')
+    eq(back3.handoffs.length, 1, 'only valid entry')
+    eq(back3.handoffs[0].note, 'OK', 'valid note')
+    eq(back3.handoffs[0].droppedMessages, 0, 'negative dropped clamped to 0')
+  })
+
+  console.log('\n[T13] 尾部永久半行：完整行处理完即 ready，后续追加仍能增量补上')
+  await check('尾部半行 → build_state=ready 且 FTS 可用；补全后增量命中', async () => {
+    initTranscriptIndex({ chatsDir, dbPath })
+    const { text: base } = buildJsonl('s-partial', [
+      { kind: 'user', id: 'pu1', at: 1, text: '完整行内容 PARTIAL_READY_OK' }
+    ])
+    const partial = '{"kind":"agent","id":"pa1","at":2,"text":"补全后可见 PARTIAL_AFTER_APPEND"}'
+    writeFileSync(join(chatsDir, 's-partial.jsonl'), Buffer.concat([base, Buffer.from(partial, 'utf8')]))
+    const r = await indexSessionNow('s-partial', { maxMs: 30_000, maxBytes: 32 * 1024 * 1024 })
+    assert(r.finished === true, `finished=${r.finished}`)
+    const row = readSessionRow('s-partial')
+    assert(row, 'session row')
+    eq(row.build_state, 'ready', 'build_state')
+    // 水位停在半行起点（不吞掉半行）
+    eq(row.indexed_offset, base.length, 'indexed_offset at partial line start')
+    const hit = await searchTranscriptSessions(['s-partial'], 'PARTIAL_READY_OK')
+    eq(hit.used, 'fts', 'fts used (fresh despite partial tail)')
+    eq(hit.matches.length, 1, 'complete line hit')
+    // 补全半行（追加换行）→ 增量索引能补上
+    appendFileSync(join(chatsDir, 's-partial.jsonl'), '\n')
+    const r2 = await indexSessionNow('s-partial', { maxMs: 30_000, maxBytes: 32 * 1024 * 1024 })
+    eq(r2.action, 'incremental', 'incremental after completing partial line')
+    const hit2 = await searchTranscriptSessions(['s-partial'], 'PARTIAL_AFTER_APPEND')
+    eq(hit2.used, 'fts', 'fts used after completion')
+    eq(hit2.matches.length, 1, 'completed line hit')
+  })
+
+  console.log('\n[T14] FTS 候选被 LIMIT 截断（capped）→ 回退扫描不漏检')
+  await check('高频词超过 4000 候选时，字母序靠后的会话仍能被 queryHistory 查到', async () => {
+    initTranscriptIndex({ chatsDir, dbPath })
+    const many = []
+    for (let i = 0; i < 4200; i += 1) {
+      many.push({ kind: 'agent', id: `cap-${i}`, at: 1000 + i, text: `CAPTOKEN fill ${i}` })
+    }
+    writeJsonl('a-capped', many)
+    writeJsonl('z-capped', [{ kind: 'user', id: 'zc1', at: 1, text: 'CAPTOKEN tail session' }])
+    const r1 = await indexSessionNow('a-capped', { maxMs: 30_000, maxBytes: 64 * 1024 * 1024 })
+    assert(r1.finished, `a-capped finished=${r1.finished}`)
+    const r2 = await indexSessionNow('z-capped', { maxMs: 30_000, maxBytes: 64 * 1024 * 1024 })
+    assert(r2.finished, 'z-capped finished')
+    const map = await searchChatContentsMapIndexed('CAPTOKEN', ['a-capped', 'z-capped'], searchChatContentsMap)
+    assert(map.has('a-capped'), 'a-capped found')
+    assert(map.has('z-capped'), 'z-capped found (capped 时回退扫描，不漏检)')
+    const res = await searchTranscriptSessions(['a-capped', 'z-capped'], 'CAPTOKEN', { limit: 5 })
+    assert(res.matches.length > 0, 'searchTranscriptSessions still returns hits')
+  })
+
+  console.log('\n[T15] 运行期 FTS 报错 → 回退扫描（不静默漏检）')
+  await check('messages_fts 表被删（查询抛错）→ 回退扫描仍能命中', async () => {
+    initTranscriptIndex({ chatsDir, dbPath })
+    writeJsonl('s-fts-err', [{ kind: 'user', id: 'fe1', at: 1, text: 'FTS 报错回退令牌 ERRFALLBACK_TOKEN' }])
+    const r = await indexSessionNow('s-fts-err', { maxMs: 30_000, maxBytes: 32 * 1024 * 1024 })
+    assert(r.finished, 'indexed')
+    // 用第二条连接删掉 FTS 表，制造运行期查询报错
+    const raw = new DatabaseSync(dbPath)
+    raw.exec('DROP TABLE messages_fts')
+    raw.close()
+    const res = await searchTranscriptSessions(['s-fts-err'], 'ERRFALLBACK_TOKEN')
+    eq(res.used, 'scan', 'degraded to scan')
+    eq(res.matches.length, 1, 'scan found hit')
+    const map = await searchChatContentsMapIndexed('ERRFALLBACK_TOKEN', ['s-fts-err'], searchChatContentsMap)
+    assert(map.has('s-fts-err'), 'fallback map hit')
   })
 
   console.log(`\n${failures === 0 ? 'PASS' : 'FAIL'}  history-index-selftest: ${checks} checks, ${failures} failed`)
