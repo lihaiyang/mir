@@ -2,7 +2,19 @@
 
 **面向个人与工程团队的 AI 原生桌面工作台。**
 
+**官网** https://mir-forge.github.io/ · **常见问题 FAQ** https://mir-forge.github.io/faq.html · **插件市场** https://mir-forge.github.io/market.html
+
 MIR 已从早期的多窗格代码 IDE 演进为统一的 **mir 工作台（MIR Workbench）** —— 将 **智能体协同调度、多项目开发环境、内置浏览器与自动化、定时与外部回调、远程多端控制、统一插件与扩展生态、全局网络代理** 融为一体，在一个原生桌面窗口中完成从想法拆解、并行开发、自动化巡检到远程交付的全链路工程协同。
+
+---
+
+## 下载安装（macOS）
+
+前往 [GitHub Releases](https://github.com/mir-forge/mir/releases) 下载最新 `.dmg` 安装包。
+
+> 安装包尚未签名，首次打开若提示「无法验证开发者 / 已损坏」，在终端执行：
+> `xattr -dr com.apple.quarantine /Applications/MIR.app`
+> 也可右键 MIR.app →「打开」，或到「系统设置 › 隐私与安全性」点「仍要打开」。详见 [常见问题](https://mir-forge.github.io/faq.html#first-open)。
 
 ---
 
