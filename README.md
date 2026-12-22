@@ -6,8 +6,6 @@
 
 **Make Ideas Real** — **MIR** = **Mirai Runtime**（Mirai 取 `Mir(ai)` + `R(untime)`，读作 Mirai）。
 
-> 拉丁语 *mirari*（凝视、惊叹）衍生出 **mirror（镜子）** 与 **miracle（奇迹）** —— MIR 是一面映照你想法的镜子。
-
 MIR（Mirai Runtime）已从早期的多窗格代码 IDE 演进为统一的 **mir 工作台（MIR Workbench）** —— 将 **智能体协同调度、多项目开发环境、内置浏览器与自动化、定时与外部回调、远程多端控制、统一插件与扩展生态、全局网络代理** 融为一体，在一个原生桌面窗口中完成从想法拆解、并行开发、自动化巡检到远程交付的全链路工程协同。
 
 ---
