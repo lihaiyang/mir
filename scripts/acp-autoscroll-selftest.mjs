@@ -74,7 +74,8 @@ function main() {
     createAutoScrollState,
     reduceAutoScroll,
     shouldAutoFollow,
-    isStickToBottom
+    isStickToBottom,
+    isScrollable
   } = mod
 
   /** 小工具：连续派发事件，返回最后一次的状态与动作 */
@@ -346,6 +347,82 @@ function main() {
       /markProgrammaticWrite\(false\)\s*\n\s*container\.scrollTop = anchor\.top \+ delta/.test(src)
     )
     assert.ok(/markProgrammaticWrite\(false\)\s*\n\s*container\.scrollTop \+=/.test(src))
+  })
+
+  console.log('\n[9] 边界打磨（不可滚列表 / pointerup / ctrl+wheel）')
+  check('isScrollable：内容不满屏（差 <= 1px）不算可滚', () => {
+    assert.equal(isScrollable(400, 400), false, '内容与视口同高：不可滚')
+    assert.equal(isScrollable(400, 399), false, '差 1px 容差内：不可滚')
+    assert.equal(isScrollable(401, 400), false, '差 1px：不可滚')
+    assert.equal(isScrollable(402, 400), true, '差 2px：可滚')
+    assert.equal(isScrollable(2000, 400), true, '长列表：可滚')
+  })
+  check('短列表上滚不脱离：组件侧 wheel/touchmove 先判 canScrollList', () => {
+    const wheelFn = src.match(/function onListWheel\([^)]*\): void \{[\s\S]*?\n\}/)
+    const touchFn = src.match(/function onListTouchMove\(\): void \{[\s\S]*?\n\}/)
+    assert.ok(wheelFn, '找不到 onListWheel')
+    assert.ok(touchFn, '找不到 onListTouchMove')
+    assert.ok(
+      /if \(!canScrollList\(listEl\.value\)\) return/.test(wheelFn[0]),
+      'onListWheel 必须先判 canScrollList，不可滚时忽略上滚意图'
+    )
+    assert.ok(
+      /if \(!canScrollList\(listEl\.value\)\) return/.test(touchFn[0]),
+      'onListTouchMove 必须先判 canScrollList'
+    )
+    assert.ok(
+      /function canScrollList\(el: HTMLElement \| null\): boolean \{\s*\n\s*return !!el && isScrollable\(el\.scrollHeight, el\.clientHeight\)/.test(
+        src
+      ),
+      'canScrollList 必须走共享的 isScrollable（纯函数可测）'
+    )
+  })
+  check('ctrl/meta + wheel（触控板捏合缩放）不算上滚意图', () => {
+    const wheelFn = src.match(/function onListWheel\([^)]*\): void \{[\s\S]*?\n\}/)
+    assert.ok(wheelFn, '找不到 onListWheel')
+    assert.ok(
+      /if \(event\.ctrlKey \|\| event\.metaKey\) return/.test(wheelFn[0]),
+      'onListWheel 必须忽略 ctrlKey / metaKey'
+    )
+  })
+  check('pointerup / pointercancel 监听存在且为 passive', () => {
+    assert.ok(/addEventListener\('pointerup',\s*onListPointerEnd,\s*\{\s*passive:\s*true\s*\}\)/.test(src))
+    assert.ok(
+      /addEventListener\('pointercancel',\s*onListPointerEnd,\s*\{\s*passive:\s*true\s*\}\)/.test(src)
+    )
+    assert.ok(/removeEventListener\('pointerup',\s*onListPointerEnd\)/.test(src))
+    assert.ok(/removeEventListener\('pointercancel',\s*onListPointerEnd\)/.test(src))
+    assert.ok(/type:\s*'userIntentEnd'/.test(src), '松手必须派发 userIntentEnd')
+  })
+  check('userIntentEnd 立即清空 userIntentUntil，且不改 autoFollow / showJump', () => {
+    const s0 = createAutoScrollState()
+    const pressed = reduceAutoScroll(s0, { type: 'userPointerDrag', now: 1000 }).state
+    assert.equal(pressed.userIntentUntil, 1000 + USER_INTENT_WINDOW_MS)
+    assert.equal(shouldAutoFollow(pressed, 1200, false), false, '按住时抑制跟随')
+    const released = reduceAutoScroll(pressed, { type: 'userIntentEnd', now: 1300 }).state
+    assert.equal(released.userIntentUntil, 0, '松手后窗口清零')
+    assert.equal(released.autoFollow, true, '松手不改变 autoFollow')
+    assert.equal(released.showJump, false)
+    assert.equal(shouldAutoFollow(released, 1301, false), true, '松手后下一个 chunk 可以继续跟随')
+  })
+  check('已脱离（autoFollow=false）时 userIntentEnd 也不得把它吸附回来', () => {
+    const detached = {
+      ...createAutoScrollState(),
+      autoFollow: false,
+      showJump: true,
+      userIntentUntil: 5000,
+      distanceToBottom: 300
+    }
+    const { state } = run([{ type: 'userIntentEnd', now: 2000 }], detached)
+    assert.equal(state.autoFollow, false)
+    assert.equal(state.showJump, true)
+    assert.equal(state.userIntentUntil, 0)
+  })
+  check('userIntentEnd 幂等（窗口已为 0 时返回同一份状态）', () => {
+    const s0 = createAutoScrollState()
+    const t = reduceAutoScroll(s0, { type: 'userIntentEnd', now: 1000 })
+    assert.equal(t.state, s0)
+    assert.equal(t.action, 'none')
   })
 }
 

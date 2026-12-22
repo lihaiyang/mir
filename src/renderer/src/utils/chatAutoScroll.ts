@@ -60,6 +60,8 @@ export type AutoScrollEvent =
   | { type: 'userTouchDrag'; now: number }
   /** 用户按下/拖拽列表内容（选字等）：窗口内暂停跟随，不永久脱离 */
   | { type: 'userPointerDrag'; now: number }
+  /** 用户松手 / 手势被取消（pointerup / pointercancel）：立即结束用户意图窗口 */
+  | { type: 'userIntentEnd'; now: number }
   /** 列表 scroll 事件（程序化窗口内的会被忽略） */
   | { type: 'scroll'; now: number; distance: number }
   /** 内容可能增长（流式 chunk / 平滑展开 / loading 结束 / 视图恢复可见）：决定要不要滚 */
@@ -99,6 +101,15 @@ export function isProgrammaticScroll(state: AutoScrollState, now: number): boole
 /** 当前是否处于用户操作抑制窗口内 */
 export function isUserInteracting(state: AutoScrollState, now: number): boolean {
   return now <= state.userIntentUntil
+}
+
+/**
+ * 列表是否真的可滚（内容高度超过视口高度）。
+ * 内容不满屏 / `scrollTop = 0` 时不能把用户「上滚」当成脱离意图：
+ * 否则会 autoFollow=false + showJump=true，明明已在底部却显示「回到底部」且流式不再跟随。
+ */
+export function isScrollable(scrollHeight: number, clientHeight: number): boolean {
+  return scrollHeight - clientHeight > 1
 }
 
 /**
@@ -159,6 +170,13 @@ export function reduceAutoScroll(
         },
         action: 'none'
       }
+    }
+
+    case 'userIntentEnd': {
+      // 松手就结束窗口（长按拖选超过 600ms 也不会被下一个 chunk 打断选区）；
+      // 不改 autoFollow / showJump：脱离与否只由真实滚动行为决定。
+      if (state.userIntentUntil === 0) return { state, action: 'none' }
+      return { state: { ...state, userIntentUntil: 0 }, action: 'none' }
     }
 
     case 'scroll': {

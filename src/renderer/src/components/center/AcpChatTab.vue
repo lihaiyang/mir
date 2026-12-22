@@ -400,6 +400,7 @@ import { useWorkspaceSessionSidebar, type WorkspaceSessionSidebarScope } from '.
 import { startDragShield } from '../../utils/dragShield'
 import {
   createAutoScrollState,
+  isScrollable,
   isStickToBottom,
   reduceAutoScroll,
   shouldAutoFollow,
@@ -1463,16 +1464,31 @@ function followContentGrowth(): void {
 }
 
 /* 用户意图监听（passive，绝不 preventDefault）：以用户的操作为优先 */
+/** 列表真的可滚？（内容不满屏 / scrollTop=0 时不算可滚，不能把用户意图当「上滚脱离」） */
+function canScrollList(el: HTMLElement | null): boolean {
+  return !!el && isScrollable(el.scrollHeight, el.clientHeight)
+}
+
 function onListWheel(event: WheelEvent): void {
-  if (event.deltaY < 0) dispatchScroll({ type: 'userWheelUp', now: nowMs() })
+  // ctrl/meta + wheel 是触控板捏合缩放（或系统手势），不是滚动意图
+  if (event.ctrlKey || event.metaKey) return
+  if (event.deltaY >= 0) return
+  if (!canScrollList(listEl.value)) return
+  dispatchScroll({ type: 'userWheelUp', now: nowMs() })
 }
 
 function onListTouchMove(): void {
+  if (!canScrollList(listEl.value)) return
   dispatchScroll({ type: 'userTouchDrag', now: nowMs() })
 }
 
 function onListPointerDown(): void {
   dispatchScroll({ type: 'userPointerDrag', now: nowMs() })
+}
+
+/** 松手 / 手势取消：立即结束用户意图窗口，长按拖选不会在 600ms 后被下一个 chunk 打断 */
+function onListPointerEnd(): void {
+  dispatchScroll({ type: 'userIntentEnd', now: nowMs() })
 }
 
 watch(
@@ -1485,11 +1501,15 @@ watch(
     el.addEventListener('wheel', onListWheel, { passive: true })
     el.addEventListener('touchmove', onListTouchMove, { passive: true })
     el.addEventListener('pointerdown', onListPointerDown, { passive: true })
+    el.addEventListener('pointerup', onListPointerEnd, { passive: true })
+    el.addEventListener('pointercancel', onListPointerEnd, { passive: true })
     onCleanup(() => {
       observer.disconnect()
       el.removeEventListener('wheel', onListWheel)
       el.removeEventListener('touchmove', onListTouchMove)
       el.removeEventListener('pointerdown', onListPointerDown)
+      el.removeEventListener('pointerup', onListPointerEnd)
+      el.removeEventListener('pointercancel', onListPointerEnd)
     })
   },
   { flush: 'post' }
